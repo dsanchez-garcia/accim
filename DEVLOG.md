@@ -36,6 +36,80 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-09
+#### [done] The sensitivity analysis with the parameters types of the setpoints of the SET (branch `claude/parametric-set-setpoints`, #12)
+- Context: the third of the extensions that the author asked for on 2026-12-09 (`TODO.md`). `sampling_sobol`,
+  `sampling_morris`, `run_sensitivity_analysis` and `run_sensitivity_analysis_by_epw` take any parameter given as a
+  range, so they needed nothing for `'set setpoints'` and `'sun2026 setpoints'`. Their tests were missing (of the
+  sensitivity analysis, the suite that pytest collects had the two cases of `test_sensitivity_analysis_by_epw.py`
+  only, with results made in the test; the scripts `02_test_parametric_sampling.py` and `05_test_analysis_mixin.py`
+  and those of the folder of the full workflow, which use the samplings, are not collected), and which parameters of
+  the setpoints of the SET suit those plans had to be known.
+- Changes:
+  - `accim/parametric_and_optimisation/set_setpoints.py` (`check_parameters`, which `set_parameters` calls): a
+    `ValueError` for a range of `tsv_limit`, which takes three values only (0.5, 0.7 and 1.0) and is a list of
+    options (`_OPTIONS_ONLY`). Before, the range passed, since its two limits are valid, and the study stopped with
+    the `ValueError` of the modifier in the first simulation whose sample was between them (tried at `ec56925` with
+    a plan of the Latin hypercube of four rows: in its first row, `tsv_limit must be 0.5 [...] not 0.879...`).
+    Nothing else changes in the code: the samplings and the analysis are as they were.
+  - Tests: `tests/parametric_and_optimisation/test_set_setpoints_sensitivity.py` (8). The plans of Sobol and Morris
+    with `set_midpoint`, `set_band` and `set_clo`: their rows are within the ranges (those of Morris, on its four
+    levels), and all of them can be simulated (`check_plan`); with the ranges of the two setpoints that overlap, a
+    plan of Sobol has crossed rows and `run_parametric_simulation` stops before simulating anything, and with ranges
+    that do not overlap the plan is valid. The indices, with a worker that simulates nothing and gives outputs that
+    are a linear function of the setpoints and the clothing: those of Morris are the coefficients by the ranges
+    (`mu`, with `sigma` 0), those of Sobol the shares of the variance (within 0.08 with N = 128), and the results
+    come back in the order of the plan, with the repeated rows simulated once. `run_sensitivity_analysis_by_epw`
+    with two weather files (an analysis, a table and a figure for each). The parameters of comfort standard 24: the
+    range of `tsv_limit` refused, its options with `sampling_full_set` (and the `KeyError` of `sampling_sobol` for
+    them), and `set_offset`, `ems_relaxation` and `ems_slope` as the ranges of a plan of Morris. And two with
+    EnergyPlus 25.1, 15 July of the sample model in Seville: a plan of Morris of six rows of `set_midpoint` and
+    `set_band`, in two processes, each row with the hook that its model keeps (the setpoints of the SET of its row,
+    read from the `in.idf` of its folder): the cooling energy falls with the cooling setpoint in every step, and the
+    heating energy does not fall with the midpoint nor grow with the band; and one of comfort standard 24 with the
+    fallback of the EMS (`set_offset` and `ems_relaxation`), which EnergyPlus alone simulates.
+  - Docs: "The sensitivity analysis" in the section *The setpoints of the SET* of
+    `docs/source/parametric_and_optimisation.rst` (which parameters are ranges, an example with `sampling_morris`,
+    and the heating energy of the narrow or high bands), and its section *Sensitivity analysis* (the method must be
+    that of the sampling of the plan, which accim does not check).
+- Files: those above, `CHANGELOG.md`, `TODO.md` (the line of the sensitivity analysis goes; a new P3 entry, for what
+  follows), `notes/decisions.md` (the choices, provisional), `notes/work-log.md`, `CAMBIOS_CODIGO_v1.2.0.md`
+  (section 87).
+- Findings, with nothing changed (the new P3 entry of `TODO.md`, for the author):
+  - `run_sensitivity_analysis(method=...)` does not check that its method is that of the sampling of the plan, and
+    SALib does not notice when the number of rows fits. Tried with SALib 1.5.2, three parameters and a linear
+    output: the results of the plans of Morris with an even number of trajectories (4N rows, a multiple of the 8 of
+    Sobol) are analysed as those of Sobol without an error, with first-order indices below 0 and total ones above 1
+    (with N = 4 and the seed 1: S1 of −0.49, −1.32 and −1.22 and ST of 0.83, 3.24 and 3.25, where both are 0.64,
+    0.36 and 0.00), and those of a plan of Sobol as those of Morris (N = 4: `mu` of −782, −241 and 5, where the
+    effects are −400, −300 and 30).
+  - `sampling_morris` gives SALib no seed: its plan is another one in each run (with a seed, SALib gives the same
+    one). That of `sampling_sobol` (`SALib.sample.saltelli`) is always the same; SALib announces that it will remove
+    `saltelli` in favour of `SALib.sample.sobol`, whose plans need a seed to be the same.
+  - So the two tests with EnergyPlus simulate another plan in each run. Their rows are points of a grid of 4 × 4
+    (the four levels of each range), on which SALib can draw 32 trajectories: each grid was simulated whole, once,
+    and what the tests check held for the 32 trajectories and for their 1024 pairs. With `set_midpoint` from 23 to
+    26 °C of SET and `set_band` from 2 to 6 K (1.1 met, 0.5 clo, 0.1 m/s), the cooling electricity goes from
+    204.9 MJ (setpoints of 22 and 24 °C of SET) to 112.2 MJ (23 and 29), and the heating one from none (a heating
+    setpoint of 21 °C of SET or less) to 115.6 MJ (25 and 27): the sample model opens its windows above 24 °C, so
+    its high heating setpoints need heating in July (the documentation says to read both energies together). With
+    comfort standard 24 and the fallback of the EMS, `set_offset` from 1 to 4 K and `ems_relaxation` from 0.4 to
+    0.8: from 189.4 to 139.3 MJ of cooling by the offset, and 0.3 MJ at most by the relaxation (its `mu_star`, below
+    1 % of that of the offset for every pair of trajectories).
+- Verification (the server of the author, as in the entry below; SALib 1.5.2):
+  - `py -m pytest tests/parametric_and_optimisation/test_set_setpoints_sensitivity.py`: 8 passed in 2 min 10 s
+    (57 s and 31 s the two with EnergyPlus), with the whole suite running at the same time.
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): 2353 passed and 1 skipped (that of EnergyPlus
+    26.1), without a failure, in 1 h 7 min 19 s (with other runs at the same time; it ended in the first hour of
+    2026-12-10): the 2345 of the entry below and the 8 new ones.
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`): it ends without an error in 1 min 58 s, with
+    the 59 lines of warnings of the entry below (the same ones).
+  - The rest of the whole suite of the entry below with eppy 0.6.7 as the eppy of the processes (its other 1410
+    tests) was still running when this entry was written: 504 of them, without a failure. Its totals go in the
+    next entry of this log.
+- Next step: the arguments of the hooks of the ATHB and of the PMV in the model, with their parameters types
+  (`TODO.md`, the entry "A4 and A6").
+
 #### [done] The table of the units of the fields: eppy 0.6 writes the models of accim in a fraction of the time (branch `claude/parametric-set-setpoints`, #12)
 - Context: eppy 0.6.1 to 0.6.7 write the units of each field in its comment, and to write an object
   `EpBunch.__repr__` looks up every field of its IDD object (10,001 in `Schedule:Compact` of EnergyPlus 25.1): half

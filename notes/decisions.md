@@ -11,6 +11,37 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-09 — The sensitivity analysis with the setpoints of the SET: a range of `tsv_limit` is refused, and the plans stay as they are
+
+- **Status**: provisional, pending author (Claude Code, on the server of the author; he asked for the sensitivity
+  analysis with the parameters types of the setpoints of the SET, with tests and documentation, on 2026-12-09; these
+  are the choices that he has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Context**: the samplings of SALib of the parametric module (`sampling_sobol`, `sampling_morris`) and its analysis
+  (`run_sensitivity_analysis`, `run_sensitivity_analysis_by_epw`) take any parameter given as a range, so they work
+  with `'set setpoints'` and `'sun2026 setpoints'` without changes. Testing them, three things came up that the
+  request does not decide: `tsv_limit`, which takes three values only, could be given as a range; the analysis does
+  not check that its method is that of the sampling of the plan; and the plans of Morris are others in each run.
+- **Decision**:
+  1. `set_parameters` raises a `ValueError` for a range of `tsv_limit` (`check_parameters`), which says to give it as
+     a list of options, with `sampling_full_set` or `sampling_custom`. Such a study could not run before either: the
+     range passed (its two limits are valid) and the first simulation with a sample between the three values stopped
+     the study. The other option, rounding each sample to the nearest of the three values, was left aside: the plan
+     simulated would no longer be that of the sampling, and SALib would analyse values that were not simulated.
+  2. Nothing changes in the samplings nor in the analysis. That the method of the analysis must be that of the
+     sampling of the plan (accim does not check it, and SALib analyses the results of some plans of Morris as those
+     of Sobol, and the other way round, without an error) is now in the documentation, and with the plans of Morris
+     without a seed it is an entry of [[../TODO.md]] (P3): remembering the sampling of each plan, a `seed` for
+     `sampling_morris` and moving `sampling_sobol` from `SALib.sample.saltelli` (which SALib will remove) to
+     `SALib.sample.sobol` change the arguments of the methods or the plans of the studies, which is for the author.
+  3. The two tests with EnergyPlus keep the plans that `sampling_morris` draws, others in each run, instead of plans
+     written in the tests: they test the sampling of accim as the users call it. The 16 points of the grid of each
+     test were simulated once, and what the tests check held for every plan that SALib can draw on them (32
+     trajectories, 1024 pairs; [[../DEVLOG.md]]).
+- **Consequences**: a study with `tsv_limit` as a range stops when its parameters are set, not in a simulation.
+  `tsv_limit` is not a parameter of the plans of Sobol and Morris, which take ranges only: its effect is studied with
+  its three options (`sampling_full_set`), or with a sensitivity analysis for each of them. The tests with EnergyPlus
+  cannot be compared row by row between two runs; if the author gives `sampling_morris` a seed, they can use it.
+
 ## 2026-12-09 — The table of the units of the fields with eppy 0.6: the choices of its implementation
 
 - **Status**: provisional, pending author (Claude Code, on the server of the author; he decided the table by default

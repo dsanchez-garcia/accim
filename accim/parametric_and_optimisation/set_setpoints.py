@@ -59,6 +59,9 @@ _NOT_SETPOINTS_ARGUMENTS = ('building', 'output_frequencies')
 _SET_SETPOINTS = ('set_heating_setpoint', 'set_cooling_setpoint')
 #: The parameters that give those setpoints by their midpoint and the width of their band, which cannot cross each other
 _SET_MIDPOINT_AND_BAND = ('set_midpoint', 'set_band')
+#: The parameters that take some values only, which a study gives as a list of options and not as a range (the samples
+#: of a range between them cannot be simulated): the half-width of the band of TSV of comfort standard 24
+_OPTIONS_ONLY = ('tsv_limit',)
 
 
 def _apply_function(parameters_type: str):
@@ -242,14 +245,18 @@ def check_parameters(buildings: Sequence, parameters: Mapping[str, Any]) -> None
     the optimisations; a study takes the setpoints or their midpoint and band, not both (the setpoints of each
     simulation would depend on the order of the parameters).
 
+    The parameters that take some values only (``tsv_limit``: 0.5, 0.7 and 1.0) are lists of options, not ranges: the
+    plans of the samplings that take ranges (the full factorial, the Latin hypercube, and Sobol and Morris, those of
+    the sensitivity analysis) and the optimisations would have values between them, whose simulations would fail.
+
     :param buildings: The models of the simulation.
     :param parameters: The parameters of accim of the study, ``{name: options or range}``.
-    :raises ValueError: If a model cannot take a parameter or one of its values, or the study has the setpoints of the
-        SET and their midpoint or band.
+    :raises ValueError: If a model cannot take a parameter or one of its values, the study has the setpoints of the
+        SET and their midpoint or band, or a parameter that takes some values only is a range.
     """
     from accim.parametric_and_optimisation import params_dicts
     from accim.parametric_and_optimisation.funcs_for_besos import param_set
-    from accim.sim.comfort_hooks import modify_set_setpoints
+    from accim.sim.comfort_hooks import SUN2026_EXTRAPOLATED_TSV_LIMITS, SUN2026_TSV_LIMIT, modify_set_setpoints
 
     modifiers = {name: modifier
                  for name, modifier in {**params_dicts.set_setpoints_params,
@@ -258,6 +265,14 @@ def check_parameters(buildings: Sequence, parameters: Mapping[str, Any]) -> None
     names = [name for name in parameters if name in modifiers]
     if not names:
         return
+    ranges = [name for name in names if name in _OPTIONS_ONLY and isinstance(parameters[name], tuple)]
+    if ranges:
+        options = [SUN2026_TSV_LIMIT, *SUN2026_EXTRAPOLATED_TSV_LIMITS]
+        raise ValueError(f'{" and ".join(ranges)} takes some values only ({", ".join(str(v) for v in options[:-1])} '
+                         f'and {options[-1]}): give them as a list of options, not as a range ({parameters[ranges[0]]}), '
+                         f'whose samples between those values cannot be simulated. The samplings that take ranges '
+                         f'(sampling_full_factorial, sampling_lhs, sampling_sobol, sampling_morris) and the '
+                         f'sensitivity analysis do not take it: use sampling_full_set or sampling_custom for it.')
     setpoints = [name for name in _SET_SETPOINTS if name in names]
     by_midpoint = [name for name in _SET_MIDPOINT_AND_BAND if name in names]
     if setpoints and by_midpoint:

@@ -4107,3 +4107,62 @@ JSON del proceso del gancho y una simulación real con `run_simulation`).
 
 **Queda pendiente** (`TODO.md`): avisar a eppy del coste de `EpBunch.__repr__` (lo decide el autor). Las opciones de
 la implementación que no eligió el autor están en `notes/decisions.md` como provisionales.
+
+## 87. El análisis de sensibilidad con las consignas del SET
+
+Tercera de las ampliaciones del 9 de diciembre (`TODO.md`): comprobar y documentar que el análisis de sensibilidad
+del módulo paramétrico (Sobol y Morris, con SALib) funciona con los tipos de parámetros `'set setpoints'` y
+`'sun2026 setpoints'`. El análisis ya admitía cualquier parámetro dado como rango, así que no ha hecho falta tocarlo;
+faltaban los tests (del análisis de sensibilidad, la suite que recoge pytest solo tenía los dos casos de
+`test_sensitivity_analysis_by_epw.py`, con resultados fabricados en el propio test; los guiones
+`02_test_parametric_sampling.py` y `05_test_analysis_mixin.py` y los de la carpeta del flujo completo, que sí usan
+los muestreos, no se recogen) y saber qué parámetros del SET sirven para él.
+
+**Qué se ha comprobado** (`tests/parametric_and_optimisation/test_set_setpoints_sensitivity.py`, 8 tests):
+
+- **Los planes.** Con `set_midpoint` y `set_band` (sección 85), todas las filas de un plan de `sampling_sobol` o de
+  `sampling_morris` se pueden simular: la consigna de calefacción queda siempre por debajo de la de refrigeración. Con
+  los rangos de `set_cooling_setpoint` y `set_heating_setpoint`, el plan solo vale si los dos rangos no se solapan; si
+  se solapan, `run_parametric_simulation` se para antes de simular nada (`check_plan`).
+- **Los índices.** Con un proceso de trabajo que no simula y devuelve salidas que son una función lineal conocida de
+  los parámetros, los índices son los exactos: en Morris, el efecto de cada parámetro es su coeficiente por su rango
+  (y `sigma` es 0); en Sobol, el reparto de la varianza. Esto comprueba además que los resultados vuelven en el orden
+  del plan, que es lo que necesitan los dos métodos (las filas repetidas se simulan una vez y conservan su sitio).
+- **Por archivo meteorológico.** `run_sensitivity_analysis_by_epw` da un análisis, una tabla CSV y una figura por EPW.
+- **Con EnergyPlus.** Un plan de Morris de seis filas del 15 de julio del modelo de ejemplo en Sevilla, simulado en
+  dos procesos con el gancho que guarda cada modelo: la energía de refrigeración baja con el punto medio y con el
+  ancho de la banda en todos los pasos del plan. Y otro del estándar 24 con el respaldo del EMS (EnergyPlus solo), con
+  `set_offset` y `ems_relaxation`.
+
+**Lo que se ha cambiado en el código** (`accim/parametric_and_optimisation/set_setpoints.py`, `check_parameters`):
+`tsv_limit` solo admite tres valores (0,5, 0,7 y 1,0). Dado como rango pasaba `set_parameters`, porque solo se
+probaban sus dos extremos, que son válidos, y el estudio se paraba con el `ValueError` del modificador en la primera
+simulación cuya muestra cayese entre ellos (comprobado en `ec56925` con un plan de hipercubo latino de cuatro filas:
+se paró en la primera). Ahora `set_parameters` lo rechaza con un `ValueError` que dice que se dé como lista de
+opciones; como lista no es un parámetro de los planes de Sobol y Morris (que solo admiten rangos), pero sí de
+`sampling_full_set` y `sampling_custom`. Con el estándar 24 son rangos `set_offset` (modo de confort 2) y, con el
+respaldo del EMS, `ems_relaxation` y `ems_slope`.
+
+**Tres cosas que han salido al probar** y que quedan anotadas, sin cambiar nada (entrada nueva en `TODO.md`, P3, para
+que decida el autor):
+
+- `run_sensitivity_analysis` no comprueba que su método sea el del muestreo del plan, y SALib no siempre lo nota:
+  probado con SALib 1.5.2, los resultados de un plan de Morris con un número par de trayectorias se analizan como si
+  fueran de Sobol, sin error y con índices sin sentido (de primer orden negativos y totales mayores que 1), y los de
+  un plan de Sobol como si fueran de Morris. La documentación lo avisa.
+- `sampling_morris` no le da semilla a SALib, así que su plan es otro en cada ejecución; el de `sampling_sobol` es
+  siempre el mismo, pero usa `SALib.sample.saltelli`, que SALib anuncia que va a quitar.
+- Por eso los dos tests con EnergyPlus simulan un plan distinto cada vez. Para que eso no los haga inestables, se han
+  simulado una vez los 16 puntos de la rejilla de cada uno (los cuatro niveles de cada rango): lo que comprueban los
+  tests se cumple en las 32 trayectorias que SALib puede sortear y en sus 1024 parejas. De paso se ve que, en una
+  banda estrecha o alta, la consigna de calefacción del SET es alta: en el modelo de ejemplo (cuyas ventanas se abren
+  por encima de 24 °C), las filas con una consigna de calefacción de 23 °C de SET o más necesitaron calefacción el
+  15 de julio en Sevilla (116 MJ con consignas de 25 y 27 °C de SET, cuya refrigeración fue de 144 MJ), y las de 21 °C
+  o menos, no. La documentación lo avisa: en un estudio así hay que leer juntas la calefacción y la refrigeración.
+
+**La documentación**: un apartado «The sensitivity analysis» en la sección *The setpoints of the SET* de
+`docs/source/parametric_and_optimisation.rst`, con un ejemplo, y la sección *Sensitivity analysis* de la misma página.
+
+Las elecciones que no ha hecho el autor (rechazar el rango de `tsv_limit` en lugar de redondear las muestras, no
+tocar los muestreos y dejar los tests con los planes que sortea `sampling_morris`) están en `notes/decisions.md` como
+provisionales.

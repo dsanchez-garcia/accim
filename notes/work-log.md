@@ -15,6 +15,34 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-09 — The sensitivity analysis with the setpoints of the SET (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the third of the extensions that the author asked for ([[../TODO.md]]): the sensitivity analysis of
+  the parametric module (Sobol and Morris, with SALib) with the parameters types `'set setpoints'` and `'sun2026
+  setpoints'`, with tests and documentation.
+- **Affected files**: `accim/parametric_and_optimisation/set_setpoints.py` (`check_parameters`),
+  `tests/parametric_and_optimisation/test_set_setpoints_sensitivity.py` (new, 8 tests),
+  `docs/source/parametric_and_optimisation.rst` (*The setpoints of the SET* and *Sensitivity analysis*),
+  `CHANGELOG.md`, [[../TODO.md]], [[../DEVLOG.md]], [[decisions.md]], `CAMBIOS_CODIGO_v1.2.0.md` (section 87).
+- **Finding or decision**: (1) the samplings and the analysis needed no change: with `set_midpoint` and `set_band`
+  every row of a plan of Sobol or Morris can be simulated, and the indices of outputs that are a known function of
+  the parameters are the exact ones. (2) `tsv_limit` takes three values only, and a range of it passed
+  `set_parameters` and stopped the study in a simulation: it is now refused when the parameters are set. (3) Found
+  and left as they are, for the author ([[../TODO.md]], P3): the analysis does not check that its method is that of
+  the sampling of the plan (SALib analyses some plans of Morris as those of Sobol, and the other way round, without
+  an error), and the plans of Morris are others in each run, without a seed. (4) The tests with EnergyPlus keep
+  those plans: the 16 points of the grid of each one were simulated once, and what they check held for every plan
+  that SALib can draw on them. (5) With a narrow or high band of the SET, the sample model needs heating in July
+  (its windows open above 24 °C): the documentation says to read both energies together. The choices are
+  provisional
+  ([[decisions.md#2026-12-09 — The sensitivity analysis with the setpoints of the SET: a range of `tsv_limit` is refused, and the plans stay as they are|the decision]]).
+- **Validation**: the 8 new tests pass (2 min 10 s); the whole suite on a copy of the tree, 2353 passed and 1
+  skipped (EnergyPlus 26.1), without a failure, in 1 h 7 min 19 s; the docs build without an error, with the 59
+  lines of warnings of `ec56925`; and the grids of the two tests with EnergyPlus, simulated whole once
+  ([[../DEVLOG.md]]).
+- **Next step**: the arguments of the hooks of the ATHB and of the PMV in the model, with their parameters types
+  ([[../TODO.md]], the entry "A4 and A6").
+
 ## 2026-12-09 — The table of the units of the fields with eppy 0.6: the argument `idf_writer` (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the second of the extensions that the author asked for ([[../TODO.md]]): accim writes its models

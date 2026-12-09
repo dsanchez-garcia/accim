@@ -336,6 +336,35 @@ pythermalcomfort and gives them to the ACCIS in each timestep, so these studies 
   band). The short test simulation that lists the available outputs (step 3) runs with EnergyPlus
   alone, without the hook, since only the names of the outputs are read from it.
 
+**The sensitivity analysis.** The parameters of the setpoints of the SET are ranges of
+``sampling_sobol`` and ``sampling_morris`` as those of the other parameters types, and
+``run_sensitivity_analysis`` and ``run_sensitivity_analysis_by_epw`` take their results (see *Sensitivity
+analysis* below). Give the setpoints by ``set_midpoint`` and ``set_band``: every row of those plans can
+then be simulated, whereas with the ranges of ``set_cooling_setpoint`` and ``set_heating_setpoint`` a plan
+is valid only if the two ranges do not overlap (``run_parametric_simulation`` stops before simulating a
+plan with crossed rows). With comfort standard 24, ``set_offset`` (comfort mode 2) and, with the fallback
+of the EMS, ``ems_relaxation`` and ``ems_slope`` are ranges; ``tsv_limit`` takes three values only (0.5,
+0.7 and 1.0), so it is a list of options and not a parameter of these plans (``set_parameters`` raises a
+``ValueError`` for a range of it, whose samples between those values could not be simulated).
+
+.. code-block:: python
+
+    sim.set_parameters(accis_params_dict={'set_midpoint': (22.0, 26.0),   # where the band is, °C of SET
+                                          'set_band': (2.0, 8.0),         # how wide it is, K of SET
+                                          'set_clo': (0.4, 1.0)})
+    sim.set_problem()
+    sim.sampling_morris(num_samples=10)          # 10 x (3 + 1) = 40 simulations
+    sim.run_parametric_simulation(out_dir='set_sensitivity', processes=4)
+    indices = sim.run_sensitivity_analysis(method='morris')
+    indices['Cooling:Electricity']['mu_star']    # the mean absolute effect of each parameter
+
+With a narrow band, or a high one, the heating setpoint of the SET is high too: with the sample model
+(whose windows open above 24 °C; occupants of 1.1 met, 0.5 clo and 0.1 m/s), a midpoint from 23 to
+26 °C of SET and a band from 2 to 6 K, the rows with a heating setpoint of 23 °C of SET or more needed
+heating on 15 July in Seville (116 MJ with setpoints of 25 and 27 °C of SET, whose cooling energy was
+144 MJ), and those with 20 or 21 °C did not. Read the heating and the cooling energy of such a study
+together.
+
 **The time of the simulations.** besos runs each simulation of a model whose setpoints are those of a
 hook with the API backend of accim (section 4.9 of :doc:`4_detailed use`), in a process of its own,
 with the hook made from the arguments that the model keeps. The EMS programs of the model run in
@@ -847,7 +876,10 @@ Sensitivity analysis
 After a plan of ``sampling_sobol`` or ``sampling_morris`` has been simulated,
 ``run_sensitivity_analysis(method='sobol')`` (or ``'morris'``) computes the sensitivity indices of
 each output with SALib, and ``run_sensitivity_analysis_by_epw`` does it separately for each weather
-file. The method must match the plan.
+file. The method must match the plan: accim does not check it, and SALib does not always notice (the
+results of a Morris plan whose number of rows is also that of a Sobol plan are analysed as such,
+without an error). The parameters of those plans are ranges, with every parameters type; for those of
+the setpoints of the SET, see *The setpoints of the SET* above.
 
 Decision support and sessions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
