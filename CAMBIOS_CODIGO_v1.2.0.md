@@ -3878,7 +3878,9 @@ entradas dadas, y falla con el código anterior; `tests/core/test_indoor_adaptat
 
 El 9 de diciembre se llevaron al módulo paramétrico las consignas del SET (`apply_set_setpoints`) y las del estándar
 de confort 24 (`apply_sun2026_setpoints`), que hasta entonces no se podían variar en una simulación paramétrica ni en
-una optimización. El diseño es provisional, pendiente del autor (`notes/decisions.md` y `notes/questions.md`).
+una optimización. El diseño se hizo como provisional, pendiente del autor, que lo dio por bueno ese mismo día al
+pedir que los ganchos del ATHB y del PMV, `run_ep`, la GUI y el check 4 lo sigan (`notes/decisions.md` y
+`notes/questions.md`).
 
 **El problema.** Esas consignas no salen del EMS del modelo: las calcula en cada paso un gancho del backend de la API
 de Python de EnergyPlus, un objeto de Python cuyos argumentos solo estaban en el objeto que devolvía la función que
@@ -3940,7 +3942,10 @@ tabla de consignas) y 6 min 9 s con el estándar 24 (bisección en cada paso), f
 días de julio, 22 y 51 s frente a 1.2 s (`DEVLOG.md`). Los modelos del estándar 24 con el respaldo del EMS
 (`setpoints_arguments={'ems_fallback': True}`) no necesitan gancho y van a la velocidad de siempre: es la vía para
 los estudios grandes y las optimizaciones de ese estándar. Buena parte de esos 20 s es eppy escribiendo el modelo
-(`TODO.md`, la entrada del 9 de diciembre sobre los objetos `Schedule:Compact`).
+(`TODO.md`, la entrada del 9 de diciembre sobre los objetos `Schedule:Compact`), y solo con eppy 0.6.1 a 0.6.7, la
+versión que instala pip hoy y con la que se midieron estos tiempos: con eppy 0.5.69, la del entorno del autor, guardar
+ese modelo tarda 0.07 s en lugar de 18 a 25 s, y dos días con el gancho de la tabla, 5.4 s en lugar de 22 s
+(`DEVLOG.md`). Los tiempos se vuelven a medir, por versión de eppy, con el cambio de cómo escribe accim los modelos.
 
 **Los tests**: `tests/core/test_hook_arguments.py` (los argumentos guardados, rehacer y cambiar el gancho, y la
 simulación con el gancho del modelo, con EnergyPlus) y

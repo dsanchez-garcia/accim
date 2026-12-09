@@ -15,7 +15,33 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
-## 2026-12-09 — The setpoints of the SET in the parametric module (branch `claude/parametric-set-setpoints`, a pull request against `v1.2.0`)
+## 2026-12-09 — The setpoints of the SET in the parametric module: the whole suite, the version of eppy, and the answers of the author (branch `claude/parametric-set-setpoints`, #12)
+
+- **Objective**: close the entry below, committed (`509e02e`) with 49 files of `tests/core` still running; find why
+  the models take so long to write; and record what the author answered to the list of extensions of #12.
+- **Affected files**: [[../DEVLOG.md]], [[../TODO.md]], `CHANGELOG.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 84),
+  [[decisions.md]], [[questions.md]] (notes only, no code).
+- **Finding or decision**: (1) the some 20 s that each model takes to write are of eppy 0.6.1 to 0.6.7, whose
+  `EpBunch.__repr__` writes the units of each field in its comment; with eppy 0.5.69, the version of the environment
+  of the author, `saveas` of the same model takes 0.07 s instead of 18 to 25 s, so the fixed time of a simulation with
+  the hook of the table of the SET is some 4 s, not 20 s, and the times of the documentation of the entry below are
+  those of eppy 0.6.7, the version that pip installs today (to be corrected with the times measured again). (2) The
+  author asked for all the extensions of the list, each with its commit ([[../TODO.md]]). (3) He wants the code of
+  accim based on eppy and besos, to be able to read it, and chose a table of the units of the fields used by default
+  while eppy 0.6 writes, with an argument to go back to eppy as it is
+  ([[decisions.md#2026-12-09 — accim writes the models with eppy, and with a table of the units of the fields by default with eppy 0.6|the decision]]).
+  (4) His request for the hooks of the ATHB and of the PMV, `run_ep`, the GUI and check 4 with the design of the kept
+  arguments was taken as his acceptance of it ([[decisions.md]], [[questions.md]]).
+- **Validation**: the whole suite at `509e02e` with eppy 0.5.69, in a worktree of the commit: 2241 passed, 63 skipped
+  and 14 failed (12 min 5 s; the 14 are the 8 of `test_energyplus_versions.py` and the 6 of
+  `test_plotting_parametric_new_methods.py`, which fail the same at `4d39bb7`, where the suite gives 2211 passed, 63
+  skipped and 14 failed: the 30 new tests apart, the same); with eppy 0.6.7, the other 48 files of `tests/core`, 860
+  passed and 17 skipped, and the 27 outputs of the golden master that the container can make, identical to the golden
+  files (compared by hand: its process of pytest was stopped by mistake) ([[../DEVLOG.md]]).
+- **Next step**: the extensions, one commit each: first the setpoints of the SET by their midpoint and the width of
+  their band, and the table of the units.
+
+## 2026-12-09 — The setpoints of the SET in the parametric module (branch `claude/parametric-set-setpoints`, #12)
 
 - **Objective**: the setpoints of the SET (`apply_set_setpoints`) and of comfort standard 24
   (`apply_sun2026_setpoints`) as parameters of the parametric simulations and the optimisations of
@@ -33,17 +59,18 @@ existing tracking files — it does not replace them (see
   the parameters change them (`modify_set_setpoints`), and a patch of besos simulates each model with the hook made
   from it, in a new process (`run_kept_hook_simulation`). The design is provisional, pending the author
   ([[decisions.md]], [[questions.md]]). Two findings on the way: (1) the backend of the API is not 15 times slower
-  than EnergyPlus, as an earlier note said from runs of two days: it has a fixed time of some 20 s for each
-  simulation, and a year takes 2.5 times as long with the table of the SET and 15 times with the bisection of comfort
-  standard 24; (2) most of that fixed time is eppy 0.6.7 writing the model, some 0.4 s for each `Schedule:Compact`
-  object, which every model that accim writes pays, also those that besos writes for the other parameters types (a
-  new entry of [[../TODO.md]], with a way that writes the same file in 2.2 s instead of 25.4 s; not changed here).
+  than EnergyPlus, as the first runs of this work, of two days, seemed to show: it has a fixed time of some 20 s for
+  each simulation, and a year takes 2.5 times as long with the table of the SET and 15 times with the bisection of
+  comfort standard 24; (2) most of that fixed time is eppy 0.6.7 writing the model, some 0.4 s for each
+  `Schedule:Compact` object, which every model that accim writes pays, also those that besos writes for the other
+  parameters types (a new entry of [[../TODO.md]], with a way that writes the same file in 2.2 s instead of 25.4 s;
+  not changed here).
 - **Validation**: the new tests (13 and 17) and the folder of the parametric module (526 passed; its 6 failures are
   those of `4d39bb7` in this container, of matplotlib); of `tests/core`, the ten files of the hooks (212 passed), those
   of the backend of the API and of the text of the numbers (38 passed) and the 24 that import the parametric package or
   the GUI (532 passed, 53 skipped and 8 failed: those of `test_energyplus_versions.py`, which expect the folders of
-  EnergyPlus of Windows and fail the same at `4d39bb7`), and the other 49 files were being run when this entry was
-  written; the ESO files of the simulations with the hook made from the model, with the hook that prepared it, without
+  EnergyPlus of Windows and fail the same at `4d39bb7`), and the other 49 files ended after the commit (the entry
+  above); the ESO files of the simulations with the hook made from the model, with the hook that prepared it, without
   the program, and with the arguments changed in the model and the model prepared with them, identical digit by digit;
   two parametric simulations and two optimisations with EnergyPlus 25.1; the docs build, with the warnings of `4d39bb7`
   ([[../DEVLOG.md]]). The tests that need Windows, EnergyPlus 25.2, 26.1 or 26.2, the Future Weather Generator or

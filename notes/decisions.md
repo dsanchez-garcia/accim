@@ -11,12 +11,45 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-09 — accim writes the models with eppy, and with a table of the units of the fields by default with eppy 0.6
+
+- **Status**: accepted (the author, on 2026-12-09); not implemented yet (the entry of `TODO.md` on the time that eppy
+  0.6 takes to write the models).
+- **Context**: eppy 0.6.1 to 0.6.7 write the units of each field in its comment (`!- Maximum Value {W}`). To do it,
+  `EpBunch.__repr__` calculates the units of every field of the IDD object of each object that it writes, each one
+  with a search in the list of the names of its fields (`getunits`, `getfieldidd`): some 0.4 s for each
+  `Schedule:Compact` object, whose IDD object has 10,001 fields, and 18 to 25 s for each `saveas` of the sample model
+  with the ACCIS and the setpoints of the SET, against 0.07 s with eppy 0.5.69, which writes the comments without the
+  units (`DEVLOG.md`). With eppy 0.6, every model that accim writes pays it: the output IDFs of `AddAccis`, the copies
+  that the runners simulate, and each model of a parametric simulation or an optimisation, which besos writes with
+  eppy. Tried on 2026-12-09: with `eppy.bunch_subclass.getunits` replaced, while the model is written, by a function
+  that reads the units from a table made once for each IDD object, `saveas` took 2.2 s instead of 25.4 s and wrote the
+  same file, byte by byte. The other ways considered: the output types of eppy without comments
+  (`idf.outputtype = 'nocomment'`), another text of the files; and reporting it to eppy.
+- **Decision** (the author, in three answers of that day):
+  1. The table was first left aside: "quiero que el código esté basado en el uso de eppy y/o besos", and "lo que más
+     me importa es el uso como eppy, para poder entenderlo". So the code of accim that reads, changes and writes the
+     models is that of eppy (`idfobjects`, `newidfobject`, `saveas`...) and of besos, which he can read; no writers
+     or parsers of accim's own.
+  2. Asked then whether the table could be used keeping eppy, with an argument for the user to choose, he chose, of
+     the two ways offered (the table only when asked for, the recommendation of Claude Code, or by default): "ponemos
+     la tabla por defecto, que es más rápido, y el resultado debería ser el mismo". accim uses the table by default
+     while eppy 0.6 writes, and an argument goes back to eppy as it is.
+- **Consequences**: eppy still writes every model, with its own `__repr__`; the table only answers what the units of a
+  field are, and is a small helper apart from the code that uses eppy. The implementation needs a test that compares,
+  byte by byte, the files written with the table and by eppy alone (his "the result should be the same"), and another
+  one that nothing changes with eppy 0.5.69; and the times of the documentation of 2026-12-09, which are those of
+  eppy 0.6.7 alone, measured again with eppy 0.5.69, with eppy 0.6.7 and the table, and with eppy 0.6.7 alone.
+
 ## 2026-12-09 — The models keep the arguments of the hooks of the SET, and the parametric module simulates each model with the hook made from it
 
-- **Status**: provisional, pending author (Claude Code, the model Claude Fable 5.2, in the work that takes the
-  setpoints of the SET to the parametric module; the branch `claude/parametric-set-setpoints`, a pull request against
-  `v1.2.0`). The design of the kept arguments is the one that the entry "A4 and A6" of `TODO.md` proposed "for the
-  author" (the lines of an EMS program that no calling manager runs); the question is open in [[questions.md]].
+- **Status**: accepted by the author on 2026-12-09, as Claude Code read his answer: offered, among the extensions of
+  this work, the arguments of the hooks of the ATHB and of the PMV kept the same way, and `run_ep`, the GUI and check
+  4 of `verify_accim_simulation` using the kept arguments, he asked for all of them ("me parece bien, hazlas todas"),
+  and was told that his answer was taken as his acceptance of the design ([[questions.md]]). Provisional until then
+  (Claude Code, the model Claude Fable 5.2, in the work that takes the setpoints of the SET to the parametric module;
+  the branch `claude/parametric-set-setpoints`, #12). The design of the kept arguments is the one that the entry "A4
+  and A6" of `TODO.md` proposed "for the author" (the lines of an EMS program that no calling manager runs).
 - **Context**: the setpoints of the SET (`apply_set_setpoints`) and of comfort standard 24 (`apply_sun2026_setpoints`)
   are those of a hook of the backend of the Python API of EnergyPlus, a Python object whose arguments were only in the
   object that the function returned. The parametric module simulates each model with besos, which writes it to a
@@ -65,8 +98,9 @@ template]] to add a new entry.
   hook), and the arguments changed in a model give the results of the model prepared with them, digit by digit
   (`tests/core/test_hook_arguments.py`). A simulation with the hook takes longer than with EnergyPlus alone, since the
   EMS programs run in Python and the model is read and written again in the new process (`DEVLOG.md` has the times:
-  some 20 s more for each simulation, and a year of the sample model in 62 s with `'set setpoints'` and in 6 min 9 s
-  with comfort standard 24, against 25 s): the studies of comfort standard 24 should take the fallback of the EMS.
+  some 20 s more for each simulation with eppy 0.6.7, and some 4 s with eppy 0.5.69; a year of the sample model in
+  62 s with `'set setpoints'` and in 6 min 9 s with comfort standard 24, against 25 s, with eppy 0.6.7): the studies
+  of comfort standard 24 should take the fallback of the EMS.
   Pending, in the entry "A4 and A6" of `TODO.md`: the arguments of the hooks of the ATHB and of the PMV, check 4 of
   `verify_accim_simulation` with the kept arguments, and `run_ep` and the GUI making the hook of each model.
 

@@ -24,33 +24,29 @@ it here as answered).
 
 ## Open
 
-### 2026-12-09 — How the models keep the arguments of the hooks of the SET
-
-- Context: the parametric module needed the arguments of the hooks of the SET and of comfort standard 24 in the model
-  itself (its parameters types `'set setpoints'` and `'sun2026 setpoints'`). They are kept as the lines of an EMS
-  program that nothing runs, `HookArguments` (`set HookArg_<argument> = <number>`), the design that the entry "A4 and
-  A6" of `TODO.md` proposed for the author.
-- Why it matters: the output IDFs of `apply_set_setpoints` and `apply_sun2026_setpoints` have one more EMS program
-  (the results do not change), and the hooks of the ATHB and of the PMV, `verify_accim_simulation`, `run_ep` and the
-  GUI would follow the same design.
-- Options considered: (a) the EMS program, implemented; (b) a file next to the IDF; (c) the hooks pickled for the
-  workers; (d) comments in the IDF. See
-  [[decisions.md#2026-12-09 — The models keep the arguments of the hooks of the SET, and the parametric module simulates each model with the hook made from it|the provisional decision of 2026-12-09]],
-  which also has the other choices of the implementation (the names of the parameters, `setpoints_arguments`, a new
-  process for each simulation, the setpoints that cross each other).
-- Owner: the author.
-- Status: open (implemented provisionally with option (a)).
-
-No other one. The four questions of 2026-11-18 (the windows of the model on the design days in full
-air-conditioning, check 2
-with the HVAC system on in a part of the previous timestep, the static setpoints of IND IMAC, and `AddAccis` with
-comfort standard 24) were decided on 2026-11-19 by Claude Code, to which the author delegated them; the question of
-2026-11-18 on the digits of the curves of the VRF systems in the output IDFs of AddAccis and the question of 2026-11-17
-on the range of the bisection of comfort standard 24 were answered on 2026-11-18, the question of 2026-11-12 on the
-validation study of F3 and that of 2026-11-13 on checks 1 and 2 of the verification were decided on 2026-11-13, and the
-six questions that were open after session 3 of the review of 1.2.0, on 2026-11-12 (see "Answered" below).
+None. The question of 2026-12-09 on how the models keep the arguments of the hooks of the SET was answered by the
+author that day; the four questions of 2026-11-18 (the windows of the model on the design days in full
+air-conditioning, check 2 with the HVAC system on in a part of the previous timestep, the static setpoints of IND IMAC,
+and `AddAccis` with comfort standard 24) were decided on 2026-11-19 by Claude Code, to which the author delegated them;
+the question of 2026-11-18 on the digits of the curves of the VRF systems in the output IDFs of AddAccis and the
+question of 2026-11-17 on the range of the bisection of comfort standard 24 were answered on 2026-11-18, the question
+of 2026-11-12 on the validation study of F3 and that of 2026-11-13 on checks 1 and 2 of the verification were decided
+on 2026-11-13, and the six questions that were open after session 3 of the review of 1.2.0, on 2026-11-12 (see
+"Answered" below).
 
 ## Answered
+
+The question of 2026-12-09 on how the models keep the arguments of the hooks of the SET (as the lines of an EMS
+program that nothing runs, `HookArguments`, with a line `set HookArg_<argument> = <number>` for each one: option (a),
+implemented provisionally for the parameters types `'set setpoints'` and `'sun2026 setpoints'` of the parametric
+module; the other options were a file next to the IDF, the hooks pickled for the workers and comments in the IDF)
+was answered by the author that day: offered, among the extensions of that work, the arguments of the hooks of the
+ATHB and of the PMV kept the same way, and `run_ep`, the GUI and check 4 of `verify_accim_simulation` using the kept
+arguments, he asked for all of them ("me parece bien, hazlas todas"), which Claude Code took as his acceptance of the
+design, and told him so: see
+[[decisions.md#2026-12-09 — The models keep the arguments of the hooks of the SET, and the parametric module simulates each model with the hook made from it|the decision of 2026-12-09]].
+The same day he decided how accim writes the models with eppy 0.6, which was not a question of this file: see
+[[decisions.md#2026-12-09 — accim writes the models with eppy, and with a table of the units of the fields by default with eppy 0.6|its decision]].
 
 The four questions of 2026-11-18 (the windows of the model on the design days in full air-conditioning, `vrf_ac`, with
 which the VRF systems of the sample model were sized with its windows open at -4 °C; check 2 with the HVAC system on in

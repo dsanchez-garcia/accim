@@ -36,7 +36,67 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-09
-#### [done] The setpoints of the SET in the parametric module: the models keep the arguments of their hook (branch `claude/parametric-set-setpoints`, a pull request against `v1.2.0`)
+#### [done] The setpoints of the SET in the parametric module: the whole suite, the version of eppy in its times, and the answers of the author (branch `claude/parametric-set-setpoints`, #12)
+- Context: the entry below was committed (`509e02e`) while the tests of `tests/core` that use neither the hooks, the
+  parametric package nor the GUI were still running, and with the times of the simulations measured with eppy 0.6.7,
+  the version that pip installs today. The author answered the list of extensions of #12 the same day.
+- Changes (notes only, no code):
+  - The results that were left (the verification below); the entry below no longer says that those tests were
+    running, nor names "an earlier note" for the factor of 15 between the backends, which no note of the repository
+    had (it was a measurement of the same work, with runs of two days).
+  - The time that eppy takes to write the models is that of eppy 0.6.1 to 0.6.7, not that of eppy 0.5.69, the version
+    of the environment of the author (`notes/INFORME_SESION_v1.2.0_2026-11-12_4.md`): `EpBunch.__repr__` of eppy
+    0.5.69 writes the comments of the fields without their units and never looks them up, and the six releases of
+    eppy 0.6 have the `__repr__` that does. So the "fixed time of some 20 s for each simulation" of the entry below,
+    of `docs/source/parametric_and_optimisation.rst` ("The time of the simulations"), of the docstrings of
+    `accim.sim.energyplus_api.model_hooks` and `accim.parametric_and_optimisation.set_setpoints` and of section 84 of
+    `CAMBIOS_CODIGO_v1.2.0.md` is that of eppy 0.6.7: section 84 says so now, and the documentation is corrected with
+    the times measured again, in the commit that changes how accim writes the models (`TODO.md`).
+  - The answers of the author (2026-12-09), recorded in `TODO.md`, `notes/decisions.md` and `notes/questions.md`: he
+    asked for all the extensions of the list, each with its commit and with `TODO.md` updated (the new entry "The
+    setpoints of the SET: the extensions that the author asked for on 2026-12-09", and the status of the entries "A4
+    and A6" and "`AddAccis` with comfort standard 24"); his request for the hooks of the ATHB and of the PMV, `run_ep`,
+    the GUI and check 4 with the design of the kept arguments was taken as his acceptance of it (he was told so); and
+    on the time of eppy 0.6, he wants the code of accim based on eppy and besos, and chose the table of the units of
+    the fields used by default while eppy writes, with an argument to go back to eppy as it is (not implemented yet).
+    `CHANGELOG.md` no longer calls the design of the kept arguments provisional.
+- Files: `DEVLOG.md`, `TODO.md`, `CHANGELOG.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 84), `notes/decisions.md`,
+  `notes/questions.md`, `notes/work-log.md`.
+- Verification (the Linux container of the entry below: EnergyPlus 25.1, Python 3.12, 4 CPUs):
+  - The whole suite at `509e02e` with eppy 0.5.69 (`pytest tests/core tests/parametric_and_optimisation`, in a
+    worktree of that commit, a process of pytest for each of its 134 files, three at a time, with a virtual display):
+    2241 passed, 63 skipped and 14 failed, in 12 min 5 s. At `4d39bb7`, the same way (132 files): 2211 passed, 63
+    skipped and 14 failed, in 10 min 32 s; the 30 more that pass are the new tests (13 and 17). The 14 that
+    fail in both are the 8 of `tests/core/test_energyplus_versions.py`, which expect the folders of EnergyPlus of
+    Windows (`C:/EnergyPlusV25-2-0/Energy+.idd`), and the 6 of
+    `tests/parametric_and_optimisation/test_plotting_parametric_new_methods.py` (`'FigureCanvasBase' object has no
+    attribute 'get_renderer'`, the matplotlib of the container, also with the display). The 63 skipped: 24 look for
+    EnergyPlus 25.1 in its folder of Windows (`C:/EnergyPlusV25-1-0`), 17 need EnergyPlus 25.2, 10 EnergyPlus 26.2, 2
+    both 25.1 and 25.2, 1 EnergyPlus 9.6 and 1 EnergyPlus 26.1, 3 the jar of the Future Weather Generator and 1 pyfwg,
+    and 4 are checks of Windows (3 of `MAX_PATH` and 1 of the drives). The golden master is among those that pass (31
+    passed and 4 skipped, which need EnergyPlus 26.2, in 44 s).
+  - With eppy 0.6.7, the rest of the run of the entry below: of the other 49 files of `tests/core`, 48 gave 860 passed
+    and 17 skipped, without a failure. The process of pytest of the 49th, the golden master, was stopped by mistake
+    with another run; the processes that it had started went on to their end (1 h 12 min, with other runs in the same
+    CPUs) and wrote the 27 outputs that this container can make (the other 4 need EnergyPlus 26.2), which are identical
+    to the golden files with the comparison of the test itself, run by hand. So with eppy 0.6.7 the golden master was
+    compared, not passed as a test.
+  - The time of eppy by version: `saveas` of the sample model with the ACCIS (`vrf_ac`) and the setpoints of the SET
+    (561 objects, 45 of them `Schedule:Compact`) takes 0.07 s with eppy 0.5.69 (650,373 bytes) and 18.2 to 25.4 s with
+    eppy 0.6.7 (659,211 bytes: the units of the fields in their comments). The tests show it: with eppy 0.5.69,
+    `tests/core/test_hook_arguments.py` takes 30 s (4 min 11 s with eppy 0.6.7), and
+    `test_set_setpoints_parameters.py`, `test_epmv_parameters.py` and `test_legacy_names.py`, 1 min 10 s (4 min 34 s).
+  - The times of the simulations with eppy 0.5.69 (the model and the periods of the entry below, with one or two of the
+    4 CPUs taken by another run): with the hook of `'set setpoints'`, 5.4 s for 2 days, 7.5 s for 7, 7.0 s for 31 and
+    29.6 s for a year, against 1.2, 1.5, 2.1 and 16.5 s with EnergyPlus alone; with the hook of comfort standard 24,
+    34.8, 39.5 and 56.7 s for 2, 7 and 31 days (its year was not measured), against 1.3, 2.0 and 2.1 s. So the fixed
+    time of the backend of the API with the table of the SET is some 4 s with eppy 0.5.69, and the other 16 s of the
+    entry below are eppy 0.6.7 writing the copy of the model; with comfort standard 24, some 33 s of two days are
+    neither eppy nor EnergyPlus (to be looked into with its faster hook, `TODO.md`).
+- Next step: the extensions, in the order of the entry of `TODO.md`: the setpoints of the SET by their midpoint and the
+  width of their band, and how accim writes the models with eppy 0.6.
+
+#### [done] The setpoints of the SET in the parametric module: the models keep the arguments of their hook (branch `claude/parametric-set-setpoints`, #12)
 - Context: the parametric module had four parameters types (the accim predefined and custom models, and the aPMV and
   ePMV setpoints); the setpoints of the SET (`apply_set_setpoints`) and of comfort standard 24
   (`apply_sun2026_setpoints`) are those of a hook of the backend of the Python API of EnergyPlus, a Python object that
@@ -95,9 +155,9 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
     8 failed; the 8 are those of `test_energyplus_versions.py`, which expect the folders of EnergyPlus of Windows
     (`C:/EnergyPlusV25-2-0/Energy+.idd`, where Linux has `/usr/local/EnergyPlus-25-2-0/Energy+.idd`) and fail the same
     at `4d39bb7`. Of the 53 skipped, 29 are the tests of `test_gui.py` that open windows: with a virtual display
-    (`xvfb-run`), that file gives 133 passed (4 min 43 s). Of the other 49 files of `tests/core`, which use neither
-    the hooks, the parametric package nor the GUI, 21 had been run when this entry was written (408 passed and 11
-    skipped) and the others were running, the golden master among them. The other tests skipped are those that need
+    (`xvfb-run`), that file gives 133 passed (4 min 43 s). The other 49 files of `tests/core`, which use neither
+    the hooks, the parametric package nor the GUI, ended after the commit: their result, and that of the whole suite,
+    are in the entry above. The other tests skipped are those that need
     EnergyPlus 25.2, 26.1 or 26.2, or EnergyPlus in the folders of Windows, the Future Weather Generator and pyfwg:
     the whole suite is left for the machine of the author. The tests call `energyplus.exe`: in the container, a link
     to `energyplus` in the folder of the installation.
@@ -127,9 +187,10 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
     container): with the hook of `'set setpoints'` (its table), 21.9 s for 2 days, 27.9 s for 7, 36.0 s for 31 and
     61.8 s for a year, against 1.2, 1.5, 2.7 and 24.6 s with EnergyPlus alone; with the hook of comfort standard 24
     (the bisection in each timestep), 51.2, 64.0, 71.4 and 368.7 s (6 min 9 s), against 1.2, 2.5, 3.1 and 23.8 s; and
-    with its fallback of the EMS, EnergyPlus alone, 1.3, 2.6, 2.2 and 27.1 s. So the factor of 15 between the
-    backends of an earlier note was that of two days: the backend of the API has a fixed time of some 20 s, and a
-    year takes 2.5 times as long with the table and 15 times with the bisection.
+    with its fallback of the EMS, EnergyPlus alone, 1.3, 2.6, 2.2 and 27.1 s. So the ratio between the backends
+    depends on the period (18 with two days and the table): the backend of the API has a fixed time of some 20 s
+    (with eppy 0.6.7: the entry above), and a year takes 2.5 times as long with the table and 15 times with the
+    bisection.
   - Most of that fixed time is eppy 0.6.7 writing the model (the new entry of `TODO.md`): `saveas` of the sample model
     with the ACCIS and the setpoints of the SET takes 23.5 to 25.4 s, of which 18.9 to 22.6 s are its 45
     `Schedule:Compact` objects (`EpBunch.__repr__` calculates the units of the 10,001 fields of their IDD object for
