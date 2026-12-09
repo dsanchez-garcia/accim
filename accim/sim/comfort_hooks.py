@@ -106,10 +106,11 @@ A6" of ``TODO.md``, for these two hooks): :func:`apply_set_setpoints` and :func:
 as the lines of an EMS program that nothing runs (:mod:`accim.sim.ems.hook_arguments`), so that the hook of a model can
 be made again from the model or from its file, in another process or another day (:func:`hook_from_model`,
 :func:`hook_from_file`, :meth:`SetSetpointHook.from_model`), and its arguments changed in the model
-(:func:`modify_set_setpoints`). The parametric module (:mod:`accim.parametric_and_optimisation`, the parameters types
-'set setpoints' and 'sun2026 setpoints') changes them in each model of a study and makes the hook of each simulation
-in its own process (:mod:`accim.sim.energyplus_api.model_hooks`). The models of the hooks of the ATHB and of the PMV
-keep none yet.
+(:func:`modify_set_setpoints`, which also takes the setpoints of the SET by their midpoint and the width of their band,
+with which they cannot cross each other). The parametric module (:mod:`accim.parametric_and_optimisation`, the
+parameters types 'set setpoints' and 'sun2026 setpoints') changes them in each model of a study and makes the hook of
+each simulation in its own process (:mod:`accim.sim.energyplus_api.model_hooks`). The models of the hooks of the ATHB
+and of the PMV keep none yet.
 """
 
 import math
@@ -2117,10 +2118,14 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
 #: The classes of the hooks whose arguments the models keep, by their kind (the argument ``kind``,
 #: :attr:`SetSetpointHook.kept_kind`)
 _KEPT_HOOKS = {SetSetpointHook.kept_kind: SetSetpointHook, Sun2026SetpointHook.kept_kind: Sun2026SetpointHook}
+#: The setpoints of the SET of :func:`apply_set_setpoints`, and the two numbers with which :func:`modify_set_setpoints`
+#: also takes them, their midpoint and the width of their band, which the model keeps beside them while they hold
+_SET_PAIR = ('set_heating_setpoint', 'set_cooling_setpoint')
+_SET_MIDPOINT_AND_BAND = ('set_midpoint', 'set_band')
 #: The arguments that :func:`modify_set_setpoints` changes, by the kind of the hook
 _MODIFIED_ARGUMENTS = {
-    1: ('set_cooling_setpoint', 'set_heating_setpoint', 'met', 'clo', 'air_speed', 'air_speed_heating', 'position',
-        'tolerance_k', 'max_iterations', 'temperature_range'),
+    1: ('set_cooling_setpoint', 'set_heating_setpoint', 'set_midpoint', 'set_band', 'met', 'clo', 'air_speed',
+        'air_speed_heating', 'position', 'tolerance_k', 'max_iterations', 'temperature_range'),
     2: ('comfort_mode', 'category', 'tsv_limit', 'set_offset', 'air_speed_heating', 'position', 'tolerance_k',
         'max_iterations', 'temperature_range', 'ems_relaxation', 'ems_slope'),
 }
@@ -2272,7 +2277,15 @@ def modify_set_setpoints(building, check: bool = True, **arguments) -> None:
       ``clo`` and ``air_speed``, if the model keeps a number of them (those that the hook reads from the People objects
       are their schedules, and stay so); ``air_speed_heating`` (a number, or None for none), ``position`` ('sitting',
       'standing', or None for that of the metabolic rate), ``tolerance_k``, ``max_iterations`` and
-      ``temperature_range`` ((low, high), or None for :data:`SET_TEMPERATURE_RANGE`);
+      ``temperature_range`` ((low, high), or None for :data:`SET_TEMPERATURE_RANGE`). The setpoints of the SET can
+      also be given by their midpoint and the width of their band, ``set_midpoint`` (°C of SET) and ``set_band`` (K of
+      SET, greater than 0): the heating setpoint is then ``set_midpoint - set_band/2`` and the cooling one
+      ``set_midpoint + set_band/2``, which cannot cross each other whatever the two numbers are (for the samplings and
+      the optimisations of the parametric module, whose parameters change one at a time). The model keeps both numbers
+      beside the setpoints: the one that is not given is the one that it keeps, or that of its setpoints (their
+      midpoint, or their difference) if it keeps none, so the setpoints are the same in whichever order both are
+      changed; changing ``set_cooling_setpoint`` or ``set_heating_setpoint`` afterwards removes them. They cannot be
+      given together with the setpoints;
     - with comfort standard 24 (:func:`apply_sun2026_setpoints`): ``comfort_mode``, ``category``, ``tsv_limit`` (None
       for that of the paper) and ``set_offset`` (None for none, with comfort mode 1), ``air_speed_heating`` (not with
       the fallback of the EMS), ``position``, ``tolerance_k``, ``max_iterations`` and ``temperature_range``; and, in
@@ -2309,7 +2322,30 @@ def modify_set_setpoints(building, check: bool = True, **arguments) -> None:
                          f'prepare it again with them).')
     fallback = bool(values.get('ems_fallback'))
     new = dict(values)
+    by_midpoint = [name for name in _SET_MIDPOINT_AND_BAND if name in arguments]
+    by_setpoints = [name for name in _SET_PAIR if name in arguments]
+    if by_midpoint and by_setpoints:
+        raise ValueError(f'The setpoints of the SET are changed by themselves ({" and ".join(_SET_PAIR)}) or by their '
+                         f'midpoint and the width of their band ({" and ".join(_SET_MIDPOINT_AND_BAND)}), not by both '
+                         f'({", ".join(by_setpoints + by_midpoint)}).')
+    if by_setpoints:
+        # The midpoint and the band that the model may keep are no longer those of its setpoints
+        for name in _SET_MIDPOINT_AND_BAND:
+            new.pop(name, None)
+    if by_midpoint:
+        heating, cooling = (_kept_value(values, name) for name in _SET_PAIR)
+        derived = {'set_midpoint': (heating + cooling) / 2, 'set_band': cooling - heating}
+        midpoint, band = (_check_number(name, arguments[name]) if name in arguments
+                          else values.get(name, derived[name]) for name in _SET_MIDPOINT_AND_BAND)
+        if not midpoint - band / 2 < midpoint + band / 2:
+            raise ValueError(f'set_band, the width of the band of the setpoints of the SET (K), must be greater than 0, '
+                             f'not {band!r}' + ('.' if not band > 0 else f' (with a midpoint of {midpoint!r}, both '
+                                                                         f'setpoints would be the same number).'))
+        new.update(set_midpoint=midpoint, set_band=band, set_heating_setpoint=midpoint - band / 2,
+                   set_cooling_setpoint=midpoint + band / 2)
     for name, value in arguments.items():
+        if name in _SET_MIDPOINT_AND_BAND:
+            continue
         if name in ('met', 'clo', 'air_speed'):
             if values.get(name) is None or value is None:
                 raise ValueError(f'{name} can be changed to another number in the models that keep a number of it: '

@@ -9,6 +9,7 @@ each file, in a new process (``_ensure_run_energyplus_runs_setpoint_hooks``), an
 24 with the fallback of the EMS) with EnergyPlus as before. The last tests simulate the sample model with EnergyPlus
 25.1.
 """
+import copy
 import importlib
 import os
 import shutil
@@ -35,8 +36,8 @@ EPW = REPO / 'Seville_Present.epw'
 METERS = ['Heating:Electricity', 'Cooling:Electricity']
 ZONES = ['Block1_Zone1', 'Block1_Zone2']
 SET_ARGUMENTS = {'set_cooling_setpoint': 27, 'set_heating_setpoint': 21, 'met': 1.1, 'clo': 0.5, 'air_speed': 0.1}
-SET_NAMES = ['set_cooling_setpoint', 'set_heating_setpoint', 'set_met', 'set_clo', 'set_air_speed',
-             'set_air_speed_heating']
+SET_NAMES = ['set_cooling_setpoint', 'set_heating_setpoint', 'set_midpoint', 'set_band', 'set_met', 'set_clo',
+             'set_air_speed', 'set_air_speed_heating']
 SUN2026_NAMES = ['tsv_limit', 'set_offset', 'set_air_speed_heating', 'ems_relaxation', 'ems_slope']
 needs_idd = pytest.mark.skipif(
     not ((default_energyplus_folder('25.1') / 'Energy+.idd').exists() and SAMPLE_IDF.exists()),
@@ -141,7 +142,9 @@ def test_the_parameters_of_the_setpoints_of_the_set():
 
 def test_the_wrappers_and_the_descriptors_of_the_setpoints_of_the_set():
     for cls, name in ((parameters.SetCoolingSetpoint, 'set_cooling_setpoint'),
-                      (parameters.SetHeatingSetpoint, 'set_heating_setpoint'), (parameters.SetMet, 'set_met'),
+                      (parameters.SetHeatingSetpoint, 'set_heating_setpoint'),
+                      (parameters.SetMidpoint, 'set_midpoint'), (parameters.SetBand, 'set_band'),
+                      (parameters.SetMet, 'set_met'),
                       (parameters.SetClo, 'set_clo'), (parameters.SetAirSpeed, 'set_air_speed'),
                       (parameters.SetAirSpeedHeating, 'set_air_speed_heating'), (parameters.TsvLimit, 'tsv_limit'),
                       (parameters.SetOffset, 'set_offset'), (parameters.EmsRelaxation, 'ems_relaxation'),
@@ -370,6 +373,57 @@ def test_set_parameters_tries_the_parameters_of_the_set_in_the_models(tmp_path, 
                                              rf'model reads it from the schedules of its People objects'):
             simulation.set_parameters(accis_params_dict={name: [1.0, 1.2]})
     simulation.set_parameters(accis_params_dict={'set_air_speed_heating': [0.1, 0.2]})
+
+
+@needs_idd
+def test_the_setpoints_of_the_set_by_their_midpoint_and_band_cannot_cross(tmp_path, monkeypatch):
+    _pythermalcomfort()
+    monkeypatch.chdir(tmp_path)
+    building = _accis_model(tmp_path / 'model')
+    simulation = _simulation([building], 'set setpoints', bypass_add_accis=True,
+                             setpoints_arguments=dict(SET_ARGUMENTS))
+    kept = hook_arguments(building)
+    # Ranges that would overlap as setpoints (a midpoint of 20 to 28 °C of SET and a band of 1 to 8 K): no warning
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        simulation.set_parameters(accis_params_dict={'set_midpoint': (20.0, 28.0), 'set_band': (1.0, 8.0)})
+    assert not [item for item in caught if 'overlap' in str(item.message)]
+    assert [p.value_descriptors[0].name for p in simulation.parameters_list] == ['set_midpoint', 'set_band']
+    assert hook_arguments(building) == kept
+    # Every sample of a Latin hypercube has a heating setpoint below the cooling one: the plan is valid, and the hook
+    # of each row can be made
+    simulation.set_problem()
+    simulation.sampling_lhs(num_samples=12)
+    plan = simulation.parameters_values_df
+    assert len(plan) == 12 and set_setpoints.check_plan(plan, [building]) is None
+    for _, row in plan.iterrows():
+        trial = copy.deepcopy(building)
+        for parameter in simulation.parameters_list:
+            name = parameter.value_descriptors[0].name
+            parameter.selector.set(trial, row[name])
+        hook = ch.hook_from_model(trial)
+        midpoint, band = float(row['set_midpoint']), float(row['set_band'])
+        assert (hook.set_heating_setpoint, hook.set_cooling_setpoint) == (midpoint - band / 2, midpoint + band / 2)
+        assert hook.set_heating_setpoint < hook.set_cooling_setpoint
+    assert hook_arguments(building) == kept
+    # One of them alone: the other one is that of the setpoints of the models (21 and 27 °C of SET)
+    simulation.set_parameters(accis_params_dict={'set_band': [2, 4, 6]})
+    trial = copy.deepcopy(building)
+    simulation.parameters_list[0].selector.set(trial, np.int64(4))
+    assert (hook_arguments(trial)['set_heating_setpoint'], hook_arguments(trial)['set_cooling_setpoint']) == (22, 26)
+    # A band that is not greater than 0, and the setpoints with their midpoint or band in the same study
+    with pytest.raises(ValueError, match=r'The parameter set_band cannot take the value 0.0 in the model 1 .*must be '
+                                         r'greater than 0'):
+        simulation.set_parameters(accis_params_dict={'set_midpoint': (22.0, 26.0), 'set_band': (0.0, 6.0)})
+    for others in ({'set_cooling_setpoint': [26, 28]}, {'set_heating_setpoint': [19, 21]}):
+        with pytest.raises(ValueError, match='by themselves .* or by their midpoint and the width of their band .*, '
+                                             'not by both'):
+            simulation.set_parameters(accis_params_dict={'set_midpoint': [23, 25], **others})
+    assert hook_arguments(building) == kept
+    # Comfort standard 24 has its own band
+    sun2026 = _simulation([_accis_model(tmp_path / 'sun2026')], 'sun2026 setpoints', bypass_add_accis=True)
+    with pytest.raises(ValueError, match='not allowed in parameters_type sun2026 setpoints: .*set_band'):
+        sun2026.set_parameters(accis_params_dict={'set_band': [4, 6]})
 
 
 @needs_idd

@@ -176,7 +176,9 @@ the object does to each model when it is created:
      - Adds accim to each model, and then the setpoints of the SET
        (:func:`~accim.sim.comfort_hooks.apply_set_setpoints`) with the arguments of
        ``setpoints_arguments`` (since accim 1.2.0; see `The setpoints of the SET`_)
-     - ``set_cooling_setpoint`` and ``set_heating_setpoint`` (°C of SET); ``set_met``, ``set_clo`` and
+     - ``set_cooling_setpoint`` and ``set_heating_setpoint`` (°C of SET), or ``set_midpoint`` and
+       ``set_band`` (their midpoint, °C of SET, and the width of their band, K), with which they cannot
+       cross each other; ``set_met``, ``set_clo`` and
        ``set_air_speed`` (the occupants of the SET, in the models prepared with numbers of them) and
        ``set_air_speed_heating``; and the arguments of the ACCIS that act on the setpoints of a hook:
        ``setpoint_tolerance``, ``setpoint_accuracy``, ``heating_setpoint_minimum``,
@@ -293,7 +295,8 @@ pythermalcomfort and gives them to the ACCIS in each timestep, so these studies 
   ``modify_accis``): those that also have the setpoints, prepared with one of those functions, are
   simulated as they are (leave ``setpoints_arguments`` as ``None``), and the others get them.
 - The model keeps the arguments of its hook (section 4.9.2 of :doc:`4_detailed use`), which the
-  parameters change: ``set_cooling_setpoint`` and ``set_heating_setpoint`` are the setpoints of the SET;
+  parameters change: ``set_cooling_setpoint`` and ``set_heating_setpoint`` are the setpoints of the SET
+  (``set_midpoint`` and ``set_band`` change both, see below);
   ``set_met``, ``set_clo`` and ``set_air_speed`` are the arguments ``met``, ``clo`` and ``air_speed`` of
   the occupants, in the models prepared with numbers of them (with ``None``, the hook reads them from
   the schedules of the People objects, and they are not parameters); ``set_air_speed_heating`` is
@@ -310,8 +313,22 @@ pythermalcomfort and gives them to the ACCIS in each timestep, so these studies 
 - The heating setpoint of the SET must be lower than the cooling one in each simulation.
   ``sampling_full_set()`` leaves the other combinations out, ``run_parametric_simulation`` stops before
   simulating a plan that has them, and ``set_parameters`` warns when the values of both setpoints
-  overlap. In an optimisation, give them ranges that do not overlap: an evaluation with crossed
-  setpoints fails.
+  overlap. In an optimisation, give them ranges that do not overlap (an evaluation with crossed
+  setpoints fails), or give the setpoints by their midpoint and the width of their band, as below.
+- ``set_midpoint`` (°C of SET) and ``set_band`` (K of SET, greater than 0) are the same two setpoints
+  with other coordinates: the heating setpoint of the SET is ``set_midpoint - set_band/2`` and the
+  cooling one ``set_midpoint + set_band/2``, which cannot cross each other whatever both values are. So
+  the ranges of an optimisation and the plans of the samplings that take ranges (the Latin hypercube,
+  Sobol, Morris) need no care, and each parameter has a meaning of its own: where the band is, and how
+  wide. With one of them alone, the other is that of the setpoints of the model (those of
+  ``setpoints_arguments``). A study takes the setpoints or their midpoint and band, not both:
+  ``set_parameters`` raises a ``ValueError`` otherwise, since the setpoints of each simulation would
+  depend on the order of the parameters.
+
+  .. code-block:: python
+
+      optim.set_parameters(accis_params_dict={'set_midpoint': (22.0, 26.0),   # °C of SET
+                                              'set_band': (2.0, 8.0)})        # K of SET
 - The outputs of the hook are EMS outputs, which the readers and the objectives can take as the other
   variables: ``SETsaturated_<zone>`` (the hours with a setpoint at a limit of its range), ``SET_<zone>``
   (comfort standard 24, and ``'set setpoints'`` with ``method='bisection'``) and, with comfort standard

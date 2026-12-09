@@ -11,6 +11,34 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-09 — The setpoints of the SET by their midpoint and the width of their band: the model keeps both numbers
+
+- **Status**: provisional, pending author (Claude Code, the model Claude Fable 5.2; the author asked for the
+  extension on 2026-12-09, from a list of suggestions, and its details are choices of the implementation; the branch
+  `claude/parametric-set-setpoints`, #12).
+- **Context**: the parameters `set_cooling_setpoint` and `set_heating_setpoint` of `'set setpoints'` can cross each
+  other in the plans of the samplings that take ranges and in the optimisations (decision 6 of the entry on the kept
+  arguments, below: the modifiers change one argument at a time, and nothing repairs a crossed pair). Options
+  considered: (a) the same setpoints by their midpoint and the width of their band; (b) a repair of the crossed pairs
+  (swapping them, or moving one), which gives setpoints that the plan does not have; (c) a constraint of the
+  optimisation, which the samplings do not have, and which costs evaluations.
+- **Decision**:
+  1. Option (a): `modify_set_setpoints` takes `set_midpoint` (°C of SET) and `set_band` (K of SET, greater than 0),
+     and the parameters type `'set setpoints'` has both as parameters, beside the two setpoints.
+  2. The model keeps both numbers beside its setpoints (`HookArg_set_midpoint` and `HookArg_set_band`), since besos
+     calls the modifier of each parameter with the model only: the second one needs the value that the first one
+     set, and the setpoints must be the same in whichever order besos calls them. The one that the model does not
+     keep is that of its setpoints. The hook does not read them (it takes the two setpoints), and changing a
+     setpoint by itself removes them, so they never contradict the setpoints.
+  3. A call of `modify_set_setpoints` and a study of the parametric module take the setpoints or their midpoint and
+     band, not both (a `ValueError`): with both, the setpoints of each simulation would depend on the order of the
+     parameters.
+  4. Only for the setpoints of `apply_set_setpoints`: comfort standard 24 has its band by `tsv_limit` and
+     `set_offset`.
+- **Consequences**: the plans of the Latin hypercube, Sobol and Morris and the evaluations of an optimisation are
+  valid with any ranges of both parameters whose band is greater than 0. The models changed so have two more lines
+  in `HookArguments`, which change no result (nothing runs that program).
+
 ## 2026-12-09 — accim writes the models with eppy, and with a table of the units of the fields by default with eppy 0.6
 
 - **Status**: accepted (the author, on 2026-12-09); not implemented yet (the entry of `TODO.md` on the time that eppy

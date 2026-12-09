@@ -265,6 +265,74 @@ def test_modify_set_setpoints_changes_the_kept_arguments(tmp_path):
 
 
 @needs_idd
+def test_modify_set_setpoints_takes_the_midpoint_and_the_band_of_the_setpoints(tmp_path):
+    pythermalcomfort_models()
+    idf = _new_model(tmp_path, 'model')
+    ch.apply_set_setpoints(idf, **SET_ARGUMENTS)
+    kept = ha.hook_arguments(idf)
+    assert 'set_midpoint' not in kept and 'set_band' not in kept
+    # One of them: the other one is that of the setpoints of the model (21 and 27 °C of the SET: 24 °C and 6 K)
+    ch.modify_set_setpoints(idf, set_band=4)
+    kept = ha.hook_arguments(idf)
+    assert (kept['set_heating_setpoint'], kept['set_cooling_setpoint'], kept['set_midpoint'], kept['set_band']) == (
+        22, 26, 24, 4)
+    ch.modify_set_setpoints(idf, set_midpoint=25.5)
+    hook = ch.hook_from_model(idf)
+    assert (hook.set_heating_setpoint, hook.set_cooling_setpoint) == (23.5, 27.5)
+    # The setpoints are the midpoint minus and plus half the band, with the numbers given, in whichever order both
+    # are changed (the model keeps them): numbers whose sums are not exact
+    midpoint, band = 24.3, 5.7
+    orders = []
+    for number, order in enumerate((('set_midpoint', 'set_band'), ('set_band', 'set_midpoint'))):
+        other = _new_model(tmp_path, f'order{number}')
+        ch.apply_set_setpoints(other, set_cooling_setpoint=27.1, set_heating_setpoint=20.9, met=1.1, clo=0.5,
+                               air_speed=0.1)
+        for name in order:
+            ch.modify_set_setpoints(other, check=False, **{name: {'set_midpoint': midpoint, 'set_band': band}[name]})
+        orders.append(ha.hook_arguments(other))
+    together = _new_model(tmp_path, 'together')
+    ch.apply_set_setpoints(together, set_cooling_setpoint=27.1, set_heating_setpoint=20.9, met=1.1, clo=0.5,
+                           air_speed=0.1)
+    ch.modify_set_setpoints(together, set_midpoint=midpoint, set_band=band)
+    assert orders[0] == orders[1] == ha.hook_arguments(together)
+    assert (orders[0]['set_heating_setpoint'], orders[0]['set_cooling_setpoint']) == (midpoint - band / 2,
+                                                                                    midpoint + band / 2)
+    # The hook is that of a model prepared with those setpoints
+    prepared = _new_model(tmp_path, 'prepared')
+    ch.apply_set_setpoints(prepared, set_cooling_setpoint=midpoint + band / 2,
+                           set_heating_setpoint=midpoint - band / 2, met=1.1, clo=0.5, air_speed=0.1)
+    _same(ch.hook_from_model(together), ch.hook_from_model(prepared), COMMON)
+    # The setpoints changed by themselves afterwards: the model no longer keeps their midpoint and band
+    ch.modify_set_setpoints(together, set_cooling_setpoint=28)
+    kept = ha.hook_arguments(together)
+    assert 'set_midpoint' not in kept and 'set_band' not in kept
+    assert (kept['set_heating_setpoint'], kept['set_cooling_setpoint']) == (midpoint - band / 2, 28)
+    # so the band of the next change is that of the setpoints
+    ch.modify_set_setpoints(together, set_midpoint=25)
+    kept = ha.hook_arguments(together)
+    assert kept['set_band'] == 28 - (midpoint - band / 2)
+    assert kept['set_cooling_setpoint'] - kept['set_heating_setpoint'] == pytest.approx(kept['set_band'], abs=1e-12)
+    # What is not valid: nothing changes then
+    for arguments, message in (
+            ({'set_band': 0}, 'set_band, the width of the band of the setpoints of the SET'),
+            ({'set_band': -2}, 'must be greater than 0'),
+            ({'set_band': 1e-20}, 'both setpoints would be the same number'),
+            ({'set_band': 'wide'}, 'set_band must be a number'),
+            ({'set_midpoint': None}, 'set_midpoint must be a number'),
+            ({'set_midpoint': 24, 'set_cooling_setpoint': 27}, 'not by both'),
+            ({'set_band': 4, 'set_heating_setpoint': 21}, 'not by both')):
+        before = ha.hook_arguments(together)
+        with pytest.raises(ValueError, match=message):
+            ch.modify_set_setpoints(together, **arguments)
+        assert ha.hook_arguments(together) == before, arguments
+    # Comfort standard 24 has its own band (tsv_limit, or set_offset)
+    sun = _new_model(tmp_path, 'sun2026')
+    ch.apply_sun2026_setpoints(sun)
+    with pytest.raises(ValueError, match='cannot change set_midpoint'):
+        ch.modify_set_setpoints(sun, set_midpoint=24)
+
+
+@needs_idd
 def test_modify_set_setpoints_with_comfort_standard_24(tmp_path):
     pythermalcomfort_models()
     idf = _new_model(tmp_path, 'hook')

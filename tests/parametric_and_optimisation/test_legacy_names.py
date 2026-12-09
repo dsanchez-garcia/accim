@@ -29,9 +29,9 @@ PARAMETERS_WITHOUT_LEGACY_NAMES = {'expectancy_factor', 'clothing_insulation', '
                                    'delta_cool', 'delta_heat', 'initial_T_rm_in',
                                    # The setpoints of the SET (parameters types 'set setpoints' and 'sun2026
                                    # setpoints')
-                                   'set_cooling_setpoint', 'set_heating_setpoint', 'set_met', 'set_clo',
-                                   'set_air_speed', 'set_air_speed_heating', 'tsv_limit', 'set_offset',
-                                   'ems_relaxation', 'ems_slope'}
+                                   'set_cooling_setpoint', 'set_heating_setpoint', 'set_midpoint', 'set_band',
+                                   'set_met', 'set_clo', 'set_air_speed', 'set_air_speed_heating', 'tsv_limit',
+                                   'set_offset', 'ems_relaxation', 'ems_slope'}
 
 
 def test_the_legacy_names_are_those_of_all_the_parameters():

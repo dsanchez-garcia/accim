@@ -218,9 +218,9 @@ def get_available_params_set_setpoints():
     -------
     list[str]
         Parameter names of the setpoints of the standard effective temperature (the parameters type
-        ``'set setpoints'``, accim 1.2.0): the setpoints of the SET, the metabolic rate, clothing insulation and air
-        speeds of their occupants, and the parameters of the ACCIS that act on the setpoints of a hook
-        (``params_dicts.hook_accis_params``).
+        ``'set setpoints'``, accim 1.2.0): the setpoints of the SET (by themselves, or by their midpoint and the
+        width of their band), the metabolic rate, clothing insulation and air speeds of their occupants, and the
+        parameters of the ACCIS that act on the setpoints of a hook (``params_dicts.hook_accis_params``).
 
     Usage
     -----
@@ -3110,6 +3110,124 @@ class SetHeatingSetpoint:
         SetHeatingSetpoint().modify(idf, 21)
         """
         param_set.modify_set_heating_setpoint(idf, value)
+
+
+class SetMidpoint:
+    """OO wrapper for the parameter ``set_midpoint``: the midpoint (°C of SET) of the setpoints of the SET of the hook
+    of the setpoints of the standard effective temperature, which are then the midpoint minus and plus half the width
+    of their band (``set_band``, or that of the setpoints of the model) and cannot cross each other
+    (:func:`accim.sim.comfort_hooks.modify_set_setpoints`). A parameter of the parameters type ``'set setpoints'``
+    (accim 1.2.0), instead of ``set_cooling_setpoint`` and ``set_heating_setpoint``.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = SetMidpoint()
+    p.modify(idf, 24)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        SetMidpoint().name
+        'set_midpoint'
+        """
+        self.name = 'set_midpoint'
+
+    def modify(self, idf, value):
+        """Apply parameter ``set_midpoint`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the SET
+            (:func:`accim.sim.comfort_hooks.apply_set_setpoints`).
+        value : float
+            The midpoint of the setpoints of the SET (°C of SET). Written by
+            ``param_set.modify_set_midpoint``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        SetMidpoint().modify(idf, 24)
+        """
+        param_set.modify_set_midpoint(idf, value)
+
+
+class SetBand:
+    """OO wrapper for the parameter ``set_band``: the width (K of SET) of the band of the setpoints of the SET of the
+    hook of the setpoints of the standard effective temperature, which are then their midpoint (``set_midpoint``, or
+    that of the setpoints of the model) minus and plus half the width and cannot cross each other
+    (:func:`accim.sim.comfort_hooks.modify_set_setpoints`). A parameter of the parameters type ``'set setpoints'``
+    (accim 1.2.0), instead of ``set_cooling_setpoint`` and ``set_heating_setpoint``.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = SetBand()
+    p.modify(idf, 6)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        SetBand().name
+        'set_band'
+        """
+        self.name = 'set_band'
+
+    def modify(self, idf, value):
+        """Apply parameter ``set_band`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the SET
+            (:func:`accim.sim.comfort_hooks.apply_set_setpoints`).
+        value : float
+            The width of the band of the setpoints of the SET (K of SET, greater than 0). Written by
+            ``param_set.modify_set_band``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        SetBand().modify(idf, 6)
+        """
+        param_set.modify_set_band(idf, value)
 
 
 class SetMet:

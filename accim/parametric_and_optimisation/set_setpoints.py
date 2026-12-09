@@ -57,6 +57,8 @@ SET_PARAMETERS_TYPES = {
 _NOT_SETPOINTS_ARGUMENTS = ('building', 'output_frequencies')
 #: The setpoints of the SET of 'set setpoints', which have no defaults
 _SET_SETPOINTS = ('set_heating_setpoint', 'set_cooling_setpoint')
+#: The parameters that give those setpoints by their midpoint and the width of their band, which cannot cross each other
+_SET_MIDPOINT_AND_BAND = ('set_midpoint', 'set_band')
 
 
 def _apply_function(parameters_type: str):
@@ -235,11 +237,15 @@ def check_parameters(buildings: Sequence, parameters: Mapping[str, Any]) -> None
     When only one of the setpoints of the SET is a parameter, its values must not cross the other one, which the model
     keeps. When both are and their ranges overlap, it warns: the samples with a heating setpoint that is not lower than
     the cooling one cannot be simulated (``sampling_full_set`` leaves them out of the full sets, and
-    ``run_parametric_simulation`` checks its plan, :func:`check_plan`).
+    ``run_parametric_simulation`` checks its plan, :func:`check_plan`). The setpoints given by their midpoint and the
+    width of their band (``set_midpoint`` and ``set_band``) cannot cross each other, so they suit the samplings and
+    the optimisations; a study takes the setpoints or their midpoint and band, not both (the setpoints of each
+    simulation would depend on the order of the parameters).
 
     :param buildings: The models of the simulation.
     :param parameters: The parameters of accim of the study, ``{name: options or range}``.
-    :raises ValueError: If a model cannot take a parameter or one of its values.
+    :raises ValueError: If a model cannot take a parameter or one of its values, or the study has the setpoints of the
+        SET and their midpoint or band.
     """
     from accim.parametric_and_optimisation import params_dicts
     from accim.parametric_and_optimisation.funcs_for_besos import param_set
@@ -253,6 +259,13 @@ def check_parameters(buildings: Sequence, parameters: Mapping[str, Any]) -> None
     if not names:
         return
     setpoints = [name for name in _SET_SETPOINTS if name in names]
+    by_midpoint = [name for name in _SET_MIDPOINT_AND_BAND if name in names]
+    if setpoints and by_midpoint:
+        raise ValueError(f'The parameters of a study give the setpoints of the SET by themselves '
+                         f'({" and ".join(_SET_SETPOINTS)}) or by their midpoint and the width of their band '
+                         f'({" and ".join(_SET_MIDPOINT_AND_BAND)}), not by both '
+                         f'({", ".join(setpoints + by_midpoint)}): the setpoints of each simulation would depend on the '
+                         f'order of the parameters.')
     for number, building in enumerate(buildings, start=1):
         trial = copy.deepcopy(building)
         for name in names:

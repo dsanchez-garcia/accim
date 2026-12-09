@@ -3961,3 +3961,47 @@ ya es otro (hasta 2.7e-10 K en las temperaturas de zona y 1.1e-3 J en las energ�
 **Queda pendiente** (la entrada «A4 and A6» de `TODO.md`): los argumentos de los ganchos del ATHB y del PMV, el
 check 4 de `verify_accim_simulation` con los argumentos guardados, y que `run_ep` y la GUI rehagan el gancho de cada
 modelo.
+
+## 85. Las consignas del SET por su punto medio y el ancho de su banda
+
+Primera de las ampliaciones que pidió el autor el 9 de diciembre (`TODO.md`): consignas del SET que no se puedan
+cruzar en los muestreos y en las optimizaciones del módulo paramétrico.
+
+**El problema.** Los parámetros `set_cooling_setpoint` y `set_heating_setpoint` de `'set setpoints'` se cambian de uno
+en uno, así que nada impedía que la consigna de calefacción quedase por encima de la de refrigeración. Con rangos que
+se solapan, los planes del hipercubo latino, de Sobol y de Morris tenían filas cruzadas (que `check_plan` rechaza), y
+en una optimización la evaluación de un par cruzado falla.
+
+**La solución: otras dos coordenadas para las mismas consignas** (`accim/sim/comfort_hooks.py`).
+`modify_set_setpoints` admite ahora `set_midpoint` (el punto medio de las dos consignas, en °C de SET) y `set_band`
+(el ancho de la banda, en K de SET, mayor que 0). La consigna de calefacción es `set_midpoint - set_band/2` y la de
+refrigeración `set_midpoint + set_band/2`, que no se pueden cruzar valgan lo que valgan los dos números. Además cada
+parámetro tiene un significado propio: dónde está la banda y cuánto mide.
+
+**Por qué el modelo guarda los dos números.** besos llama al modificador de cada parámetro por separado, solo con el
+modelo: el segundo necesita el valor que puso el primero. Por eso el modelo guarda el punto medio y la banda junto a
+las consignas (dos líneas más del programa `HookArguments`, que el gancho no lee), y el que no se da es el guardado o,
+si no hay ninguno, el de las consignas del modelo (su punto medio o su diferencia). Así el resultado es el mismo sea
+cual sea el orden de los dos cambios. Si después se cambia una consigna directamente, los dos números se borran, para
+que nunca contradigan a las consignas.
+
+**Lo que no se permite** (un `ValueError` en cada caso): dar en la misma llamada las consignas y su punto medio o su
+banda; una banda que no sea mayor que 0; y usarlos con el estándar de confort 24, que define su banda con `tsv_limit`
+y `set_offset`. En el módulo paramétrico, `check_parameters` (`set_setpoints.py`) rechaza un estudio que tenga a la
+vez las consignas y su punto medio o su banda, porque las consignas de cada simulación dependerían del orden de los
+parámetros.
+
+**El módulo paramétrico**: los modificadores `modify_set_midpoint` y `modify_set_band`
+(`funcs_for_besos/param_set.py`), los parámetros `set_midpoint` y `set_band` en `params_dicts.set_setpoints_params` y
+las clases `SetMidpoint` y `SetBand` (`parameters.py`).
+
+```python
+optim.set_parameters(accis_params_dict={'set_midpoint': (22.0, 26.0),   # °C de SET
+                                        'set_band': (2.0, 8.0)})        # K de SET
+```
+
+**Los tests**: en `tests/core/test_hook_arguments.py`, la banda sola, el punto medio solo, los dos en ambos órdenes
+(iguales al par de consignas y a un modelo preparado con él), una consigna cambiada después y los valores no válidos;
+en `tests/parametric_and_optimisation/test_set_setpoints_parameters.py`, un hipercubo latino de 12 muestras cuyo plan
+acepta `check_plan` y cuyos ganchos tienen todos la consigna de calefacción por debajo de la de refrigeración, y los
+errores anteriores.

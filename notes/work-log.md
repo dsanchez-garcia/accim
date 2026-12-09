@@ -15,6 +15,27 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-09 — The setpoints of the SET by their midpoint and the width of their band (branch `claude/parametric-set-setpoints`, #12)
+
+- **Objective**: the first of the extensions that the author asked for ([[../TODO.md]]): setpoints of the SET that
+  cannot cross each other in the samplings and the optimisations of the parametric module.
+- **Affected files**: `accim/sim/comfort_hooks.py` (`modify_set_setpoints`), `accim/parametric_and_optimisation`
+  (`funcs_for_besos/param_set.py`, `params_dicts.py`, `parameters.py`, `set_setpoints.py`), three files of tests,
+  `docs/source/parametric_and_optimisation.rst`, section 4.9.2 of the detailed use, `CHANGELOG.md`, [[../TODO.md]],
+  [[../DEVLOG.md]], [[decisions.md]], `CAMBIOS_CODIGO_v1.2.0.md` (section 85).
+- **Finding or decision**: the same two setpoints with other coordinates, `set_midpoint` and `set_band` (the heating
+  setpoint is the midpoint minus half the band, and the cooling one the midpoint plus it), so any pair of values with
+  a band greater than 0 is valid and each parameter has a meaning of its own (where the band is, and how wide). The
+  modifiers of besos change one parameter at a time, so the model keeps both numbers beside its setpoints and the
+  result does not depend on their order; a study takes the setpoints or their midpoint and band, not both
+  ([[decisions.md#2026-12-09 — The setpoints of the SET by their midpoint and the width of their band: the model keeps both numbers|the decision]],
+  provisional).
+- **Validation**: the whole suite with eppy 0.5.69, on a copy of the working tree: 2243 passed, 63 skipped and 14
+  failed (2241, 63 and 14 at `509e02e`: the two new tests, and the same failures of the container); the new tests and
+  those of the lists of the parameters with eppy 0.6.7, 22 passed; the docs build, with the warnings of `4d39bb7`
+  ([[../DEVLOG.md]]). No new simulation: the tests compare the setpoints with those of a model prepared with them.
+- **Next step**: the table of the units of the fields while eppy 0.6 writes ([[../TODO.md]]).
+
 ## 2026-12-09 — The setpoints of the SET in the parametric module: the whole suite, the version of eppy, and the answers of the author (branch `claude/parametric-set-setpoints`, #12)
 
 - **Objective**: close the entry below, committed (`509e02e`) with 49 files of `tests/core` still running; find why

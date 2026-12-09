@@ -36,6 +36,50 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-09
+#### [done] The setpoints of the SET by their midpoint and the width of their band (branch `claude/parametric-set-setpoints`, #12)
+- Context: the modifiers of the parameters of `'set setpoints'` change one argument at a time, so nothing kept the
+  heating setpoint of the SET below the cooling one in the plans of the samplings that take ranges (with ranges that
+  overlap, those of the Latin hypercube, Sobol and Morris had crossed rows, which `check_plan` refuses) nor in the
+  optimisations, where an evaluation with crossed setpoints fails. The first of the extensions that the author asked
+  for on 2026-12-09 (`TODO.md`).
+- Changes:
+  - `accim/sim/comfort_hooks.py`: `modify_set_setpoints` takes `set_midpoint` (°C of SET) and `set_band` (K of SET,
+    greater than 0) in the models of `apply_set_setpoints`: the heating setpoint of the SET is `set_midpoint -
+    set_band/2` and the cooling one `set_midpoint + set_band/2`. The model keeps both numbers beside its setpoints
+    (two more lines of `HookArguments`, which the hook does not read: `_kept_to_arguments` takes the setpoints), so
+    the one that is not given is the one kept, or that of the setpoints (their midpoint, or their difference), and
+    the setpoints do not depend on the order of the changes; changing a setpoint by itself removes them. A
+    `ValueError` with both ways in a call, with a band that is not greater than 0 and with comfort standard 24.
+  - `accim/parametric_and_optimisation`: the parameters `set_midpoint` and `set_band` of `'set setpoints'`
+    (`funcs_for_besos/param_set.py`: `modify_set_midpoint` and `modify_set_band`; `params_dicts.py`; `parameters.py`:
+    the classes `SetMidpoint` and `SetBand`); `set_setpoints.check_parameters` refuses a study with the setpoints and
+    their midpoint or band, whose setpoints would depend on the order of the parameters.
+  - Tests: `tests/core/test_hook_arguments.py` (the band alone, the midpoint alone, both in both orders against the
+    pair of setpoints and against a model prepared with them, a setpoint changed afterwards, the values that are not
+    valid, comfort standard 24) and `tests/parametric_and_optimisation/test_set_setpoints_parameters.py` (the ranges
+    of both without a warning, a Latin hypercube of 12 samples whose plan `check_plan` takes and whose hooks have a
+    heating setpoint below the cooling one, the band alone, a band of 0, both ways in a study, and `'sun2026
+    setpoints'`, which has neither); `test_legacy_names.py` (the two parameters have no names of accim 0.x).
+  - Docs: the section *The setpoints of the SET* of `docs/source/parametric_and_optimisation.rst` (the table of the
+    parameters types, and a point with an example) and section 4.9.2 of the detailed use.
+- Files: those above, `CHANGELOG.md`, `TODO.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 85), `notes/decisions.md`,
+  `notes/work-log.md`.
+- Verification (the Linux container of the entries below: EnergyPlus 25.1, Python 3.12):
+  - The whole suite with eppy 0.5.69, on a copy of the working tree (a worktree of `509e02e` with the changes of the
+    two entries, a process of pytest for each of its 134 files, three at a time, with a virtual display): 2243 passed,
+    63 skipped and 14 failed (10 min 59 s), against 2241, 63 and 14 at `509e02e` (the entry below): the two new tests
+    (`test_hook_arguments.py`, 14 passed; `test_set_setpoints_parameters.py`, 18 passed), and the same 14 failures of
+    the container, test by test.
+  - With eppy 0.6.7, the two new tests and those of the lists of the parameters: 22 passed (1 of
+    `test_hook_arguments.py`, and 21 of `test_set_setpoints_parameters.py` and `test_legacy_names.py`).
+  - The docs build: 95 warnings, those of `4d39bb7` (the same messages); the new point of the section of the
+    parametric module, with its example, and the paragraph of section 4.9.2 are in the HTML.
+  - Not simulated: the new parameters change the two setpoints that the model already kept, which the tests compare
+    with those of a model prepared with them; the simulations with those setpoints are those of the entry of
+    `509e02e`.
+- Next step: how accim writes the models with eppy 0.6 (the table of the units of the fields, `TODO.md`), and the other
+  extensions of the entry of `TODO.md`.
+
 #### [done] The setpoints of the SET in the parametric module: the whole suite, the version of eppy in its times, and the answers of the author (branch `claude/parametric-set-setpoints`, #12)
 - Context: the entry below was committed (`509e02e`) while the tests of `tests/core` that use neither the hooks, the
   parametric package nor the GUI were still running, and with the times of the simulations measured with eppy 0.6.7,

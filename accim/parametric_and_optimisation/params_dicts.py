@@ -164,6 +164,9 @@ set_setpoints_params = {
     # The setpoints of the SET (accim 1.2.0; accim.sim.comfort_hooks.apply_set_setpoints)
     'set_cooling_setpoint': param_set.modify_set_cooling_setpoint,
     'set_heating_setpoint': param_set.modify_set_heating_setpoint,
+    # The same setpoints by their midpoint and the width of their band, which cannot cross each other
+    'set_midpoint': param_set.modify_set_midpoint,
+    'set_band': param_set.modify_set_band,
     # The occupants of the SET, in the models prepared with numbers of them (not with those of the People objects)
     'set_met': param_set.modify_set_met,
     'set_clo': param_set.modify_set_clo,

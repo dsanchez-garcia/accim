@@ -26,7 +26,8 @@ the EMS, they also write again the programs of the feedback, which EnergyPlus ru
 
 They change one argument at a time, so they do not check that the heating setpoint of the SET is lower than the
 cooling one (the values of two parameters can cross each other on the way): the hook checks it when it is made, before
-the simulation.
+the simulation. The setpoints given by their midpoint and the width of their band (``modify_set_midpoint`` and
+``modify_set_band``) cannot cross each other, whatever the values of both are.
 
 Usage
 -----
@@ -37,6 +38,8 @@ optimisation problems with the parameters types ``'set setpoints'`` and
 Examples
 --------
 modify_set_cooling_setpoint(idf, 27)
+modify_set_midpoint(idf, 24)
+modify_set_band(idf, 6)
 modify_set_clo(idf, 0.7)
 modify_tsv_limit(idf, 0.7)
 """
@@ -48,10 +51,12 @@ __all__ = [
     'modify_ems_slope',
     'modify_set_air_speed',
     'modify_set_air_speed_heating',
+    'modify_set_band',
     'modify_set_clo',
     'modify_set_cooling_setpoint',
     'modify_set_heating_setpoint',
     'modify_set_met',
+    'modify_set_midpoint',
     'modify_set_offset',
     'modify_tsv_limit',
 ]
@@ -120,6 +125,68 @@ def modify_set_heating_setpoint(idf: besos.IDF_class, value: float):
     modify_set_heating_setpoint(idf, 21)
     """
     _modify(idf, 'set_heating_setpoint', value)
+
+
+def modify_set_midpoint(idf: besos.IDF_class, value: float):
+    """Set the midpoint of the setpoints of the SET (``set_midpoint`` of
+    :func:`accim.sim.comfort_hooks.modify_set_setpoints`): the heating setpoint of the SET is then the midpoint minus
+    half the width of their band, and the cooling one the midpoint plus it.
+
+    Parameters
+    ----------
+    idf : besos.IDF_class
+        IDF object with the setpoints of the SET (``'set setpoints'``).
+    value : float
+        The midpoint of the setpoints of the SET (°C of SET). The width of the band is that of ``set_band``, or that
+        of the setpoints of the model if it was not given.
+
+    Returns
+    -------
+    None
+        The IDF is modified in place.
+
+    Usage
+    -----
+    Use as the modifier of the parameter ``set_midpoint`` of the parameters type ``'set setpoints'``, with
+    ``set_band`` or alone, instead of ``set_cooling_setpoint`` and ``set_heating_setpoint``: the setpoints cannot
+    cross each other.
+
+    Examples
+    --------
+    modify_set_midpoint(idf, 24)
+    """
+    _modify(idf, 'set_midpoint', value)
+
+
+def modify_set_band(idf: besos.IDF_class, value: float):
+    """Set the width of the band of the setpoints of the SET (``set_band`` of
+    :func:`accim.sim.comfort_hooks.modify_set_setpoints`): the heating setpoint of the SET is then their midpoint
+    minus half the width, and the cooling one the midpoint plus it.
+
+    Parameters
+    ----------
+    idf : besos.IDF_class
+        IDF object with the setpoints of the SET (``'set setpoints'``).
+    value : float
+        The width of the band (K of SET, greater than 0). The midpoint is that of ``set_midpoint``, or that of the
+        setpoints of the model if it was not given.
+
+    Returns
+    -------
+    None
+        The IDF is modified in place.
+
+    Usage
+    -----
+    Use as the modifier of the parameter ``set_band`` of the parameters type ``'set setpoints'``, with
+    ``set_midpoint`` or alone, instead of ``set_cooling_setpoint`` and ``set_heating_setpoint``: the setpoints cannot
+    cross each other.
+
+    Examples
+    --------
+    modify_set_band(idf, 6)
+    """
+    _modify(idf, 'set_band', value)
 
 
 def modify_set_met(idf: besos.IDF_class, value: float):
