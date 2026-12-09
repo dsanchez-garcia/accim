@@ -5,7 +5,9 @@ The module :mod:`accim.parametric_and_optimisation` simulates the same building 
 different values of the parameters of its control, and analyses the results. It works with the
 three kinds of control that accim adds to an EnergyPlus model: the adaptive setpoint temperatures
 of the predefined comfort models, the adaptive setpoint temperatures of a custom comfort model,
-and the aPMV setpoints. It answers two kinds of questions:
+and the aPMV setpoints. Since accim 1.2.0, it also works with the ePMV setpoints and with the
+setpoints of the standard effective temperature (SET), which a hook of the Python API of
+EnergyPlus calculates (see `The setpoints of the SET`_). It answers two kinds of questions:
 
 - **How do the results respond to the parameters?** A *parametric simulation*
   (:class:`~accim.parametric_and_optimisation.main.ParametricSimulation`) simulates a plan of
@@ -170,6 +172,23 @@ the object does to each model when it is created:
      - ``expectancy_factor`` (between 0.5 and 1), ``pmv_cooling_setpoint``, ``pmv_heating_setpoint`` and
        ``pmv_setpoint`` (both setpoints together), on the ePMV scale, and ``clothing_insulation``,
        ``activity_level`` and ``air_velocity``
+   * - ``'set setpoints'``
+     - Adds accim to each model, and then the setpoints of the SET
+       (:func:`~accim.sim.comfort_hooks.apply_set_setpoints`) with the arguments of
+       ``setpoints_arguments`` (since accim 1.2.0; see `The setpoints of the SET`_)
+     - ``set_cooling_setpoint`` and ``set_heating_setpoint`` (°C of SET); ``set_met``, ``set_clo`` and
+       ``set_air_speed`` (the occupants of the SET, in the models prepared with numbers of them) and
+       ``set_air_speed_heating``; and the arguments of the ACCIS that act on the setpoints of a hook:
+       ``setpoint_tolerance``, ``setpoint_accuracy``, ``heating_setpoint_minimum``,
+       ``cooling_setpoint_maximum``, ``hvac_mode``, ``ventilation_control`` and the other arguments of
+       mixed mode, and the limiter of the drift of the setpoints (``drift_mode``...)
+   * - ``'sun2026 setpoints'``
+     - Adds accim to each model, and then the causal SET band of comfort standard 24
+       (:func:`~accim.sim.comfort_hooks.apply_sun2026_setpoints`) with the arguments of
+       ``setpoints_arguments`` (since accim 1.2.0)
+     - ``tsv_limit`` (0.5, 0.7 or 1.0, as options), ``set_offset`` (K of SET, in comfort mode 2),
+       ``set_air_speed_heating``, ``ems_relaxation`` and ``ems_slope`` (in the models with the fallback
+       of the EMS), and the same arguments of the ACCIS
 
 ``sim.get_available_parameters()`` lists the names. The parameters have the names of the arguments
 of :mod:`accim.sim` since accim 1.0.0; their names of accim 0.x (``ComfStand``, ``CustAST_m``,
@@ -230,6 +249,109 @@ and ``hvac_mode`` 0 (as WF1 and WF4 do), or close them in the model (as the aPMV
 
 Several models can be simulated in the same study (``buildings=[building_a, building_b]``): each one
 is identified by its file name, and the plan gets an ``idf`` column.
+
+The setpoints of the SET
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+Since accim 1.2.0, the setpoints of a study can be those of the standard effective temperature (SET):
+with ``'set setpoints'``, the operative temperatures whose SET is a heating and a cooling setpoint of
+the SET (section 4.9.2 of :doc:`4_detailed use`); with ``'sun2026 setpoints'``, those of the causal SET
+band of Sun, Brager and Schiavon (2026), comfort standard 24 (section 4.9.3). EnergyPlus has no
+thermostat of the SET: a hook of the Python API of EnergyPlus calculates the setpoints with
+pythermalcomfort and gives them to the ACCIS in each timestep, so these studies need
+``pip install "accim[comfort]"`` (Python 3.11 or later) and models of EnergyPlus 24.2 or later.
+
+.. code-block:: python
+
+    sim = ParametricSimulation(
+        buildings=[building],
+        epws=['Seville.epw'],
+        parameters_type='set setpoints',
+        output_frequencies=['hourly'],
+        script_type='vrf_ac',
+        # The values that the parameters of the study do not change
+        setpoints_arguments={'set_cooling_setpoint': 27, 'set_heating_setpoint': 21,
+                             'met': 1.1, 'clo': 0.5, 'air_speed': 0.1},
+    )
+    # ... the outputs and the readers, as in step 3
+    sim.set_parameters(accis_params_dict={'set_cooling_setpoint': [25, 26, 27, 28],
+                                          'set_clo': [0.5, 0.7]})
+    sim.set_problem()
+    sim.sampling_full_set()
+    results = sim.run_parametric_simulation(out_dir='set_results', processes=4)
+
+- ``setpoints_arguments`` is a dictionary with the arguments of the function that prepares the models
+  (:func:`~accim.sim.comfort_hooks.apply_set_setpoints` or
+  :func:`~accim.sim.comfort_hooks.apply_sun2026_setpoints`, but for the model and
+  ``output_frequencies``, which is that of the study): the values of the models that the parameters of
+  the study do not change. The setpoints of the SET of ``'set setpoints'`` have no defaults, so both
+  are needed. ``'sun2026 setpoints'`` needs none: by default, the band of TSV ±0.5, with the metabolic
+  rate, the clothing insulation and the air speed of the People objects of each zone.
+- The object first adds accim to each model, as with the accim models and with the same arguments
+  (``script_type``, ``report_long_term_discomfort``...), and then the setpoints. With
+  ``bypass_add_accis=True``, the models already have the ACCIS (for instance, with other arguments of
+  ``modify_accis``): those that also have the setpoints, prepared with one of those functions, are
+  simulated as they are (leave ``setpoints_arguments`` as ``None``), and the others get them.
+- The model keeps the arguments of its hook (section 4.9.2 of :doc:`4_detailed use`), which the
+  parameters change: ``set_cooling_setpoint`` and ``set_heating_setpoint`` are the setpoints of the SET;
+  ``set_met``, ``set_clo`` and ``set_air_speed`` are the arguments ``met``, ``clo`` and ``air_speed`` of
+  the occupants, in the models prepared with numbers of them (with ``None``, the hook reads them from
+  the schedules of the People objects, and they are not parameters); ``set_air_speed_heating`` is
+  ``air_speed_heating``, for the fans that the occupants control. ``tsv_limit`` and ``set_offset`` are
+  those of comfort standard 24 (the half-width of the band of TSV, and the offset from the neutral SET
+  of 23.6 °C in comfort mode 2), and ``ems_relaxation`` and ``ems_slope`` those of its fallback of the
+  EMS. ``set_parameters`` tries each parameter, with its options or the limits of its range, in a copy
+  of each model, and raises a ``ValueError`` for those that a model cannot take.
+- The arguments of the ACCIS that act on the setpoints of a hook are parameters too (the tolerance and
+  the rounding of the setpoints, their minimum and maximum, the mixed mode and the limiter of their
+  drift). The comfort standard, the category and the comfort mode of the zones are not: the setpoints
+  of the hook replace theirs (only the comfort temperature and the applicability limits of the outputs
+  stay those of the comfort standard of the zones).
+- The heating setpoint of the SET must be lower than the cooling one in each simulation.
+  ``sampling_full_set()`` leaves the other combinations out, ``run_parametric_simulation`` stops before
+  simulating a plan that has them, and ``set_parameters`` warns when the values of both setpoints
+  overlap. In an optimisation, give them ranges that do not overlap: an evaluation with crossed
+  setpoints fails.
+- The outputs of the hook are EMS outputs, which the readers and the objectives can take as the other
+  variables: ``SETsaturated_<zone>`` (the hours with a setpoint at a limit of its range), ``SET_<zone>``
+  (comfort standard 24, and ``'set setpoints'`` with ``method='bisection'``) and, with comfort standard
+  24, ``TSV_causal_<zone>`` and ``HoursInCausalBand_<zone>`` (the occupied hours with the SET within the
+  band). The short test simulation that lists the available outputs (step 3) runs with EnergyPlus
+  alone, without the hook, since only the names of the outputs are read from it.
+
+**The time of the simulations.** besos runs each simulation of a model whose setpoints are those of a
+hook with the API backend of accim (section 4.9 of :doc:`4_detailed use`), in a process of its own,
+with the hook made from the arguments that the model keeps. The EMS programs of the model run in
+Python there, so each simulation takes longer than with EnergyPlus alone: some 20 s more whatever its
+length (the new process, and the model read and written again), and more time for each simulated day,
+above all when the hook calculates the SET by bisection in each timestep, as that of comfort standard 24
+does. With the sample model of two zones in Seville (EnergyPlus 25.1, hourly outputs; measured on
+2026-12-09), a year took 62 s with ``'set setpoints'`` (with its default method, the table of the
+setpoints) and 6 min 9 s with ``'sun2026 setpoints'``, against 25 s with EnergyPlus alone; two days of
+July took 22 s and 51 s, against 1.2 s. Those are the times of the simulations themselves: before each
+one, besos writes its model with eppy, which takes some 20 s more with that model and eppy 0.6.7, with
+every parameters type (in two optimisations of two days of July tried that day, each evaluation took
+about 20 s with EnergyPlus alone and about 39 s with the hook). Simulate one row first, and plan the
+size of the study with its time.
+
+With ``'sun2026 setpoints'`` and ``setpoints_arguments={'ems_fallback': True}``, the models need no
+hook: their EMS code gives the setpoints from the SET of the Pierce model of EnergyPlus (section 4.9.3
+of :doc:`4_detailed use`, which measures how they differ from those of the hook), EnergyPlus runs them
+alone, and their simulations take as long as those of the other parameters types (24 to 27 s for that
+year). It is the route for the large studies and the optimisations of comfort standard 24:
+
+.. code-block:: python
+
+    optim = OptimisationSimulation(
+        buildings=[building],
+        epws=['Seville.epw'],
+        parameters_type='sun2026 setpoints',
+        output_frequencies=['hourly'],
+        script_type='vrf_ac',
+        setpoints_arguments={'comfort_mode': 2, 'set_offset': 2, 'ems_fallback': True},
+    )
+    # ... the outputs and the readers, as in step 3
+    optim.set_parameters(accis_params_dict={'set_offset': (1.0, 4.0)})   # 23.6 °C of SET ± 1 to 4 K
 
 3. Choose the outputs
 ---------------------
@@ -455,7 +577,8 @@ compared with the same parameter values.
      - lists
      - all the combinations (those that are not valid are left out: with the accim models, the categories
        and comfort modes that a comfort standard does not have, and since accim 1.2.0 a minimum of the heating
-       setpoint that is not lower than the maximum cooling setpoint)
+       setpoint that is not lower than the maximum cooling setpoint, and a heating setpoint of the SET that
+       is not lower than the cooling one)
      - compare discrete alternatives, such as comfort models and categories
    * - ``sampling_full_factorial(level)``
      - ranges
@@ -725,6 +848,10 @@ Practical advice
   this for you.
 - For aPMV setpoints, check the inputs of the People objects (activity, clothing, air velocity and
   work efficiency), and the dates of the cooling season for the hemisphere of the weather file.
+- For the setpoints of the SET, time one simulation before the study: those that need the hook of the
+  Python API take longer (in a year of the sample model, 2.5 times with ``'set setpoints'`` and 15 times
+  with comfort standard 24). With comfort standard 24, the fallback of the EMS (``'ems_fallback': True``)
+  runs with EnergyPlus alone.
 
 Where each topic is in the notebooks
 ------------------------------------

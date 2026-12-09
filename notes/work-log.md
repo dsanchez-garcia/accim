@@ -15,6 +15,43 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-09 — The setpoints of the SET in the parametric module (branch `claude/parametric-set-setpoints`, a pull request against `v1.2.0`)
+
+- **Objective**: the setpoints of the SET (`apply_set_setpoints`) and of comfort standard 24
+  (`apply_sun2026_setpoints`) as parameters of the parametric simulations and the optimisations of
+  `accim.parametric_and_optimisation`, with the patterns of the module (its parameters types, the modifiers of besos
+  and its patches).
+- **Affected files**: `accim/sim/ems/hook_arguments.py` and `accim/sim/energyplus_api/model_hooks.py` (new),
+  `accim/sim/comfort_hooks.py`, `accim/parametric_and_optimisation` (`set_setpoints.py` and
+  `funcs_for_besos/param_set.py`, new; `main.py`, `parameters.py`, `params_dicts.py`, `patches.py` and
+  `funcs_for_besos/param_accis.py`), two new files of tests and two updated,
+  `docs/source/parametric_and_optimisation.rst`, sections 4.9.1 and 4.9.2 of the detailed use, the API reference,
+  `CHANGELOG.md`, [[../TODO.md]], [[../DEVLOG.md]], [[decisions.md]], [[questions.md]], `CAMBIOS_CODIGO_v1.2.0.md`
+  (section 84).
+- **Finding or decision**: besos simulates files, and the setpoints of the SET are those of a Python object; so the
+  models now keep the arguments of their hook (the EMS program `HookArguments`, which nothing runs), the modifiers of
+  the parameters change them (`modify_set_setpoints`), and a patch of besos simulates each model with the hook made
+  from it, in a new process (`run_kept_hook_simulation`). The design is provisional, pending the author
+  ([[decisions.md]], [[questions.md]]). Two findings on the way: (1) the backend of the API is not 15 times slower
+  than EnergyPlus, as an earlier note said from runs of two days: it has a fixed time of some 20 s for each
+  simulation, and a year takes 2.5 times as long with the table of the SET and 15 times with the bisection of comfort
+  standard 24; (2) most of that fixed time is eppy 0.6.7 writing the model, some 0.4 s for each `Schedule:Compact`
+  object, which every model that accim writes pays, also those that besos writes for the other parameters types (a
+  new entry of [[../TODO.md]], with a way that writes the same file in 2.2 s instead of 25.4 s; not changed here).
+- **Validation**: the new tests (13 and 17) and the folder of the parametric module (526 passed; its 6 failures are
+  those of `4d39bb7` in this container, of matplotlib); of `tests/core`, the ten files of the hooks (212 passed), those
+  of the backend of the API and of the text of the numbers (38 passed) and the 24 that import the parametric package or
+  the GUI (532 passed, 53 skipped and 8 failed: those of `test_energyplus_versions.py`, which expect the folders of
+  EnergyPlus of Windows and fail the same at `4d39bb7`), and the other 49 files were being run when this entry was
+  written; the ESO files of the simulations with the hook made from the model, with the hook that prepared it, without
+  the program, and with the arguments changed in the model and the model prepared with them, identical digit by digit;
+  two parametric simulations and two optimisations with EnergyPlus 25.1; the docs build, with the warnings of `4d39bb7`
+  ([[../DEVLOG.md]]). The tests that need Windows, EnergyPlus 25.2, 26.1 or 26.2, the Future Weather Generator or
+  pyfwg did not run here: the whole suite is left for the machine of the author.
+- **Next step**: the answer of the author on the design; then the hooks of the ATHB and of the PMV, check 4 of
+  `verify_accim_simulation`, `run_ep` and the GUI (the entry "A4 and A6" of [[../TODO.md]]), and the time that eppy
+  takes to write the models.
+
 ## 2026-11-24 — What the session of Claude Science of 2026-11-24 left for the repository (branch `v1.2.0`, on the server)
 
 - **Objective**: the author asked for what the sandbox of Claude Science could not do with its uncommitted changes (the

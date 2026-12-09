@@ -11,6 +11,65 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-09 — The models keep the arguments of the hooks of the SET, and the parametric module simulates each model with the hook made from it
+
+- **Status**: provisional, pending author (Claude Code, the model Claude Fable 5.2, in the work that takes the
+  setpoints of the SET to the parametric module; the branch `claude/parametric-set-setpoints`, a pull request against
+  `v1.2.0`). The design of the kept arguments is the one that the entry "A4 and A6" of `TODO.md` proposed "for the
+  author" (the lines of an EMS program that no calling manager runs); the question is open in [[questions.md]].
+- **Context**: the setpoints of the SET (`apply_set_setpoints`) and of comfort standard 24 (`apply_sun2026_setpoints`)
+  are those of a hook of the backend of the Python API of EnergyPlus, a Python object whose arguments were only in the
+  object that the function returned. The parametric module simulates each model with besos, which writes it to a
+  temporary file and runs EnergyPlus on it, in worker processes that read each model again from a backup file and
+  apply the parameters of the row to it: nothing there can carry a Python object from the main process to the
+  simulation of each row, and the parameters must change the arguments of the hook row by row. Options considered:
+  (a) the model keeps the arguments, as the lines of an EMS program that nothing runs; (b) a file next to the IDF
+  (JSON), which the copies of besos (`in.idf` in a temporary folder), the backups and the checkpoints of the module
+  would lose; (c) the hooks pickled and given to the workers, which cannot follow the modifiers of the parameters
+  (besos calls them with the model only) and does not serve the files of the models of other tools; (d) comments in
+  the IDF, which eppy does not keep.
+- **Decision**:
+  1. Option (a), for the hooks of the SET and of comfort standard 24: the EMS program `HookArguments`, with a line
+     `set HookArg_<argument> = <number>` for each argument that is not None (`accim.sim.ems.hook_arguments`). Only
+     numbers: the kind of the hook (1, `SetSetpointHook`; 2, `Sun2026SetpointHook`), the method, the mode of the mean
+     radiant temperature and the posture are kept by their numbers, and `temperature_range` as two arguments. The
+     zones, the keys and the schedules of the People objects are not kept: the model has them
+     (`SetSetpointHook.from_model` reads them as the functions that prepare the model do).
+  2. `hook_from_model` and `hook_from_file` make the hook again; `modify_set_setpoints` changes the arguments that
+     change no other object of the model (not `method`, `tr_mode`, `ems_fallback` nor whether an input is read from
+     the People objects), by making the hook with them, and writes again the programs of the fallback of the EMS.
+  3. `run_kept_hook_simulation` runs each simulation in a new process, started with `subprocess` (a process loads
+     the API of one EnergyPlus version; the first calls of pythermalcomfort must be made before that library is
+     loaded; an error inside the library must not end the study; and the processes of a pool cannot start processes
+     with `multiprocessing` on every platform).
+  4. The parametric module has two parameters types, `'set setpoints'` and `'sun2026 setpoints'`, with the argument
+     `setpoints_arguments` for the arguments of the functions that prepare the models, instead of defaults for the
+     setpoints of the SET, which `apply_set_setpoints` has not. A patch of `besos.eplus_funcs.run_energyplus` sends the
+     models whose zones need a hook to `run_kept_hook_simulation` and raises an error for those that keep no arguments
+     (the hooks of the ATHB and of the PMV), which besos simulated until now without their setpoints, in silence; the
+     models of comfort standard 24 with the fallback of the EMS run with EnergyPlus alone.
+  5. The parameters of the occupants are `set_met`, `set_clo`, `set_air_speed` and `set_air_speed_heating`, not
+     `met`, `clo` and `air_speed`: the workers find the modifier of each column of the plan by its name in
+     `params_dicts.all_params`, whatever the parameters type is, so every name there is taken from the additional
+     parameters of the studies, and those three are too likely there.
+  6. The modifiers change one argument at a time, so they do not check that the heating setpoint of the SET is lower
+     than the cooling one (`check=False`): `sampling_full_set` leaves the crossed combinations out,
+     `run_parametric_simulation` checks its plan before simulating, and `set_parameters` warns when the values of
+     both overlap. An optimisation fails when it evaluates a crossed pair: nothing repairs it (as the m-n filter
+     moves the intercept of the custom model), so their ranges must not overlap.
+  7. The test simulations that list the available outputs run with EnergyPlus alone, without the hook
+     (`_without_setpoint_hooks`): only the names of the outputs are read from them.
+- **Consequences**: the models of `apply_set_setpoints` and `apply_sun2026_setpoints` have one more EMS program,
+  which changes no result (two days of July of the sample model with EnergyPlus 25.1, with and without the program:
+  the same ESO files with EnergyPlus alone, with the fallback of the EMS, and with the backend of the API and the
+  hook), and the arguments changed in a model give the results of the model prepared with them, digit by digit
+  (`tests/core/test_hook_arguments.py`). A simulation with the hook takes longer than with EnergyPlus alone, since the
+  EMS programs run in Python and the model is read and written again in the new process (`DEVLOG.md` has the times:
+  some 20 s more for each simulation, and a year of the sample model in 62 s with `'set setpoints'` and in 6 min 9 s
+  with comfort standard 24, against 25 s): the studies of comfort standard 24 should take the fallback of the EMS.
+  Pending, in the entry "A4 and A6" of `TODO.md`: the arguments of the hooks of the ATHB and of the PMV, check 4 of
+  `verify_accim_simulation` with the kept arguments, and `run_ep` and the GUI making the hook of each model.
+
 ## 2026-11-24 — The validation study of F3 in mixed mode: the hooks in mixed mode, the PMV setpoints as temperature setpoints, five cases and thirteen locations
 
 - **Status**: accepted (the author, on 2026-11-23 and 2026-11-24, in the session of Claude Science on the article with

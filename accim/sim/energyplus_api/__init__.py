@@ -20,10 +20,13 @@ during the simulation::
     run_simulation('model[CS_INT EN16798[...].idf', 'weather.epw', after_programs=[raise_cooling_setpoints])
 
 :func:`accim.run.run_ep` runs the IDFs and EPWs of a folder with ``backend='api'``.
+:func:`run_kept_hook_simulation` runs a model with the hook of the setpoints that the model keeps (those of the SET,
+:mod:`accim.sim.comfort_hooks`), in a new process (since accim 1.2.0, :mod:`accim.sim.energyplus_api.model_hooks`).
 """
 
 from accim.sim.energyplus_api.controller import CALLING_POINTS, ErlController
 from accim.sim.energyplus_api.idf import EmsDefinition, prepare_for_api, read_ems
+from accim.sim.energyplus_api.model_hooks import run_kept_hook_simulation
 from accim.sim.energyplus_api.runner import (SimulationResult, finish_hooks, prepare_hooks, run_simulation,
                                              run_simulations)
 from accim.sim.energyplus_api.runtime import MINIMUM_API_VERSION, load_energyplus_api
@@ -39,6 +42,7 @@ __all__ = [
     'finish_hooks',
     'prepare_hooks',
     'read_ems',
+    'run_kept_hook_simulation',
     'run_simulation',
     'run_simulations',
 ]

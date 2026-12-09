@@ -3873,3 +3873,86 @@ entradas dadas, y falla con el código anterior; `tests/core/test_indoor_adaptat
 **La documentación** se construye con los mismos 47 avisos que en `5032816`, ninguno del uso detallado; la sección
 4.9.4 y las referencias a `pmv-hook-setpoints`, `set-setpoints` y `setpoint-limits` se resuelven. Las secciones 4.1.2 y
 4.7.6 recogen lo anterior.
+
+## 84. Las consignas del SET en el módulo paramétrico: el modelo guarda los argumentos de su gancho
+
+El 9 de diciembre se llevaron al módulo paramétrico las consignas del SET (`apply_set_setpoints`) y las del estándar
+de confort 24 (`apply_sun2026_setpoints`), que hasta entonces no se podían variar en una simulación paramétrica ni en
+una optimización. El diseño es provisional, pendiente del autor (`notes/decisions.md` y `notes/questions.md`).
+
+**El problema.** Esas consignas no salen del EMS del modelo: las calcula en cada paso un gancho del backend de la API
+de Python de EnergyPlus, un objeto de Python cuyos argumentos solo estaban en el objeto que devolvía la función que
+preparaba el modelo (la entrada «A4 and A6» de `TODO.md`). El módulo paramétrico simula cada modelo con besos, que lo
+escribe en un archivo temporal y lanza EnergyPlus sobre él, en procesos que leen el modelo de una copia y le aplican
+los parámetros de la fila; ahí no hay por dónde pasar un objeto de Python, y los parámetros tienen que cambiar los
+argumentos del gancho fila a fila.
+
+**El modelo guarda los argumentos** (`accim/sim/ems/hook_arguments.py`, nuevo). Las dos funciones escriben ahora en
+el modelo el programa EMS `HookArguments`, con una línea `set HookArg_<argumento> = <número>` por argumento. Ningún
+`ProgramCallingManager` ni otro programa lo ejecuta, así que EnergyPlus lo lee y no cambia ningún resultado (se
+comprobó con y sin el programa, con EnergyPlus solo y con el backend de la API). Solo se guardan números: el tipo de
+gancho (1, `SetSetpointHook`; 2, `Sun2026SetpointHook`), el método, el modo de la temperatura radiante media y la
+postura van por su código (`_KEPT_CODES` en `comfort_hooks.py`), y los argumentos que valen `None` no se guardan. Las
+zonas y los objetos People no se guardan, porque el modelo ya los tiene. `hook_arguments_of_file` los lee del texto
+del archivo, sin eppy.
+
+**Rehacer y cambiar el gancho** (`accim/sim/comfort_hooks.py`). `SetSetpointHook.kept_arguments()` da lo que se
+guarda y `from_model()` rehace el gancho; `hook_from_model` y `hook_from_file` son las funciones de uso, y devuelven
+`None` si el modelo no guarda argumentos (los ganchos del ATHB y del PMV, con `kept_kind = None`, todavía no los
+guardan). `modify_set_setpoints(building, check=True, **argumentos)` cambia los argumentos que no tocan ningún otro
+objeto del modelo: construye el gancho con los nuevos valores para validarlos y, si no son válidos, no cambia nada. En
+los modelos con el respaldo del EMS reescribe sus programas (`_kept_feedback`). No cambia `method`, `tr_mode`,
+`ems_fallback` ni si una entrada se lee de los objetos People, porque eso cambia sensores, salidas y programas.
+
+**Simular con el gancho del modelo** (`accim/sim/energyplus_api/model_hooks.py`, nuevo). `run_kept_hook_simulation`
+rehace el gancho desde el archivo y simula con el backend de la API en un proceso nuevo, lanzado con `subprocess` (el
+intérprete y el `sys.path` del proceso actual): un proceso solo carga la API de una versión de EnergyPlus,
+pythermalcomfort tiene que llamarse antes de cargarla, un fallo dentro de la biblioteca no debe tumbar el estudio, y
+los procesos de un pool no siempre pueden crear procesos con `multiprocessing`. El resultado y los avisos de la
+simulación vuelven como una línea de JSON por la salida estándar, y los avisos se emiten de nuevo en el proceso que
+espera.
+
+**El módulo paramétrico** (`accim/parametric_and_optimisation`). Dos tipos de parámetros nuevos, `'set setpoints'` y
+`'sun2026 setpoints'`, con el argumento `setpoints_arguments` (los argumentos de la función que prepara los modelos;
+las consignas del SET no tienen valores por defecto). El constructor añade el ACCIS como con los modelos de accim y
+después las consignas (`set_setpoints.py`, nuevo, tiene las comprobaciones: `check_setpoints_arguments`,
+`check_buildings`, `apply_setpoints`, `check_hook_backend`, `check_parameters` y `check_plan`). Los modificadores
+(`funcs_for_besos/param_set.py`, nuevo) llaman a `modify_set_setpoints(..., check=False)`: cambian un argumento cada
+vez, así que no pueden comprobar que la consigna de calefacción quede por debajo de la de refrigeración; eso lo
+comprueban `sampling_full_set` (descarta las combinaciones cruzadas), `run_parametric_simulation` (revisa el plan
+antes de simular) y el propio gancho al construirse. Los parámetros de los ocupantes se llaman `set_met`, `set_clo` y
+`set_air_speed`, y no `met`, `clo` y `air_speed`, porque los procesos de trabajo buscan el modificador de cada
+columna del plan por su nombre en `params_dicts.all_params`, sea cual sea el tipo de parámetros, y esos tres nombres
+son demasiado probables entre los parámetros adicionales de un estudio.
+
+**El parche de besos** (`patches.py`). `_ensure_run_energyplus_runs_setpoint_hooks` envuelve
+`besos.eplus_funcs.run_energyplus`: lee el texto de cada `in.idf` y, si tiene zonas que necesitan un gancho (las de
+`ApplyHookSetpoints_<zone>` sin el respaldo del EMS), lo simula con `run_kept_hook_simulation`; si el modelo no
+guarda argumentos (ATHB, PMV), lanza un error en lugar de simularlo sin sus consignas, que es lo que pasaba hasta
+ahora. Los demás modelos van por besos como antes. El parche de la copia de `in.idf` lo aplica primero, para que la
+copia envuelva también estas simulaciones; `_without_setpoint_hooks()` lo desactiva en las simulaciones de prueba que
+solo listan las salidas disponibles.
+
+**Lo que cuesta.** Con el gancho, los programas EMS se ejecutan en Python y el modelo se lee y se escribe otra vez en
+el proceso nuevo: cada simulación tarda unos 20 s más, dure lo que dure, y más tiempo por cada día simulado. Con el
+modelo de ejemplo de dos zonas (EnergyPlus 25.1, salidas horarias), un año tarda 62 s con `'set setpoints'` (la
+tabla de consignas) y 6 min 9 s con el estándar 24 (bisección en cada paso), frente a 25 s con EnergyPlus solo; dos
+días de julio, 22 y 51 s frente a 1.2 s (`DEVLOG.md`). Los modelos del estándar 24 con el respaldo del EMS
+(`setpoints_arguments={'ems_fallback': True}`) no necesitan gancho y van a la velocidad de siempre: es la vía para
+los estudios grandes y las optimizaciones de ese estándar. Buena parte de esos 20 s es eppy escribiendo el modelo
+(`TODO.md`, la entrada del 9 de diciembre sobre los objetos `Schedule:Compact`).
+
+**Los tests**: `tests/core/test_hook_arguments.py` (los argumentos guardados, rehacer y cambiar el gancho, y la
+simulación con el gancho del modelo, con EnergyPlus) y
+`tests/parametric_and_optimisation/test_set_setpoints_parameters.py` (los tipos de parámetros, las comprobaciones, el
+parche de besos con EnergyPlus sustituido por funciones de prueba, y dos simulaciones paramétricas con EnergyPlus, una
+por cada vía). El test con EnergyPlus del primero compara los archivos ESO dígito a dígito: son idénticos con el gancho
+rehecho desde el archivo y con el objeto que preparó el modelo, con y sin el programa `HookArguments`, y con el modelo
+cambiado con `modify_set_setpoints` (la consigna de refrigeración del SET de 27 a 25 °C) y el modelo preparado
+directamente con ese valor. Para esas comparaciones los modelos que se leen y se vuelven a guardar se leen con
+`numbers_as_text(only_wide=True)`: sin él, eppy escribe con 7 cifras los coeficientes de las curvas del VRF y el modelo
+ya es otro (hasta 2.7e-10 K en las temperaturas de zona y 1.1e-3 J en las energías horarias del 15 de julio).
+
+**Queda pendiente** (la entrada «A4 and A6» de `TODO.md`): los argumentos de los ganchos del ATHB y del PMV, el
+check 4 de `verify_accim_simulation` con los argumentos guardados, y que `run_ep` y la GUI rehagan el gancho de cada
+modelo.

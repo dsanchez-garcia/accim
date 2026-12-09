@@ -17,14 +17,20 @@
 """Mappings between public parameter names and IDF modifier callables.
 
 Exports dictionaries for predefined ACCIM models, custom ACCIM models,
-APMV setpoints, and a merged `all_params` dictionary.
+APMV and ePMV setpoints, the setpoints of the SET and of comfort standard 24,
+and a merged `all_params` dictionary.
 
 The names of the parameters are those of the arguments of :mod:`accim.sim` (``comfort_standard``, ``category``,
 ``comfort_mode``...). The names of accim 0.x (``ComfStand``, ``CAT``, ``ComfMod``...), and those of the development
 of accim 1.2.0 (``heating_setpoint_floor`` and ``cooling_setpoint_ceiling``, now ``heating_setpoint_minimum`` and
 ``cooling_setpoint_maximum``), in :data:`LEGACY_PARAMETER_NAMES`, keep working with a DeprecationWarning (see
 :func:`resolve_parameter_name`). The
-modifier functions keep the names of the EMS variables that they set (``modify_ComfStand``...).
+modifier functions keep the names of the EMS variables that they set (``modify_ComfStand``...). The parameters of the
+occupants of the setpoints of the SET are ``set_met``, ``set_clo``, ``set_air_speed`` and ``set_air_speed_heating``
+(the arguments ``met``, ``clo``, ``air_speed`` and ``air_speed_heating`` of
+:func:`accim.sim.comfort_hooks.apply_set_setpoints`): the simulations find the modifier of each parameter in
+:data:`all_params` by its name, whatever the parameters type is, so the names of the parameters of accim must not be
+those that the additional parameters of a study can have.
 
 Usage
 -----
@@ -40,7 +46,7 @@ import functools
 import re
 import warnings
 
-from accim.parametric_and_optimisation.funcs_for_besos import param_accis, param_apmv
+from accim.parametric_and_optimisation.funcs_for_besos import param_accis, param_apmv, param_set
 from accim.sim.arguments import DEPRECATED_ARGUMENT_NAMES
 from accim.sim.ems.custom_regimes import REGIME_INPUTS
 
@@ -129,12 +135,60 @@ epmv_setpoints_params = {
     'activity_level': param_apmv.change_activity_level_all_zones,
     'air_velocity': param_apmv.change_air_velocity_all_zones,
 }
+#: The parameters of the ACCIS that act on the setpoints that a hook gives to it (:mod:`accim.sim.ems.hook_setpoints`:
+#: the rounding and the tolerance of the setpoints, their minimum and maximum, the mode of the HVAC system and the
+#: windows of mixed mode, which follow them, and the limiter of their drift), with their modifiers of the accim
+#: predefined models; those of the comfort standard, its category and its comfort mode are not parameters of these
+#: setpoints, which replace those of the comfort standard
+hook_accis_params = {name: accim_predef_model_params[name] for name in (
+    'setpoint_accuracy',
+    'setpoint_tolerance',
+    'heating_setpoint_minimum',
+    'cooling_setpoint_maximum',
+    'hvac_mode',
+    'ventilation_control',
+    'opening_factor_max_temp_diff',
+    'opening_factor_min_temp_diff',
+    'min_opening_factor',
+    'ventilation_setpoint_offset',
+    'min_outdoor_temp_offset',
+    'max_wind_speed',
+    'drift_mode',
+    'max_drift_rate',
+    'alpha_indoor',
+    'delta_cool',
+    'delta_heat',
+    'initial_T_rm_in',
+)}
+set_setpoints_params = {
+    # The setpoints of the SET (accim 1.2.0; accim.sim.comfort_hooks.apply_set_setpoints)
+    'set_cooling_setpoint': param_set.modify_set_cooling_setpoint,
+    'set_heating_setpoint': param_set.modify_set_heating_setpoint,
+    # The occupants of the SET, in the models prepared with numbers of them (not with those of the People objects)
+    'set_met': param_set.modify_set_met,
+    'set_clo': param_set.modify_set_clo,
+    'set_air_speed': param_set.modify_set_air_speed,
+    'set_air_speed_heating': param_set.modify_set_air_speed_heating,
+    **hook_accis_params,
+}
+sun2026_setpoints_params = {
+    # Comfort standard 24, INT Sun2026 SET (accim 1.2.0; accim.sim.comfort_hooks.apply_sun2026_setpoints)
+    'tsv_limit': param_set.modify_tsv_limit,
+    'set_offset': param_set.modify_set_offset,
+    'set_air_speed_heating': param_set.modify_set_air_speed_heating,
+    # The fallback of the EMS (ems_fallback=True)
+    'ems_relaxation': param_set.modify_ems_relaxation,
+    'ems_slope': param_set.modify_ems_slope,
+    **hook_accis_params,
+}
 
 all_params = {}
 all_params.update(accim_predef_model_params)
 all_params.update(accim_custom_model_params)
 all_params.update(apmv_setpoints_params)
 all_params.update(epmv_setpoints_params)
+all_params.update(set_setpoints_params)
+all_params.update(sun2026_setpoints_params)
 
 #: The coefficients of each regime of the custom model (``custom_regimes``, accim 1.2.0) that are parameters of the
 #: accim custom models: ``custom_regime_<regime>_<field>``, such as ``custom_regime_1_slope``, with these fields of

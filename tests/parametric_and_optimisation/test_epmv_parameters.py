@@ -27,5 +27,5 @@ def test_the_parameters_of_the_epmv_setpoints():
 
 
 def test_the_parameters_types():
-    with pytest.raises(KeyError, match='"apmv setpoints" or "epmv setpoints"'):
+    with pytest.raises(KeyError, match='"apmv setpoints", "epmv setpoints", "set setpoints" or "sun2026 setpoints"'):
         _simulation('xpmv setpoints')

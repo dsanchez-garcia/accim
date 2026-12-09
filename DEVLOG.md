@@ -35,6 +35,113 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 
 ## Entries
 
+### 2026-12-09
+#### [done] The setpoints of the SET in the parametric module: the models keep the arguments of their hook (branch `claude/parametric-set-setpoints`, a pull request against `v1.2.0`)
+- Context: the parametric module had four parameters types (the accim predefined and custom models, and the aPMV and
+  ePMV setpoints); the setpoints of the SET (`apply_set_setpoints`) and of comfort standard 24
+  (`apply_sun2026_setpoints`) are those of a hook of the backend of the Python API of EnergyPlus, a Python object that
+  besos cannot run and whose arguments were not in the model (the entry "A4 and A6" of `TODO.md`), so a parametric
+  simulation or an optimisation could not vary them, and the models prepared for a hook that besos simulated ran
+  without their setpoints, in silence.
+- Changes:
+  - `accim/sim/ems/hook_arguments.py` (new): the EMS program `HookArguments`, which nothing runs, with a line
+    `set HookArg_<argument> = <number>` for each argument (`program_lines`, `set_hook_arguments`, `hook_arguments`,
+    `hook_arguments_of_file`).
+  - `accim/sim/comfort_hooks.py`: `SetSetpointHook.kept_arguments()` and `from_model()` (and those of
+    `Sun2026SetpointHook`), `hook_from_model()`, `hook_from_file()` and `modify_set_setpoints()`;
+    `apply_set_setpoints` and `apply_sun2026_setpoints` keep the arguments of their hook in the model (with those of
+    the fallback of the EMS). The hooks of the ATHB and of the PMV keep none (`kept_kind = None`).
+  - `accim/sim/energyplus_api/model_hooks.py` (new): `run_kept_hook_simulation()`, the simulation of a model with the
+    hook that it keeps, in a new process started with `subprocess`, whose result and warnings come back as JSON.
+  - `accim/parametric_and_optimisation`: `set_setpoints.py` (new: the checks of the arguments, of the models, of the
+    parameters and of the plan), `funcs_for_besos/param_set.py` (new: the modifiers), `params_dicts.py`
+    (`hook_accis_params`, `set_setpoints_params`, `sun2026_setpoints_params`), `parameters.py` (the lists of the
+    parameters and a class for each one), `patches.py` (`_ensure_run_energyplus_runs_setpoint_hooks`, which the patch
+    of the copies of `in.idf` applies first, and `_without_setpoint_hooks`), `funcs_for_besos/param_accis.py`
+    (`drop_invalid_param_combinations` leaves out the crossed setpoints of the SET) and `main.py` (the parameters
+    types `'set setpoints'` and `'sun2026 setpoints'` and the argument `setpoints_arguments` of `SimulationBase`,
+    `ParametricSimulation` and `OptimisationSimulation`; `get_available_parameters`, `set_parameters`,
+    `sampling_full_set`, `set_evaluator`, `run_parametric_simulation` and the test simulations of the available
+    outputs).
+  - Tests: `tests/core/test_hook_arguments.py` (13) and
+    `tests/parametric_and_optimisation/test_set_setpoints_parameters.py` (17); `test_legacy_names.py` (the ten new
+    parameters have no names of accim 0.x) and `test_epmv_parameters.py` (the message of the parameters types).
+  - Docs: the section *The setpoints of the SET* of `docs/source/parametric_and_optimisation.rst`, section 4.9.2 of
+    the detailed use (the arguments that the model keeps) and 4.9.1 (check 4), and the four new modules in the API
+    reference.
+- Files: those above, `CHANGELOG.md`, `TODO.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 84), `notes/decisions.md`,
+  `notes/questions.md`, `notes/work-log.md`.
+- Verification (a Linux container, EnergyPlus 25.1, Python 3.12, pythermalcomfort and numba of `accim[comfort]`):
+  - The new tests, in their last state: `tests/core/test_hook_arguments.py`, 13 passed (4 min 11 s);
+    `tests/parametric_and_optimisation/test_set_setpoints_parameters.py`, `test_epmv_parameters.py` and
+    `test_legacy_names.py`, 37 passed (4 min 34 s). Three of them simulate with EnergyPlus.
+  - The folder `tests/parametric_and_optimisation`: 526 passed, 18 skipped and 6 failed (11 min 31 s, with other
+    simulations running), against 508 passed, 18 skipped and 7 failed at `4d39bb7` in the same container (6 min
+    34 s): the 17 new tests, and `test_identify_variable_key_pattern_with_a_model_moved_with_its_schedule_files`,
+    which did not find `ReadVarsESO` at `4d39bb7` (`accim/utils/outputs.py` looks for it in `/usr/local/bin`, where
+    a link to that of the installation was made between both runs). The six that fail in both runs are those of
+    `test_plotting_parametric_new_methods.py` (`'FigureCanvasBase' object has no attribute 'get_renderer'`: the
+    matplotlib backend of the container).
+  - `tests/core`, with a process of pytest for each file. The files of the hooks (those that name `comfort_hooks`, its
+    functions and classes or the study script): `test_comfort_hooks.py`, 55 passed (30 min 57 s);
+    `test_sun2026_set.py`, `test_people_set_inputs.py`, `test_pierce_set.py` and `test_missing_hook.py`, 53 passed
+    (31 min 55 s); `test_drift_limiter.py`, `test_indoor_adaptation.py`, `test_indoor_adaptation_study.py`,
+    `test_table_optional_outputs.py` and `test_verification.py`, 103 passed and 1 failed (40 min 24 s):
+    `test_the_limiter_in_energyplus_with_both_backends`, which did not find `ReadVarsESO` either and passed with that
+    link (1 min 44 s). The backend of the API and the text of the numbers: `test_energyplus_api.py`, 33 passed (5 min
+    54 s), and `test_numbers_as_text.py`, 5 passed (7 min 10 s). The 24 files that import the parametric package or
+    the GUI (`test_gui.py`, `test_printed_messages.py`, `test_setpoint_limits.py`, `test_jpn_aqilah2025.py`,
+    `test_existing_hvac.py`, `test_outdoor_metric.py`, `test_pmv_input_parameters.py`...): 532 passed, 53 skipped and
+    8 failed; the 8 are those of `test_energyplus_versions.py`, which expect the folders of EnergyPlus of Windows
+    (`C:/EnergyPlusV25-2-0/Energy+.idd`, where Linux has `/usr/local/EnergyPlus-25-2-0/Energy+.idd`) and fail the same
+    at `4d39bb7`. Of the 53 skipped, 29 are the tests of `test_gui.py` that open windows: with a virtual display
+    (`xvfb-run`), that file gives 133 passed (4 min 43 s). Of the other 49 files of `tests/core`, which use neither
+    the hooks, the parametric package nor the GUI, 21 had been run when this entry was written (408 passed and 11
+    skipped) and the others were running, the golden master among them. The other tests skipped are those that need
+    EnergyPlus 25.2, 26.1 or 26.2, or EnergyPlus in the folders of Windows, the Future Weather Generator and pyfwg:
+    the whole suite is left for the machine of the author. The tests call `energyplus.exe`: in the container, a link
+    to `energyplus` in the folder of the installation.
+  - The results, digit by digit (`test_the_simulation_with_the_hook_that_the_model_keeps`: 15 July of the sample
+    model in Seville, `vrf_ac`, setpoints of 21 and 27 °C of the SET): the ESO files are identical with the hook made
+    from the file in a new process and with the hook that prepared the model; with and without the program
+    `HookArguments`; and with the model changed with `modify_set_setpoints` (a cooling setpoint of 25 °C of the SET)
+    and the model prepared with it. The copy without the program and the changed model are read with
+    `numbers_as_text(only_wide=True)`: read without it and saved, the copy had the coefficients of the curves of the
+    VRF system with 7 significant digits, and 869 of the some 2,600 lines of data of its ESO file differed (up to
+    2.7e-10 K in the zone temperatures and 1.1e-3 J in the hourly energies), which the first version of the test took
+    for an effect of the program. With EnergyPlus alone (two days of July, comfort standard 24 with the fallback of
+    the EMS), the ESO file is also the same with and without the program (5,693 lines, and the same 25 warnings).
+  - The parametric module, end to end (two days of July of the sample model in Seville, hourly outputs): with
+    `'set setpoints'`, the cooling electricity went from 267 MJ with a cooling setpoint of 28 °C of the SET to 372 MJ
+    with 25 °C, and the cooling setpoints of the zones were those of the tables of each hook; with `'sun2026
+    setpoints'`, from 271 MJ with the band of ±0.5 of TSV to 109 MJ with ±1.0 with the hook, and from 283 to 121 MJ
+    with the fallback of the EMS, which EnergyPlus simulated alone. With two processes, the four rows of the cooling
+    setpoints of 25 and 28 °C of the SET and the clothing insulations of 0.5 and 0.7 clo: 372, 441, 267 and 310 MJ
+    (2 min 4 s, with the tests running). Two optimisations (NSGA-II, 4 evaluations, one process): `set_offset` from
+    1.0 to 4.0 with the fallback, 1 min 18 s (about 20 s for each evaluation), and `set_cooling_setpoint` from 25 to
+    28 °C with the hook, 2 min 38 s (about 39 s for each one). The other samplings (`sampling_lhs`,
+    `sampling_full_factorial`, `sampling_sobol`, `sampling_morris` and `sampling_custom`) make their plans with the
+    new parameters (not simulated): with ranges of both setpoints of the SET that overlap, `set_parameters` warns, and
+    the plans of the Latin hypercube, Sobol and Morris had a crossed row each, which `check_plan` refuses.
+  - The times of the simulations themselves (the same model, with other processes running in the 4 CPUs of the
+    container): with the hook of `'set setpoints'` (its table), 21.9 s for 2 days, 27.9 s for 7, 36.0 s for 31 and
+    61.8 s for a year, against 1.2, 1.5, 2.7 and 24.6 s with EnergyPlus alone; with the hook of comfort standard 24
+    (the bisection in each timestep), 51.2, 64.0, 71.4 and 368.7 s (6 min 9 s), against 1.2, 2.5, 3.1 and 23.8 s; and
+    with its fallback of the EMS, EnergyPlus alone, 1.3, 2.6, 2.2 and 27.1 s. So the factor of 15 between the
+    backends of an earlier note was that of two days: the backend of the API has a fixed time of some 20 s, and a
+    year takes 2.5 times as long with the table and 15 times with the bisection.
+  - Most of that fixed time is eppy 0.6.7 writing the model (the new entry of `TODO.md`): `saveas` of the sample model
+    with the ACCIS and the setpoints of the SET takes 23.5 to 25.4 s, of which 18.9 to 22.6 s are its 45
+    `Schedule:Compact` objects (`EpBunch.__repr__` calculates the units of the 10,001 fields of their IDD object for
+    each of them); with the units read from a table made once for each IDD object, 2.2 s and the same file, byte by
+    byte. It is not changed here: besos writes the model of each simulation the same way, with every parameters
+    type.
+  - The docs build (Sphinx 9.1.1, without the notebooks): 95 warnings, those of `4d39bb7` (the same messages, at
+    other lines); the new section of the parametric module, its link and the four new modules of the API
+    reference are in the HTML.
+- Next step: the answer of the author on the provisional design (`notes/questions.md`); then the rest of the entry
+  "A4 and A6" of `TODO.md` (the hooks of the ATHB and of the PMV, check 4 of the verification, `run_ep` and the GUI).
+
 ### 2026-11-24
 #### [done] The study in mixed mode with EnergyPlus: its tests, the hooks in mixed mode and the indicators of the tables made with `block_zone_hierarchy` (branch `v1.2.0`)
 - Context: the entry below (Claude Science, in the working tree, without a commit) left four things for the repository:

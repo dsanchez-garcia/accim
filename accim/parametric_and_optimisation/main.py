@@ -52,12 +52,15 @@ import accim.parametric_and_optimisation.parameters as params
 from accim.parametric_and_optimisation.analysis import AnalysisMixin
 from accim.parametric_and_optimisation.plotting import PlottingMixin
 from accim.parametric_and_optimisation.patches import (GlobalAllCapsDict, _ensure_run_building_writes_all_digits,
-                                                       _ensure_run_energyplus_copies_in_idf, _patched_eval_func,
-                                                       _patched_to_platypus, _register_comfort_standards)
+                                                       _ensure_run_energyplus_copies_in_idf,
+                                                       _ensure_run_energyplus_runs_setpoint_hooks, _patched_eval_func,
+                                                       _patched_to_platypus, _register_comfort_standards,
+                                                       _without_setpoint_hooks)
 from accim.parametric_and_optimisation.mn_filter import MNFilter, MNFilterMapping
 from accim.parametric_and_optimisation.file_cleanup import normalize_sim_file_cleanup_options, sim_file_policy_will_remove_extension, prune_simulation_output_files
 from accim.parametric_and_optimisation._pareto import non_dominated_mask
 import accim.parametric_and_optimisation.params_dicts as params_dicts
+import accim.parametric_and_optimisation.set_setpoints as set_setpoints
 allowed_output_freqs = Literal['timestep', 'hourly', 'daily', 'monthly', 'runperiod']
 
 # Default coefficients of the custom comfort model (comfort_standard 99), those of ASHRAE 55 with 80 % acceptability:
@@ -483,6 +486,7 @@ def _run_single_evaluation_worker(
     from besos.parameters import Parameter
     from besos.objectives import MeterReader, VariableReader
 
+    # It also makes BESOS simulate the models whose setpoints are those of a hook with it (since accim 1.2.0)
     _ensure_run_energyplus_copies_in_idf()
     _ensure_run_building_writes_all_digits()
 
@@ -3137,7 +3141,8 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             self,
             buildings: Union[Any, List] = None,
             epws: list = None,
-            parameters_type: Literal['accim custom model', 'accim predefined model', 'apmv setpoints', 'epmv setpoints', None] = None,
+            parameters_type: Literal['accim custom model', 'accim predefined model', 'apmv setpoints', 'epmv setpoints',
+                                     'set setpoints', 'sun2026 setpoints', None] = None,
             output_type: Literal['standard', 'custom', 'detailed', 'simplified'] = 'standard',
             keep_existing_outputs: bool = True,
             output_frequencies: List[allowed_output_freqs] = ['hourly'],
@@ -3164,6 +3169,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             existing_hvac_radiant_setpoints: bool = True,
             report_long_term_discomfort: bool = False,
             long_term_range: Optional[Sequence[Any]] = None,
+            setpoints_arguments: Optional[dict] = None,
     ):
         """Initialize the simulation base instance.
         
@@ -3173,7 +3179,19 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             the simulations run copies of the models in other folders (since accim 1.2.0; before, EnergyPlus stopped
             with the severe error ``Schedule:File="...", File Name: "..." not found``).
         :param epws: a list of .epw filenames
-        :param parameters_type: to specify the type of parameters that should be used
+        :param parameters_type: to specify the type of parameters that should be used: 'accim predefined model',
+            'accim custom model', 'apmv setpoints', 'epmv setpoints' or, since accim 1.2.0, 'set setpoints' (the
+            setpoints of the standard effective temperature, SET:
+            :func:`accim.sim.comfort_hooks.apply_set_setpoints`) and 'sun2026 setpoints' (comfort standard 24, INT
+            Sun2026 SET: :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`). With the last two, the models get
+            the ACCIS, as with the accim predefined and custom models and with the same arguments, and then those
+            setpoints, which a hook of the backend of the Python API of EnergyPlus gives to the ACCIS in each
+            timestep: each of their simulations runs with that backend and the hook, in its own process, and takes
+            longer than with EnergyPlus alone (2.5 times in a year of the sample model with 'set setpoints', and 15
+            times with 'sun2026 setpoints'; they need pythermalcomfort and a model of EnergyPlus 24.2 or later). The
+            models of 'sun2026 setpoints' prepared with the fallback of the EMS
+            (``setpoints_arguments={'ems_fallback': True}``) need no hook, and are simulated as those of the other
+            parameters types. See :mod:`accim.parametric_and_optimisation.set_setpoints`.
         :param output_type: to specify the outputs that are going to be requested
         :param keep_existing_outputs: to keep or remove existing outputs
         :param output_frequencies: output frequency specification
@@ -3188,7 +3206,10 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         :param vrf_eer: forwarded to ``accim.sim.accis.add_accis_to_idf``.
         :param vrf_cop: forwarded to ``accim.sim.accis.add_accis_to_idf``.
         :param hvac_zone_map: forwarded to ``accim.sim.accis.add_accis_to_idf``.
-        :param bypass_add_accis: True to skip the internal addAccis execution
+        :param bypass_add_accis: True to skip the internal addAccis execution. With 'set setpoints' and 'sun2026
+            setpoints', the models then have the ACCIS already: those that also have the setpoints (prepared with
+            ``apply_set_setpoints`` or ``apply_sun2026_setpoints`` of accim 1.2.0 or later, whose arguments they keep)
+            are simulated as they are, and the others get the setpoints (``setpoints_arguments``).
         :param building: legacy alias for buildings, accepted for backward compatibility
         :param accim_results_root: optional base directory used to resolve relative
             out_dir paths for simulation outputs.
@@ -3216,6 +3237,14 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             its Table B.5, by the running mean outdoor temperature of each timestep
             (:func:`accim.sim.ems.long_term_discomfort.long_term_limits`); a ``ValueError`` with 'apmv setpoints'
             and 'epmv setpoints', whose range is that of their setpoints.
+        :param setpoints_arguments: with 'set setpoints' and 'sun2026 setpoints' (since accim 1.2.0), a dictionary
+            with the arguments of the function that prepares the models (``apply_set_setpoints`` or
+            ``apply_sun2026_setpoints``, but for the model and ``output_frequencies``), the values of the models that
+            the parameters of the study do not change: for instance ``{'set_cooling_setpoint': 27,
+            'set_heating_setpoint': 21, 'met': 1.1, 'clo': 0.5, 'air_speed': 0.1}`` (the setpoints of 'set setpoints'
+            have no defaults) or ``{'comfort_mode': 1, 'ems_fallback': True}``. None (the default) for the defaults
+            of the function, and, with ``bypass_add_accis=True``, for the models that already have the setpoints. A
+            ``ValueError`` with the other parameters types.
         
         Usage
         -----
@@ -3253,6 +3282,8 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         is_accim_custom_model = False
         is_apmv_setpoints = False
         is_epmv_setpoints = False
+        is_set_setpoints = False
+        is_sun2026_setpoints = False
         if parameters_type == 'accim custom model':
             setpoint_type = 'temperature'
             is_accim_custom_model = True
@@ -3265,10 +3296,21 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         elif parameters_type == 'epmv setpoints':
             setpoint_type = 'PMV'
             is_epmv_setpoints = True
+        elif parameters_type == 'set setpoints':
+            # The setpoints of the SET are given to the ACCIS with temperature setpoints (since accim 1.2.0)
+            setpoint_type = 'temperature'
+            is_set_setpoints = True
+        elif parameters_type == 'sun2026 setpoints':
+            setpoint_type = 'temperature'
+            is_sun2026_setpoints = True
         elif parameters_type is None:
             setpoint_type = None
         else:
-            raise KeyError(f'String {parameters_type} entered in argument parametric_simulation_type is not supported. Valid strings are: "accim custom model", "accim predefined model", "apmv setpoints" or "epmv setpoints".')
+            raise KeyError(f'String {parameters_type} entered in argument parametric_simulation_type is not supported. Valid strings are: "accim custom model", "accim predefined model", "apmv setpoints", "epmv setpoints", "set setpoints" or "sun2026 setpoints".')
+        # The setpoints that a hook gives to the ACCIS: those of the SET and of comfort standard 24
+        is_hook_setpoints = is_set_setpoints or is_sun2026_setpoints
+        # The arguments of those setpoints (a ValueError if they are given with another parameters type)
+        setpoints_arguments = set_setpoints.check_setpoints_arguments(parameters_type, setpoints_arguments)
         allowed_script_types = ['vrf_mm', 'vrf_ac', 'ex_ac']
         if script_type not in allowed_script_types:
             raise ValueError(f'Invalid script_type: {script_type}. Allowed values are: {allowed_script_types}')
@@ -3278,7 +3320,11 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         allowed_output_type = ['standard', 'custom', 'detailed', 'simplified']
         if output_type not in allowed_output_type:
             raise ValueError(f'Invalid output_type: {output_type}. Allowed values are: {allowed_output_type}')
-        if is_accim_custom_model or is_accim_predef_model:
+        if is_hook_setpoints:
+            # Before the models are changed: those that already have the setpoints of a hook, and the setpoints of
+            # the SET that have no defaults
+            set_setpoints.check_buildings(self.buildings, parameters_type, setpoints_arguments, bypass_add_accis)
+        if is_accim_custom_model or is_accim_predef_model or is_hook_setpoints:
             self.script_type = script_type
             self.setpoint_type = setpoint_type
             self.supply_air_temp_input_method = supply_air_temp_input_method
@@ -3318,6 +3364,17 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
                         report_long_term_discomfort=report_long_term_discomfort,
                         long_term_range=long_term_range,
                     )
+            if is_hook_setpoints:
+                # The models with the ACCIS get the setpoints (those that already have them are left as they are)
+                set_setpoints.apply_setpoints(self.buildings, parameters_type, setpoints_arguments,
+                                              self.output_frequencies)
+                # pythermalcomfort and the EnergyPlus version, before the simulations of the models that need the hook
+                models_with_hook = set_setpoints.check_hook_backend(self.buildings)
+                if models_with_hook and verbose:
+                    print(f'The setpoints of {len(models_with_hook)} of the {len(self.buildings)} models are those of '
+                          f'a hook of the Python API of EnergyPlus: each of their simulations runs with the API '
+                          f'backend of accim in its own process, and takes longer than with EnergyPlus alone (time '
+                          f'one simulation before a large study).')
         elif is_apmv_setpoints or is_epmv_setpoints:
             if long_term_range is not None:
                 raise ValueError("long_term_range is the range of the temperature setpoints of the ACCIS: with "
@@ -3346,6 +3403,9 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         self.is_accim_predef_model = is_accim_predef_model
         self.is_apmv_setpoints = is_apmv_setpoints
         self.is_epmv_setpoints = is_epmv_setpoints
+        self.is_set_setpoints = is_set_setpoints
+        self.is_sun2026_setpoints = is_sun2026_setpoints
+        self.setpoints_arguments = dict(setpoints_arguments)
         self.bypass_add_accis = bypass_add_accis
 
         for b in self.buildings:
@@ -5484,11 +5544,14 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             temp_prefix='temp_reduced_runtime',
         )
         try:
-            available_outputs = print_available_outputs_mod(
-                building_for_testsim,
-                out_dir='available_outputs',
-                keep_out_dir=keep_available_outputs,
-            )
+            # Only the names of the outputs of this test simulation are read, which are the same without the hook of
+            # the setpoints of the model (those of the SET): EnergyPlus alone runs it, several times faster
+            with _without_setpoint_hooks():
+                available_outputs = print_available_outputs_mod(
+                    building_for_testsim,
+                    out_dir='available_outputs',
+                    keep_out_dir=keep_available_outputs,
+                )
         finally:
             if temp_path is not None:
                 try:
@@ -5757,12 +5820,15 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
 
                     run_error = None
                     try:
-                        run_building(
-                            building_for_testsim,
-                            out_dir=out_dir,
-                            epw=self.epws[0],
-                            stdout_mode='Verbose',
-                        )
+                        # Only the RDD and MDD files of this test simulation are read, which are the same without
+                        # the hook of the setpoints of the model (those of the SET)
+                        with _without_setpoint_hooks():
+                            run_building(
+                                building_for_testsim,
+                                out_dir=out_dir,
+                                epw=self.epws[0],
+                                stdout_mode='Verbose',
+                            )
                     except Exception as exc:
                         run_error = exc
 
@@ -6467,6 +6533,10 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             available_params = [i for i in params_dicts.apmv_setpoints_params.keys()]
         elif getattr(self, 'is_epmv_setpoints', False):
             available_params = [i for i in params_dicts.epmv_setpoints_params.keys()]
+        elif getattr(self, 'is_set_setpoints', False):
+            available_params = [i for i in params_dicts.set_setpoints_params.keys()]
+        elif getattr(self, 'is_sun2026_setpoints', False):
+            available_params = [i for i in params_dicts.sun2026_setpoints_params.keys()]
         else:
             available_params = []
         return available_params
@@ -6626,6 +6696,11 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         elif self.is_accim_predef_model and len(accis_params_dict) > 0:
             if descriptors_has_range:
                 raise KeyError('Accim predefined models approach is only valid with options descriptors.')
+        elif getattr(self, 'is_set_setpoints', False) or getattr(self, 'is_sun2026_setpoints', False):
+            # The parameters of the setpoints of the SET are tried in a copy of each model, so that those that a model
+            # cannot take are found now and not in the first simulation (since accim 1.2.0)
+            set_setpoints.check_parameters([b for b in (self.buildings or [self.building]) if b is not None],
+                                           accis_params_dict)
         if not (descriptors_has_options or descriptors_has_range):
             parameters_list = []
         else:
@@ -6997,9 +7072,11 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             parameters_values_df = pd.DataFrame()
         else:
             parameters_values_df = make_all_combinations(parameters_values)
-            if self.is_accim_predef_model or self.is_accim_custom_model:
+            if (self.is_accim_predef_model or self.is_accim_custom_model
+                    or getattr(self, 'is_set_setpoints', False) or getattr(self, 'is_sun2026_setpoints', False)):
                 # The combinations that are not valid (also a minimum heating setpoint that is not lower than the
-                # maximum cooling setpoint, since accim 1.2.0)
+                # maximum cooling setpoint, since accim 1.2.0; and, with the setpoints of the SET, a heating setpoint
+                # of the SET that is not lower than the cooling one)
                 parameters_values_df = bf_accim.drop_invalid_param_combinations(parameters_values_df)
         self.parameters_values_df = parameters_values_df
         self._apply_mn_filter_to_samples('sampling_full_set')
@@ -8175,6 +8252,8 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         b = building if building is not None else self.building
         # The copies that BESOS simulates keep all the digits of the numbers of the model (since accim 1.2.0)
         _ensure_run_building_writes_all_digits()
+        # The models whose setpoints are those of a hook (those of the SET) are simulated with it (since accim 1.2.0)
+        _ensure_run_energyplus_runs_setpoint_hooks()
         problem = _problem_for_evaluator(self.problem)
         evaluator = EvaluatorEP(problem=problem, building=b, epw=epw, out_dir=out_dir)
         # BESOS sets up the inputs, outputs and constraints of the problem with the model of the evaluator, not its
@@ -9752,6 +9831,10 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             df = params_dicts.rename_legacy_parameter_columns(df, "The plan 'df'")
 
         df = self._filter_plan_by_mn_filter(df, context='run_parametric_simulation')
+        if getattr(self, 'is_set_setpoints', False):
+            # The hook of the rows whose setpoints of the SET cross each other cannot be made: they are found before
+            # the simulations, since theirs would fail after those of the rows before them (since accim 1.2.0)
+            set_setpoints.check_plan(df, self.buildings)
 
         out_dir = self._resolve_results_out_dir(
             out_dir=out_dir,
@@ -13592,7 +13675,8 @@ class ParametricSimulation(SimulationBase):
             self,
             buildings: Union[Any, List] = None,
             epws: list = None,
-            parameters_type: Literal['accim custom model', 'accim predefined model', 'apmv setpoints', 'epmv setpoints', None] = None,
+            parameters_type: Literal['accim custom model', 'accim predefined model', 'apmv setpoints', 'epmv setpoints',
+                                     'set setpoints', 'sun2026 setpoints', None] = None,
             output_type: Literal['standard', 'custom', 'detailed', 'simplified'] = 'standard',
             keep_existing_outputs: bool = True,
             output_frequencies: List[allowed_output_freqs] = ['hourly'],
@@ -13618,13 +13702,15 @@ class ParametricSimulation(SimulationBase):
             existing_hvac_radiant_setpoints: bool = True,
             report_long_term_discomfort: bool = False,
             long_term_range: Optional[Sequence[Any]] = None,
+            setpoints_arguments: Optional[dict] = None,
     ):
         """Initialize a parametric simulation.
         
         :param buildings: one BESOS/eppy IDF object or a list of IDF objects.
         :param epws: one EPW filename or a list of EPW filenames.
         :param parameters_type: parameter workflow to prepare: accim custom model,
-            accim predefined model, apmv setpoints, epmv setpoints, or None.
+            accim predefined model, apmv setpoints, epmv setpoints, set setpoints or sun2026 setpoints (the
+            setpoints of the SET and of comfort standard 24, since accim 1.2.0: see ``SimulationBase``), or None.
         :param output_type: output selection preset used by addAccis.
         :param keep_existing_outputs: keep existing IDF output objects when addAccis runs.
         :param output_frequencies: output frequencies requested from EnergyPlus.
@@ -13639,7 +13725,9 @@ class ParametricSimulation(SimulationBase):
         :param vrf_eer: forwarded to ``accim.sim.accis.add_accis_to_idf``.
         :param vrf_cop: forwarded to ``accim.sim.accis.add_accis_to_idf``.
         :param hvac_zone_map: forwarded to ``accim.sim.accis.add_accis_to_idf``.
-        :param bypass_add_accis: skip addAccis/apply_apmv_setpoints preparation.
+        :param bypass_add_accis: skip addAccis/apply_apmv_setpoints preparation (with set setpoints and sun2026
+            setpoints, the models then have the ACCIS, and those without the setpoints get them: see
+            ``SimulationBase``).
         :param building: legacy alias for buildings, accepted for backward compatibility.
         :param accim_results_root: optional base directory used to resolve
             relative output directories.
@@ -13666,6 +13754,12 @@ class ParametricSimulation(SimulationBase):
             its Table B.5, by the running mean outdoor temperature of each timestep
             (:func:`accim.sim.ems.long_term_discomfort.long_term_limits`); a ``ValueError`` with 'apmv setpoints'
             and 'epmv setpoints', whose range is that of their setpoints.
+        :param setpoints_arguments: with 'set setpoints' and 'sun2026 setpoints' (since accim 1.2.0), a dictionary
+            with the arguments of ``accim.sim.comfort_hooks.apply_set_setpoints`` or ``apply_sun2026_setpoints`` (but
+            for the model and ``output_frequencies``), the values of the models that the parameters of the study do
+            not change, such as ``{'set_cooling_setpoint': 27, 'set_heating_setpoint': 21, 'met': 1.1, 'clo': 0.5,
+            'air_speed': 0.1}`` or ``{'ems_fallback': True}``; None for the defaults of the function (see
+            ``SimulationBase``).
         
         Usage
         -----
@@ -13704,6 +13798,7 @@ class ParametricSimulation(SimulationBase):
             existing_hvac_radiant_setpoints=existing_hvac_radiant_setpoints,
             report_long_term_discomfort=report_long_term_discomfort,
             long_term_range=long_term_range,
+            setpoints_arguments=setpoints_arguments,
         )
         # Parametric-specific attributes
         self.outputs_param_simulation = None
@@ -13794,7 +13889,8 @@ class OptimisationSimulation(SimulationBase):
             self,
             buildings: Union[Any, List] = None,
             epws: list = None,
-            parameters_type: Literal['accim custom model', 'accim predefined model', 'apmv setpoints', 'epmv setpoints', None] = None,
+            parameters_type: Literal['accim custom model', 'accim predefined model', 'apmv setpoints', 'epmv setpoints',
+                                     'set setpoints', 'sun2026 setpoints', None] = None,
             output_type: Literal['standard', 'custom', 'detailed', 'simplified'] = 'standard',
             keep_existing_outputs: bool = True,
             output_frequencies: List[allowed_output_freqs] = ['hourly'],
@@ -13820,13 +13916,15 @@ class OptimisationSimulation(SimulationBase):
             existing_hvac_radiant_setpoints: bool = True,
             report_long_term_discomfort: bool = False,
             long_term_range: Optional[Sequence[Any]] = None,
+            setpoints_arguments: Optional[dict] = None,
     ):
         """Initialize an optimisation simulation.
         
         :param buildings: one BESOS/eppy IDF object or a list of IDF objects.
         :param epws: one EPW filename or a list of EPW filenames.
         :param parameters_type: parameter workflow to prepare: accim custom model,
-            accim predefined model, apmv setpoints, epmv setpoints, or None.
+            accim predefined model, apmv setpoints, epmv setpoints, set setpoints or sun2026 setpoints (the
+            setpoints of the SET and of comfort standard 24, since accim 1.2.0: see ``SimulationBase``), or None.
         :param output_type: output selection preset used by addAccis.
         :param keep_existing_outputs: keep existing IDF output objects when addAccis runs.
         :param output_frequencies: output frequencies requested from EnergyPlus.
@@ -13841,7 +13939,9 @@ class OptimisationSimulation(SimulationBase):
         :param vrf_eer: forwarded to ``accim.sim.accis.add_accis_to_idf``.
         :param vrf_cop: forwarded to ``accim.sim.accis.add_accis_to_idf``.
         :param hvac_zone_map: forwarded to ``accim.sim.accis.add_accis_to_idf``.
-        :param bypass_add_accis: skip addAccis/apply_apmv_setpoints preparation.
+        :param bypass_add_accis: skip addAccis/apply_apmv_setpoints preparation (with set setpoints and sun2026
+            setpoints, the models then have the ACCIS, and those without the setpoints get them: see
+            ``SimulationBase``).
         :param building: legacy alias for buildings, accepted for backward compatibility.
         :param accim_results_root: optional base directory used to resolve
             relative output directories.
@@ -13868,6 +13968,12 @@ class OptimisationSimulation(SimulationBase):
             its Table B.5, by the running mean outdoor temperature of each timestep
             (:func:`accim.sim.ems.long_term_discomfort.long_term_limits`); a ``ValueError`` with 'apmv setpoints'
             and 'epmv setpoints', whose range is that of their setpoints.
+        :param setpoints_arguments: with 'set setpoints' and 'sun2026 setpoints' (since accim 1.2.0), a dictionary
+            with the arguments of ``accim.sim.comfort_hooks.apply_set_setpoints`` or ``apply_sun2026_setpoints`` (but
+            for the model and ``output_frequencies``), the values of the models that the parameters of the study do
+            not change, such as ``{'set_cooling_setpoint': 27, 'set_heating_setpoint': 21, 'met': 1.1, 'clo': 0.5,
+            'air_speed': 0.1}`` or ``{'ems_fallback': True}``; None for the defaults of the function (see
+            ``SimulationBase``).
         
         Usage
         -----
@@ -13906,6 +14012,7 @@ class OptimisationSimulation(SimulationBase):
             existing_hvac_radiant_setpoints=existing_hvac_radiant_setpoints,
             report_long_term_discomfort=report_long_term_discomfort,
             long_term_range=long_term_range,
+            setpoints_arguments=setpoints_arguments,
         )
         # Optimization-specific attributes
         self.outputs_optimisation = None

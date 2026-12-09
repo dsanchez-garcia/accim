@@ -24,7 +24,25 @@ it here as answered).
 
 ## Open
 
-None. The four questions of 2026-11-18 (the windows of the model on the design days in full air-conditioning, check 2
+### 2026-12-09 — How the models keep the arguments of the hooks of the SET
+
+- Context: the parametric module needed the arguments of the hooks of the SET and of comfort standard 24 in the model
+  itself (its parameters types `'set setpoints'` and `'sun2026 setpoints'`). They are kept as the lines of an EMS
+  program that nothing runs, `HookArguments` (`set HookArg_<argument> = <number>`), the design that the entry "A4 and
+  A6" of `TODO.md` proposed for the author.
+- Why it matters: the output IDFs of `apply_set_setpoints` and `apply_sun2026_setpoints` have one more EMS program
+  (the results do not change), and the hooks of the ATHB and of the PMV, `verify_accim_simulation`, `run_ep` and the
+  GUI would follow the same design.
+- Options considered: (a) the EMS program, implemented; (b) a file next to the IDF; (c) the hooks pickled for the
+  workers; (d) comments in the IDF. See
+  [[decisions.md#2026-12-09 — The models keep the arguments of the hooks of the SET, and the parametric module simulates each model with the hook made from it|the provisional decision of 2026-12-09]],
+  which also has the other choices of the implementation (the names of the parameters, `setpoints_arguments`, a new
+  process for each simulation, the setpoints that cross each other).
+- Owner: the author.
+- Status: open (implemented provisionally with option (a)).
+
+No other one. The four questions of 2026-11-18 (the windows of the model on the design days in full
+air-conditioning, check 2
 with the HVAC system on in a part of the previous timestep, the static setpoints of IND IMAC, and `AddAccis` with
 comfort standard 24) were decided on 2026-11-19 by Claude Code, to which the author delegated them; the question of
 2026-11-18 on the digits of the curves of the VRF systems in the output IDFs of AddAccis and the question of 2026-11-17

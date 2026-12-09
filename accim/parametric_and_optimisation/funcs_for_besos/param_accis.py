@@ -267,7 +267,9 @@ def drop_invalid_param_combinations(samples_df):
     setpoint of JPN Aqilah 2025 is not lower than its static cooling setpoint (`static_heating_setpoint` and
     `static_cooling_setpoint`), and, since the self-audit of 2026-11-11 (finding A9), those whose window of the limiter
     of the drift of the setpoints (`drift_mode` 'window' or 2) is narrower than twice the tolerance of the setpoints
-    (`delta_heat` + `delta_cool` < 2·`setpoint_tolerance`, which crosses the setpoints of the thermostats). The
+    (`delta_heat` + `delta_cool` < 2·`setpoint_tolerance`, which crosses the setpoints of the thermostats), and those
+    whose heating setpoint of the SET is not lower than the cooling one (`set_heating_setpoint` and
+    `set_cooling_setpoint` of the parameters type 'set setpoints', whose hook cannot be made with them). The
     columns can have the names of accim 0.x and those of the development of accim 1.2.0 (`heating_setpoint_floor` and
     `cooling_setpoint_ceiling`, finding A23 of the same self-audit), which are kept.
 
@@ -334,6 +336,8 @@ def drop_invalid_param_combinations(samples_df):
         'static_heating_setpoint': 'static_heating_setpoint', 'static_cooling_setpoint': 'static_cooling_setpoint',
         'drift_mode': 'drift_mode', 'delta_heat': 'delta_heat', 'delta_cool': 'delta_cool',
         'setpoint_tolerance': 'ASTtol',
+        # The setpoints of the SET (the parameters type 'set setpoints', accim 1.2.0)
+        'set_heating_setpoint': 'set_heating_setpoint', 'set_cooling_setpoint': 'set_cooling_setpoint',
     }
     columns = {new: (old if old in samples_df.columns and new not in samples_df.columns else new)
                for new, old in legacy_names.items()}
@@ -373,6 +377,8 @@ def drop_invalid_param_combinations(samples_df):
         lambda v: v('min_opening_factor') < 0 or v('min_opening_factor') > 1,
         lambda v: v('heating_setpoint_minimum') >= v('cooling_setpoint_maximum'),
         lambda v: v('static_heating_setpoint') >= v('static_cooling_setpoint'),
+        # The setpoints of the SET that cross each other, with which their hook cannot be made
+        lambda v: v('set_heating_setpoint') >= v('set_cooling_setpoint'),
         # The window of the limiter of the drift narrower than twice the tolerance of the setpoints (finding A9 of the
         # self-audit of 2026-11-11, accim.sim.ems.drift_limiter.check_window_width)
         narrow_window,
