@@ -94,6 +94,7 @@ def run_simulation(
     after_programs: Sequence[Hook] = (),
     verbose: bool = False,
     raise_errors: bool = True,
+    idf_writer: str = 'eppy_units_table',
 ) -> SimulationResult:
     """Run a simulation with the Python API of EnergyPlus, which runs the EMS programs of the model in Python.
 
@@ -136,11 +137,16 @@ def run_simulation(
     :param verbose: True to print the messages of EnergyPlus.
     :param raise_errors: True to raise an error if the EMS programs fail or EnergyPlus ends with a fatal
         error; False to return it in the result.
+    :param idf_writer: How eppy writes the copy of the model that EnergyPlus simulates (since accim 1.2.0):
+        'eppy_units_table' (the default), with the units of the fields read from a table, which with eppy 0.6 writes
+        the same file in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is.
     :raises RuntimeError: If the simulation fails and ``raise_errors`` is True.
+    :raises ValueError: If ``idf_writer`` is not one of those two.
     """
-    from accim.sim.accis import load_idf, numbers_as_text
+    from accim.sim.accis import check_idf_writer, load_idf, numbers_as_text, units_from_table
     from accim.sim.schedule_files import absolute_schedule_files
 
+    check_idf_writer(idf_writer)
     idf = Path(idf).resolve()
     version = read_idf_version(idf)
     warn_without_setpoint_hook([idf], before_programs, stacklevel=3)
@@ -164,7 +170,8 @@ def run_simulation(
         # there), and then its output files are moved to the output directory
         model_file = Path(folder) / 'model' / 'in.idf'
         model_file.parent.mkdir()
-        model.saveas(str(model_file))
+        with units_from_table(idf_writer):
+            model.saveas(str(model_file))
         run_folder = Path(folder) / 'output'
         run_folder.mkdir()
         args = ['-d', str(run_folder), '-p', output_prefix, '-s', output_suffix]
@@ -265,7 +272,8 @@ def run_simulations(
         stays loaded: the hooks with a method ``prepare()`` (:func:`prepare_hooks`, such as the hook of the SET with
         ``method='bisection'``) must get it called before any library of the API is loaded in the process.
     :param kwargs: Arguments of :func:`run_simulation` for all the simulations (the hooks must be functions
-        defined at the top level of a module, so that they can be sent to the processes). The models prepared for the
+        defined at the top level of a module, so that they can be sent to the processes; ``idf_writer`` is how their
+        processes write the copies of the models). The models prepared for the
         setpoints of a hook that get none before their EMS programs (``before_programs``) are simulated without them,
         with one warning for all of them (:func:`warn_without_setpoint_hook`).
     :return: The results, in the order of the jobs. The simulations that fail have an ``error``.

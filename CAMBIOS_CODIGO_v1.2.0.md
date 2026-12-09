@@ -4005,3 +4005,105 @@ optim.set_parameters(accis_params_dict={'set_midpoint': (22.0, 26.0),   # °C de
 en `tests/parametric_and_optimisation/test_set_setpoints_parameters.py`, un hipercubo latino de 12 muestras cuyo plan
 acepta `check_plan` y cuyos ganchos tienen todos la consigna de calefacción por debajo de la de refrigeración, y los
 errores anteriores.
+
+## 86. La tabla de las unidades de los campos: eppy 0.6 escribe los modelos en una fracción del tiempo
+
+Segunda de las ampliaciones del 9 de diciembre (`TODO.md`), y la primera hecha en Claude Code en el servidor del
+autor, donde corre la suite entera (Windows, las cinco versiones de EnergyPlus instaladas y eppy 0.5.69).
+
+**El problema.** eppy 0.6.1 a 0.6.7, las versiones que instala `pip` hoy, escriben las unidades de cada campo en su
+comentario (`!- Maximum Value {W}`; eppy 0.5.69 escribía los comentarios sin ellas). Para escribir un objeto,
+`EpBunch.__repr__` pide las unidades de todos los campos del objeto del IDD, no solo de los que tiene el objeto
+(`units = [self.getunits(comm) for comm in self.objls]`), y cada `getunits` busca su campo en la lista de nombres con
+`objls.index(fieldname)`: el tiempo de un objeto crece con el cuadrado del número de campos de su objeto del IDD, y el
+de `Schedule:Compact` tiene 10 001 en el IDD de EnergyPlus 25.1. Guardar el modelo de ejemplo de dos zonas con el ACCIS
+y las consignas del SET (561 objetos, 45 de ellos `Schedule:Compact`) tarda 34 s con eppy 0.6.7 en el servidor (Python
+3.14, Windows; 18 a 25 s en el contenedor de Linux de la sección 84), frente a 0,1 s con eppy 0.5.69. Y lo pagaba cada
+modelo que escribe accim: los IDF de salida de `AddAccis`, la copia que simula `run_ep` y cada modelo de una simulación
+paramétrica o de una optimización, que besos escribe con eppy.
+
+**La decisión del autor** (`notes/decisions.md`, 9 de diciembre): el código de accim sigue siendo el de eppy y besos,
+para poder leerlo; la tabla de las unidades se usa por defecto, porque es más rápida y el resultado es el mismo, con un
+argumento para volver a eppy tal cual.
+
+**El ayudante** (`accim/sim/accis.py`, junto a `numbers_with_all_digits()`): el contexto
+`units_from_table(idf_writer='eppy_units_table')`. Mientras está abierto, `eppy.bunch_subclass.getunits` (la función a
+la que pregunta `EpBunch.__repr__`) es un objeto `_UnitsTable`, que responde con una tabla `{campo: unidades}` de cada
+objeto del IDD. La tabla se hace la primera vez que eppy pregunta por un campo de ese objeto del IDD, con los datos que
+el propio eppy guarda en cada objeto (`objls`, los nombres de los campos, y `objidd`, su IDD), y da lo mismo que la
+función de eppy: las unidades del primer campo de cada nombre (el que encuentra `list.index`), o `None` si no tiene. Lo
+que no está en la tabla se le pregunta a la función de eppy, que vuelve a su sitio al cerrar el contexto. eppy sigue
+escribiendo cada modelo con su propio `__repr__`; solo cambia quién responde a «¿qué unidades tiene este campo?».
+
+```python
+with numbers_with_all_digits(), units_from_table(idf_writer):
+    idf.savecopy(path)
+```
+
+- `'eppy_units_table'` (por defecto) usa la tabla; `'eppy'` es eppy tal cual, también dentro de otro contexto de la
+  tabla (manda el contexto más interior).
+- Con una versión de eppy que no escribe unidades (sin `getunits`, como la 0.5.69 del entorno del autor) no se
+  sustituye nada.
+- Las tablas se buscan por la lista `objidd` del objeto, que es la misma para todos los objetos de un objeto del IDD;
+  cada tabla guarda su lista, de modo que el `id` de una lista nunca es el de otra. Si eppy amplía el IDD de un objeto
+  extensible, la lista es otra y tiene su propia tabla.
+
+**El argumento `idf_writer`** está en las funciones y clases que escriben modelos: `AddAccis`, `run_ep` (los dos
+backends), `run_simulation` (y, a través de ella, `run_simulations` y `run_kept_hook_simulation`), `SimulationBase`,
+`ParametricSimulation` y `OptimisationSimulation`, `print_available_outputs_mod`, `identify_variable_key_pattern`,
+`modify_timesteps_path`, `set_occupancy_to_always_path`, `set_operative_temp_control`, `relative_schedule_files`,
+`absolute_schedule_files` y `apply_heating_activation_time_sch`. La GUI escribe con el valor por defecto (su tarea de
+las consignas del PMV guarda dentro del contexto), y también las herramientas del repositorio que guardan modelos
+(`tools/indoor_adaptation_study.py` y `tools/compare_backends.py`).
+
+**Cómo llega a los procesos que lanza accim.** `check_idf_writer` valida el valor y `active_idf_writer()` da el del
+contexto abierto más interior (o el valor por defecto fuera de ellos). Con eso:
+
+- `run_ep` con el backend del EMS: eppy escribe las copias en el proceso principal (`prepare_run`, dentro de
+  `runIDFs`), así que basta envolver esa llamada en el contexto.
+- `run_ep` con el backend de la API: cada simulación corre en su proceso, que recibe `idf_writer` entre los argumentos
+  de `run_simulation`, solo cuando no es el valor por defecto.
+- El módulo paramétrico: el objeto guarda `idf_writer` y llama a besos dentro del contexto. El parche de
+  `besos.eplus_funcs.run_building` (el que ya escribía todas las cifras de los números) escribe la copia de cada
+  simulación en el contexto de `active_idf_writer()`. Los procesos de las simulaciones en paralelo lo reciben en sus
+  `worker_kwargs`; los de platypus, como el atributo `_accim_idf_writer` del evaluador (que pone `set_evaluator`); y el
+  proceso de una simulación con el gancho del modelo, en el JSON de `run_kept_hook_simulation`. En los tres casos, solo
+  cuando no es el valor por defecto: los argumentos de las tareas existentes, y los tests que los comparan, son los de
+  antes.
+
+**El resultado.** Con eppy 0.6.7, el archivo escrito con la tabla es idéntico, byte a byte, al que escribe eppy solo
+(671 034 bytes el modelo de ejemplo con el ACCIS y las consignas del SET), y tarda 0,4 s en lugar de 34 s. Medido el 9
+de diciembre en el servidor, con ese modelo, EnergyPlus 25.1 y salidas horarias:
+
+| | eppy 0.5.69 | eppy 0.6.7 con la tabla | eppy 0.6.7 tal cual (`'eppy'`) |
+| :--- | ---: | ---: | ---: |
+| `saveas` del modelo | 0,1 s | 0,4 s | 34 s |
+| Dos días con el gancho de la tabla del SET (`run_kept_hook_simulation`) | 10,9 s | 10,7 s | 44,4 s |
+| Un año con ese gancho | 56,4 s | 60,4 s | 89,0 s |
+| Dos días con el gancho del estándar 24 (bisección) | 49,5 s | 49,7 s | 80,0 s |
+| Un año con ese gancho | 7 min 32 s | 7 min 26 s | no medido |
+| Cada fila de una simulación paramétrica de dos días, `'set setpoints'` | 13,2 s | 14,0 s | 89,8 s |
+| Cada fila, estándar 24 con el respaldo del EMS (EnergyPlus solo) | 4,9 s | 5,3 s | 47,4 s |
+
+Es decir: con la tabla, eppy 0.6.7 da los tiempos de eppy 0.5.69, y sin ella cada modelo escrito cuesta 34 s más (dos
+veces en cada simulación con gancho del módulo paramétrico, porque el proceso del gancho lo escribe otra vez, más la
+copia de seguridad, una vez por estudio). EnergyPlus solo, con el mismo modelo, tarda 2,1 s en los dos días y
+33 s en el año. Los tiempos de la sección 84 eran los del contenedor de Linux con eppy 0.6.7 tal cual; la
+documentación (`docs/source/parametric_and_optimisation.rst`, «The time of the simulations», y los docstrings de
+`accim.sim.energyplus_api.model_hooks` y `accim.parametric_and_optimisation.set_setpoints`) tiene ahora los del
+servidor.
+
+**Los tests.** `tests/core/test_idf_writer.py` (16) y
+`tests/parametric_and_optimisation/test_parametric_idf_writer.py` (10). Los dos de los archivos corren en procesos
+nuevos, con una versión de eppy que escribe las unidades y con otra que no: la del entorno y la de la carpeta de la
+variable de entorno `ACCIM_OTHER_EPPY` (hecha con `pip install --target <carpeta> --no-deps eppy==0.6.7`); sin ella se
+saltan, como los de las otras versiones de EnergyPlus. Con eppy 0.6.7 se comparan byte a byte el modelo de ejemplo con
+el ACCIS y un IDF de salida de `AddAccis`, escritos con la tabla y por eppy solo, y se comprueba que la tabla responde
+por todos los campos (a la función de eppy no se le pregunta nada mientras se escribe el modelo) y que da las unidades
+de eppy. Con eppy 0.5.69 se comprueba que el contexto no toca nada de `eppy.bunch_subclass` y que los archivos son los
+de eppy. El resto comprueba, sin depender de la versión de eppy, la tabla, los contextos anidados y que cada sitio
+escribe en el contexto de su `idf_writer` (incluidos los procesos: los argumentos de los workers, el evaluador, el
+JSON del proceso del gancho y una simulación real con `run_simulation`).
+
+**Queda pendiente** (`TODO.md`): avisar a eppy del coste de `EpBunch.__repr__` (lo decide el autor). Las opciones de
+la implementación que no eligió el autor están en `notes/decisions.md` como provisionales.

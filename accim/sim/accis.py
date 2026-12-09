@@ -21,7 +21,7 @@ import warnings
 from contextlib import contextmanager
 from io import StringIO
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import pandas as pd
 
@@ -135,8 +135,9 @@ from accim.sim.results_size import SIZE_COLUMNS, SimulationSize, estimate_simula
 from accim.sim.standards import definition_of
 from accim.sim.targets import resolve_targets
 
-__all__ = ['AddAccis', 'add_accis_to_idf', 'addAccis', 'gen_outputs_df', 'load_idf', 'modify_accis',
-           'numbers_as_text', 'numbers_with_all_digits']
+__all__ = ['AddAccis', 'IDF_WRITERS', 'active_idf_writer', 'add_accis_to_idf', 'addAccis', 'check_idf_writer',
+           'gen_outputs_df', 'load_idf', 'modify_accis', 'numbers_as_text', 'numbers_with_all_digits',
+           'units_from_table']
 
 Number = Union[int, float]
 
@@ -311,6 +312,129 @@ def numbers_with_all_digits():
 def _all_digits(value, width=None):
     """``scientificnotation`` of eppy that writes the numbers as they are."""
     return value
+
+
+#: The ways in which accim writes the models with eppy, the values of the argument ``idf_writer`` of its functions and
+#: classes that write them (since accim 1.2.0): 'eppy_units_table' (the default), eppy with the units of the fields
+#: read from a table (:func:`units_from_table`), and 'eppy', eppy as it is
+IDF_WRITERS = ('eppy_units_table', 'eppy')
+#: The values of ``idf_writer`` of the contexts of :func:`units_from_table` that are open, the innermost one last
+_ACTIVE_IDF_WRITERS: List[str] = []
+
+
+def check_idf_writer(idf_writer: str) -> str:
+    """Check the argument ``idf_writer`` of the functions and classes of accim that write models with eppy.
+
+    :param idf_writer: One of :data:`IDF_WRITERS`.
+    :return: ``idf_writer``.
+    :raises ValueError: If it is not one of them.
+    """
+    if not isinstance(idf_writer, str) or idf_writer not in IDF_WRITERS:
+        raise ValueError(f'{idf_writer!r} is not a valid idf_writer. Valid values: {list(IDF_WRITERS)}.')
+    return idf_writer
+
+
+def active_idf_writer() -> str:
+    """The ``idf_writer`` of the innermost context of :func:`units_from_table` that is open in this process, or the
+    default ('eppy_units_table') outside them (since accim 1.2.0): how the code that writes a model inside another
+    tool writes it, such as the copies of the models that BESOS simulates for the parametric module
+    (:mod:`accim.parametric_and_optimisation.patches`), and the process that such a simulation starts."""
+    return _ACTIVE_IDF_WRITERS[-1] if _ACTIVE_IDF_WRITERS else IDF_WRITERS[0]
+
+
+@contextmanager
+def units_from_table(idf_writer: str = 'eppy_units_table'):
+    """A context in which eppy reads the units of the fields that it writes from a table (since accim 1.2.0), so that
+    eppy 0.6 writes the models in a fraction of its time, and the same files, byte by byte.
+
+    eppy 0.6.1 and later write the units of each field in its comment (``!- Maximum Value {W}``; eppy 0.5.69 and
+    earlier wrote the comments without them). To write an object, ``eppy.bunch_subclass.EpBunch.__repr__`` asks
+    ``eppy.bunch_subclass.getunits`` for the units of every field of the IDD object of that object, not only of the
+    fields that the object has, and each answer looks the field up in the list of the names of those fields
+    (``list.index``): the time of an object grows with the square of the number of fields of its IDD object, and that
+    of Schedule:Compact has 10,001 in the IDD of EnergyPlus 25.1. Measured on 2026-12-09 with eppy 0.6.7 (Python 3.14
+    on Windows), ``saveas`` of the sample model of two zones with the ACCIS and the setpoints of the SET (561 objects,
+    45 of them Schedule:Compact) takes 34 s, and 0.4 s in this context, with the same file (671,034 bytes); eppy
+    0.5.69 takes 0.1 s (662,196 bytes, without the units).
+
+    In this context, eppy asks a function that reads the units from a table of the fields of each IDD object, made
+    the first time that eppy asks for one of them, from the names of the fields and the IDD that eppy itself keeps in
+    the object (the units of the first field of each name, which is the one that ``list.index`` finds); what a table
+    lacks is asked to eppy's own function. eppy still writes every model, with its own ``__repr__``, and its function
+    comes back at the end of the context.
+
+    accim writes its models in this context (decided by the author on 2026-12-09): the output IDFs of ``AddAccis``,
+    the copies that the runners simulate (``run_ep`` with both backends, and
+    :func:`accim.sim.energyplus_api.run_simulation`), the models of the parametric module (the copies that BESOS
+    writes with eppy, and their backups), and the files that the functions of :mod:`accim.utils.editing`,
+    :mod:`accim.sim.schedule_files`, :mod:`accim.sim.chile_funcs`, :mod:`accim.utils.outputs` and the graphical user
+    interface save. Their argument ``idf_writer`` is that of this context. In your own code with eppy 0.6::
+
+        from accim.sim.accis import units_from_table
+        with units_from_table():
+            idf.saveas('model.idf')
+
+    :param idf_writer: 'eppy_units_table' (the default) for the table; 'eppy' for eppy as it is, also inside another
+        context of this function. Nothing changes either with the versions of eppy that write no units (those without
+        ``getunits``, such as eppy 0.5.69).
+    :raises ValueError: If ``idf_writer`` is not one of :data:`IDF_WRITERS`.
+    """
+    check_idf_writer(idf_writer)
+    import eppy.bunch_subclass as bunch_subclass
+
+    asked = getattr(bunch_subclass, 'getunits', None)  # The function that eppy asks now
+    _ACTIVE_IDF_WRITERS.append(idf_writer)
+    try:
+        if asked is None:  # Another version of eppy (0.5.69 and earlier): it writes no units
+            yield
+            return
+        # eppy's own function, also inside another context of this function
+        eppy_getunits = asked.eppy_getunits if isinstance(asked, _UnitsTable) else asked
+        bunch_subclass.getunits = _UnitsTable(eppy_getunits) if idf_writer == 'eppy_units_table' else eppy_getunits
+        try:
+            yield
+        finally:
+            bunch_subclass.getunits = asked
+    finally:
+        _ACTIVE_IDF_WRITERS.pop()
+
+
+class _UnitsTable:
+    """``getunits`` of eppy 0.6 that reads the units of a field from a table of the fields of its IDD object, made
+    the first time that a field of that IDD object is asked for (:func:`_units_of_fields`); eppy's own function
+    answers what the table lacks."""
+
+    def __init__(self, eppy_getunits):
+        self.eppy_getunits = eppy_getunits
+        #: id of the IDD of an object of eppy (the list ``objidd``, the same one for all the objects of an IDD object)
+        #: -> (that list, which keeps its id from being that of another list, and {name of the field: its units})
+        self.tables: Dict[int, Tuple[Any, Dict[str, Optional[str]]]] = {}
+
+    def __call__(self, bunch, fieldname):
+        idd = bunch['objidd']
+        table = self.tables.get(id(idd))
+        if table is None or table[0] is not idd:
+            table = self.tables[id(idd)] = (idd, _units_of_fields(bunch['objls'], idd))
+        try:
+            return table[1][fieldname]
+        except (KeyError, TypeError):  # A field that the IDD object has not (or a name that is not text)
+            return self.eppy_getunits(bunch, fieldname)
+
+
+def _units_of_fields(fields: Sequence[str], idd: Sequence[Mapping]) -> Dict[str, Optional[str]]:
+    """The units of the fields of an IDD object by the names of the fields, as ``eppy.bunch_subclass.getunits`` gives
+    them: those of the first field of each name (eppy finds the field with ``list.index``), which are the first of
+    the ``units`` of its IDD, or None if it has none.
+
+    :param fields: The names of the fields of an object of eppy (``objls``).
+    :param idd: The IDD of those fields (``objidd``).
+    """
+    units_of_fields: Dict[str, Optional[str]] = {}
+    for name, field_idd in zip(fields, idd):
+        if name not in units_of_fields:
+            units = field_idd.get('units')
+            units_of_fields[name] = units[0] if units else None
+    return units_of_fields
 
 
 #: The width of the text of a number above which eppy writes it in the format '%e', with 7 significant digits
@@ -980,6 +1104,9 @@ class AddAccis:
     :param delta_heat: 'window': the largest distance of the setpoints below T_rm_in (K); 1.0 by default.
     :param initial_T_rm_in: 'window': the first T_rm_in (°C), with which the limiter is active from the first day;
         None (the default) to start it with the mean of the first occupied day.
+    :param idf_writer: How eppy writes the output IDFs (since accim 1.2.0): 'eppy_units_table' (the default), with
+        the units of the fields read from a table, which with eppy 0.6 writes the same files in a fraction of the
+        time (:func:`units_from_table`), or 'eppy', eppy as it is.
     :ivar arguments: The arguments, after asking the missing ones.
     :ivar input_idfs: The input IDFs, {'input IDF name': IDF object}.
     :ivar occupied_zones: The occupied zones of each input IDF, as in the EMS objects.
@@ -1076,7 +1203,9 @@ class AddAccis:
         delta_cool: Number = DRIFT_DEFAULTS['delta_cool'],
         delta_heat: Number = DRIFT_DEFAULTS['delta_heat'],
         initial_T_rm_in: Optional[Number] = DRIFT_DEFAULTS['initial_T_rm_in'],  # noqa: N803
+        idf_writer: str = 'eppy_units_table',
     ):
+        check_idf_writer(idf_writer)
         files = _input_files(idfs)
         print(BANNER)
         _warn_hvac_zone_map(hvac_zone_map)
@@ -1225,8 +1354,8 @@ class AddAccis:
             sizes[stem] = _estimate_results_size(idf, stem)
             # The text of the model (as eppy writes it) is kept instead of the model, which needs much more memory
             # With all the digits of the numbers of the model (since accim 1.2.0; eppy wrote those wider than 18
-            # characters with 7 significant digits)
-            with numbers_with_all_digits():
+            # characters with 7 significant digits), and with the units of the fields read from a table (idf_writer)
+            with numbers_with_all_digits(), units_from_table(idf_writer):
                 models.append((stem, idf.idfstr()))
             self._log('Ending with file:', stem, _END_MODEL)
 
@@ -1276,7 +1405,8 @@ class AddAccis:
                                    tolerance=max((abs(value) for value in generation.tolerances()), default=0.0))
         self.arguments.update(verbose=verbose, confirm=confirm, zone_arguments=zone_arguments, epw=epw,
                               report_hours_below=hours_below or None, custom_regimes=list(regimes) or None,
-                              report_long_term_discomfort=report_long_term_discomfort, long_term_range=long_term_range)
+                              report_long_term_discomfort=report_long_term_discomfort, long_term_range=long_term_range,
+                              idf_writer=idf_writer)
         if regimes and CUSTOM_COMFORT_STANDARD not in generation.comfort_standard and not any(
                 arguments.get('comfort_standard') == CUSTOM_COMFORT_STANDARD
                 for arguments in checked_zone_arguments.values()):
@@ -1290,7 +1420,7 @@ class AddAccis:
             _warn_rmot_start('')
 
         paths = self._write_output_idfs(models, generation, setpoint_type, confirm, is_mixed_mode(script_type), sizes,
-                                        epw, regimes)
+                                        epw, regimes, idf_writer)
         from eppy.modeleditor import IDF
         self.output_idfs = OutputIdfs(paths, IDF)
         self._log(_END_OUTPUTS)
@@ -1332,11 +1462,12 @@ class AddAccis:
 
     def _write_output_idfs(self, models, generation: GenerationArguments, setpoint_type: str, confirm,
                            mixed_mode: bool, sizes: Dict[str, Optional[SimulationSize]],
-                           epw: Optional[str] = None, regimes: Sequence[CustomRegime] = ()) -> Dict[str, str]:
+                           epw: Optional[str] = None, regimes: Sequence[CustomRegime] = (),
+                           idf_writer: str = 'eppy_units_table') -> Dict[str, str]:
         """Write the output IDFs: for each combination, eppy saves the model with the arguments of the combination
         and the EMS code of the comfort standards of its zones only (and that of the outdoor metric of the custom
         model, which begins with the values of ``epw``, if a zone needs it, and that of the regimes of the custom
-        model in its zones)."""
+        model in its zones). ``idf_writer`` is that of :func:`units_from_table`."""
         from eppy.modeleditor import IDF
 
         combos = list(combinations(generation, setpoint_type))
@@ -1370,7 +1501,7 @@ class AddAccis:
                 set_comfort_standard_code(idf, zone_comfort_standards(idf), epw)
                 if has_setpoint_limits(idf):
                     warn_crossed_setpoint_limits(idf, epw)
-                with numbers_with_all_digits():
+                with numbers_with_all_digits(), units_from_table(idf_writer):
                     idf.savecopy(path)
                 paths[os.path.basename(path)] = os.path.abspath(path)
         return paths

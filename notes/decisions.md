@@ -11,6 +11,65 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-09 — The table of the units of the fields with eppy 0.6: the choices of its implementation
+
+- **Status**: provisional, pending author (Claude Code, on the server of the author; he decided the table by default
+  and the argument `idf_writer` on 2026-12-09, the entry
+  [[#2026-12-09 — accim writes the models with eppy, and with a table of the units of the fields by default with eppy 0.6|below]];
+  these are the choices of its implementation that he has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Context**: the decision of the author gives the table used by default while eppy 0.6 writes, a small helper apart
+  from the code that uses eppy, an argument `idf_writer` (`'eppy_units_table'`, `'eppy'`) in the functions and classes
+  that write models, the same way of writing in the processes that accim starts, and no side effects of importing
+  accim. It does not say where the table lives, how the processes get the argument, which functions take it, nor how
+  the tests get both versions of eppy.
+- **Decision**:
+  1. The helper is the context `accim.sim.accis.units_from_table(idf_writer)`, beside `numbers_with_all_digits()`.
+     While it is open, `eppy.bunch_subclass.getunits` is an object (`_UnitsTable`) with a table for each IDD object:
+     the tables are found by the list of the IDD that eppy keeps in each object (`objidd`, the same list for all the
+     objects of an IDD object; each table keeps its list, so that the id of a list is never that of another one) and
+     made from the names of the fields and the IDD of the first object asked (`objls` and `objidd`: the units of the
+     first field of each name, as `list.index` finds it in eppy's own function), and eppy's own function answers what
+     a table lacks. The tables live while the context is open: no state is left in eppy or in accim after it.
+  2. The innermost context decides: `'eppy'` inside a context of the table puts eppy's own function back, so that
+     `'eppy'` is always eppy as it is.
+  3. The code that writes a model inside another tool takes the `idf_writer` of the innermost open context
+     (`accim.sim.accis.active_idf_writer()`, a list of the open contexts; the default outside them): the patch of
+     `besos.eplus_funcs.run_building`, which writes the copy of each simulation of the parametric module, and the
+     patch of `run_energyplus`, which gives it to the process of a simulation with the hook that a model keeps. So
+     the functions of the parametric module call besos in the context of the `idf_writer` of their object, and
+     nothing else carries it: no environment variable, and no state in the patches. The other options were an
+     environment variable, which every process started later would inherit, also after the study, and a variable of
+     `patches.py` with its own context, which the functions of `accim.utils` that call besos would not share.
+  4. The processes that accim starts get the `idf_writer` as an argument (the workers of the parallel simulations,
+     in their `worker_kwargs`; the evaluators of the optimisations, as the attribute `_accim_idf_writer`, which the
+     processes of platypus receive with them; the processes of the API backend, in the arguments of
+     `run_simulation`; the process of `run_kept_hook_simulation`, in its JSON), and only when it is not the default,
+     which is that of every function: the arguments of the existing tasks, and the tests that compare them, are
+     those of before.
+  5. The argument is in `AddAccis`, `run_ep`, `run_simulation` (and through them `run_simulations` and
+     `run_kept_hook_simulation`), `SimulationBase`, `ParametricSimulation` and `OptimisationSimulation`,
+     `print_available_outputs_mod`, `identify_variable_key_pattern`, `modify_timesteps_path`,
+     `set_occupancy_to_always_path`, `set_operative_temp_control`, `relative_schedule_files`,
+     `absolute_schedule_files` and `apply_heating_activation_time_sch`. Without it, and with the default: the
+     graphical user interface (its task of the setpoints based on the PMV saves in the context; no field in its forms,
+     since the files are the same and the option is for the scripts), `AccimPredefModelsParamSim` (the compatibility
+     wrapper keeps its historical arguments; the attribute `idf_writer` of the object can be set) and the tools of the
+     repository that save models (`tools/indoor_adaptation_study.py`, `tools/compare_backends.py`). The scripts of
+     `accim/misc` and `accim/sample_files/script_usage`, which are not part of the functions of accim, are not
+     changed.
+  6. The tests of the files run in new processes with a version of eppy that writes the units and with one that does
+     not: that of the environment, and the one of the folder of the environment variable `ACCIM_OTHER_EPPY` (as
+     `pip install --target <folder> --no-deps eppy==0.6.7` makes it), and are skipped without it, as those of the
+     other EnergyPlus versions and of the Future Weather Generator are. The files compared byte by byte are the
+     sample model with the ACCIS and an output IDF of `AddAccis`, written with the table and by eppy alone (each
+     file that eppy 0.6.7 writes alone takes half a minute); the other sites are tested by the `idf_writer` of the
+     context in which each one writes.
+- **Consequences**: with eppy 0.6, every model that accim writes takes a fraction of a second instead of half a
+  minute, and the files are the same; with eppy 0.5.69 nothing changes. A model that a user saves with eppy outside
+  the functions of accim takes the time of eppy, unless it is saved in the context (section 4.9 of the detailed
+  use). If eppy changes how `EpBunch.__repr__` asks for the units (another function than `getunits`), the context
+  replaces nothing useful and the files are still those of eppy: the test of the files would show the time again.
+
 ## 2026-12-09 — The setpoints of the SET by their midpoint and the width of their band: the model keeps both numbers
 
 - **Status**: provisional, pending author (Claude Code, the model Claude Fable 5.2; the author asked for the
@@ -41,8 +100,9 @@ template]] to add a new entry.
 
 ## 2026-12-09 — accim writes the models with eppy, and with a table of the units of the fields by default with eppy 0.6
 
-- **Status**: accepted (the author, on 2026-12-09); not implemented yet (the entry of `TODO.md` on the time that eppy
-  0.6 takes to write the models).
+- **Status**: accepted (the author, on 2026-12-09); implemented that day (`DEVLOG.md`; the choices of its
+  implementation, in the entry
+  [[#2026-12-09 — The table of the units of the fields with eppy 0.6: the choices of its implementation|above]]).
 - **Context**: eppy 0.6.1 to 0.6.7 write the units of each field in its comment (`!- Maximum Value {W}`). To do it,
   `EpBunch.__repr__` calculates the units of every field of the IDD object of each object that it writes, each one
   with a search in the list of the names of its fields (`getunits`, `getfieldidd`): some 0.4 s for each

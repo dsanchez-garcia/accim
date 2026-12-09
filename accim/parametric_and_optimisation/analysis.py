@@ -2524,7 +2524,11 @@ class AnalysisMixin:
             epw_tag = epw.replace('\\', '/').split('/')[-1].replace('.epw', '')
             print(f'  Evaluating robustness against EPW: {epw_tag}...')
             evaluator = self.set_evaluator(epw=epw, out_dir=out_dir)
-            outputs = evaluator.df_apply(df_params, keep_input=True, keep_dirs=False)
+            from accim.sim.accis import units_from_table
+
+            # BESOS writes each model with eppy before simulating it: as the idf_writer of the simulation says
+            with units_from_table(self.idf_writer):
+                outputs = evaluator.df_apply(df_params, keep_input=True, keep_dirs=False)
             outputs['Robustness_EPW'] = epw_tag
             outputs['Solution_ID'] = 'Sol_' + outputs.index.astype(str)
             results_list.append(outputs)

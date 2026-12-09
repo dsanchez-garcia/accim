@@ -139,7 +139,7 @@ def apply_apmv(arguments: Mapping[str, Any]) -> str:
     """
     from accim.gui.forms import PMV_INDEX_FUNCTIONS, PMV_INDEX_NAMES
     from accim.sim import apmv
-    from accim.sim.accis import load_idf, numbers_with_all_digits
+    from accim.sim.accis import load_idf, numbers_with_all_digits, units_from_table
 
     index = arguments.get('index', 'apmv')
     building = load_idf(arguments['idf'], arguments['energyplus_version'])
@@ -154,8 +154,9 @@ def apply_apmv(arguments: Mapping[str, Any]) -> str:
     if by_zone:
         setpoints.update(apmv_target_keys(building, by_zone, arguments['idf']))
     getattr(apmv, PMV_INDEX_FUNCTIONS[index])(building, **setpoints)
-    # With all the digits of the numbers of the model (eppy writes those wider than 18 characters with 7)
-    with numbers_with_all_digits():
+    # With all the digits of the numbers of the model (eppy writes those wider than 18 characters with 7), and with the
+    # units of the fields read from a table (eppy 0.6 writes the same file in a fraction of the time)
+    with numbers_with_all_digits(), units_from_table():
         building.saveas(arguments['output_idf'])
     print(f'\nThe IDF with the {PMV_INDEX_NAMES[index]} setpoints has been saved as {arguments["output_idf"]}')
     return arguments['output_idf']

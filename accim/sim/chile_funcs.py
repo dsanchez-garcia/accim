@@ -31,7 +31,8 @@ def _schedule_fields() -> List[str]:
     return fields
 
 
-def apply_heating_activation_time_sch(idf_path: str, apply_to_occupancy: bool = True) -> None:
+def apply_heating_activation_time_sch(idf_path: str, apply_to_occupancy: bool = True,
+                                      idf_writer: str = 'eppy_units_table') -> None:
     """
     Applies the heating activation time for Chile.
     See reference: https://www.sciencedirect.com/science/article/pii/S0378778823003833
@@ -43,10 +44,14 @@ def apply_heating_activation_time_sch(idf_path: str, apply_to_occupancy: bool = 
     :param idf_path: The path of the IDF file.
     :param apply_to_occupancy: True to apply the same schedule to the occupancy (the People objects, and the
         People:Instance objects of EnergyPlus 26.2).
+    :param idf_writer: How eppy writes the file (since accim 1.2.0): 'eppy_units_table' (the default), with the units
+        of the fields read from a table, which with eppy 0.6 writes the same file in a fraction of the time
+        (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is.
     """
-    from accim.sim.accis import load_idf, numbers_with_all_digits
+    from accim.sim.accis import check_idf_writer, load_idf, numbers_with_all_digits, units_from_table
     from accim.utils.people import get_people_objects
 
+    check_idf_writer(idf_writer)
     building = load_idf(idf_path)
     if building.getobject('Schedule:Compact', HEATING_ACTIVATION_SCHEDULE) is not None:
         print(f'{HEATING_ACTIVATION_SCHEDULE} already was in the model.')
@@ -59,5 +64,5 @@ def apply_heating_activation_time_sch(idf_path: str, apply_to_occupancy: bool = 
             people.Number_of_People_Schedule_Name = HEATING_ACTIVATION_SCHEDULE
         print(f'{HEATING_ACTIVATION_SCHEDULE} has been used in all occupancy schedules in the model.')
     # With all the digits of the numbers of the model (eppy writes those wider than 18 characters with 7)
-    with numbers_with_all_digits():
+    with numbers_with_all_digits(), units_from_table(idf_writer):
         building.savecopy(idf_path.split('.idf')[0] + '_heat_act_time_added.idf')

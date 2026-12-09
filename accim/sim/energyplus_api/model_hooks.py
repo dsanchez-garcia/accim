@@ -24,14 +24,16 @@ its own process because:
   users are not always guarded by ``if __name__ == '__main__'``: the new process is started with ``subprocess``, with
   the interpreter and the paths of the modules (``sys.path``) of the current one, and imports no script.
 
-Each simulation takes some 20 s more than with the EMS of EnergyPlus whatever its length (importing accim, reading the
-model with eppy and making the hook, about 1.5 s for the table of a hook of the SET, and reading it again and writing
-the copy that the backend simulates, :func:`accim.sim.energyplus_api.run_simulation`; most of them are eppy 0.6.7
-writing that copy: the entry of 2026-12-09 of ``TODO.md``), and more time for each simulated day, since the EMS
-programs run in Python. Measured on 2026-12-09 with EnergyPlus 25.1 and the sample model
-of two zones (hourly outputs): with the hook of the SET and its table, 22 s for two days of July and 62 s for a year,
-against 1.2 s and 25 s with the EMS of EnergyPlus; with the hook of comfort standard 24, which calculates the SET by
-bisection in each timestep, 51 s and 6 min 9 s.
+Each simulation takes some 9 s more than with the EMS of EnergyPlus whatever its length (the new process, importing
+accim, reading the model with eppy and making the hook, about 1.5 s for the table of a hook of the SET, and reading it
+again and writing the copy that the backend simulates, :func:`accim.sim.energyplus_api.run_simulation`), and more time
+for each simulated day, since the EMS programs run in Python. Measured on 2026-12-09 with EnergyPlus 25.1 and the
+sample model of two zones (hourly outputs; Python 3.14 on Windows): with the hook of the SET and its table, 11 s for
+two days of July and 56 to 60 s for a year, against 2.1 s and 33 s with the EMS of EnergyPlus; with the hook of comfort
+standard 24, which calculates the SET by bisection in each timestep, 50 s and 7 min 30 s (some 47 s of them whatever
+the length of the simulation). Those are the times with eppy 0.5.69 and with eppy 0.6.7, which writes that copy with
+the units of its fields read from a table (the argument ``idf_writer``, :func:`accim.sim.accis.units_from_table`);
+with eppy 0.6.7 as it is (``idf_writer='eppy'``), each simulation takes 34 s more, those of writing the copy.
 """
 
 import json
@@ -57,7 +59,7 @@ _BOOTSTRAP = ('import json, sys; sys.path[:] = json.loads(sys.argv[1]); '
               'from accim.sim.energyplus_api.model_hooks import main; sys.exit(main(sys.argv[2:]))')
 #: The arguments of run_simulation that the new process takes
 _RUN_ARGUMENTS = ('output_directory', 'output_prefix', 'output_suffix', 'readvars', 'expand_objects', 'annual',
-                  'design_day', 'verbose')
+                  'design_day', 'verbose', 'idf_writer')
 #: The last characters of the standard error of the process that the errors show
 _ERROR_TAIL = 2000
 
@@ -142,8 +144,9 @@ def run_kept_hook_simulation(idf: PathLike, epw: Optional[PathLike] = None, new_
         folder of its installer (the environment variable ``ACCIM_ENERGYPLUS_DIR`` of the new process); None to find
         it as :func:`accim.energyplus.find_energyplus` does.
     :param kwargs: The other arguments of :func:`accim.sim.energyplus_api.run_simulation`: ``output_directory``,
-        ``output_prefix``, ``output_suffix``, ``readvars``, ``expand_objects``, ``annual``, ``design_day`` and
-        ``verbose`` (not the hooks, which are those of the model).
+        ``output_prefix``, ``output_suffix``, ``readvars``, ``expand_objects``, ``annual``, ``design_day``,
+        ``verbose`` and ``idf_writer`` (how eppy writes the copy of the model that EnergyPlus simulates, also in the
+        new process: :func:`accim.sim.accis.units_from_table`), not the hooks, which are those of the model.
     :return: The result of the simulation.
     :raises RuntimeError: If the simulation fails and ``raise_errors`` is True.
     :raises ValueError: If an argument is not one of those above.
@@ -152,6 +155,11 @@ def run_kept_hook_simulation(idf: PathLike, epw: Optional[PathLike] = None, new_
     if unknown:
         raise ValueError(f'run_kept_hook_simulation takes the arguments {", ".join(_RUN_ARGUMENTS)} of run_simulation, '
                          f'not {", ".join(unknown)} (the hook is that of the model).')
+    if 'idf_writer' in kwargs:
+        # Here, before the new process is started
+        from accim.sim.accis import check_idf_writer
+
+        check_idf_writer(kwargs['idf_writer'])
     if not new_process:
         return _run(idf, epw, raise_errors=raise_errors, **kwargs)
     idf = Path(idf).resolve()

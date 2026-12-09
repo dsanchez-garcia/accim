@@ -154,6 +154,7 @@ def _run_energyplus_with_kept_hook(building_path, out_dir=None, epw=None, err_di
     --------
     _run_energyplus_with_kept_hook('in.idf', out_dir='sim', epw='site.epw')
     """
+    from accim.sim.accis import IDF_WRITERS, active_idf_writer
     from accim.sim.ems.hook_arguments import hook_arguments_of_file
     from accim.sim.energyplus_api.model_hooks import run_kept_hook_simulation
 
@@ -173,10 +174,13 @@ def _run_energyplus_with_kept_hook(building_path, out_dir=None, epw=None, err_di
     if not verbose:
         print('Running EnergyPlus with its Python API and the setpoints hook of the model (stdout output '
               'suppressed)...')
+    # The new process writes its copy of the model as this one writes the models (the default of
+    # run_kept_hook_simulation, unless the idf_writer of the study is another one)
+    writer = {} if active_idf_writer() == IDF_WRITERS[0] else {'idf_writer': active_idf_writer()}
     result = run_kept_hook_simulation(
         building_path, epw, raise_errors=False, energyplus_dir=ep_path, output_directory=output_directory,
         output_prefix='eplus', output_suffix='L', readvars=False, expand_objects=bool(expand_objects),
-        verbose=verbose)
+        verbose=verbose, **writer)
     if result.success:
         return None
     # As besos.eplus_funcs.run_energyplus does when EnergyPlus fails
@@ -338,7 +342,12 @@ def _ensure_run_building_writes_all_digits():
     BESOS writes each model with eppy before simulating it (``run_building``), and eppy writes the numbers wider than
     18 characters with 7 significant digits, such as the coefficients of the curves of the VRF systems of accim:
     the patched ``run_building`` writes them with all their digits (``accim.sim.accis.numbers_with_all_digits``; since
-    accim 1.2.0, decided by the author on 2026-11-18).
+    accim 1.2.0, decided by the author on 2026-11-18). eppy 0.6 takes half a minute to write a model with some forty
+    Schedule:Compact objects, such as the sample model with the ACCIS: the patched ``run_building`` also writes the
+    copies with the units of their fields read from a table (``accim.sim.accis.units_from_table``, decided by the
+    author on 2026-12-09), the same files in a fraction of the time, unless the ``idf_writer`` of the simulation is
+    'eppy' (that of the context of ``units_from_table`` in which BESOS is called,
+    ``accim.sim.accis.active_idf_writer``).
 
     Parameters
     ----------
@@ -369,7 +378,7 @@ def _ensure_run_building_writes_all_digits():
     def _patched_run_building(*args, **kwargs):
         from accim.sim import accis
 
-        with accis.numbers_with_all_digits():
+        with accis.numbers_with_all_digits(), accis.units_from_table(accis.active_idf_writer()):
             return original_run_building(*args, **kwargs)
 
     eplus_funcs.run_building = _patched_run_building
@@ -437,7 +446,12 @@ def _patched_eval_func(evaluator, all_outputs):
             evaluator.out_dir = f'{evaluator.out_dir}_{os.getpid()}'
             evaluator._out_dir_patched = True
     keep_dirs = getattr(evaluator, '_keep_dirs', False)
-    results = evaluator(all_outputs, keep_dirs=keep_dirs)
+    from accim.sim.accis import IDF_WRITERS, units_from_table
+
+    # eppy writes the model of the evaluation as the idf_writer of the simulation says (set_evaluator gives it to the
+    # evaluator, for the processes of platypus)
+    with units_from_table(getattr(evaluator, '_accim_idf_writer', IDF_WRITERS[0])):
+        results = evaluator(all_outputs, keep_dirs=keep_dirs)
     if not hasattr(evaluator, '_optimisation_eval_records'):
         evaluator._optimisation_eval_records = []
     store_records_in_memory = bool(getattr(evaluator, '_store_optimisation_records_in_memory', True))

@@ -15,6 +15,41 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-09 — The table of the units of the fields with eppy 0.6: the argument `idf_writer` (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the second of the extensions that the author asked for ([[../TODO.md]]): accim writes its models
+  with eppy 0.6 in a fraction of the time, with the table of the units of the fields by default and an argument to go
+  back to eppy as it is, and the times of the documentation measured again. The work goes on in Claude Code on the
+  server of the author, where the whole suite runs.
+- **Affected files**: `accim/sim/accis.py` (`units_from_table`, `IDF_WRITERS`, `check_idf_writer`,
+  `active_idf_writer`, `AddAccis`), `accim/run/run.py`, `accim/sim/energyplus_api` (`runner.py`, `model_hooks.py`),
+  `accim/parametric_and_optimisation` (`main.py`, `patches.py`, `analysis.py`, `set_setpoints.py`),
+  `accim/utils/outputs.py`, `accim/utils/editing.py`, `accim/sim/schedule_files.py`, `accim/sim/chile_funcs.py`,
+  `accim/gui/tasks.py`, two scripts of `tools`, two new files of tests, section 4.9 (and 4.2 and 4.6) of the detailed
+  use, `docs/source/parametric_and_optimisation.rst`, `CHANGELOG.md`, [[../TODO.md]], [[../DEVLOG.md]],
+  [[decisions.md]], `CAMBIOS_CODIGO_v1.2.0.md` (section 86).
+- **Finding or decision**: (1) with the table, eppy 0.6.7 writes the same files, byte by byte, and the sample model
+  with the ACCIS and the setpoints of the SET in 0.4 s instead of 34 s (0.1 s with eppy 0.5.69), so its simulations
+  take what they take with eppy 0.5.69; with eppy 0.6.7 as it is, each model written adds those 34 s (a row of a
+  parametric simulation of two days with the hook of the SET, 90 s instead of 14 s). (2) The times of the
+  documentation of the first commits of this branch were those of the Linux container with eppy 0.6.7 alone: on the
+  server, the simulation with the hook of the table of the SET takes some 8.5 s more than EnergyPlus alone whatever
+  its length, and that of comfort standard 24 some 47 s. (3) The choices that the decision of the author did not
+  make are provisional
+  ([[decisions.md#2026-12-09 — The table of the units of the fields with eppy 0.6: the choices of its implementation|the decision]]):
+  the innermost context decides, the code that writes inside besos takes the `idf_writer` of the open context, the
+  processes get it as an argument only when it is not the default, and the tests take the other version of eppy from
+  the folder of `ACCIM_OTHER_EPPY`. (4) The whole suite had never run on Windows for this branch: at `ec56925` it
+  gives 2316 passed and 4 skipped, without the 14 failures of the container.
+- **Validation**: the whole suite on a copy of the tree with the eppy 0.5.69 of the environment, 2345 passed and 1
+  skipped (EnergyPlus 26.1), without a failure, in 1 h 6 min 7 s; the same again with a probe of the writes of the
+  models, in which the 993 writes of the code of accim (of 1301, in 103 processes) were all inside a context of
+  `units_from_table`; with eppy 0.6.7 as the eppy of the processes, the first 936 tests (935 passed, 1 skipped)
+  before the 2-hour limit of the session cut the run, and the other 1410 running again; the docs build without an
+  error, with the 59 lines of warnings of `ec56925`; and the files and the times of the finding (1), measured with
+  both versions of eppy ([[../DEVLOG.md]]).
+- **Next step**: the sensitivity analysis with the parameters types of the setpoints of the SET ([[../TODO.md]]).
+
 ## 2026-12-09 — The setpoints of the SET by their midpoint and the width of their band (branch `claude/parametric-set-setpoints`, #12)
 
 - **Objective**: the first of the extensions that the author asked for ([[../TODO.md]]): setpoints of the SET that

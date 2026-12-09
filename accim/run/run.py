@@ -135,6 +135,7 @@ def run_ep(
     energyplus_version: Optional[str] = None,
     backend: str = 'ems',
     hooks: Optional[Sequence[Callable]] = None,
+    idf_writer: str = 'eppy_units_table',
 ):
     """Run the simulations of the IDFs and EPWs in the working folder, with the EnergyPlus version of each IDF.
 
@@ -158,6 +159,10 @@ def run_ep(
         whose setpoints the EMS programs of the timestep take;
         the same hooks run in every simulation of the folder; they run in the processes of the simulations, so they
         must be objects that can be pickled (functions or instances of classes defined at the top level of a module).
+    :param idf_writer: How eppy writes the copies of the models that are simulated (since accim 1.2.0):
+        'eppy_units_table' (the default), with the units of the fields read from a table, which with eppy 0.6 writes
+        the same files in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is.
+        With ``backend='api'``, the processes of the simulations write their copies the same way.
     :return: With ``backend='api'``, the results of the simulations
         (:class:`accim.sim.energyplus_api.SimulationResult`); otherwise, None.
     :raises NotImplementedError: If ``hooks`` are given with ``backend='ems'``, whose EMS runs the programs in
@@ -189,6 +194,9 @@ def run_ep(
     if hooks and backend != 'api':
         raise NotImplementedError("hooks need run_ep(backend='api'): the EMS of EnergyPlus cannot run Python code (the "
                                   "setpoints of the ATHB, for instance).")
+    from accim.sim.accis import IDF_WRITERS, check_idf_writer, units_from_table
+
+    check_idf_writer(idf_writer)
     if backend == 'api':
         energyplus_version = energyplus_version or 'auto'
     energyplus_version = _ask_version(energyplus_version)
@@ -214,11 +222,14 @@ def run_ep(
         from accim.sim.energyplus_api import run_simulations
         jobs = [(idf, epw, {'output_directory': os.getcwd(), 'output_prefix': simulation_name(idf, epw)})
                 for idf, epw in pairs]
+        # The processes of the simulations write their copies with the default of run_simulation, unless another
+        # idf_writer is asked for here
+        writer = {} if idf_writer == IDF_WRITERS[0] else {'idf_writer': idf_writer}
         if hooks:
             before = [hook for hook in hooks if getattr(hook, 'runs_before_programs', False)]
             after = [hook for hook in hooks if not getattr(hook, 'runs_before_programs', False)]
-            return run_simulations(jobs, processes=processes, before_programs=before, after_programs=after)
-        return run_simulations(jobs, processes=processes)
+            return run_simulations(jobs, processes=processes, before_programs=before, after_programs=after, **writer)
+        return run_simulations(jobs, processes=processes, **writer)
 
     if energyplus_version.lower() == 'auto':
         iddfile = get_iddfile_from_idfs(idfnames) if idfnames else None
@@ -243,10 +254,12 @@ def run_ep(
         # relative paths of its Schedule:File objects
         absolute_schedule_files(model)
         runs.append((model, make_eplaunch_options(model, epw)))
-    if processes == 0:
-        _run_idfs_in_this_process(runs)
-    else:
-        runIDFs(runs, processes)
+    # eppy writes the copy of each model in this process, before its simulation (prepare_run of eppy)
+    with units_from_table(idf_writer):
+        if processes == 0:
+            _run_idfs_in_this_process(runs)
+        else:
+            runIDFs(runs, processes)
     return None
 
 

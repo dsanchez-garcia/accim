@@ -339,23 +339,33 @@ pythermalcomfort and gives them to the ACCIS in each timestep, so these studies 
 **The time of the simulations.** besos runs each simulation of a model whose setpoints are those of a
 hook with the API backend of accim (section 4.9 of :doc:`4_detailed use`), in a process of its own,
 with the hook made from the arguments that the model keeps. The EMS programs of the model run in
-Python there, so each simulation takes longer than with EnergyPlus alone: some 20 s more whatever its
-length (the new process, and the model read and written again), and more time for each simulated day,
-above all when the hook calculates the SET by bisection in each timestep, as that of comfort standard 24
-does. With the sample model of two zones in Seville (EnergyPlus 25.1, hourly outputs; measured on
-2026-12-09), a year took 62 s with ``'set setpoints'`` (with its default method, the table of the
-setpoints) and 6 min 9 s with ``'sun2026 setpoints'``, against 25 s with EnergyPlus alone; two days of
-July took 22 s and 51 s, against 1.2 s. Those are the times of the simulations themselves: before each
-one, besos writes its model with eppy, which takes some 20 s more with that model and eppy 0.6.7, with
-every parameters type (in two optimisations of two days of July tried that day, each evaluation took
-about 20 s with EnergyPlus alone and about 39 s with the hook). Simulate one row first, and plan the
-size of the study with its time.
+Python there, so each simulation takes longer than with EnergyPlus alone: some 9 s more whatever its
+length with ``'set setpoints'`` (the new process, and the model read and written again) and some 47 s
+with ``'sun2026 setpoints'``, and more time for each simulated day, above all when the hook calculates
+the SET by bisection in each timestep, as that of comfort standard 24 does. With the sample model of
+two zones in Seville (EnergyPlus 25.1, hourly outputs; measured on 2026-12-09 with Python 3.14 on
+Windows), a year took 56 to 60 s with ``'set setpoints'`` (with its default method, the table of the
+setpoints) and 7 min 30 s with ``'sun2026 setpoints'``, against 33 s with EnergyPlus alone; two days of
+July took 11 s and 50 s, against 2.1 s. In a parametric simulation of four rows, each row took 13 s
+for those two days and 61 s for the year with ``'set setpoints'``. Simulate one row first, and plan
+the size of the study with its time.
+
+Before each simulation, besos writes its model with eppy, with every parameters type. eppy 0.6.1 and
+later, the versions that ``pip`` installs today, write the units of each field in its comment, and
+take half a minute to write a model as the sample one with the ACCIS (34 s with eppy 0.6.7; eppy 0.5.69
+writes it without the units in 0.1 s). So accim writes the models of a study with the units of their
+fields read from a table, with which eppy 0.6 writes the same files, byte by byte, in 0.4 s (section
+4.9 of :doc:`4_detailed use`): the times above are the same with eppy 0.5.69 and with eppy 0.6.7. The
+argument ``idf_writer`` of ``ParametricSimulation`` and ``OptimisationSimulation`` chooses it:
+``'eppy_units_table'`` (the default) or ``'eppy'``, eppy as it is, with which each simulation takes
+those 34 s more with eppy 0.6.7 (twice with a hook, whose process writes the model again).
 
 With ``'sun2026 setpoints'`` and ``setpoints_arguments={'ems_fallback': True}``, the models need no
 hook: their EMS code gives the setpoints from the SET of the Pierce model of EnergyPlus (section 4.9.3
 of :doc:`4_detailed use`, which measures how they differ from those of the hook), EnergyPlus runs them
-alone, and their simulations take as long as those of the other parameters types (24 to 27 s for that
-year). It is the route for the large studies and the optimisations of comfort standard 24:
+alone, and their simulations take as long as those of the other parameters types (37 s for that year,
+and 44 to 46 s for each row of a parametric simulation of it). It is the route for the large studies and the
+optimisations of comfort standard 24:
 
 .. code-block:: python
 
@@ -866,7 +876,7 @@ Practical advice
 - For aPMV setpoints, check the inputs of the People objects (activity, clothing, air velocity and
   work efficiency), and the dates of the cooling season for the hemisphere of the weather file.
 - For the setpoints of the SET, time one simulation before the study: those that need the hook of the
-  Python API take longer (in a year of the sample model, 2.5 times with ``'set setpoints'`` and 15 times
+  Python API take longer (in a year of the sample model, 1.7 times with ``'set setpoints'`` and 13 to 14 times
   with comfort standard 24). With comfort standard 24, the fallback of the EMS (``'ems_fallback': True``)
   runs with EnergyPlus alone.
 

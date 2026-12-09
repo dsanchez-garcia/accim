@@ -36,6 +36,116 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-09
+#### [done] The table of the units of the fields: eppy 0.6 writes the models of accim in a fraction of the time (branch `claude/parametric-set-setpoints`, #12)
+- Context: eppy 0.6.1 to 0.6.7 write the units of each field in its comment, and to write an object
+  `EpBunch.__repr__` looks up every field of its IDD object (10,001 in `Schedule:Compact` of EnergyPlus 25.1): half
+  a minute for each model that accim writes (the entry of `TODO.md` of that day, which goes). The author chose a table
+  of the units of the fields, used by default while eppy writes, with an argument to go back to eppy as it is, in
+  code that stays that of eppy (`notes/decisions.md`). The second of the extensions of the setpoints of the SET, and
+  the first one made in Claude Code on the server of the author, where the whole suite runs (Windows, the five
+  EnergyPlus versions installed, eppy 0.5.69).
+- Changes:
+  - `accim/sim/accis.py`: the context `units_from_table(idf_writer='eppy_units_table')`, beside
+    `numbers_with_all_digits()`. While it is open, `eppy.bunch_subclass.getunits`, which `EpBunch.__repr__` asks, is
+    a `_UnitsTable`: it reads the units of a field from a table of the fields of its IDD object, made the first
+    time from the names of the fields and the IDD that eppy keeps in each object (`objls` and `objidd`;
+    `_units_of_fields`: the units of the first field of each name, as `list.index` finds it), and asks eppy's own
+    function what the table lacks; that function comes back at the end. `'eppy'` is eppy as it is, also inside
+    another context (the innermost one decides), and nothing is replaced with an eppy without `getunits` (0.5.69).
+    `IDF_WRITERS`, `check_idf_writer()` and `active_idf_writer()` (the `idf_writer` of the innermost open context,
+    for the code that writes inside besos). `AddAccis(idf_writer=...)` writes the text of each model and each output
+    IDF in the context.
+  - `accim/run/run.py`: `run_ep(idf_writer=...)`; with the EMS backend, eppy writes the copies in this process
+    (`prepare_run`), in the context; with the API backend, the processes of the simulations get an `idf_writer` that
+    is not the default. `accim/sim/energyplus_api`: `run_simulation(idf_writer=...)` (`runner.py`), and
+    `run_kept_hook_simulation` gives it to its new process (`model_hooks.py`).
+  - `accim/parametric_and_optimisation`: the argument and the attribute `idf_writer` of `SimulationBase`,
+    `ParametricSimulation` and `OptimisationSimulation` (a default of the class, for the objects made before); the
+    backups, the copies of the test simulations, the robustness analysis and the evaluations run in its context; the
+    workers of the parallel simulations get it in their `worker_kwargs` (`_run_single_evaluation_worker`), and the
+    processes of platypus with the evaluator (`set_evaluator`, `_accim_idf_writer`, `_patched_eval_func`), when it is
+    not the default. `patches.py`: the patched `run_building` of besos writes the copy of each simulation in the
+    context of `active_idf_writer()`, and the simulation with the hook that a model keeps gets it.
+  - The other functions that write a model take the argument: `print_available_outputs_mod` and
+    `identify_variable_key_pattern` (`accim/utils/outputs.py`), `modify_timesteps_path`,
+    `set_occupancy_to_always_path` and `set_operative_temp_control` (`accim/utils/editing.py`),
+    `relative_schedule_files` and `absolute_schedule_files` (`accim/sim/schedule_files.py`) and
+    `apply_heating_activation_time_sch` (`accim/sim/chile_funcs.py`). With the default: the task of the setpoints
+    based on the PMV of the graphical user interface (`accim/gui/tasks.py`), and the models that
+    `tools/indoor_adaptation_study.py` and `tools/compare_backends.py` save.
+  - Tests: `tests/core/test_idf_writer.py` (16) and
+    `tests/parametric_and_optimisation/test_parametric_idf_writer.py` (10). Two of them run in new processes, with a
+    version of eppy that writes the units and with one that does not (that of the environment, and the one of the
+    folder of the environment variable `ACCIM_OTHER_EPPY`; skipped without it): the files written with the table and
+    by eppy alone, byte by byte (the sample model with the ACCIS, and an output IDF of `AddAccis`), with the table
+    answering for all the fields; and nothing changed in `eppy.bunch_subclass`, nor in the files, with eppy 0.5.69.
+    The others do not depend on the version of eppy: the table, the nested contexts, and the `idf_writer` of the
+    context in which each site writes (also the arguments of the workers, the evaluators, the JSON of the process of
+    the hook, and a simulation with `run_simulation` in a new process).
+  - Docs: section 4.9 of the detailed use (how accim writes the models with eppy 0.6, and the context for the models
+    that the users save), the arguments of `AddAccis` (section 4.2) and of `run_ep` (4.6); "The time of the
+    simulations" of `docs/source/parametric_and_optimisation.rst`, with the times measured again, and the docstrings
+    of `accim.sim.energyplus_api.model_hooks`, `accim.parametric_and_optimisation.set_setpoints` and
+    `SimulationBase`.
+- Files: those above, `CHANGELOG.md` (the new entry, and the times of that of the parametric module), `TODO.md` (the
+  entry of the time of eppy 0.6 goes; a P3 entry to report it to eppy, which the author decides), `notes/decisions.md`
+  (the choices of the implementation, provisional), `notes/work-log.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 86).
+- Verification (the server of the author: Windows 11, Python 3.14.3, a CPU of 6 cores, EnergyPlus 9.4, 9.6, 25.1,
+  25.2 and 26.2, eppy 0.5.69; eppy 0.6.7 installed in a folder apart, `pip install --target <folder> --no-deps
+  eppy==0.6.7`, which is the first of the paths of the modules of the processes that use it):
+  - The files: with eppy 0.6.7, the sample model with the ACCIS and the setpoints of the SET (561 objects, 45 of
+    them `Schedule:Compact`) written with the table and by eppy alone is the same file, byte by byte (671,034
+    bytes), and so are the sample model with the ACCIS and an output IDF of `AddAccis`
+    (`test_eppy_writes_the_same_files_with_the_table_of_the_units`); eppy 0.5.69 writes 662,196 bytes, without the
+    units.
+  - The times, with that model, EnergyPlus 25.1 and hourly outputs, with nothing else running but for the figures in
+    brackets (measured with the suite or other tests running): `saveas` takes 0.1 s with eppy 0.5.69, 0.4 s with
+    eppy 0.6.7 and the table, and 34.1 to 34.3 s with eppy 0.6.7 alone (35.8 to 36.0 s). The simulations with the
+    hook that the model keeps (`run_kept_hook_simulation`, a new process), for 2, 7 and 31 days of July and a year:
+    with the hook of the table of the SET, 10.9, 11.7, 13.8 and 56.4 s with eppy 0.5.69, 10.7, 10.9, 14.1 and 60.4 s with eppy 0.6.7
+    and the table, and 44.4, 45.1, 47.7 and 89.0 s with eppy 0.6.7 alone; with the hook of comfort standard 24,
+    49.5, 54.9, 86.1 and 452.3 s (7 min 32 s) with eppy 0.5.69, 49.7, 52.9, 80.8 and 445.5 s (7 min 26 s) with eppy 0.6.7 and the table, and 80.0 s
+    for the 2 days with eppy 0.6.7 alone. EnergyPlus alone with those models, without their hook: 2.1, 2.6, 4.3 and 33.4 s with that of the setpoints of the SET and
+    2.2, 2.5, 4.4 and 33.1 s with that of comfort standard 24; with the fallback of the EMS of comfort standard 24, 2.3, 2.5, 4.6 and 37.4 s. So the simulation with the
+    hook of the table of the SET takes some 8.5 s more than EnergyPlus alone whatever its length, and that of
+    comfort standard 24 some 47 s (where they go is the question of its faster hook, `TODO.md`); in a year, 1.7 to 1.8 and 13.5 to 13.7
+    times as long as EnergyPlus alone; and eppy 0.6.7 alone adds the 34 s of writing the copy. The rows of a
+    parametric simulation of four rows and one process (the time of `run_parametric_simulation` by its rows): with
+    `'set setpoints'`, (13.2 s) for 2 days and (61.1 s) for a year with eppy 0.5.69, 14.0 and 60.2 s with eppy 0.6.7
+    and the table, and 89.8 s for 2 days with eppy 0.6.7 alone (besos writes the model, the process of the hook
+    writes it again, and the backup is written once); with `'sun2026 setpoints'` and the fallback of the EMS,
+    (4.9 s) and (45.8 s), 5.3 and 43.8 s, and 47.4 s. The times of the documentation of 2026-12-09 (20 s more for
+    each simulation; 22 and 62 s with the table of the SET, 51 s and 6 min 9 s with comfort standard 24, against 1.2
+    and 25 s) were those of eppy 0.6.7 alone in the Linux container: the documentation has now those of the server.
+  - The whole suite at `ec56925`, before the changes, in a worktree of the commit (`py -m pytest tests/core
+    tests/parametric_and_optimisation -q -p no:cacheprovider`, one process): 2316 passed and 4 skipped, without a
+    failure, in 57 min 29 s (with other runs at the same time). It is the first run of the whole suite of this
+    branch on Windows: the 14 tests that failed in the Linux container pass here, and the 4 skipped are that of
+    EnergyPlus 26.1, which is not installed, and the 3 of the tool of the Future Weather Generator, which need its
+    jar in `ACCIM_FWG_JAR` and Java 17.
+  - The whole suite with the changes, on a copy of the tree (the same command, one process, the eppy 0.5.69 of the
+    environment, with the jar of the Future Weather Generator in `ACCIM_FWG_JAR` and Java 17 in the `PATH`, with
+    which the 3 tests of the tool run): 2345 passed and 1 skipped (that of EnergyPlus 26.1), without a failure, in
+    1 h 6 min 7 s (with other runs at the same time).
+  - Where accim writes its models: the whole suite again with a probe in every process (it records each call of
+    `IDF.idfstr` of eppy, which `save`, `saveas` and `savecopy` call, with the contexts of `units_from_table` that are
+    open and the code that calls it; a script of the session, not part of accim): 2345 passed and 1 skipped, in
+    1 h 4 min 36 s, and 1301 writes in 103 processes. The 993 of the code of accim were all inside a context: 989
+    with the table (653 of the output IDFs of `AddAccis` and 218 of its constructor, 66 of `run_simulation`, 14 of
+    the patched `run_building` of besos, 11 of the backups and of the copies of the test simulations of the
+    parametric module, 6 of `run_ep`, and 21 of the functions that save a model) and the 4 of the tests that ask for
+    `idf_writer='eppy'`. The other 308 are those of the tests themselves and of the scripts that they run in new
+    processes, which save the models that they prepare: 299 with eppy alone, and 9 inside a context that the test
+    opens.
+  - The whole suite with eppy 0.6.7 as the eppy of the processes (its folder first in `PYTHONPATH`, and that of eppy
+    0.5.69 in `ACCIM_OTHER_EPPY`): its first 936 tests, 935 passed and 1 skipped, without a failure, in the 2 hours
+    after which the run was cut (a limit of the session, not a failure: the tests save their own models with eppy
+    0.6.7 alone, so that part of the suite took some 4 times as long); the other 1410 are running again, and their
+    totals go in the next entry of this log.
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`): it ends without an error in 1 min 48 s, with the
+    59 lines of warnings that it has at `ec56925` (the same ones, but for the numbers of their lines).
+- Next step: the sensitivity analysis with the parameters types of the setpoints of the SET (`TODO.md`).
+
 #### [done] The setpoints of the SET by their midpoint and the width of their band (branch `claude/parametric-set-setpoints`, #12)
 - Context: the modifiers of the parameters of `'set setpoints'` change one argument at a time, so nothing kept the
   heating setpoint of the SET below the cooling one in the plans of the samplings that take ranges (with ranges that

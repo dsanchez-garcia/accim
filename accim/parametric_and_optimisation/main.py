@@ -421,6 +421,7 @@ def _run_single_evaluation_worker(
     sim_files_policy: str,
     additional_params: Optional[list] = None,
     comfort_standards: Optional[list] = None,
+    idf_writer: str = 'eppy_units_table',
 ) -> dict:
     """Run one evaluation in a worker process and return output values.
 
@@ -463,6 +464,10 @@ def _run_single_evaluation_worker(
         The comfort standards defined by their data of the main process
         (``accim.sim.standards.ComfortStandardDefinition``), which a new process does not
         have: they are registered before the parameters are written.
+    idf_writer : str
+        How eppy writes the model that BESOS simulates (``accim.sim.accis.units_from_table``):
+        'eppy_units_table' (the default) or 'eppy'. That of the simulation
+        (``SimulationBase.idf_writer``), which a new process does not have.
 
     Returns
     -------
@@ -612,7 +617,11 @@ def _run_single_evaluation_worker(
         prob.pre_optimisation()
     row_values = [row_dict[n] for n in problem_names_inputs]
 
-    result = evaluator(row_values, keep_dirs=keep_dirs)
+    from accim.sim.accis import units_from_table
+
+    # BESOS writes the model with eppy before simulating it: as the idf_writer of the simulation says
+    with units_from_table(idf_writer):
+        result = evaluator(row_values, keep_dirs=keep_dirs)
     if not isinstance(result, (list, tuple)):
         result = (result,)
 
@@ -3136,6 +3145,9 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
     obj = SimulationBase()
     """
 
+    #: How eppy writes the models of the simulations (the argument ``idf_writer``; since accim 1.2.0)
+    idf_writer = 'eppy_units_table'
+
     @accepts_legacy_kwargs(_LEGACY_ARGUMENTS)
     def __init__(
             self,
@@ -3170,6 +3182,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             report_long_term_discomfort: bool = False,
             long_term_range: Optional[Sequence[Any]] = None,
             setpoints_arguments: Optional[dict] = None,
+            idf_writer: str = 'eppy_units_table',
     ):
         """Initialize the simulation base instance.
         
@@ -3187,9 +3200,9 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             the ACCIS, as with the accim predefined and custom models and with the same arguments, and then those
             setpoints, which a hook of the backend of the Python API of EnergyPlus gives to the ACCIS in each
             timestep: each of their simulations runs with that backend and the hook, in its own process, and takes
-            longer than with EnergyPlus alone (2.5 times in a year of the sample model with 'set setpoints', and 15
-            times with 'sun2026 setpoints'; they need pythermalcomfort and a model of EnergyPlus 24.2 or later). The
-            models of 'sun2026 setpoints' prepared with the fallback of the EMS
+            longer than with EnergyPlus alone (1.7 times in a year of the sample model with 'set setpoints', and 13
+            to 14 times with 'sun2026 setpoints'; they need pythermalcomfort and a model of EnergyPlus 24.2 or
+            later). The models of 'sun2026 setpoints' prepared with the fallback of the EMS
             (``setpoints_arguments={'ems_fallback': True}``) need no hook, and are simulated as those of the other
             parameters types. See :mod:`accim.parametric_and_optimisation.set_setpoints`.
         :param output_type: to specify the outputs that are going to be requested
@@ -3245,11 +3258,17 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             have no defaults) or ``{'comfort_mode': 1, 'ems_fallback': True}``. None (the default) for the defaults
             of the function, and, with ``bypass_add_accis=True``, for the models that already have the setpoints. A
             ``ValueError`` with the other parameters types.
-        
+        :param idf_writer: how eppy writes the models of the simulations (since accim 1.2.0): the copies that BESOS
+            simulates, in this process and in those of the parallel simulations, their backups and the copies of the
+            test simulations. 'eppy_units_table' (the default) writes them with the units of the fields read from a
+            table, which with eppy 0.6 writes the same files in a fraction of the time
+            (:func:`accim.sim.accis.units_from_table`: some 34 s less for each simulation of the sample model);
+            'eppy', with eppy as it is.
+
         Usage
         -----
         Use `SimulationBase.__init__` within ACCIM parametric and optimisation workflows.
-        
+
         Examples
         --------
         obj = SimulationBase(buildings=..., epws=..., parameters_type=..., ...)
@@ -3259,6 +3278,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
 
         if not isinstance(remove_output_tables, bool):
             raise TypeError("Argument 'remove_output_tables' must be a boolean value.")
+        self.idf_writer = accis.check_idf_writer(idf_writer)
 
         self.building = buildings[0] if isinstance(buildings, list) and len(buildings) > 0 else buildings
         self.buildings = buildings if isinstance(buildings, list) else ([buildings] if buildings is not None else [])
@@ -3684,7 +3704,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
                 "or 'optim_results') so the backup lands there instead of "
                 "creating a separate 'accim_idf_backups' folder."
             )
-        from accim.sim.accis import numbers_with_all_digits
+        from accim.sim.accis import numbers_with_all_digits, units_from_table
 
         backup_dir = out_dir
         os.makedirs(backup_dir, exist_ok=True)
@@ -3694,8 +3714,9 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             idf_basename = _strip_idf_extension(os.path.basename(b.idfname)) if hasattr(b, 'idfname') and b.idfname else f'unknown_idf_{i}'
             filename = f'accim_idf_backup_{idf_basename}{suffix}_{timestamp}.idf'
             backup_path = os.path.join(backup_dir, filename)
-            # The workers simulate the backups: eppy writes the numbers with all their digits (since accim 1.2.0)
-            with numbers_with_all_digits():
+            # The workers simulate the backups: eppy writes the numbers with all their digits (since accim 1.2.0),
+            # and the units of the fields as idf_writer says
+            with numbers_with_all_digits(), units_from_table(self.idf_writer):
                 b.savecopy(backup_path)
             self.idf_backup_path.append(os.path.abspath(backup_path))
         if len(self.idf_backup_path) == 1:
@@ -5395,13 +5416,13 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         if reduce_sim_time or force_temp_copy:
             from besos.eppy_funcs import get_building
 
-            from accim.sim.accis import numbers_as_text, numbers_with_all_digits
+            from accim.sim.accis import numbers_as_text, numbers_with_all_digits, units_from_table
 
             idf_id = self._get_idf_identifier(selected_building, selected_idx)
             safe_idf_id = re.sub(r'[^A-Za-z0-9_.-]+', '_', idf_id)
             temp_path = f'{temp_prefix}_{selected_idx}_{safe_idf_id}.idf'
             # The copy keeps all the digits of the numbers of the model (since accim 1.2.0)
-            with numbers_with_all_digits():
+            with numbers_with_all_digits(), units_from_table(self.idf_writer):
                 selected_building.savecopy(temp_path)
             with numbers_as_text(only_wide=True):
                 building_for_testsim = get_building(temp_path)
@@ -5545,12 +5566,14 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         )
         try:
             # Only the names of the outputs of this test simulation are read, which are the same without the hook of
-            # the setpoints of the model (those of the SET): EnergyPlus alone runs it, several times faster
+            # the setpoints of the model (those of the SET): EnergyPlus alone runs it, several times faster. BESOS
+            # writes its model with eppy as idf_writer says
             with _without_setpoint_hooks():
                 available_outputs = print_available_outputs_mod(
                     building_for_testsim,
                     out_dir='available_outputs',
                     keep_out_dir=keep_available_outputs,
+                    idf_writer=self.idf_writer,
                 )
         finally:
             if temp_path is not None:
@@ -5821,8 +5844,9 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
                     run_error = None
                     try:
                         # Only the RDD and MDD files of this test simulation are read, which are the same without
-                        # the hook of the setpoints of the model (those of the SET)
-                        with _without_setpoint_hooks():
+                        # the hook of the setpoints of the model (those of the SET). BESOS writes its model with
+                        # eppy as idf_writer says
+                        with _without_setpoint_hooks(), accis.units_from_table(self.idf_writer):
                             run_building(
                                 building_for_testsim,
                                 out_dir=out_dir,
@@ -8256,6 +8280,8 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         _ensure_run_energyplus_runs_setpoint_hooks()
         problem = _problem_for_evaluator(self.problem)
         evaluator = EvaluatorEP(problem=problem, building=b, epw=epw, out_dir=out_dir)
+        # How eppy writes the models of its evaluations, also in the processes of platypus (_patched_eval_func)
+        evaluator._accim_idf_writer = self.idf_writer
         # BESOS sets up the inputs, outputs and constraints of the problem with the model of the evaluator, not its
         # add_outputs: the readers with a setup of their own (WorstPeriodDeviation) are set up here
         for reader in _readers_with_model_state(getattr(problem, 'add_outputs', None)):
@@ -8299,17 +8325,19 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         outputs = self._run_evaluator_df_apply(evaluator, df, keep_input=True, keep_dirs=False, processes=1)
         """
         if len(self._get_problem_input_names()) > 0:
-            return evaluator.df_apply(
-                df=df,
-                keep_input=keep_input,
-                keep_dirs=keep_dirs,
-                processes=processes,
-            )
+            with accis.units_from_table(self.idf_writer):
+                return evaluator.df_apply(
+                    df=df,
+                    keep_input=keep_input,
+                    keep_dirs=keep_dirs,
+                    processes=processes,
+                )
 
         rows = []
         output_names = evaluator.problem.names('outputs')
         for (_, row) in df.iterrows():
-            result = evaluator(row, keep_dirs=keep_dirs)
+            with accis.units_from_table(self.idf_writer):
+                result = evaluator(row, keep_dirs=keep_dirs)
             if not isinstance(result, (list, tuple)):
                 result = (result,)
             result_dict = {
@@ -9153,6 +9181,9 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         worker_kwargs = {'additional_params': additional_params} if additional_params else {}
         if registered_comfort_standards():
             worker_kwargs['comfort_standards'] = list(registered_comfort_standards().values())
+        # And how eppy writes the models, if it is not the default of the workers
+        if self.idf_writer != accis.IDF_WRITERS[0]:
+            worker_kwargs['idf_writer'] = self.idf_writer
 
         # What identifies the tasks besides their parameters, for the checkpoints: the contents of the IDF and the
         # EPW (computed once for each file) and the names of the outputs
@@ -13703,6 +13734,7 @@ class ParametricSimulation(SimulationBase):
             report_long_term_discomfort: bool = False,
             long_term_range: Optional[Sequence[Any]] = None,
             setpoints_arguments: Optional[dict] = None,
+            idf_writer: str = 'eppy_units_table',
     ):
         """Initialize a parametric simulation.
         
@@ -13760,7 +13792,11 @@ class ParametricSimulation(SimulationBase):
             not change, such as ``{'set_cooling_setpoint': 27, 'set_heating_setpoint': 21, 'met': 1.1, 'clo': 0.5,
             'air_speed': 0.1}`` or ``{'ems_fallback': True}``; None for the defaults of the function (see
             ``SimulationBase``).
-        
+        :param idf_writer: how eppy writes the models of the simulations (since accim 1.2.0): 'eppy_units_table'
+            (the default), with the units of the fields read from a table, which with eppy 0.6 writes the same files
+            in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is (see
+            ``SimulationBase``).
+
         Usage
         -----
         Use `ParametricSimulation.__init__` within ACCIM parametric and optimisation workflows.
@@ -13799,6 +13835,7 @@ class ParametricSimulation(SimulationBase):
             report_long_term_discomfort=report_long_term_discomfort,
             long_term_range=long_term_range,
             setpoints_arguments=setpoints_arguments,
+            idf_writer=idf_writer,
         )
         # Parametric-specific attributes
         self.outputs_param_simulation = None
@@ -13917,6 +13954,7 @@ class OptimisationSimulation(SimulationBase):
             report_long_term_discomfort: bool = False,
             long_term_range: Optional[Sequence[Any]] = None,
             setpoints_arguments: Optional[dict] = None,
+            idf_writer: str = 'eppy_units_table',
     ):
         """Initialize an optimisation simulation.
         
@@ -13974,7 +14012,11 @@ class OptimisationSimulation(SimulationBase):
             not change, such as ``{'set_cooling_setpoint': 27, 'set_heating_setpoint': 21, 'met': 1.1, 'clo': 0.5,
             'air_speed': 0.1}`` or ``{'ems_fallback': True}``; None for the defaults of the function (see
             ``SimulationBase``).
-        
+        :param idf_writer: how eppy writes the models of the simulations (since accim 1.2.0): 'eppy_units_table'
+            (the default), with the units of the fields read from a table, which with eppy 0.6 writes the same files
+            in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is (see
+            ``SimulationBase``).
+
         Usage
         -----
         Use `OptimisationSimulation.__init__` within ACCIM parametric and optimisation workflows.
@@ -14013,6 +14055,7 @@ class OptimisationSimulation(SimulationBase):
             report_long_term_discomfort=report_long_term_discomfort,
             long_term_range=long_term_range,
             setpoints_arguments=setpoints_arguments,
+            idf_writer=idf_writer,
         )
         # Optimization-specific attributes
         self.outputs_optimisation = None

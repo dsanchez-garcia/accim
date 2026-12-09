@@ -194,6 +194,7 @@ If you have run `accis.AddAccis()`, you will be asked in the prompt to enter a f
 | `zone_arguments` | (new in 1.0.0) | dictionary `{zone: {argument: value}}` with the arguments of some zones (see section 4.2.1) | `None` |
 | `add_building_averages` | `make_averages` | `True` to add the building averages of the hour-counting variables and some outputs | `False` |
 | `debug_ems` | `debugging` | `True` to generate the EDD file of the Energy Management System | `False` |
+| `idf_writer` (new in 1.2.0) | — | `'eppy_units_table'` or `'eppy'`: how eppy writes the output IDFs; with the first one, eppy 0.6 writes the same files in a fraction of the time ({ref}`section 4.9 <python-api-backend>`) | `'eppy_units_table'` |
 | `verbose` | `verboseMode` | `True` or `False` | `True` |
 | `confirm` | `confirmGen` | `True` to generate the IDFs without asking for confirmation | asked |
 
@@ -325,6 +326,7 @@ Comfort standard 23, JPN Aqilah 2025 (new in accim 1.2.0), is the adaptive comfo
 -   zone_arguments: the arguments of some occupied zones, which are the same in all the output IDFs; the other zones have those of each output IDF (see section 4.2.1).
 -   add_building_averages: True to make averages of the hour-counting variables. Default is False.
 -   debug_ems: True to add an Output:EnergyManagementSystem object, so that EnergyPlus writes the EDD file with the details of the Energy Management System programs. Default is False.
+-   idf_writer (new in 1.2.0): how eppy writes the output IDFs. With ‘eppy_units_table’ (the default), eppy reads the units of the fields that it writes in their comments from a table, so that eppy 0.6 writes each output IDF in a fraction of a second instead of half a minute, and the same file, byte by byte; with ‘eppy’, eppy writes it as it is (see {ref}`section 4.9 <python-api-backend>`). Nothing changes with eppy 0.5.69, which writes no units.
 
 So, below you can see a sample name of an IDF created by using accim’s VRFsystem functions. The package takes the original IDF file as a reference, saves a copy, run all the functions so that setpoint temperatures are transformed from static to adaptive, an changes its name based on the values previously entered:
 
@@ -1143,7 +1145,7 @@ run.run_ep(
 )
 ```
 
-`run_ep()` simulates a copy of each IDF, which eppy writes in another folder; since accim 1.2.0, the copy has the text of the numbers of the IDF, so the results are those of EnergyPlus with the IDF itself (section 4.9), and the `Schedule:File` objects with relative paths get the absolute paths of their files (section {ref}`relative-schedule-files`). If you omit `only_accim_idfs`, `confirm` or `energyplus_version`, `run_ep()` asks for them in the prompt. Before running, it lists the IDFs, the EPWs and the simulations, and their number, and asks for your confirmation (unless `confirm=True`), because you might start thousands of simulations by mistake. `energyplus_version` is the version of the IDFs, from ‘9.1’ to ‘26.2’, or ‘auto’ to read it from the IDFs, which must then be of the same version; `processes` is 2 by default. Since accim 1.2.0, `processes=0` runs the simulations one after another in the current process, with both backends (before, the EMS backend took 0 as all the processors of the computer, as eppy does); the tests of accim use it to compare the backends where the processes of `multiprocessing` cannot be used. With the API backend, the library of the API of EnergyPlus is then loaded in the current process, which keeps it (the hook of the SET with `method='bisection'` needs a process in which it has not been loaded yet, section {ref}`set-setpoints`).
+`run_ep()` simulates a copy of each IDF, which eppy writes in another folder; since accim 1.2.0, the copy has the text of the numbers of the IDF, so the results are those of EnergyPlus with the IDF itself (section 4.9), the `Schedule:File` objects with relative paths get the absolute paths of their files (section {ref}`relative-schedule-files`), and eppy writes the copy with the units of its fields read from a table, which eppy 0.6 writes in a fraction of the time (the argument `idf_writer`, `'eppy_units_table'` by default; `'eppy'` for eppy as it is: section 4.9). If you omit `only_accim_idfs`, `confirm` or `energyplus_version`, `run_ep()` asks for them in the prompt. Before running, it lists the IDFs, the EPWs and the simulations, and their number, and asks for your confirmation (unless `confirm=True`), because you might start thousands of simulations by mistake. `energyplus_version` is the version of the IDFs, from ‘9.1’ to ‘26.2’, or ‘auto’ to read it from the IDFs, which must then be of the same version; `processes` is 2 by default. Since accim 1.2.0, `processes=0` runs the simulations one after another in the current process, with both backends (before, the EMS backend took 0 as all the processors of the computer, as eppy does); the tests of accim use it to compare the backends where the processes of `multiprocessing` cannot be used. With the API backend, the library of the API of EnergyPlus is then loaded in the current process, which keeps it (the hook of the SET with `method='bisection'` needs a process in which it has not been loaded yet, section {ref}`set-setpoints`).
 
 Thousands of simulations can also fill the disk. Before running them, `estimate_results_size()` gives the size of their results, for the IDFs and EPWs of the working folder (or those of its arguments `idfs` and `epws`):
 
@@ -1654,6 +1656,17 @@ from accim.sim.accis import numbers_with_all_digits
 
 with numbers_with_all_digits():
     idf.save()
+```
+
+Since accim 1.2.0, accim also writes its models with the units of their fields read from a table (`accim.sim.accis.units_from_table()`), which matters with eppy 0.6.1 or later, the versions that `pip` installs today. Those versions write the units of each field in its comment (`!- Maximum Value {W}`; eppy 0.5.69 wrote the comments without them), and to write an object they look up every field of its IDD object, not only the fields that the object has: the time of an object grows with the square of the number of fields of its IDD object, and that of `Schedule:Compact` has 10,001 in EnergyPlus 25.1. With eppy 0.6.7, saving the sample model of two zones with the ACCIS and the setpoints of the SET (561 objects, 45 of them `Schedule:Compact`) takes 34 s (measured on 2026-12-09 with Python 3.14 on Windows; 18 to 25 s with Python 3.12 on Linux), and every model that accim writes paid it: the output IDFs of `AddAccis`, the copy that `run_ep()` simulates and each model of a parametric simulation or an optimisation, which besos writes with eppy. In that context, eppy asks a table for the units of the fields (made once for each IDD object, from the data that eppy itself keeps) instead of looking each one up: it writes the same file, byte by byte, in 0.4 s (eppy 0.5.69 takes 0.1 s to write it without the units). eppy still writes the models, and nothing changes with the versions of eppy that write no units.
+
+The functions and classes of accim that write models have the argument `idf_writer` for it: `'eppy_units_table'` (the default) writes them in that context, and `'eppy'` with eppy as it is. They are `AddAccis`, `run_ep()` (with both backends), `accim.sim.energyplus_api.run_simulation()`, `run_simulations()` and `run_kept_hook_simulation()`, `ParametricSimulation` and `OptimisationSimulation` (their backups, the copies of their test simulations and those that besos simulates, also in the processes of the parallel simulations), and the functions that save a model of `accim.utils` (`modify_timesteps_path()`, `set_occupancy_to_always_path()`, `set_operative_temp_control()`, `print_available_outputs_mod`, `identify_variable_key_pattern()`), of `accim.sim.schedule_files` (`relative_schedule_files()` and `absolute_schedule_files()`, with the path of an IDF) and of `accim.sim.chile_funcs`; the graphical user interface writes with the default. A model that you save yourself with eppy 0.6 takes the time of eppy; to save it in a fraction of that time, use the context (with `numbers_with_all_digits()`, if the model has been read from a file and has numbers wider than 18 characters):
+
+```python
+from accim.sim.accis import numbers_with_all_digits, units_from_table
+
+with numbers_with_all_digits(), units_from_table():
+    idf.saveas('model.idf')
 ```
 
 To run the simulations of a folder with the API, use the argument `backend` of `run_ep()`:
