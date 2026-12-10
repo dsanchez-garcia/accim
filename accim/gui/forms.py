@@ -435,7 +435,8 @@ HOOK_SETPOINT_PARAMETERS = {
     'athb': ('cooling_setpoint', 'heating_setpoint', 'met', 'clo', 'air_speed', 'tolerance_k', 'max_iterations',
              'temperature_range'),
     'set': ('cooling_setpoint', 'heating_setpoint', 'met', 'clo', 'air_speed', 'air_speed_heating', 'position',
-            'tr_mode', 'method', 'tolerance_k', 'max_iterations', 'temperature_range'),
+            'tr_mode', 'method', 'tolerance_k', 'max_iterations', 'temperature_range', 'ems_fallback', 'ems_relaxation',
+            'ems_slope'),
     'sun2026': ('comfort_mode', 'category', 'tsv_limit', 'set_offset', 'air_speed_heating', 'position', 'tr_mode',
                 'tolerance_k', 'max_iterations', 'temperature_range', 'ems_fallback', 'ems_relaxation', 'ems_slope'),
     'pmv': ('cooling_setpoint', 'heating_setpoint', 'met', 'clo', 'air_speed', 'tr_mode', 'relative_air_speed',
@@ -1716,7 +1717,7 @@ def hook_setpoints_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         for field in ('cooling_setpoint', 'heating_setpoint'):
             if hook_setpoint_argument(setpoints, field) not in hook:
                 raise FormError(f'{field}: enter a number (the setpoints of the SET have no default).')
-    if setpoints == 'sun2026' and not hook.get('ems_fallback'):
+    if setpoints in ('set', 'sun2026') and not hook.get('ems_fallback'):
         given = [field for field in ('ems_relaxation', 'ems_slope') if field in hook]
         if given:
             raise FormError(f"{given[0]}: it is of the fallback of the EMS; check its box, or leave the field empty.")

@@ -182,7 +182,8 @@ the object does to each model when it is created:
        ``set_band`` (their midpoint, °C of SET, and the width of their band, K), with which they cannot
        cross each other; ``set_met``, ``set_clo`` and
        ``set_air_speed`` (the occupants of the SET, in the models prepared with numbers of them) and
-       ``set_air_speed_heating``; ``clothing_insulation``, ``activity_level`` and ``air_velocity``, and
+       ``set_air_speed_heating``; ``ems_relaxation`` and ``ems_slope`` (in the models with the fallback of
+       the EMS, since 2026-12-10); ``clothing_insulation``, ``activity_level`` and ``air_velocity``, and
        those of each season, such as ``clothing_insulation_cooling_season`` (the schedules of the People
        objects, in the models whose hook reads the occupants from them: see `The occupants of the People
        objects as parameters`_); and the arguments of the ACCIS that act on the setpoints of a hook:
@@ -329,8 +330,9 @@ pythermalcomfort and gives them to the ACCIS in each timestep, so these studies 
   parameters`_); ``set_air_speed_heating`` is
   ``air_speed_heating``, for the fans that the occupants control. ``tsv_limit`` and ``set_offset`` are
   those of comfort standard 24 (the half-width of the band of TSV, and the offset from the neutral SET
-  of 23.6 °C in comfort mode 2), and ``ems_relaxation`` and ``ems_slope`` those of its fallback of the
-  EMS. ``set_parameters`` tries each parameter, with its options or the limits of its range, in a copy
+  of 23.6 °C in comfort mode 2), and ``ems_relaxation`` and ``ems_slope`` those of the fallback of the
+  EMS, with either parameters type (below). ``set_parameters`` tries each parameter, with its options
+  or the limits of its range, in a copy
   of each model, and raises a ``ValueError`` for those that a model cannot take.
 - The arguments of the ACCIS that act on the setpoints of a hook are parameters too (the tolerance and
   the rounding of the setpoints, their minimum and maximum, the mixed mode and the limiter of their
@@ -369,8 +371,9 @@ pythermalcomfort and gives them to the ACCIS in each timestep, so these studies 
 analysis* below). Give the setpoints by ``set_midpoint`` and ``set_band``: every row of those plans can
 then be simulated, whereas with the ranges of ``set_cooling_setpoint`` and ``set_heating_setpoint`` a plan
 is valid only if the two ranges do not overlap (``run_parametric_simulation`` stops before simulating a
-plan with crossed rows). With comfort standard 24, ``set_offset`` (comfort mode 2) and, with the fallback
-of the EMS, ``ems_relaxation`` and ``ems_slope`` are ranges; ``tsv_limit`` takes three values only (0.5,
+plan with crossed rows). With comfort standard 24, ``set_offset`` (comfort mode 2) is a range, and so are
+``ems_relaxation`` and ``ems_slope`` with the fallback of the EMS of either parameters type; ``tsv_limit``
+takes three values only (0.5,
 0.7 and 1.0), so it is a list of options and not a parameter of these plans (``set_parameters`` raises a
 ``ValueError`` for a range of it, whose samples between those values could not be simulated).
 
@@ -435,6 +438,37 @@ optimisations of comfort standard 24:
     )
     # ... the outputs and the readers, as in step 3
     optim.set_parameters(accis_params_dict={'set_offset': (1.0, 4.0)})   # 23.6 °C of SET ± 1 to 4 K
+
+Since 2026-12-10, ``'set setpoints'`` has the same fallback, for the models whose hook reads the occupants
+from the People objects with the mean radiant temperature of each zone (section 4.9.2 of
+:doc:`4_detailed use`, with what it needs and how its setpoints differ from those of the hook):
+
+.. code-block:: python
+
+    parametric = ParametricSimulation(
+        buildings=[building],
+        epws=['Seville.epw'],
+        parameters_type='set setpoints',
+        output_frequencies=['hourly'],
+        script_type='vrf_ac',
+        setpoints_arguments={'set_cooling_setpoint': 27, 'set_heating_setpoint': 21,
+                             'method': 'bisection', 'tr_mode': 'zone', 'ems_fallback': True},
+    )
+    # ... the outputs and the readers, as in step 3
+    parametric.set_parameters(accis_params_dict={'set_midpoint': (23.0, 25.0), 'set_band': (4.0, 8.0)})
+
+Its parameters are the setpoints of the SET (``set_cooling_setpoint`` and ``set_heating_setpoint``, or
+``set_midpoint`` and ``set_band``), ``ems_relaxation`` and ``ems_slope``, those of the schedules of the
+People objects, from which both the hook and the Pierce model of EnergyPlus read the occupants (`The
+occupants of the People objects as parameters`_), and those of the ACCIS; ``set_met``, ``set_clo``,
+``set_air_speed`` and ``set_air_speed_heating`` are not, and ``set_parameters`` says so. The modifiers
+write the programs of the feedback again in each model, with its setpoints of the SET, relaxation and
+slope. No hook checks the setpoints of these models, so before EnergyPlus simulates one whose heating
+setpoint of the SET is not lower than the cooling one, accim raises the ``ValueError`` that the hook would
+have raised (in the optimisations, whose values are not known beforehand; the plans of
+``run_parametric_simulation`` are checked before the simulations, as those of the other models). With
+models of an EnergyPlus version before 24.2, whose Python API cannot run the hooks, the fallback of
+either parameters type is the route that the error of the simulation object names.
 
 The setpoints of the ATHB and of the PMV of a hook
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -595,8 +629,8 @@ the PMV of ``'apmv setpoints'``, and those of each season.
   zone does not take these parameters.
 - The activity level is also the heat that the occupants give to their zone, as in EnergyPlus: its
   parameters change the internal gains besides the setpoints.
-- With ``'sun2026 setpoints'`` and the fallback of the EMS, the parameters are the same: the Pierce
-  model of EnergyPlus, whose SET the fallback follows, reads the same schedules.
+- With the fallback of the EMS (``'sun2026 setpoints'`` or ``'set setpoints'``), the parameters are the
+  same: the Pierce model of EnergyPlus, whose SET the fallback follows, reads the same schedules.
 - ``accim.parametric_and_optimisation.parameters`` has a class for each parameter of a season too
   (``CloHeatingSeason``, ``CloCoolingSeason``, ``MetHeatingSeason``, ``MetCoolingSeason``,
   ``AirVelocityHeatingSeason`` and ``AirVelocityCoolingSeason``), as ``Clo``, ``Met`` and
@@ -1109,9 +1143,10 @@ Practical advice
   work efficiency), and the dates of the cooling season for the hemisphere of the weather file.
 - For the setpoints of the SET, time one simulation before the study: those that need the hook of the
   Python API take longer (in a year of the sample model, 1.7 times with ``'set setpoints'`` and 13 to 14 times
-  with comfort standard 24). With comfort standard 24, the fallback of the EMS (``'ems_fallback': True``)
-  runs with EnergyPlus alone. The same goes for the setpoints of the ATHB and of the PMV of a hook (in
-  that year, about 5 and 7 times).
+  with comfort standard 24). The fallback of the EMS (``'ems_fallback': True``, with comfort standard 24
+  and with the setpoints of the SET whose hook reads the occupants from the People objects) runs with
+  EnergyPlus alone. The same goes for the setpoints of the ATHB and of the PMV of a hook (in that year,
+  about 5 and 7 times), which have no fallback.
 
 Where each topic is in the notebooks
 ------------------------------------

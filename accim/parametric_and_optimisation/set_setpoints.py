@@ -25,9 +25,12 @@ of a study from a file that BESOS writes, so:
   for each simulation with the table of ``'set setpoints'`` and some 47 s with the bisection of comfort standard 24,
   and more time for each simulated day (about 1.5 times and 13 times in the sample model; the times measured on
   2026-12-09 are in :mod:`accim.sim.energyplus_api.model_hooks`);
-- the models of comfort standard 24 prepared with the fallback of the EMS (``ems_fallback=True``) need no hook: BESOS
+- the models prepared with the fallback of the EMS (``ems_fallback=True``: those of comfort standard 24 and, since
+  2026-12-10, those of ``'set setpoints'`` whose hook reads the occupants from the People objects) need no hook: BESOS
   simulates them with EnergyPlus as the other models, with the setpoints of the feedback
-  (:mod:`accim.sim.ems.set_feedback`), which the modifiers write again.
+  (:mod:`accim.sim.ems.set_feedback`), which the modifiers write again. No hook is made for them, so the patch of
+  BESOS checks what the hook would: that the heating setpoint of the SET that the model keeps is lower than the cooling
+  one (``_check_feedback_setpoints`` of :mod:`accim.parametric_and_optimisation.patches`).
 
 The functions of this module are those of the constructor of the simulations (the arguments and the models), of
 ``set_parameters`` (the parameters) and of ``run_parametric_simulation`` (the plan).
@@ -206,7 +209,8 @@ def apply_setpoints(buildings: Sequence, parameters_type: str, setpoints_argumen
 
 def needs_hook_backend(building) -> bool:
     """Whether the simulations of a model need the hook of its setpoints, and so the backend of the Python API of
-    EnergyPlus: True if it has zones prepared for a hook without the fallback of the EMS of comfort standard 24."""
+    EnergyPlus: True if it has zones prepared for a hook without the fallback of the EMS of the setpoints of the SET
+    (:mod:`accim.sim.ems.set_feedback`)."""
     from accim.sim.ems.hook_setpoints import hook_zones
     from accim.sim.ems.set_feedback import feedback_zones, zones_needing_a_hook
 
@@ -246,8 +250,10 @@ def check_hook_backend(buildings: Sequence, parameters_type: Optional[str] = Non
             continue
         if (major, minor) < MINIMUM_API_VERSION:
             needed = '.'.join(str(part) for part in MINIMUM_API_VERSION)
-            other = (f", or use comfort standard 24 with the fallback of the EMS (parameters type 'sun2026 setpoints' "
-                     f"with setpoints_arguments={{'ems_fallback': True}}), which EnergyPlus runs alone."
+            other = (f", or use the fallback of the EMS, which EnergyPlus runs alone (setpoints_arguments with "
+                     f"'ems_fallback': True: with the parameters type 'sun2026 setpoints', or with 'set setpoints' "
+                     f"and the hook that reads the occupants from the People objects, 'method': 'bisection' and "
+                     f"'tr_mode': 'zone')."
                      if of == 'the SET' else '.')
             raise ValueError(f'The {_model_name(buildings[number - 1], number)} is of EnergyPlus {version}, and the '
                              f'hook of the setpoints of {of} runs with the Python API of EnergyPlus {needed} or '

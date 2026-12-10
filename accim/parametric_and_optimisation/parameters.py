@@ -221,6 +221,7 @@ def get_available_params_set_setpoints():
         ``'set setpoints'``, accim 1.2.0): the setpoints of the SET (by themselves, or by their midpoint and the
         width of their band), the metabolic rate, clothing insulation and air speeds of their occupants (the
         numbers that the models keep, or the schedules of the People objects, ``params_dicts.people_inputs_params``),
+        the relaxation and the slope of the fallback of the EMS,
         and the parameters of the ACCIS that act on the setpoints of a hook (``params_dicts.hook_accis_params``).
 
     Usage
@@ -3816,7 +3817,7 @@ class SetAirSpeed:
 class SetAirSpeedHeating:
     """OO wrapper for the parameter ``set_air_speed_heating``: the air speed of the heating setpoint (m/s) of the
     setpoints of the SET and of comfort standard 24 (the argument ``air_speed_heating``), for the fans that the
-    occupants control (not with the fallback of the EMS of comfort standard 24). A parameter of the parameters types
+    occupants control (not with the fallback of the EMS). A parameter of the parameters types
     ``'set setpoints'`` and ``'sun2026 setpoints'`` (accim 1.2.0).
 
     Usage
@@ -3984,8 +3985,8 @@ class SetOffset:
 
 class EmsRelaxation:
     """OO wrapper for the parameter ``ems_relaxation``: the fraction of the way to its estimate that each setpoint of
-    the fallback of the EMS of comfort standard 24 goes in each timestep (:mod:`accim.sim.ems.set_feedback`). A
-    parameter of the parameters type ``'sun2026 setpoints'`` (accim 1.2.0).
+    the fallback of the EMS of the setpoints of the SET goes in each timestep (:mod:`accim.sim.ems.set_feedback`). A
+    parameter of the parameters types ``'set setpoints'`` and ``'sun2026 setpoints'`` (accim 1.2.0).
 
     Usage
     -----
@@ -4017,9 +4018,9 @@ class EmsRelaxation:
         Parameters
         ----------
         idf : besos.IDF_class
-            Target building model to edit, with the setpoints of comfort standard 24
-            (:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`) and the fallback of the EMS
-            (``ems_fallback=True``).
+            Target building model to edit, with the setpoints of the SET or of comfort standard 24
+            (:func:`accim.sim.comfort_hooks.apply_set_setpoints` or ``apply_sun2026_setpoints``) and the fallback of
+            the EMS (``ems_fallback=True``).
         value : float
             The relaxation (greater than 0, and 1 at most). Written by ``param_set.modify_ems_relaxation``.
 
@@ -4041,8 +4042,8 @@ class EmsRelaxation:
 
 class EmsSlope:
     """OO wrapper for the parameter ``ems_slope``: the growth of the SET per K of operative temperature (K/K) with which
-    the fallback of the EMS of comfort standard 24 estimates its setpoints (:mod:`accim.sim.ems.set_feedback`). A
-    parameter of the parameters type ``'sun2026 setpoints'`` (accim 1.2.0).
+    the fallback of the EMS of the setpoints of the SET estimates its setpoints (:mod:`accim.sim.ems.set_feedback`). A
+    parameter of the parameters types ``'set setpoints'`` and ``'sun2026 setpoints'`` (accim 1.2.0).
 
     Usage
     -----
@@ -4074,9 +4075,9 @@ class EmsSlope:
         Parameters
         ----------
         idf : besos.IDF_class
-            Target building model to edit, with the setpoints of comfort standard 24
-            (:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`) and the fallback of the EMS
-            (``ems_fallback=True``).
+            Target building model to edit, with the setpoints of the SET or of comfort standard 24
+            (:func:`accim.sim.comfort_hooks.apply_set_setpoints` or ``apply_sun2026_setpoints``) and the fallback of
+            the EMS (``ems_fallback=True``).
         value : float
             The slope (K/K, greater than 0). Written by ``param_set.modify_ems_slope``.
 

@@ -1439,8 +1439,9 @@ class HookSetpointsTab(_Tab):
                              'in each timestep (the default of the SET, with the method "bisection", and of the PMV; '
                              'comfort standard 24 always reads them). The new IDF keeps the arguments of its hook: '
                              'simulate it in the tab "5. Run the simulations" with the backend "api", which makes the '
-                             'hook of each model again (with the fallback of the EMS of comfort standard 24, also '
-                             'with the backend "ems").',
+                             'hook of each model again (with the fallback of the EMS of the SET or of comfort standard '
+                             '24, also with the backend "ems"; that of the SET needs the method "bisection", the mean '
+                             'radiant temperature "zone" and the occupants of the People objects).',
                   foreground='gray25', wraplength=900).grid(row=2, column=0, columnspan=2, sticky='w')
         self.update_state()
 

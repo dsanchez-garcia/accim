@@ -129,9 +129,9 @@ def run_simulation(
         gives access to the variables of the programs. A model prepared for the setpoints of a hook (those of
         :mod:`accim.sim.comfort_hooks`, with the programs ``ApplyHookSetpoints_<zone>``) that gets none here is
         simulated with the setpoints of the comfort standard of its zones, with a warning
-        (:func:`warn_without_setpoint_hook`), but for its zones with the fallback of the EMS of comfort standard 24
-        (:mod:`accim.sim.ems.set_feedback`), whose setpoints are those of the fallback. ``kept_hook`` gives the model
-        the hook that it keeps.
+        (:func:`warn_without_setpoint_hook`), but for its zones with the fallback of the EMS of the setpoints of
+        the SET (:mod:`accim.sim.ems.set_feedback`), whose setpoints are those of the fallback. ``kept_hook`` gives the
+        model the hook that it keeps.
     :param after_programs: Functions called at each calling point after the EMS programs, before the
         actuators are set. The hooks (before or after the programs) with a method ``prepare()`` get it called once, in
         the process of the simulation, before the library of the API of EnergyPlus is loaded (:func:`prepare_hooks`:
@@ -263,8 +263,8 @@ def warn_without_setpoint_hook(idfs: Iterable[PathLike], before_programs: Sequen
     ``apply_set_setpoints`` and ``apply_sun2026_setpoints``, with the programs ``ApplyHookSetpoints_<zone>``) that are
     simulated without a hook before their EMS programs: they run with the setpoints of the comfort standard of their
     zones, and the outputs of the hook are 0 (finding A4 of the self-audit of 2026-11-11, decided on 2026-11-12). The
-    zones with the fallback of the EMS of comfort standard 24 (:mod:`accim.sim.ems.set_feedback`) need no hook: a model
-    all of whose prepared zones have it is not named.
+    zones with the fallback of the EMS of the setpoints of the SET (:mod:`accim.sim.ems.set_feedback`) need no hook: a
+    model all of whose prepared zones have it is not named.
 
     :param idfs: The paths of the IDF files.
     :param before_programs: The hooks that run before the EMS programs of their simulations.
@@ -275,7 +275,8 @@ def warn_without_setpoint_hook(idfs: Iterable[PathLike], before_programs: Sequen
     from accim.sim.ems.hook_setpoints import MissingHookWarning, hook_zones_of_file, missing_hook_message
     from accim.sim.ems.set_feedback import feedback_zones_of_file, zones_needing_a_hook
 
-    # The zones with the fallback of the EMS of comfort standard 24 do not need the hook (accim.sim.ems.set_feedback)
+    # The zones with the fallback of the EMS of the setpoints of the SET do not need the hook
+    # (accim.sim.ems.set_feedback)
     prepared = [Path(idf).name for idf in idfs
                 if zones_needing_a_hook(hook_zones_of_file(idf), feedback_zones_of_file(idf))]
     if prepared:

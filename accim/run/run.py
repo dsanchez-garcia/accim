@@ -181,10 +181,11 @@ def run_ep(
         outputs of the hook at 0 (since accim 1.2.0; finding A4 of the self-audit of 2026-11-11). With
         ``backend='api'``, a model prepared for a hook that gets no hook with ``runs_before_programs`` and keeps no
         arguments of its own (a model prepared before accim kept them) is simulated like that, with a warning
-        (:class:`accim.sim.ems.hook_setpoints.MissingHookWarning`). The zones with the fallback of the EMS of comfort
-        standard 24 (``apply_sun2026_setpoints(..., ems_fallback=True)``, :mod:`accim.sim.ems.set_feedback`) need no
-        hook: neither the error nor the warning names their models, which both backends simulate with the setpoints
-        of the fallback.
+        (:class:`accim.sim.ems.hook_setpoints.MissingHookWarning`). The zones with the fallback of the EMS of the
+        setpoints of the SET (``apply_set_setpoints`` or ``apply_sun2026_setpoints`` with ``ems_fallback=True``,
+        :mod:`accim.sim.ems.set_feedback`) need no hook: neither the error nor the warning names their models, which
+        the EMS backend simulates with the setpoints of the fallback, and the backend of the API with those of the
+        hook that they keep.
 
     Both backends simulate a copy of each IDF in another folder, so the Schedule:File objects whose files have relative
     paths (:func:`accim.sim.schedule_files.relative_schedule_files`) get in the copy the absolute paths of those files,
@@ -293,7 +294,7 @@ def _check_setpoint_hooks(idfnames: Sequence[str], backend: str, hooks: Optional
     and the outputs of the hook at 0 (finding A4 of the self-audit of 2026-11-11, decided on 2026-11-12): a ValueError
     names them. With the backend of the API, :func:`accim.sim.energyplus_api.run_simulations` warns of those that get
     no hook before their EMS programs (``hooks`` with ``runs_before_programs``, or the hook that each model keeps).
-    The zones with the fallback of the EMS of comfort standard 24 (``SetSETFeedback_<zone>``,
+    The zones with the fallback of the EMS of the setpoints of the SET (``SetSETFeedback_<zone>``,
     :mod:`accim.sim.ems.set_feedback`) need no hook, so their models are not named.
 
     :raises ValueError: With ``backend='ems'``, if a model of the folder is prepared for a hook.
@@ -303,7 +304,8 @@ def _check_setpoint_hooks(idfnames: Sequence[str], backend: str, hooks: Optional
     from accim.sim.ems.hook_setpoints import hook_zones_of_file, missing_hook_message
     from accim.sim.ems.set_feedback import feedback_zones_of_file, zones_needing_a_hook
 
-    # The zones with the fallback of the EMS of comfort standard 24 do not need the hook (accim.sim.ems.set_feedback)
+    # The zones with the fallback of the EMS of the setpoints of the SET do not need the hook
+    # (accim.sim.ems.set_feedback)
     prepared = [name for name in idfnames
                 if zones_needing_a_hook(hook_zones_of_file(name), feedback_zones_of_file(name))]
     if prepared:

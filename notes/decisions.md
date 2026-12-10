@@ -11,6 +11,76 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-10 — The fallback of the EMS for the setpoints of the SET of `apply_set_setpoints`: the choices of the implementation
+
+- **Status**: provisional, pending author (Claude Code, on the server of the author; on 2026-12-09 he asked for a
+  fallback of the EMS for the setpoints of `apply_set_setpoints`, as that of comfort standard 24, one of the
+  extensions of `TODO.md`; these are the choices that he has not made; the branch `claude/parametric-set-setpoints`,
+  #12).
+- **Context**: the feedback of `accim.sim.ems.set_feedback` (the decisions of 2026-11-18) gave the setpoints of
+  comfort standard 24 without the hook, from the SET of the Pierce model of EnergyPlus; its function already took two
+  setpoints of the SET. The setpoints of `apply_set_setpoints` are two setpoints of the SET, with more freedom in the
+  hook than comfort standard 24 has: the occupants as numbers or from the People objects, the mean radiant temperature
+  of the zone or equal to the air temperature, an air speed for the heating setpoint, a table or the bisection. What
+  is done is in `DEVLOG.md` (2026-12-10); these are its choices.
+- **Decision**:
+  1. **The fallback is for the hook that reads what EnergyPlus reads, and the function says so with an error.** The
+     SET of the Pierce model of EnergyPlus takes the metabolic rate, the clothing insulation and the air speed from
+     the schedules of the People objects, and the mean radiant temperature of each zone. A feedback on it cannot
+     follow a hook with other inputs (numbers of the occupants, `tr_mode='equal_air'`, an air speed of its own for the
+     heating setpoint), and the hook of the table (`method='table'`, the default) is one of them: it takes numbers of
+     the occupants and the mean radiant temperature equal to the air temperature. So `ems_fallback=True` needs
+     `method='bisection'`, `tr_mode='zone'`, and `met`, `clo`, `air_speed` and `air_speed_heating` None, and the
+     function raises a ValueError that names all the arguments given otherwise, before it changes the model. The
+     alternatives were to change those arguments silently with the fallback (the model would not be the one asked
+     for), or to let the fallback and the hook of one model give different setpoints (the same model would then give
+     other results with each backend for a reason that the user cannot see). The defaults of the function
+     (`method='table'`, `tr_mode='equal_air'`) are not changed.
+  2. **The defaults of the relaxation and of the slope are those of comfort standard 24** (0.5 and 1.0), and the slope
+     is one number for the whole simulation. Measured (`DEVLOG.md`): 1.0 K of SET per K fits the 0.5 clo of the summer
+     of the sample model, and about 0.8 its 1.0 clo of winter, when the default leaves the setpoint far from the zone
+     about 1 K off. A slope by season, or one that the EMS estimates from the SET of the timesteps before, would be
+     another program; an entry of `TODO.md` asks the author.
+  3. **The model has no outputs of the causal TSV.** They are those of the band of comfort standard 24;
+     `program_lines` and `set_set_feedback_code` take `band`, `tsv_slope` and `tsv_intercept` None, and the lines of
+     the program of comfort standard 24 are those of before.
+  4. **The model keeps `ems_fallback`, `ems_relaxation` and `ems_slope` with the arguments of its hook, and the hook
+     of the model is the same with and without the fallback.** With the backend of the API and the hook, the hook
+     gives the setpoints (the results are those of the model without the fallback, digit by digit), as with comfort
+     standard 24. `modify_set_setpoints` changes the relaxation and the slope, not `ems_fallback` (the fallback is
+     added when the model is prepared: it gives the People objects the Pierce model and an output), and refuses
+     `air_speed_heating` in these models; it writes the programs of the feedback again with what the model keeps. With
+     `check=False`, the way of the modifiers of the parametric module, a pair of setpoints of the SET that cross each
+     other on the way is written as kept, as the arguments of the hook are.
+  5. **In the parametric module, accim checks the setpoints that no hook checks.** The models with the fallback are
+     simulated by EnergyPlus alone, so the ValueError of the hook for a heating setpoint of the SET that is not lower
+     than the cooling one (which the optimisations can ask for) would not be raised, and EnergyPlus would run a
+     feedback with crossed setpoints. The patched `run_energyplus` of BESOS reads the kept arguments from the text of
+     the model (no eppy, no pythermalcomfort) and raises that error before EnergyPlus runs. `run_ep` does not check
+     it: `apply_set_setpoints` and `modify_set_setpoints` (with its default `check=True`) do not write such a model.
+  6. **`ems_relaxation` and `ems_slope` are parameters of `'set setpoints'` too**, with the names, the classes and the
+     modifiers of `'sun2026 setpoints'`; `set_met`, `set_clo`, `set_air_speed` and `set_air_speed_heating` are not
+     parameters of the models with the fallback, whose occupants are those of the People objects (their parameters are
+     those of the schedules of the People objects, of 2026-12-10).
+  7. **The graphical user interface passes the box of the fallback and its two fields with the setpoints `set`, and
+     does not check what the fallback needs**: the error of the function is shown, as the other errors of the
+     functions are. The note of the tab tells what it needs.
+  8. **Check 4 of `verify_accim_simulation` does not check the zones simulated with the fallback**, as with comfort
+     standard 24 (the decision of 2026-12-10 on check 4): their setpoints depend on the SET of the simulation, which
+     the outputs give with a timestep of delay and the relaxation.
+  9. **The error of `modify_set_setpoints` for `ems_relaxation` or `ems_slope` in a model of `apply_set_setpoints`
+     without the fallback** is now that of the models of comfort standard 24 without it ("…is an argument of the
+     fallback of the EMS, which this model has not"), instead of "cannot change ems_slope in a model with the
+     setpoints of apply_set_setpoints".
+- **Consequences**: a model of `apply_set_setpoints` can run with EnergyPlus alone (the EMS backend of `run_ep`,
+  EP-Launch, the parametric module without a process for each simulation, the EnergyPlus versions before 24.2: a test
+  runs the sample model of EnergyPlus 9.6), with the setpoints of the feedback, which are those of the hook within the
+  differences measured (`DEVLOG.md`, section 4.9.2 of the detailed use): the hook stays the reference. The fallback
+  inherits the two limits of the SET of EnergyPlus (above about 1.05 met it is higher than that of pythermalcomfort,
+  and its occupants stand). If the author prefers the fallback to change `method` and `tr_mode` by itself, or other
+  defaults of the slope, `_ems_fallback_arguments` and the first lines of `apply_set_setpoints`
+  (`accim/sim/comfort_hooks.py`) are where they are decided.
+
 ## 2026-12-10 — The schedules of the People objects as parameters of the setpoints of the hooks: the choices of the implementation
 
 - **Status**: provisional, pending author (Claude Code, on the server of the author; on 2026-12-09 he asked for the

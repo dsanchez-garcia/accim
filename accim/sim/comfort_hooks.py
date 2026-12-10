@@ -1444,8 +1444,8 @@ class SetSetpointHook:
         """A timestep in which the hook gives no setpoints to a zone (without the values of its sensors): no hours at a
         limit (the output is summed), the flag of the zone at -1, and :meth:`_skipped`. The flag tells the EMS that a
         hook ran and gave no setpoints: the program ApplyHookSetpoints_<zone> keeps those of the ACCIS (and sets the
-        flag back to 0), and the fallback of the EMS of comfort standard 24 does nothing, so that the model with it
-        gives the results of the model without it (:mod:`accim.sim.ems.set_feedback`; the review of 2026-11-18)."""
+        flag back to 0), and the fallback of the EMS of the setpoints of the SET does nothing, so that the model with
+        it gives the results of the model without it (:mod:`accim.sim.ems.set_feedback`; the review of 2026-11-18)."""
         from accim.sim.ems.hook_setpoints import zone_variables
 
         controller.set(f'{self._saturated_output}_{zone}', 0.0)
@@ -1975,12 +1975,48 @@ def add_people_input_outputs(building, output_frequencies: Optional[Sequence[str
     return inputs
 
 
+def _ems_fallback_arguments(ems_fallback: bool, ems_relaxation: Optional[float], ems_slope: Optional[float],
+                            tr_mode: str, air_speed_heating: Optional[float]
+                            ) -> Tuple[Optional[float], Optional[float]]:
+    """The relaxation and the slope of the fallback of the EMS of the setpoints of the SET
+    (:mod:`accim.sim.ems.set_feedback`; :func:`apply_set_setpoints` and :func:`apply_sun2026_setpoints` with
+    ``ems_fallback``), with their defaults, checked with the arguments of the hook that the fallback needs; (None,
+    None) without the fallback.
+
+    :raises ValueError: With the fallback, if ``tr_mode`` is not 'zone', ``air_speed_heating`` is given, or the
+        relaxation or the slope is not valid; without it, if the relaxation or the slope is given.
+    """
+    from accim.sim.ems.set_feedback import DEFAULT_RELAXATION, DEFAULT_SLOPE
+
+    if not ems_fallback:
+        if ems_relaxation is not None or ems_slope is not None:
+            raise ValueError('ems_relaxation and ems_slope are those of the fallback of the EMS: give them with '
+                             'ems_fallback=True.')
+        return None, None
+    if tr_mode != 'zone':
+        raise ValueError("The fallback of the EMS (ems_fallback) takes the SET of the Pierce model of EnergyPlus, "
+                         "with the mean radiant temperature of each zone: it needs tr_mode='zone'.")
+    if air_speed_heating is not None:
+        raise ValueError('The fallback of the EMS (ems_fallback) takes the SET of the Pierce model of EnergyPlus, '
+                         'with the air velocity schedule of the People objects in both setpoints: it cannot take '
+                         'air_speed_heating.')
+    ems_relaxation = DEFAULT_RELAXATION if ems_relaxation is None else _check_number('ems_relaxation', ems_relaxation)
+    ems_slope = DEFAULT_SLOPE if ems_slope is None else _check_number('ems_slope', ems_slope)
+    if not 0 < ems_relaxation <= 1:
+        raise ValueError(f'ems_relaxation must be greater than 0 and not greater than 1, not {ems_relaxation!r}.')
+    if ems_slope <= 0:
+        raise ValueError(f'ems_slope must be greater than 0, not {ems_slope!r}.')
+    return ems_relaxation, ems_slope
+
+
 def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpoint: float,
                         met: Optional[float] = None, clo: Optional[float] = None, air_speed: Optional[float] = None,
                         position: Optional[str] = None, tolerance_k: float = 0.1, max_iterations: int = 20,
                         temperature_range: Optional[Tuple[float, float]] = None, method: str = 'table',
                         output_frequencies: Optional[Sequence[str]] = None,
-                        tr_mode: str = 'equal_air', air_speed_heating: Optional[float] = None) -> SetSetpointHook:
+                        tr_mode: str = 'equal_air', air_speed_heating: Optional[float] = None,
+                        ems_fallback: bool = False, ems_relaxation: Optional[float] = None,
+                        ems_slope: Optional[float] = None) -> SetSetpointHook:
     """Prepare a model with the ACCIS (temperature setpoints, with full air-conditioning or in mixed mode, as
     :func:`apply_athb_setpoints`)
     for the setpoints of the standard effective temperature (SET), and return the hook that sets them
@@ -2011,7 +2047,23 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
     of the self-audit of 2026-11-11). The model must be simulated with the backend of the Python API and the hook
     (``run_ep(backend='api')``, which makes the hook of each model from the arguments that it keeps; or
     ``run_ep(backend='api', hooks=[hook])``): without it, its setpoints are those of the ACCIS (and ``SET_<zone>`` is
-    0).
+    0), unless the model has the fallback of the EMS.
+
+    With ``ems_fallback`` (since 2026-12-10; as that of comfort standard 24 of :func:`apply_sun2026_setpoints`), the
+    model also gets a feedback in the EMS on the SET of the previous timestep that EnergyPlus calculates
+    (:mod:`accim.sim.ems.set_feedback`: that of the Pierce model, which the People objects get, with the output of its
+    SET, ``Zone Thermal Comfort Pierce Model Standard Effective Temperature``), which gives the setpoints when the hook
+    does not. The model then runs with EnergyPlus alone (``run_ep`` with the EMS backend, the backend of the API
+    without the hook, and the parametric module, which then simulates it as the models of the other parameters types),
+    with setpoints that follow those of the hook with a delay of one timestep and the difference between the SET of
+    the Pierce model of EnergyPlus and that of pythermalcomfort (small up to about 1.05 met, and about 1 K of SET at
+    1.2 met: section 4.9.2 of the detailed use); the setpoint far from the zone is an extrapolation with
+    ``ems_slope`` (the measurement against the hook is in :mod:`accim.sim.ems.set_feedback`). ``SET_<zone>`` is then
+    the SET of EnergyPlus of the previous timestep. The SET of EnergyPlus is that of the schedules of the People
+    objects and of the conditions of each zone, so the fallback is for the hook that reads them: it needs ``met``,
+    ``clo`` and ``air_speed`` None (:func:`accim.sim.apmv.set_pmv_input_parameters` sets those schedules),
+    ``method='bisection'``, ``tr_mode='zone'`` and no ``air_speed_heating``. With the hook (the backend of the API),
+    the model with the fallback gives the results of the model without it.
 
     :param building: The model (eppy), changed in place.
     :param met: The metabolic rate (met), or None for that of the People objects (with ``method='bisection'``); and so
@@ -2027,18 +2079,46 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
     :param air_speed_heating: The air speed of the heating setpoint (m/s), for the fans that the occupants control:
         None (the default) for that of the cooling setpoint (``air_speed``, or that of the People objects); see
         :class:`SetSetpointHook`.
+    :param ems_fallback: True to add the feedback of the EMS (see above and :mod:`accim.sim.ems.set_feedback`), with
+        which the model runs with EnergyPlus alone too; it takes the inputs of the occupants of the People objects and
+        the conditions of the zones, so it needs ``met``, ``clo`` and ``air_speed`` None, ``method='bisection'``,
+        ``tr_mode='zone'`` and no ``air_speed_heating``.
+    :param ems_relaxation: With ``ems_fallback``, the fraction of the way to its estimate that each setpoint goes in
+        each timestep: None for :data:`accim.sim.ems.set_feedback.DEFAULT_RELAXATION` (0.5).
+    :param ems_slope: With ``ems_fallback``, the growth of the SET per K of operative temperature with which the
+        setpoints are estimated (K/K): None for :data:`accim.sim.ems.set_feedback.DEFAULT_SLOPE` (1.0).
     :return: The hook, with the other arguments, and the keys of the zones in the outputs (``hook.keys``).
     :raises ValueError: If the model has no ACCIS of accim 1.0.0 or later, has already the objects of
         the SET or of the ATHB (both would set the same thermostats), has not the People objects whose inputs the hook
         reads (or, when they get the Pierce model, the schedules that it needs, or an empty field for it), or an
-        argument is not valid.
+        argument is not valid (with ``ems_fallback``, those of a hook that does not read the inputs of the occupants
+        from the People objects with the mean radiant temperature of the zones).
     """
+    if ems_fallback:
+        # The SET of the fallback is that of EnergyPlus, with the schedules of the People objects and the mean radiant
+        # temperature of each zone: the hook must be the one that reads them, so that the setpoints of the fallback
+        # follow its own. All the arguments that it cannot take, in one message
+        given = [f'{name}={value!r}' for name, value in (('met', met), ('clo', clo), ('air_speed', air_speed),
+                                                         ('air_speed_heating', air_speed_heating))
+                 if value is not None]
+        given += [f'{name}={value!r}' for name, value, needed in (('method', method, 'bisection'),
+                                                                  ('tr_mode', tr_mode, 'zone')) if value != needed]
+        if given:
+            raise ValueError(f"The fallback of the EMS (ems_fallback) takes the SET of the Pierce model of EnergyPlus, "
+                             f"with the metabolic rate, the clothing insulation and the air speed of the schedules of "
+                             f"the People objects and the mean radiant temperature of each zone: it needs the hook "
+                             f"that reads them (method='bisection' and tr_mode='zone', with met, clo, air_speed and "
+                             f"air_speed_heating None), not {', '.join(given)}. "
+                             f"accim.sim.apmv.set_pmv_input_parameters sets those schedules.")
+    ems_relaxation, ems_slope = _ems_fallback_arguments(ems_fallback, ems_relaxation, ems_slope, tr_mode,
+                                                        air_speed_heating)
     keys = _model_zones(building, 'the SET', _HOOK_SENSOR_PREFIXES, running_mean=False)
     needed = [name for name, value in (('met', met), ('clo', clo), ('air_speed', air_speed)) if value is None]
     people = _people_inputs(building, list(keys), needed) if needed else {}
     # The clothing insulation of the dynamic clothing model is an output of the thermal comfort models of EnergyPlus
-    # (finding A3 of the self-audit of 2026-11-11), which the People objects need for the sensors SET_CloValue_<zone>
-    pierce = 'clo' in needed and _needs_comfort_model(building, people)
+    # (finding A3 of the self-audit of 2026-11-11), which the People objects need for the sensors SET_CloValue_<zone>;
+    # the fallback of the EMS reads the SET of the Pierce model
+    pierce = bool(ems_fallback) or ('clo' in needed and _needs_comfort_model(building, people))
     if pierce:
         people = _people_inputs(building, list(keys), needed, pierce=True)
     hook = SetSetpointHook(list(keys), set_cooling_setpoint=set_cooling_setpoint,
@@ -2059,8 +2139,21 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
                       summed=_SET_SUMMED_OUTPUTS)
     _add_people_sensors(building, people, needed)
     _add_zone_output_variables(building, keys, _SET_ZONE_VARIABLES, frequencies)
-    # The model keeps the arguments of its hook, with which it can be made again (hook_from_model)
-    _keep_arguments(building, hook)
+    if ems_fallback:
+        from accim.sim.ems.set_feedback import set_set_feedback_code
+        from accim.sim.people import PIERCE_SET_OUTPUT
+
+        # The SET of EnergyPlus that the feedback reads is an output of the model too (as with comfort standard 24);
+        # the feedback skips the timesteps with an activity level of 0 or less, as the hook, and has no causal TSV
+        occupants = {zone: values['occupants'] for zone, values in people.items()}
+        _add_zone_output_variables(building, occupants, [PIERCE_SET_OUTPUT], frequencies)
+        set_set_feedback_code(building, occupants, hook.set_heating_setpoint, hook.set_cooling_setpoint, None,
+                              ems_relaxation, ems_slope, hook.temperature_range, None, None,
+                              activity_prefix=_PEOPLE_SENSORS['activity'])
+    # The model keeps the arguments of its hook, with which it can be made again (hook_from_model), with those of the
+    # feedback, which modify_set_setpoints writes again with them
+    _keep_arguments(building, hook, ems_fallback=1 if ems_fallback else None, ems_relaxation=ems_relaxation,
+                    ems_slope=ems_slope)
     return hook
 
 
@@ -2154,28 +2247,12 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
         the SET or of the ATHB, its People objects have not the schedules that the hook and the Pierce model need (or
         no empty field for the Pierce model), or an argument is not valid.
     """
-    from accim.sim.ems.set_feedback import DEFAULT_RELAXATION, DEFAULT_SLOPE, set_set_feedback_code
+    from accim.sim.ems.set_feedback import set_set_feedback_code
     from accim.sim.ems.setpoint_limits import zone_limits
     from accim.sim.people import PIERCE_SET_OUTPUT, add_thermal_comfort_model
 
-    if ems_fallback:
-        if tr_mode != 'zone':
-            raise ValueError("The fallback of the EMS (ems_fallback) takes the SET of the Pierce model of EnergyPlus, "
-                             "with the mean radiant temperature of each zone: it needs tr_mode='zone'.")
-        if air_speed_heating is not None:
-            raise ValueError('The fallback of the EMS (ems_fallback) takes the SET of the Pierce model of EnergyPlus, '
-                             'with the air velocity schedule of the People objects in both setpoints: it cannot take '
-                             'air_speed_heating.')
-        ems_relaxation = (DEFAULT_RELAXATION if ems_relaxation is None
-                          else _check_number('ems_relaxation', ems_relaxation))
-        ems_slope = DEFAULT_SLOPE if ems_slope is None else _check_number('ems_slope', ems_slope)
-        if not 0 < ems_relaxation <= 1:
-            raise ValueError(f'ems_relaxation must be greater than 0 and not greater than 1, not {ems_relaxation!r}.')
-        if ems_slope <= 0:
-            raise ValueError(f'ems_slope must be greater than 0, not {ems_slope!r}.')
-    elif ems_relaxation is not None or ems_slope is not None:
-        raise ValueError('ems_relaxation and ems_slope are those of the fallback of the EMS: give them with '
-                         'ems_fallback=True.')
+    ems_relaxation, ems_slope = _ems_fallback_arguments(ems_fallback, ems_relaxation, ems_slope, tr_mode,
+                                                        air_speed_heating)
     keys = _model_zones(building, 'comfort standard 24 (INT Sun2026 SET)', _HOOK_SENSOR_PREFIXES, running_mean=False)
     needed = ['met', 'clo', 'air_speed']
     people = _people_inputs(building, list(keys), needed, pierce=True)
@@ -2227,7 +2304,8 @@ _SET_MIDPOINT_AND_BAND = ('set_midpoint', 'set_band')
 #: :func:`modify_pmv_hook_setpoints` (4) change, by the kind of the hook
 _MODIFIED_ARGUMENTS = {
     1: ('set_cooling_setpoint', 'set_heating_setpoint', 'set_midpoint', 'set_band', 'met', 'clo', 'air_speed',
-        'air_speed_heating', 'position', 'tolerance_k', 'max_iterations', 'temperature_range'),
+        'air_speed_heating', 'position', 'tolerance_k', 'max_iterations', 'temperature_range', 'ems_relaxation',
+        'ems_slope'),
     2: ('comfort_mode', 'category', 'tsv_limit', 'set_offset', 'air_speed_heating', 'position', 'tolerance_k',
         'max_iterations', 'temperature_range', 'ems_relaxation', 'ems_slope'),
     3: ('athb_cooling_setpoint', 'athb_heating_setpoint', 'met', 'air_speed', 'clo', 'tolerance_k', 'max_iterations',
@@ -2349,7 +2427,7 @@ def _kept_hook_zones(building, kind: int) -> Dict[str, str]:
 
 def _keep_arguments(building, hook, **others) -> None:
     """Write in a model the arguments of its hook (its method ``kept_arguments``) and others of the function that
-    prepares it (those of the feedback of the EMS of comfort standard 24), as the lines of the EMS program that
+    prepares it (those of the feedback of the EMS of the setpoints of the SET), as the lines of the EMS program that
     nothing runs (:mod:`accim.sim.ems.hook_arguments`)."""
     from accim.sim.ems.hook_arguments import set_hook_arguments
 
@@ -2501,9 +2579,12 @@ def update_people_sensors(building) -> Dict[str, dict]:
     return {zone: dict(values, key=keys[zone]) for zone, values in people.items()}
 
 
-def _kept_feedback(building, hook: Sun2026SetpointHook, values: Mapping[str, Any]) -> None:
-    """Write again the feedback of the EMS of a model of comfort standard 24 (:mod:`accim.sim.ems.set_feedback`) with
-    the setpoints of the SET, the band and the range of a hook, and the relaxation and the slope kept in the model."""
+def _kept_feedback(building, hook: SetSetpointHook, values: Mapping[str, Any]) -> None:
+    """Write again the feedback of the EMS of a model of the setpoints of the SET (:mod:`accim.sim.ems.set_feedback`)
+    with the range of a hook and the relaxation and the slope kept in the model: with comfort standard 24, with the
+    setpoints of the SET and the band of its hook; with the setpoints of :func:`apply_set_setpoints`, with those that
+    the model keeps (``values``: those of the hook are not them while :func:`modify_set_setpoints` changes them one at
+    a time without its check), and without the outputs of the causal TSV."""
     from accim.sim.ems.set_feedback import PIERCE_SENSOR_PREFIX, feedback_zones, set_set_feedback_code
 
     sensors = {str(s.Name).upper(): s for s in building.idfobjects['EnergyManagementSystem:Sensor']}
@@ -2512,15 +2593,20 @@ def _kept_feedback(building, hook: Sun2026SetpointHook, values: Mapping[str, Any
         sensor = sensors.get(f'{PIERCE_SENSOR_PREFIX}_{zone}'.upper())
         if sensor is None:
             raise ValueError(f'The model has not the sensor {PIERCE_SENSOR_PREFIX}_{zone} of the feedback of the EMS '
-                             f'of comfort standard 24.')
+                             f'of the setpoints of the SET.')
         occupants[zone] = str(sensor.OutputVariable_or_OutputMeter_Index_Key_Name)
     if not occupants:
-        raise ValueError('The model keeps the arguments of the feedback of the EMS of comfort standard 24, but has '
-                         'not its programs (SetSETFeedback_<zone>).')
-    set_set_feedback_code(building, occupants, hook.set_heating_setpoint, hook.set_cooling_setpoint, hook.band,
+        raise ValueError('The model keeps the arguments of the feedback of the EMS of the setpoints of the SET, but '
+                         'has not its programs (SetSETFeedback_<zone>).')
+    if isinstance(hook, Sun2026SetpointHook):
+        setpoints = (hook.set_heating_setpoint, hook.set_cooling_setpoint)
+        causal = (hook.band, SUN2026_TSV_SLOPE, SUN2026_TSV_INTERCEPT)
+    else:
+        setpoints = (_kept_value(values, 'set_heating_setpoint'), _kept_value(values, 'set_cooling_setpoint'))
+        causal = (None, None, None)
+    set_set_feedback_code(building, occupants, setpoints[0], setpoints[1], causal[0],
                           _kept_value(values, 'ems_relaxation'), _kept_value(values, 'ems_slope'),
-                          hook.temperature_range, SUN2026_TSV_SLOPE, SUN2026_TSV_INTERCEPT,
-                          activity_prefix=_PEOPLE_SENSORS['activity'])
+                          hook.temperature_range, causal[1], causal[2], activity_prefix=_PEOPLE_SENSORS['activity'])
 
 
 def _modified_occupants_input(values: Mapping[str, Any], name: str, value: Any) -> float:
@@ -2579,13 +2665,18 @@ def modify_set_setpoints(building, check: bool = True, **arguments) -> None:
       beside the setpoints: the one that is not given is the one that it keeps, or that of its setpoints (their
       midpoint, or their difference) if it keeps none, so the setpoints are the same in whichever order both are
       changed; changing ``set_cooling_setpoint`` or ``set_heating_setpoint`` afterwards removes them. They cannot be
-      given together with the setpoints;
+      given together with the setpoints. In the models with the fallback of the EMS (``ems_fallback=True``, since
+      2026-12-10), also ``ems_relaxation`` and ``ems_slope`` (None for their defaults), and not
+      ``air_speed_heating``;
     - with comfort standard 24 (:func:`apply_sun2026_setpoints`): ``comfort_mode``, ``category``, ``tsv_limit`` (None
       for that of the paper) and ``set_offset`` (None for none, with comfort mode 1), ``air_speed_heating`` (not with
       the fallback of the EMS), ``position``, ``tolerance_k``, ``max_iterations`` and ``temperature_range``; and, in
       the models with the fallback of the EMS (``ems_fallback=True``), ``ems_relaxation`` and ``ems_slope`` (None for
-      their defaults). In those models, the programs of the feedback (``SetSETFeedback_<zone>``) are written again
-      with the new setpoints of the SET, band, range, relaxation and slope.
+      their defaults).
+
+    In the models with the fallback of the EMS, of either function, the programs of the feedback
+    (``SetSETFeedback_<zone>``) are written again with the new setpoints of the SET, band, range, relaxation and
+    slope, so the model simulated with EnergyPlus alone has them too.
 
     ``method``, ``tr_mode``, ``ems_fallback`` and whether the hook reads ``met``, ``clo`` and ``air_speed`` from the
     People objects cannot be changed: they change the sensors, outputs and programs of the model (prepare the model
@@ -2650,7 +2741,7 @@ def modify_set_setpoints(building, check: bool = True, **arguments) -> None:
         elif name in ('ems_relaxation', 'ems_slope'):
             if not fallback:
                 raise ValueError(f'{name} is an argument of the fallback of the EMS, which this model has not '
-                                 f'(apply_sun2026_setpoints with ems_fallback=True).')
+                                 f'(apply_set_setpoints or apply_sun2026_setpoints with ems_fallback=True).')
             default = DEFAULT_RELAXATION if name == 'ems_relaxation' else DEFAULT_SLOPE
             new[name] = default if value is None else _check_number(name, value)
         elif name == 'temperature_range':

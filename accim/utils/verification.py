@@ -216,8 +216,8 @@ def verify_accim_simulation(
     the run period, which the outputs have not: the outputs of the hook that depend on it (the index of the zone) are
     not checked in it, nor in any timestep without the outputs of the temperatures of the zone. A zone prepared for a
     hook and simulated without it (``HookRH_<zone>`` is 0 in all the timesteps) is a mismatch (``Check4_hook``), and
-    its setpoints are checked as those of its comfort standard; with the fallback of the EMS of comfort standard 24
-    (:mod:`accim.sim.ems.set_feedback`), whose setpoints depend on the SET of the simulation, it is not checked. The
+    its setpoints are checked as those of its comfort standard; with the fallback of the EMS of the setpoints of the
+    SET (:mod:`accim.sim.ems.set_feedback`), whose setpoints depend on the SET of the simulation, it is not checked. The
     values of the outputs are those that the sensors read with all their digits (EnergyPlus 25.1 writes them so in the
     ESO file, and ReadVarsESO in its CSV files), so the bisection of a hook takes the same steps as in the simulation;
     with outputs of fewer digits, a setpoint would differ by the tolerance of the bisection in a timestep in which a

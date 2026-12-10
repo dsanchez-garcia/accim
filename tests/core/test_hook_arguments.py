@@ -354,7 +354,9 @@ def test_modify_set_setpoints_changes_the_kept_arguments(tmp_path):
             ({'method': 'bisection'}, 'cannot change method'),
             ({'tr_mode': 'zone'}, 'cannot change tr_mode'),
             ({'tsv_limit': 0.7}, 'cannot change tsv_limit'),
-            ({'ems_slope': 2}, 'cannot change ems_slope'),
+            # Since 2026-12-10 the models of apply_set_setpoints can have the fallback of the EMS; this one has not
+            ({'ems_slope': 2}, 'ems_slope is an argument of the fallback of the EMS, which this model has not'),
+            ({'ems_fallback': True}, 'cannot change ems_fallback'),
             ({'met': None}, 'whether the hook reads it from the People objects cannot be changed'),
             ({'set_heating_setpoint': 30}, 'must be lower'),
             ({'set_cooling_setpoint': 28, 'set_heating_setpoint': 28}, 'must be lower'),

@@ -194,6 +194,9 @@ set_setpoints_params = {
     'set_clo': param_set.modify_set_clo,
     'set_air_speed': param_set.modify_set_air_speed,
     'set_air_speed_heating': param_set.modify_set_air_speed_heating,
+    # The fallback of the EMS (ems_fallback=True, with the hook that reads the occupants from the People objects)
+    'ems_relaxation': param_set.modify_ems_relaxation,
+    'ems_slope': param_set.modify_ems_slope,
     # The occupants of the SET in the schedules of the People objects, in the models whose hook reads them from there
     **people_inputs_params,
     **hook_accis_params,

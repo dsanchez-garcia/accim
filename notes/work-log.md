@@ -15,6 +15,60 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-10 — The fallback of the EMS for the setpoints of the SET of `apply_set_setpoints` (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the seventh of the extensions that the author asked for ([[../TODO.md]], the entry of the
+  extensions): a fallback of the EMS for the setpoints of `apply_set_setpoints`, as that of comfort standard 24, so
+  that its models also run with EnergyPlus alone.
+- **Affected files**: `accim/sim/ems/set_feedback.py`, `accim/sim/comfort_hooks.py`,
+  `accim/sim/ems/hook_setpoints.py`, `accim/run/run.py`, `accim/sim/energyplus_api/runner.py`,
+  `accim/utils/verification.py`, `accim/parametric_and_optimisation/params_dicts.py`,
+  `accim/parametric_and_optimisation/parameters.py`, `accim/parametric_and_optimisation/set_setpoints.py`,
+  `accim/parametric_and_optimisation/patches.py`, `accim/parametric_and_optimisation/main.py`,
+  `accim/parametric_and_optimisation/funcs_for_besos/param_set.py`, `accim/gui/forms.py`, `accim/gui/app.py`,
+  `tests/core/test_set_fallback.py` and `tests/parametric_and_optimisation/test_set_fallback_parameters.py` (new),
+  `tests/core/test_hook_arguments.py`, `tests/core/test_gui.py`, `tests/core/test_verify_hook_setpoints.py`,
+  `tests/parametric_and_optimisation/test_set_setpoints_parameters.py`,
+  `tests/parametric_and_optimisation/test_hook_setpoints_parameters.py`, `docs/source/4_detailed use.md`,
+  `docs/source/parametric_and_optimisation.rst`, `CHANGELOG.md`, [[../TODO.md]], [[../DEVLOG.md]], [[decisions.md]],
+  `CAMBIOS_CODIGO_v1.2.0.md` (section 91).
+- **Finding or decision**: (1) The feedback of `accim.sim.ems.set_feedback` already took two setpoints of the SET, so
+  the fallback of `apply_set_setpoints` is that program without the lines of the causal TSV, with the setpoints of the
+  function. It reads the SET of the Pierce model of EnergyPlus, which takes the occupants from the schedules of the
+  People objects and the mean radiant temperature of each zone, so it is for the hook that reads the same inputs
+  (`method='bisection'`, `tr_mode='zone'`, and `met`, `clo`, `air_speed` and `air_speed_heating` None); with other
+  arguments the function raises a ValueError that names them, before it changes the model. (2) Measured against the
+  hook with the sample model in Seville ([[../DEVLOG.md]] has the numbers): while a zone is cooled, its cooling
+  setpoint is 0.10 to 0.35 K below that of the hook (most of it, the SET of EnergyPlus, which is 0.12 to 0.19 K above
+  that of the hook there), and with the windows of the model closed the electricity for cooling of a week is 0.7 %
+  above that of the hook in July and 4.9 % above in January; the setpoint far from the zone is an estimate with the
+  slope, about 1 K off in winter with the default (1.0 K of SET per K fits the 0.5 clo of summer, about 0.8 the 1.0
+  clo of winter); the windows of the sample model, which open above 24 °C with a control of their own, open in
+  different timesteps in the two simulations, and with them the energies of the week of January are far apart (423
+  against 243 MJ of electricity for cooling); and with 1.2 met the cooling setpoints are 0.9 K below those of the hook
+  (the SET of EnergyPlus above about 1.05 met). (3) No hook checks the setpoints of the models that EnergyPlus runs
+  alone, so in the parametric module the patched `run_energyplus` of BESOS reads the pair that the model keeps and
+  raises the error of the hook for a heating setpoint of the SET that is not lower than the cooling one. (4) Accim
+  without pythermalcomfort prepares and modifies these models (the hook by bisection calculates no SET until it runs),
+  and the sample model of EnergyPlus 9.6, whose Python API cannot run the hooks, runs with the fallback (a test). (5)
+  Tests whose specification changed: the error of `modify_set_setpoints` for `ems_slope` in a model without the
+  fallback, the list of the parameters of `'set setpoints'`, `ems_fallback` as an argument that `apply_set_setpoints`
+  and the form of the GUI did not take, the message for the models of an EnergyPlus version before 24.2, and the
+  models of the test module of check 4 ([[../DEVLOG.md]] lists them); none skipped or weakened. The choices are
+  provisional
+  ([[decisions.md#2026-12-10 — The fallback of the EMS for the setpoints of the SET of `apply_set_setpoints`: the choices of the implementation|the decision]]).
+- **Validation**: the new and changed tests pass (`tests/core/test_set_fallback.py`, 9;
+  `tests/parametric_and_optimisation/test_set_fallback_parameters.py`, 6; one new case of `tests/core/test_gui.py` and
+  one of `tests/core/test_verify_hook_setpoints.py`). The whole suite (`tests/core` and
+  `tests/parametric_and_optimisation`, on a copy of the tree, eppy 0.5.69): 2470 passed and 1 skipped, without a
+  failure, in 1 h 23 min 2 s. The docs build: exit 0 in 1 min 54 s, with the 59 lines of warnings that it had before
+  this task (a first build had two more: an inline literal of the docstring of modify_ems_slope cut by the end of a
+  line in its "Usage" section, whose lines napoleon takes one by one; it is in one line now). The measurements are in
+  [[../DEVLOG.md]].
+- **Next step**: comfort standard 24 in `AddAccis`, with its fallback of the EMS ([[../TODO.md]], its entry); then the
+  faster hook of comfort standard 24, the objectives and constraints of SET comfort, the parametric tab of the GUI
+  and the notebook.
+
 ## 2026-12-10 — The schedules of the People objects as parameters of the setpoints of the hooks (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the sixth of the extensions that the author asked for ([[../TODO.md]], the entry of the

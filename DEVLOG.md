@@ -36,6 +36,184 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-10
+#### [done] The fallback of the EMS for the setpoints of the SET of `apply_set_setpoints` (branch `claude/parametric-set-setpoints`, #12)
+- Context: the seventh of the extensions that the author asked for on 2026-12-09 (`TODO.md`, the entry of the
+  extensions). Comfort standard 24 had a fallback in the EMS since 2026-11-18 (`accim.sim.ems.set_feedback`,
+  `apply_sun2026_setpoints(ems_fallback=True)`): a feedback of the setpoints on the SET of the Pierce model of
+  EnergyPlus, with which its models run with EnergyPlus alone. The setpoints of the SET of `apply_set_setpoints` had
+  none: their models needed the backend of the Python API and the hook, in `run_ep`, in the parametric module (a new
+  process and, by bisection, some 13 s for each day of the sample model) and in the EnergyPlus versions before 24.2
+  not at all. `set_set_feedback_code` already took the two setpoints of the SET.
+- Changes:
+  - `accim/sim/ems/set_feedback.py`. `program_lines` and `set_set_feedback_code` take `band`, `tsv_slope` and
+    `tsv_intercept` None: the program of the zone then has no lines of the causal TSV (`TSV_causal_<zone>` and
+    `HoursInCausalBand_<zone>`, 32 lines instead of 39) and declares none of their variables; with a band, the lines
+    are those of before (the tests of comfort standard 24 compare them). The docstring of the module tells the two
+    uses and has the measurement below.
+  - `accim/sim/comfort_hooks.py`. `apply_set_setpoints(..., ems_fallback=False, ems_relaxation=None, ems_slope=None)`:
+    with `ems_fallback=True`, the People objects get the Pierce model and the output of its SET, the zones the
+    program `SetSETFeedback_<zone>` (which `RunACCIS_<zone>` runs right after `SetAST` and right before
+    `ApplyHookSetpoints_<zone>`) with the two setpoints of the SET, the range of the hook, the relaxation and the
+    slope (0.5 and 1.0 by default, those of comfort standard 24), skipping the timesteps with an activity level of 0
+    as the hook, and the model keeps `ems_fallback` (1), `ems_relaxation` and `ems_slope` with the arguments of its
+    hook. The fallback takes the SET of EnergyPlus, with the schedules of the People objects and the mean radiant
+    temperature of each zone, so it needs the hook that reads them: `method='bisection'`, `tr_mode='zone'`, and
+    `met`, `clo`, `air_speed` and `air_speed_heating` None; otherwise the function raises a ValueError that names all
+    the arguments given otherwise, before it changes the model (with the defaults of the function, `method='table'`
+    and `tr_mode='equal_air'`). The checks of the relaxation and of the slope are now one helper of both functions
+    (`_ems_fallback_arguments`; the messages of `apply_sun2026_setpoints` are those of before).
+    `modify_set_setpoints` changes `ems_relaxation` and `ems_slope` in the models of `apply_set_setpoints` with the
+    fallback (None for their defaults), refuses `air_speed_heating` in them, and writes the programs of the feedback
+    again with the setpoints of the SET that the model keeps (also those of `set_midpoint` and `set_band`), the
+    range, the relaxation and the slope (`_kept_feedback`, which had the band of comfort standard 24 only); with
+    `check=False`, the way of the modifiers of the parametric module, a pair of setpoints that cross each other on
+    the way is written as it is kept. In a model of `apply_set_setpoints` without the fallback, `ems_relaxation` and
+    `ems_slope` raise the error of comfort standard 24 ("…is an argument of the fallback of the EMS, which this
+    model has not"), and no longer "cannot change ems_slope".
+  - `accim/parametric_and_optimisation`. `params_dicts.set_setpoints_params` has `ems_relaxation` and `ems_slope`
+    (37 parameters; the modifiers of `param_set` and the classes `EmsRelaxation` and `EmsSlope` of `parameters.py`
+    are those of `'sun2026 setpoints'`; `all_params` still has 79), after the parameters of the occupants of the hook.
+    `setpoints_arguments` takes `ems_fallback`, `ems_relaxation` and `ems_slope` with `'set setpoints'` (they are
+    arguments of the function). The models with the fallback need no hook (`needs_hook_backend`), so BESOS
+    simulates them with EnergyPlus alone, as those of the other parameters types. No hook checks their setpoints
+    then, so the patched `run_energyplus` of BESOS (`patches._check_feedback_setpoints`) reads the arguments that the
+    model keeps from the text of its file and raises the ValueError of the hook for a heating setpoint of the SET
+    that is not lower than the cooling one, before EnergyPlus runs (not in the test simulation of the available
+    outputs, whose results are not read). The message of `check_hook_backend` for a model of an EnergyPlus version
+    before 24.2 names the fallback of both parameters types.
+  - `accim/gui`. The form of the setpoints of a hook passes the box of the fallback and the fields of its
+    relaxation and slope with the setpoints `set` too (`forms.HOOK_SETPOINT_PARAMETERS`; a relaxation or a slope
+    without the box is a `FormError`, as with `sun2026`), and the note of the tab tells what the fallback of the SET
+    needs; the form does not check it: the error of the function is shown.
+  - The messages and the docstrings that said that the fallback was that of comfort standard 24 only:
+    `accim/sim/ems/hook_setpoints.py` (the `MissingHookWarning` and the error of `run_ep` name the fallback of both
+    functions), `accim/run/run.py`, `accim/sim/energyplus_api/runner.py`, `accim/utils/verification.py` (check 4:
+    the zones simulated with the fallback are not checked, with either function, as before),
+    `accim/parametric_and_optimisation/main.py`, `set_setpoints.py`, `parameters.py` and
+    `funcs_for_besos/param_set.py`. The docstring of `run_ep` said that both backends simulate the models with the
+    fallback with its setpoints: since 2026-12-10 the backend of the API gives each model the hook that it keeps, so
+    it simulates them with those of the hook (the sentence is corrected; nothing changed in the code).
+  - Documentation. `docs/source/4_detailed use.md`: section 4.9.2 (the signature, a new part, *The fallback of the
+    EMS: `ems_fallback=True`*, with what it needs, the measurement and its limits, the arguments that the model
+    keeps and `modify_set_setpoints`), and the mentions of the fallback in sections 4.6.1 (check 4), 4.9.1, 4.9.3
+    and 4.10 (the GUI). `docs/source/parametric_and_optimisation.rst`: the row of `'set setpoints'` in the table of
+    step 2, the parameters, the sensitivity analysis, a new example with `'set setpoints'` and the fallback, the
+    People objects and the tips.
+  - Tests. New: `tests/core/test_set_fallback.py` (9: the lines of the program without the causal band, the feedback
+    in the Erl interpreter of accim, the model that the function prepares, its errors before the model changes, the
+    model prepared without pythermalcomfort, `modify_set_setpoints`, and three with EnergyPlus: the measurements of
+    three days of July and of January below, and the sample model of EnergyPlus 9.6, in a new Python session, skipped
+    where that version is not installed) and `tests/parametric_and_optimisation/test_set_fallback_parameters.py` (6:
+    the parameters, the models that the simulation objects prepare, `set_parameters`, the modifiers, the check of the
+    patch of BESOS, and a parametric simulation with EnergyPlus alone); one new case of the wrong arguments of the
+    form in `tests/core/test_gui.py`, and two new models in `tests/core/test_verify_hook_setpoints.py` (the fallback
+    of the SET with its hook, which check 4 checks as the model without it, and without it, which it does not check).
+    Tests whose specification changed with this task, none skipped or weakened: (1)
+    `test_modify_set_setpoints_changes_the_kept_arguments` of `tests/core/test_hook_arguments.py`, whose case of
+    `ems_slope` in a model of `apply_set_setpoints` expected "cannot change ems_slope" and now expects the error of a
+    model without the fallback (and a new case, `ems_fallback`, which cannot be changed); (2)
+    `test_the_parameters_of_the_setpoints_of_the_set` of
+    `tests/parametric_and_optimisation/test_set_setpoints_parameters.py` and
+    `test_the_parameters_of_the_schedules_of_the_people_objects` of `test_people_inputs_parameters.py`, which takes
+    the list of the first file and is not changed itself: the list of the parameters of `'set setpoints'` has the two
+    new ones; (3) `test_the_arguments_of_the_setpoints_are_those_of_their_function` of the first of those files, where
+    `ems_fallback` was the example of an argument that `apply_set_setpoints` had not (now `comfort_mode` is, and the
+    arguments of the fallback are taken); (4)
+    `test_what_the_simulations_with_the_hooks_of_the_athb_and_of_the_pmv_need` of `test_hook_setpoints_parameters.py`,
+    with the new message of the models of an EnergyPlus version before 24.2; (5)
+    `test_arguments_of_the_setpoints_of_the_hooks` of `tests/core/test_gui.py`, where `ems_fallback` was a field that
+    the form left out with the setpoints `set` (now `tsv_limit` is, and a case with the fallback is added), and
+    `test_the_setpoints_of_the_hooks_of_the_form_on_the_sample_model`, with the model of the SET with the fallback
+    among those of the folder that `run_ep` simulates; (6) `test_check_4_of_the_simulations_without_the_hook` of
+    `tests/core/test_verify_hook_setpoints.py`, which also checks the model of the SET with the fallback (the module
+    simulates twelve models instead of ten).
+- Measurements (2026-12-10; the sample model with the ACCIS in Seville, full air-conditioning, EnergyPlus 25.1, 6
+  timesteps per hour, pythermalcomfort 4.8.1; setpoints of the SET of 21 and 27 °C; the People objects of the model:
+  1.06 met, 0.137 m/s, 0.5 clo in summer and 1.0 clo in winter). Each measurement has three simulations: the model
+  without the fallback with its hook (by bisection, with the mean radiant temperature of each zone), the model with
+  the fallback with EnergyPlus alone, and the model with the fallback with its hook. The numbers are those of the
+  fallback with EnergyPlus alone minus those of the hook, with the setpoints without the tolerance, in every timestep
+  after the first day of each run, in Block1_Zone1 / Block1_Zone2:
+  - With its hook, the model with the fallback gives the results of the model without it, digit by digit (the 112
+    columns that both have), in every run.
+  - 15 to 17 July (288 timesteps; `tests/core/test_set_fallback.py` reproduces it): cooling setpoints +0.112 / +0.115
+    K on average (0.258 / 0.274 K in absolute value, 0.766 / 0.755 K at the 95th percentile, 0.987 / 0.982 K at most);
+    heating setpoints −0.069 / −0.055 K (0.109 / 0.139 K in absolute value); with the cooling coil of the zone on in
+    both simulations (181 / 175 timesteps), cooling setpoints −0.12 / −0.12 K (0.22 / 0.26 K at most); operative
+    temperatures −0.113 / −0.123 K (0.724 / 0.825 K at most); electricity for cooling 486.74 against 481.76 MJ (+1.0
+    %). EnergyPlus alone took 2.95 s, and the simulation with the hook 39.9 s. With `ems_slope=0.78`: cooling
+    setpoints +0.355 / +0.365 K, heating setpoints −1.519 / −1.497 K.
+  - 8 to 10 January (the same test file reproduces it), with the zones floating between the setpoints most of the
+    time: with the default slope, cooling setpoints −0.607 / −0.606 K and heating setpoints +1.002 / +1.026 K; with
+    `ems_slope=0.78`, −0.010 / −0.030 K (0.162 / 0.154 K in absolute value) and −0.094 / −0.091 K (0.124 / 0.121 K in
+    absolute value). Electricity for cooling: 194.42 MJ (default) and 154.30 MJ (0.78) against 137.26 MJ; for heating:
+    13.35 and 6.25 MJ against 20.23 MJ.
+  - The week of 15 to 21 July (864 timesteps): cooling setpoints +0.097 / +0.103 K (0.277 / 0.289 K in absolute value,
+    0.733 / 0.743 K at the 95th percentile, 1.296 / 1.310 K at most); heating setpoints +0.091 / +0.095 K (0.186 /
+    0.198 K in absolute value); with the cooling coil on in both (467 / 446 timesteps), cooling setpoints −0.15 /
+    −0.17 K (0.34 / 0.33 K at most); operative temperatures −0.094 / −0.102 K (0.174 / 0.181 K in absolute value, 2.03
+    / 2.11 K at most); electricity for cooling 1012.74 against 986.41 MJ (+2.7 %); a window open in 307 timesteps with
+    the fallback and in 314 with the hook.
+  - The week of 8 to 14 January, default slope: cooling setpoints −0.615 / −0.604 K (0.622 / 0.607 K in absolute
+    value, 1.288 / 1.230 K at the 95th percentile, 1.724 / 1.442 K at most); heating setpoints +1.000 / +1.037 K; the
+    cooling coil on in 268 / 235 timesteps with the fallback and in 146 / 171 with the hook, and with it on in both
+    (146 / 171), cooling setpoints −0.35 / −0.29 K (0.69 / 0.65 K at most); operative temperatures +0.387 / +0.179 K
+    (0.597 / 0.408 K in absolute value, 5.47 / 3.98 K at most); electricity for cooling 423.27 against 242.54 MJ
+    (+74.5 %), for heating 26.07 against 17.47 MJ (+49.2 %); a window open in 56 timesteps with the fallback and in
+    131 with the hook.
+  - The same week with `ems_slope=0.78`: cooling setpoints −0.010 / −0.025 K (0.237 / 0.214 K in absolute value, 0.513
+    / 0.468 K at the 95th percentile, 0.780 / 0.746 K at most); heating setpoints −0.088 / −0.076 K (0.128 / 0.129 K
+    in absolute value); the cooling coil on in 188 / 194 timesteps with the fallback, and with it on in both (140 /
+    162), cooling setpoints −0.18 / −0.20 K (0.33 / 0.45 K at most); operative temperatures +0.177 / +0.081 K (0.388 /
+    0.315 K in absolute value, 5.68 / 3.40 K at most); electricity for cooling 310.68 against 242.54 MJ (+28.1 %), for
+    heating 10.35 against 17.47 MJ (−40.8 %); a window open in 94 timesteps against 131.
+  - With the windows of the model closed all the time (`NoVent` as the ventilation control mode of the
+    `AirflowNetwork:MultiZone:Zone` objects and of the six `AirflowNetwork:MultiZone:Surface` objects of the windows,
+    which have a control of their own: they open above 24 °C of zone air temperature, about the cooling setpoints of
+    winter). The week of July: cooling setpoints −0.086 / −0.101 K (0.108 / 0.107 K in absolute value, 0.244 / 0.285 K
+    at most), heating setpoints +0.114 / +0.196 K, operative temperatures −0.095 / −0.110 K (0.244 / 0.283 K at most),
+    electricity for cooling 1241.36 against 1233.17 MJ (+0.7 %). The week of January, default slope: cooling setpoints
+    −0.274 / −0.193 K (0.275 / 0.206 K in absolute value, 1.243 / 0.948 K at most), and −0.18 / −0.17 K with the
+    cooling coil on in both (320 / 312 timesteps); heating setpoints +1.010 / +0.933 K; operative temperatures −0.102
+    / −0.094 K (0.420 / 0.470 K at most); electricity for cooling 530.65 against 505.78 MJ (+4.9 %), and no heating.
+    The same week with `ems_slope=0.78`: cooling setpoints +0.163 / +0.223 K (0.292 / 0.320 K in absolute value), and
+    −0.12 / −0.11 K with the coil on in both; heating setpoints −0.246 / −0.344 K; operative temperatures −0.050 /
+    −0.042 K (0.075 / 0.076 K in absolute value); electricity for cooling 526.84 against 505.78 MJ (+4.2 %).
+  - The two SETs, in the simulations of the model with the fallback and its hook, which report both: the SET of
+    EnergyPlus of the previous timestep, which the fallback reads, minus that of the hook was +0.12 to +0.14 K on
+    average in all the timesteps of the runs of July, and +0.15 to +0.19 K while the zones were cooled (the cooling
+    coil on in the timestep and in the one before); in those of January, +0.03 to +0.04 K and +0.12 to +0.15 K. It is
+    most of the difference of the cooling setpoints while the zones are cooled.
+  - 15 to 17 July with 126 W/person in the People objects (1.2 met): the SET of EnergyPlus 1.28 / 1.27 K above that of
+    the hook; cooling setpoints −0.931 / −0.918 K (1.466 / 1.369 K at most; −1.14 / −1.13 K with the coil on in both),
+    heating setpoints −1.444 / −1.419 K, operative temperatures −0.850 / −0.817 K, electricity for cooling 532.29
+    against 474.42 MJ (+12.2 %).
+  - EnergyPlus 9.6 (the sample model of that version, 15 and 16 July; the new test runs it): return code 0 and no
+    severe error; on 16 July, cooling setpoints of 26.53 to 27.51 °C and of 26.37 to 27.49 °C, within 0.053 / 0.067 K
+    of those of the model of EnergyPlus 25.1 in every timestep (0.009 / 0.013 K in absolute value on average); in the
+    timesteps with the cooling coil on for seven timesteps in a row, the SET of the zone plus the slope times the
+    distance of its operative temperature to its cooling setpoint is within 0.14 K of the setpoint of the SET (−0.131
+    to +0.102 K and −0.085 to +0.098 K; −0.130 to +0.112 K and −0.087 to +0.088 K in the model of EnergyPlus 25.1).
+- Verification (the server of the author: Windows 11, Python 3.14.3, EnergyPlus 25.1, eppy 0.5.69,
+  pythermalcomfort 4.8.1):
+  - The new and the changed test modules, in the whole suite below: `tests/core/test_set_fallback.py` (9 passed in 2
+    min 22 s), `tests/parametric_and_optimisation/test_set_fallback_parameters.py` (6 passed in 59 s),
+    `tests/core/test_verify_hook_setpoints.py` (13 passed in 2 min 19 s, one more than before),
+    `tests/core/test_gui.py` (153 passed, one more than before), `tests/core/test_hook_arguments.py` (24 passed),
+    `tests/parametric_and_optimisation/test_set_setpoints_parameters.py` (18 passed),
+    `tests/parametric_and_optimisation/test_hook_setpoints_parameters.py` (12 passed) and
+    `tests/parametric_and_optimisation/test_people_inputs_parameters.py` (10 passed).
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): 2470 passed and 1 skipped (that of EnergyPlus
+    26.1), without a failure, in 1 h 23 min 2 s: the 2454 tests of the entry below and 17 more. The copy had the code,
+    the tests, the docs and the notes of this entry; after the run, only these totals were written in this file and in
+    `notes/work-log.md`.
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`, on a copy, with the docs of this commit): exit 0
+    in 1 min 54 s, with the 59 lines of warnings that it had before this task (a first build had two more: an inline
+    literal of the docstring of modify_ems_slope cut by the end of a line in its "Usage" section, whose lines napoleon
+    takes one by one; it is in one line now).
+- Next step: comfort standard 24 in `AddAccis`, with its fallback of the EMS (`TODO.md`, its entry).
+
 #### [done] The schedules of the People objects as parameters of the setpoints of the hooks (branch `claude/parametric-set-setpoints`, #12)
 - Context: the sixth of the extensions that the author asked for on 2026-12-09 (`TODO.md`, the entry of the
   extensions). The hooks of accim read from the People objects the inputs of the occupants of which they get no

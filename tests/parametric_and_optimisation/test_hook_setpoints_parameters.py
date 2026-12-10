@@ -245,12 +245,16 @@ def test_what_the_simulations_with_the_hooks_of_the_athb_and_of_the_pmv_need(mon
     for parameters_type, of in (('athb setpoints', 'the ATHB'), ('pmv hook setpoints', 'the PMV')):
         assert set_setpoints.check_hook_backend(models[:1], parameters_type) == [1]
         # The Python API of EnergyPlus runs the EMS programs of the models of EnergyPlus 24.2 or later (the fallback
-        # of the EMS that the message of the SET names is that of comfort standard 24 only)
+        # of the EMS that the message of the SET names is of the setpoints of the SET only)
         with pytest.raises(ValueError, match=rf'The model 2 \(model.idf\) is of EnergyPlus 23.2, and the hook of the '
                                              rf'setpoints of {of} runs with the Python API of EnergyPlus 24.2 or '
                                              rf'later: update the model \(accim.utils.update_idf_version\)\.$'):
             set_setpoints.check_hook_backend(models, parameters_type)
-    with pytest.raises(ValueError, match="or use comfort standard 24 with the fallback of the EMS"):
+    with pytest.raises(ValueError, match=r"or use the fallback of the EMS, which EnergyPlus runs alone "
+                                         r"\(setpoints_arguments with 'ems_fallback': True: with the parameters type "
+                                         r"'sun2026 setpoints', or with 'set setpoints' and the hook that reads the "
+                                         r"occupants from the People objects, 'method': 'bisection' and 'tr_mode': "
+                                         r"'zone'\)\.$"):
         set_setpoints.check_hook_backend(models, 'set setpoints')
     # pythermalcomfort calculates the PMV of these hooks too
     Importlib.installed = False

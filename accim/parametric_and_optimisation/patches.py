@@ -99,8 +99,8 @@ def _without_setpoint_hooks():
 def _setpoint_hook_zones(building_path) -> list:
     """The zones of the model of an IDF file whose setpoints only a hook of the backend of the Python API of EnergyPlus
     can give: those prepared for a hook (the programs ``ApplyHookSetpoints_<zone>`` of
-    :mod:`accim.sim.comfort_hooks`) without the fallback of the EMS of comfort standard 24; read from the text of the
-    file (none for the models that are not IDF files).
+    :mod:`accim.sim.comfort_hooks`) without the fallback of the EMS of the setpoints of the SET; read from the text of
+    the file (none for the models that are not IDF files).
 
     Usage
     -----
@@ -116,6 +116,42 @@ def _setpoint_hook_zones(building_path) -> list:
     if not str(building_path).lower().endswith('.idf'):
         return []
     return zones_needing_a_hook(hook_zones_of_file(building_path), feedback_zones_of_file(building_path))
+
+
+def _check_feedback_setpoints(building_path) -> None:
+    """Check the setpoints of the SET that the model of an IDF file with the fallback of the EMS keeps (the models of
+    :func:`accim.sim.comfort_hooks.apply_set_setpoints` with ``ems_fallback=True``; read from the text of the file):
+    EnergyPlus alone simulates it, without the hook, which would refuse a heating setpoint that is not lower than the
+    cooling one. The modifiers of the parameters write the setpoints one at a time, without that check, and the
+    programs of the feedback with them (:func:`accim.sim.comfort_hooks.modify_set_setpoints`).
+
+    Raises
+    ------
+    ValueError
+        If the heating setpoint of the SET that the model keeps is not lower than the cooling one (as the hook of the
+        models without the fallback, when it is made for their simulations).
+
+    Usage
+    -----
+    Called by the patched ``run_energyplus`` for the models that it does not simulate with a hook.
+
+    Examples
+    --------
+    _check_feedback_setpoints('in.idf')
+    """
+    from accim.sim.ems.hook_arguments import hook_arguments_of_file
+    from accim.sim.ems.set_feedback import feedback_zones_of_file
+
+    if not str(building_path).lower().endswith('.idf') or not feedback_zones_of_file(building_path):
+        return
+    kept = hook_arguments_of_file(building_path) or {}
+    heating, cooling = kept.get('set_heating_setpoint'), kept.get('set_cooling_setpoint')
+    # Those of apply_set_setpoints (kind 1): comfort standard 24 keeps no setpoints of the SET, which are those of its
+    # band
+    if kept.get('kind') == 1 and heating is not None and cooling is not None and not heating < cooling:
+        raise ValueError(f'set_heating_setpoint ({heating}) must be lower than set_cooling_setpoint ({cooling}): the '
+                         f'model keeps them so, with the fallback of the EMS of the setpoints of the SET, with which '
+                         f'EnergyPlus alone would simulate it with setpoints that cross each other.')
 
 
 def _run_energyplus_with_kept_hook(building_path, out_dir=None, epw=None, err_dir=None, error_mode='Silent',
@@ -171,8 +207,8 @@ def _run_energyplus_with_kept_hook(building_path, out_dir=None, epw=None, err_di
             '(apply_sun2026_setpoints), of the ATHB (apply_athb_setpoints) and of the PMV (apply_pmv_hook_setpoints) '
             "when those functions of accim 1.2.0 or later prepare them (the parameters types 'set setpoints', "
             "'sun2026 setpoints', 'athb setpoints' and 'pmv hook setpoints'): prepare the model again with its "
-            'function; comfort standard 24 can also have the fallback of the EMS (ems_fallback=True), which needs no '
-            'hook.')
+            'function; the setpoints of the SET and comfort standard 24 can also have the fallback of the EMS '
+            '(ems_fallback=True), which needs no hook.')
     output_directory = os.fspath(out_dir) if out_dir else os.path.dirname(os.path.abspath(building_path))
     verbose = stdout_mode == 'Verbose'
     if not verbose:
@@ -209,12 +245,13 @@ def _ensure_run_energyplus_runs_setpoint_hooks():
     the hooks of the backend of the Python API of EnergyPlus (:mod:`accim.sim.comfort_hooks`): without them, the models
     prepared for their setpoints run with the setpoints of the comfort standard of their zones. The patched
     ``run_energyplus`` reads the text of each file: the model with zones that need a hook (those with the programs
-    ``ApplyHookSetpoints_<zone>`` and without the fallback of the EMS of comfort standard 24) is simulated with the
-    backend of the API and the hook that the model keeps (``_run_energyplus_with_kept_hook``; since accim 1.2.0, the
-    models keep the arguments of the hooks of the setpoints of the SET, of comfort standard 24, of the ATHB and of the
-    PMV, as the modifiers of the parameters of the study have changed them), and an error is raised for the models
+    ``ApplyHookSetpoints_<zone>`` and without the fallback of the EMS of the setpoints of the SET) is simulated with
+    the backend of the API and the hook that the model keeps (``_run_energyplus_with_kept_hook``; since accim 1.2.0,
+    the models keep the arguments of the hooks of the setpoints of the SET, of comfort standard 24, of the ATHB and of
+    the PMV, as the modifiers of the parameters of the study have changed them), and an error is raised for the models
     that keep none (those prepared for a hook without them), which until now were simulated without their setpoints.
-    The other models are simulated by BESOS as before.
+    The other models are simulated by BESOS as before; those with the fallback of the EMS, after the check of their
+    setpoints of the SET that the hook would have made (``_check_feedback_setpoints``).
 
     Parameters
     ----------
@@ -245,7 +282,11 @@ def _ensure_run_energyplus_runs_setpoint_hooks():
 
     @functools.wraps(original_run_energyplus)
     def _patched_run_energyplus(building_path, *args, **kwargs):
-        if _SETPOINT_HOOKS_BYPASSED or not _setpoint_hook_zones(building_path):
+        if _SETPOINT_HOOKS_BYPASSED:
+            return original_run_energyplus(building_path, *args, **kwargs)
+        if not _setpoint_hook_zones(building_path):
+            # EnergyPlus alone simulates the models with the fallback of the EMS, which no hook checks
+            _check_feedback_setpoints(building_path)
             return original_run_energyplus(building_path, *args, **kwargs)
         from besos import config as besos_config
 

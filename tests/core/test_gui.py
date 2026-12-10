@@ -760,10 +760,16 @@ def test_arguments_of_the_setpoints_of_the_hooks(tmp_path):
     # Each function, with the names of its arguments
     arguments = forms.hook_setpoints_arguments(_hook_form(
         tmp_path, setpoints='set', cooling_setpoint='28', heating_setpoint='20', method='bisection', tr_mode='zone',
-        position='sitting', air_speed_heating='0.1', clo='people', relative_air_speed=False, ems_fallback=True))
+        position='sitting', air_speed_heating='0.1', clo='people', relative_air_speed=False, tsv_limit='0.7'))
     assert arguments['output_idf'] == 'model[x_SET.idf'
     assert arguments['hook'] == dict(set_cooling_setpoint=28, set_heating_setpoint=20, clo=None, air_speed_heating=0.1,
                                      position='sitting', tr_mode='zone', method='bisection')
+    # Its fallback of the EMS (since 2026-12-10), with the fields of its relaxation and of its slope
+    arguments = forms.hook_setpoints_arguments(_hook_form(
+        tmp_path, setpoints='set', cooling_setpoint='28', heating_setpoint='20', method='bisection', tr_mode='zone',
+        ems_fallback=True, ems_slope='0.8'))
+    assert arguments['hook'] == dict(set_cooling_setpoint=28, set_heating_setpoint=20, tr_mode='zone',
+                                     method='bisection', ems_fallback=True, ems_slope=0.8)
     arguments = forms.hook_setpoints_arguments(_hook_form(
         tmp_path, setpoints='sun2026', comfort_mode='2', category='90', set_offset='2.5', ems_fallback=True,
         ems_relaxation='0.4', cooling_setpoint='0.3', met='1.2'))
@@ -814,6 +820,8 @@ def test_arguments_of_the_setpoints_of_the_hooks(tmp_path):
     (dict(max_iterations='2.5'), 'max_iterations: enter a whole number greater than 0'),
     (dict(setpoints='sun2026', comfort_mode='3'), 'comfort_mode: choose one of'),
     (dict(setpoints='sun2026', ems_slope='1.2'), 'ems_slope: it is of the fallback of the EMS'),
+    (dict(setpoints='set', cooling_setpoint='28', heating_setpoint='20', ems_relaxation='0.4'),
+     'ems_relaxation: it is of the fallback of the EMS'),
 ])
 def test_wrong_arguments_of_the_setpoints_of_the_hooks(tmp_path, values, message):
     (tmp_path / 'model[x.idf').write_text('')
@@ -1166,6 +1174,21 @@ def test_the_setpoints_of_the_hooks_of_the_form_on_the_sample_model(tmp_path, mo
     assert 'ATHB_PMV_Block1_Zone1' in text and 'Schedule Value' in text
     # With the output of the relative humidity that the hook reads, for check 4 of verify_accim_simulation
     assert 'HookRH_Block1_Zone1' in text
+    # The setpoints of the SET with the fallback of the EMS, whose hook reads the occupants from the People objects
+    arguments = forms.hook_setpoints_arguments(_hook_form(
+        tmp_path, setpoints='set', cooling_setpoint='27', heating_setpoint='21', method='bisection', tr_mode='zone',
+        ems_fallback=True, ems_slope='0.8'))
+    assert tasks.apply_hook_setpoints(arguments) == 'model[x_SET.idf'
+    kept = hook_arguments_of_file(tmp_path / 'model[x_SET.idf')
+    assert (kept['kind'], kept['ems_fallback'], kept['ems_relaxation'], kept['ems_slope']) == (1, 1, 0.5, 0.8)
+    assert 'SetSETFeedback_Block1_Zone1' in (tmp_path / 'model[x_SET.idf').read_text(encoding='latin-1')
+    # The function refuses the fallback with the hook of the table (the defaults of the form), and writes no model
+    arguments = forms.hook_setpoints_arguments(_hook_form(
+        tmp_path, setpoints='set', cooling_setpoint='27', heating_setpoint='21', met='1.1', clo='0.5', air_speed='0.1',
+        ems_fallback=True, output_idf='refused.idf'))
+    with pytest.raises(ValueError, match='it needs the hook that reads them'):
+        tasks.apply_hook_setpoints(arguments)
+    assert not (tmp_path / 'refused.idf').exists()
     # Comfort standard 24 with the fallback of the EMS, and the PMV of the hook
     arguments = forms.hook_setpoints_arguments(_hook_form(tmp_path, setpoints='sun2026', ems_fallback=True))
     assert tasks.apply_hook_setpoints(arguments) == 'model[x_Sun2026.idf'
@@ -1189,8 +1212,8 @@ def test_the_setpoints_of_the_hooks_of_the_form_on_the_sample_model(tmp_path, mo
                         lambda jobs, processes=2, **kwargs: calls.append(([job[0] for job in jobs], kwargs)) or [])
     (tmp_path / 'Seville.epw').write_text('', encoding='utf-8')
     run_ep(**forms.run_ep_arguments(dict(forms.RUN_DEFAULTS, folder=str(tmp_path), backend='api')))
-    assert calls == [(['model[x.idf', 'model[x_ATHB.idf', 'model[x_PMVhook.idf', 'model[x_Sun2026.idf'],
-                      {'kept_hook': True})]
+    assert calls == [(['model[x.idf', 'model[x_ATHB.idf', 'model[x_PMVhook.idf', 'model[x_SET.idf',
+                       'model[x_Sun2026.idf'], {'kept_hook': True})]
 
 
 def test_the_tasks_of_table(tmp_path, monkeypatch):

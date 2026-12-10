@@ -21,8 +21,9 @@ Sun2026 SET (:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`), are set b
 API of EnergyPlus, whose arguments the model keeps (since accim 1.2.0, :mod:`accim.sim.ems.hook_arguments`). These
 functions change one of those arguments in the model, with :func:`accim.sim.comfort_hooks.modify_set_setpoints`, so
 that the hook that is made from the model for its simulation has it
-(:func:`accim.sim.energyplus_api.run_kept_hook_simulation`). In the models of comfort standard 24 with the fallback of
-the EMS, they also write again the programs of the feedback, which EnergyPlus runs.
+(:func:`accim.sim.energyplus_api.run_kept_hook_simulation`). In the models with the fallback of the EMS (those of
+either function prepared with ``ems_fallback=True``), they also write again the programs of the feedback, which
+EnergyPlus runs.
 
 They change one argument at a time, so they do not check that the heating setpoint of the SET is lower than the
 cooling one (the values of two parameters can cross each other on the way): the hook checks it when it is made, before
@@ -284,7 +285,7 @@ def modify_set_air_speed_heating(idf: besos.IDF_class, value: float):
     ----------
     idf : besos.IDF_class
         IDF object with the setpoints of the SET (``'set setpoints'``) or of comfort standard 24 (``'sun2026
-        setpoints'``, without the fallback of the EMS, which cannot take it).
+        setpoints'``), without the fallback of the EMS, which cannot take it.
     value : float
         The air speed of the heating setpoint (m/s; 0.1 for still air). The air speed of the cooling setpoint is then
         that of the fans, which the occupants have only when they need it.
@@ -364,14 +365,14 @@ def modify_set_offset(idf: besos.IDF_class, value: float):
 
 
 def modify_ems_relaxation(idf: besos.IDF_class, value: float):
-    """Set the relaxation of the fallback of the EMS of comfort standard 24 (``ems_relaxation`` of
-    :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`).
+    """Set the relaxation of the fallback of the EMS of the setpoints of the SET (``ems_relaxation`` of
+    :func:`accim.sim.comfort_hooks.apply_set_setpoints` and ``apply_sun2026_setpoints``).
 
     Parameters
     ----------
     idf : besos.IDF_class
-        IDF object with the setpoints of comfort standard 24 (``'sun2026 setpoints'``) and the fallback of the EMS
-        (``ems_fallback=True``).
+        IDF object with the setpoints of the SET (``'set setpoints'``) or of comfort standard 24 (``'sun2026
+        setpoints'``) and the fallback of the EMS (``ems_fallback=True``).
     value : float
         The fraction of the way to its estimate that each setpoint goes in each timestep (greater than 0, and 1 at
         most).
@@ -383,7 +384,8 @@ def modify_ems_relaxation(idf: besos.IDF_class, value: float):
 
     Usage
     -----
-    Use as the modifier of the parameter ``ems_relaxation`` of the parameters type ``'sun2026 setpoints'``.
+    Use as the modifier of the parameter ``ems_relaxation`` of the parameters types ``'set setpoints'`` and
+    ``'sun2026 setpoints'``.
 
     Examples
     --------
@@ -393,14 +395,14 @@ def modify_ems_relaxation(idf: besos.IDF_class, value: float):
 
 
 def modify_ems_slope(idf: besos.IDF_class, value: float):
-    """Set the slope of the fallback of the EMS of comfort standard 24 (``ems_slope`` of
-    :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`).
+    """Set the slope of the fallback of the EMS of the setpoints of the SET (``ems_slope`` of
+    :func:`accim.sim.comfort_hooks.apply_set_setpoints` and ``apply_sun2026_setpoints``).
 
     Parameters
     ----------
     idf : besos.IDF_class
-        IDF object with the setpoints of comfort standard 24 (``'sun2026 setpoints'``) and the fallback of the EMS
-        (``ems_fallback=True``).
+        IDF object with the setpoints of the SET (``'set setpoints'``) or of comfort standard 24 (``'sun2026
+        setpoints'``) and the fallback of the EMS (``ems_fallback=True``).
     value : float
         The growth of the SET per K of operative temperature with which the setpoints are estimated (K/K, greater than
         0).
@@ -412,7 +414,8 @@ def modify_ems_slope(idf: besos.IDF_class, value: float):
 
     Usage
     -----
-    Use as the modifier of the parameter ``ems_slope`` of the parameters type ``'sun2026 setpoints'``.
+    Use as the modifier of the parameter ``ems_slope`` of the parameters types ``'set setpoints'`` and
+    ``'sun2026 setpoints'``.
 
     Examples
     --------

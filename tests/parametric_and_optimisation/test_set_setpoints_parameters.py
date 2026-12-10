@@ -5,9 +5,10 @@ EnergyPlus gives to the ACCIS.
 
 The models keep the arguments of their hook (``tests/core/test_hook_arguments.py``), which the modifiers of the
 parameters change; BESOS simulates the models that need the hook with the backend of the API and the hook made from
-each file, in a new process (``_ensure_run_energyplus_runs_setpoint_hooks``), and the others (those of comfort standard
-24 with the fallback of the EMS) with EnergyPlus as before. The last tests simulate the sample model with EnergyPlus
-25.1.
+each file, in a new process (``_ensure_run_energyplus_runs_setpoint_hooks``), and the others (those with the fallback
+of the EMS: that of comfort standard 24 here, and that of ``apply_set_setpoints`` in
+``test_set_fallback_parameters.py``) with EnergyPlus as before. The last tests simulate the sample model with
+EnergyPlus 25.1.
 """
 import copy
 import importlib
@@ -37,7 +38,7 @@ METERS = ['Heating:Electricity', 'Cooling:Electricity']
 ZONES = ['Block1_Zone1', 'Block1_Zone2']
 SET_ARGUMENTS = {'set_cooling_setpoint': 27, 'set_heating_setpoint': 21, 'met': 1.1, 'clo': 0.5, 'air_speed': 0.1}
 SET_NAMES = ['set_cooling_setpoint', 'set_heating_setpoint', 'set_midpoint', 'set_band', 'set_met', 'set_clo',
-             'set_air_speed', 'set_air_speed_heating']
+             'set_air_speed', 'set_air_speed_heating', 'ems_relaxation', 'ems_slope']
 SUN2026_NAMES = ['tsv_limit', 'set_offset', 'set_air_speed_heating', 'ems_relaxation', 'ems_slope']
 needs_idd = pytest.mark.skipif(
     not ((default_energyplus_folder('25.1') / 'Energy+.idd').exists() and SAMPLE_IDF.exists()),
@@ -172,8 +173,11 @@ def test_the_arguments_of_the_setpoints_are_those_of_their_function():
     with pytest.raises(ValueError, match="in setpoints_arguments: with the parameters type 'set setpoints', they are "
                                          "the arguments of apply_set_setpoints: set_cooling_setpoint, "):
         check('set setpoints', {'tsv_limit': 0.7})
-    with pytest.raises(ValueError, match='ems_fallback, building in setpoints_arguments'):
-        check('set setpoints', {'ems_fallback': True, 'building': None})
+    # apply_set_setpoints has the fallback of the EMS too, since 2026-12-10
+    assert check('set setpoints', dict(arguments, ems_fallback=True, ems_slope=0.8)) == dict(
+        arguments, ems_fallback=True, ems_slope=0.8)
+    with pytest.raises(ValueError, match='comfort_mode, building in setpoints_arguments'):
+        check('set setpoints', {'comfort_mode': 2, 'building': None})
     with pytest.raises(ValueError, match='the arguments of apply_sun2026_setpoints: comfort_mode, category'):
         check('sun2026 setpoints', {'set_cooling_setpoint': 27})
     with pytest.raises(ValueError, match='give them in output_frequencies, not in setpoints_arguments'):

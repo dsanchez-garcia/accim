@@ -39,15 +39,21 @@ CASES = {
     'sun2026': ('apply_sun2026_setpoints', {}, {}),
     # With the fallback of the EMS, which does not set the setpoints of the timesteps in which the hook gives them
     'fallback_hook': ('apply_sun2026_setpoints', dict(ems_fallback=True), {}),
+    # That of the setpoints of the SET of apply_set_setpoints (since 2026-12-10), with its hook
+    'set_fallback_hook': ('apply_set_setpoints', dict(set_cooling_setpoint=27, set_heating_setpoint=21,
+                                                      method='bisection', tr_mode='zone', ems_fallback=True), {}),
     'pmv': ('apply_pmv_hook_setpoints', {}, {}),
     # The first model without the global variable and the outputs of the relative humidity that the hook reads, as
     # the models prepared before accim reported it
     'athb_old': ('apply_athb_setpoints', {}, dict(frequencies=('timestep', 'hourly'), humidity_output=False)),
-    # Simulated without their hooks: a model prepared for one, and one with the fallback of the EMS
+    # Simulated without their hooks: a model prepared for one, and those with the fallback of the EMS (of comfort
+    # standard 24 and of the setpoints of the SET)
     'no_hook': ('apply_athb_setpoints', {}, {}),
     'fallback': ('apply_sun2026_setpoints', dict(ems_fallback=True), {}),
+    'set_fallback': ('apply_set_setpoints', dict(set_cooling_setpoint=27, set_heating_setpoint=21, method='bisection',
+                                                 tr_mode='zone', ems_fallback=True), {}),
 }
-WITHOUT_HOOK = ('no_hook', 'fallback')
+WITHOUT_HOOK = ('no_hook', 'fallback', 'set_fallback')
 #: The outputs of each hook that check 4 compares, besides the setpoints of the zones
 HOOK_CHECKS = {
     'athb': ['Check4_ATHB_PMV', 'Check4_ATHB_clo', 'Check4_ATHB_met', 'Check4_ATHB_saturated'],
@@ -56,6 +62,7 @@ HOOK_CHECKS = {
     'set_zone': ['Check4_SET', 'Check4_SETsaturated'],
     'sun2026': ['Check4_HoursInCausalBand', 'Check4_SET', 'Check4_SETsaturated', 'Check4_TSV_causal'],
     'fallback_hook': ['Check4_HoursInCausalBand', 'Check4_SET', 'Check4_SETsaturated', 'Check4_TSV_causal'],
+    'set_fallback_hook': ['Check4_SET', 'Check4_SETsaturated'],
     'pmv': ['Check4_HookPMV', 'Check4_HookPMVsaturated'],
 }
 SETPOINT_CHECKS = ['Check4_ACST', 'Check4_ACSTnoTol', 'Check4_AHST', 'Check4_AHSTnoTol', 'Check4_ComfTemp']
@@ -329,11 +336,13 @@ def test_check_4_of_the_simulations_without_the_hook(simulations, capsys):
         checked = _checked(lines, zone)
         assert sorted(checked) == sorted(SETPOINT_CHECKS)
         assert all(counts == (0, STEPS) for counts in checked.values())
-    # With the fallback of the EMS of comfort standard 24, the setpoints are those of the fallback: not checked
-    result, lines = _verify(simulations, 'fallback', capsys)
-    assert result.empty
-    for zone in ZONES:
-        assert (f"  '{zone}': not checked (no hook ran in the simulation, in which the output of the relative "
-                f"humidity that it reads is 0: the setpoints are those of the fallback of the EMS, "
-                f"SetSETFeedback_{zone}).") in lines
-        assert not _checked(lines, zone)
+    # With the fallback of the EMS (of comfort standard 24, and of the setpoints of the SET of apply_set_setpoints),
+    # the setpoints are those of the fallback: not checked
+    for name in ('fallback', 'set_fallback'):
+        result, lines = _verify(simulations, name, capsys)
+        assert result.empty
+        for zone in ZONES:
+            assert (f"  '{zone}': not checked (no hook ran in the simulation, in which the output of the relative "
+                    f"humidity that it reads is 0: the setpoints are those of the fallback of the EMS, "
+                    f"SetSETFeedback_{zone}).") in lines
+            assert not _checked(lines, zone)

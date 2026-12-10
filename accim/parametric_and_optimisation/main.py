@@ -3208,9 +3208,10 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             timestep: each of their simulations runs with that backend and the hook, in its own process, and takes
             longer than with EnergyPlus alone (1.7 times in a year of the sample model with 'set setpoints', and 13
             to 14 times with 'sun2026 setpoints'; they need pythermalcomfort and a model of EnergyPlus 24.2 or
-            later). The models of 'sun2026 setpoints' prepared with the fallback of the EMS
-            (``setpoints_arguments={'ems_fallback': True}``) need no hook, and are simulated as those of the other
-            parameters types. See :mod:`accim.parametric_and_optimisation.set_setpoints`.
+            later). The models of 'sun2026 setpoints' and of 'set setpoints' prepared with the fallback of the EMS
+            (``setpoints_arguments={'ems_fallback': True}``; with 'set setpoints', also ``'method': 'bisection'`` and
+            ``'tr_mode': 'zone'``, with the occupants of the People objects) need no hook, and are simulated as those
+            of the other parameters types. See :mod:`accim.parametric_and_optimisation.set_setpoints`.
         :param output_type: to specify the outputs that are going to be requested
         :param keep_existing_outputs: to keep or remove existing outputs
         :param output_frequencies: output frequency specification

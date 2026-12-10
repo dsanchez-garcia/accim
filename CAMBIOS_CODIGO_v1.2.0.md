@@ -4495,3 +4495,142 @@ paramétrica de la GUI; y el cuaderno. Las elecciones que no ha hecho el autor (
 temporada, que la temporada sea la del ACCIS, que solo los tengan los tipos de los ganchos, que se rechace el horario
 que no se puede leer en vez de suponer un valor, y las tres cosas que rechaza `set_parameters`) están en
 `notes/decisions.md` como provisionales, y hay dos entradas nuevas en `TODO.md` con las preguntas que dejan abiertas.
+
+## 91. El respaldo del EMS para las consignas del SET de `apply_set_setpoints`
+
+Séptima de las ampliaciones del 9 de diciembre. El estándar 24 tenía desde el 18 de noviembre un respaldo en el EMS
+(`apply_sun2026_setpoints(ems_fallback=True)`): un programa que ajusta las consignas de cada zona a partir del SET del
+modelo de Pierce que calcula EnergyPlus, con el que sus modelos se simulan con EnergyPlus solo. Las consignas del SET
+de `apply_set_setpoints` no lo tenían: sus modelos necesitaban siempre el gancho y la API de Python de EnergyPlus, es
+decir, un proceso nuevo por simulación en el módulo paramétrico, unos 13 s por día del modelo de ejemplo con la
+bisección, y ninguna forma de simularlos con las versiones de EnergyPlus anteriores a la 24.2.
+
+**Qué hace** (`accim/sim/comfort_hooks.py`, `accim/sim/ems/set_feedback.py`).
+
+```python
+from accim.sim import comfort_hooks as ch
+
+ch.apply_set_setpoints(building, set_cooling_setpoint=27, set_heating_setpoint=21,
+                       method='bisection', tr_mode='zone', ems_fallback=True)
+# ems_relaxation=0.5 y ems_slope=1.0 por defecto, como en el estándar 24
+```
+
+Con `ems_fallback=True`, cada zona recibe el programa `SetSETFeedback_<zona>` del estándar 24, sin sus líneas del TSV
+causal. En cada paso de tiempo lee el SET de Pierce de EnergyPlus del paso anterior y la temperatura operativa de la
+zona, estima cada consigna como la temperatura operativa cuyo SET sería la consigna del SET si el SET creciera
+`ems_slope` K por cada K de temperatura operativa, y mueve la consigna una fracción `ems_relaxation` del camino hasta
+esa estimación. Los objetos People reciben el modelo de Pierce y la salida de su SET. El modelo guarda `ems_fallback`,
+`ems_relaxation` y `ems_slope` junto a los argumentos de su gancho; `modify_set_setpoints` cambia los dos últimos,
+rechaza `air_speed_heating` en estos modelos y reescribe los programas con las consignas del SET que guarda el modelo
+(también con `set_midpoint` y `set_band`).
+
+- Con EnergyPlus solo (`run_ep(backend='ems')`, EP-Launch, las versiones anteriores a la 24.2), las consignas son las
+  del respaldo. Tres días del modelo de ejemplo tardan 3 s, frente a 40 s con el gancho por bisección.
+- Con la API y el gancho que guarda el modelo (`run_ep(backend='api')`), manda el gancho, y los resultados son, dígito
+  a dígito, los del modelo sin el respaldo.
+- accim sin pythermalcomfort prepara y modifica estos modelos: el gancho por bisección no calcula ningún SET hasta que
+  se ejecuta.
+
+**Qué necesita, y por qué es un error y no un cambio silencioso.** El SET de EnergyPlus usa la tasa metabólica, la
+ropa y la velocidad del aire de los horarios de los objetos People, y la temperatura radiante media de cada zona. Un
+respaldo basado en él solo puede seguir al gancho que lee lo mismo: `method='bisection'`, `tr_mode='zone'`, y `met`,
+`clo`, `air_speed` y `air_speed_heating` a `None`. Con cualquier otra combinación (los valores por defecto de la
+función son `method='table'` y `tr_mode='equal_air'`), la función da un `ValueError` que nombra los argumentos que no
+valen, antes de tocar el modelo. La alternativa, cambiar esos argumentos en silencio, habría dado un modelo distinto
+del pedido.
+
+**Cuánto se parece al gancho.** Medido el 10 de diciembre con el modelo de ejemplo de dos zonas en Sevilla (aire
+acondicionado completo, EnergyPlus 25.1, consignas del SET de 21 y 27 °C; 1,06 met, 0,5 clo en verano y 1,0 clo en
+invierno). Las cifras son las del respaldo respecto del gancho, con las consignas sin la tolerancia, en las dos zonas:
+
+| Medición | Consigna de refrigeración mientras la zona se enfría (media) | Electricidad de refrigeración |
+|---|---|---|
+| 15 a 17 de julio | 0,12 K por debajo | +1,0 % (486,7 frente a 481,8 MJ) |
+| Semana del 15 al 21 de julio | 0,15 y 0,17 K por debajo | +2,7 % (1012,7 frente a 986,4 MJ) |
+| La misma semana, con las ventanas cerradas | 0,10 y 0,12 K por debajo | +0,7 % (1241,4 frente a 1233,2 MJ) |
+| Semana del 8 al 14 de enero, con las ventanas cerradas | 0,18 y 0,17 K por debajo | +4,9 % (530,7 frente a 505,8 MJ) |
+| La misma, con `ems_slope=0.78` | 0,12 y 0,11 K por debajo | +4,2 % (526,8 frente a 505,8 MJ) |
+| Semana del 8 al 14 de enero, con las ventanas del modelo | 0,35 y 0,29 K por debajo | +74,5 % (423,3 frente a 242,5 MJ) |
+| La misma, con `ems_slope=0.78` | 0,18 y 0,20 K por debajo | +28,1 % (310,7 frente a 242,5 MJ) |
+
+Lo que dicen esas cifras:
+
+- Mientras una zona se enfría, la consigna del respaldo queda entre 0,10 y 0,35 K por debajo de la del gancho. La
+  mayor parte es la diferencia entre los dos SET: en esos pasos de tiempo, el de EnergyPlus queda entre 0,12 y 0,19 K
+  por encima del de pythermalcomfort.
+- La consigna que está lejos de la zona es una extrapolación con la pendiente. 1,0 K de SET por K encaja con los 0,5
+  clo del verano, y alrededor de 0,8 con los 1,0 clo del invierno: con la pendiente por defecto, en enero la consigna
+  de refrigeración queda 0,6 K por debajo de la del gancho de media y la de calefacción 1,0 K por encima. `ems_slope`
+  es un único número para toda la simulación.
+- Donde otro control conmuta cerca de una consigna, los resultados son sensibles a esas décimas. Las ventanas del
+  modelo de ejemplo tienen un control propio que las abre por encima de 24 °C de temperatura del aire, en torno a las
+  consignas de refrigeración del invierno, y las dos simulaciones las abren en pasos de tiempo distintos (en la semana
+  de enero, 131 con el gancho, 56 con el respaldo y 94 con `ems_slope=0.78`). De ahí las diferencias grandes de esa
+  semana; con las ventanas cerradas todo el tiempo, la diferencia baja al 4,9 %.
+- Con 1,2 met (126 W/persona), las consignas de refrigeración del respaldo quedan 0,9 K por debajo de las del gancho,
+  y la electricidad de refrigeración un 12,2 % por encima. Es el límite ya conocido del SET de EnergyPlus, que solo
+  coincide con el de pythermalcomfort hasta alrededor de 1,05 met.
+
+El gancho sigue siendo la referencia; el respaldo es una aproximación suya que EnergyPlus ejecuta solo.
+
+**El módulo paramétrico** (`accim/parametric_and_optimisation`). `setpoints_arguments` admite `ems_fallback`,
+`ems_relaxation` y `ems_slope` con `'set setpoints'`, y besos simula esos modelos con EnergyPlus solo, sin un proceso
+nuevo por simulación. `'set setpoints'` tiene dos parámetros más, `ems_relaxation` y `ems_slope` (37 en total), que
+solo admiten los modelos con el respaldo. Esos modelos, a cambio, no admiten `set_met`, `set_clo`, `set_air_speed` ni
+`set_air_speed_heating`: sus ocupantes son los de los objetos People, con los parámetros de la sección 90.
+
+```python
+parametric = ParametricSimulation(
+    buildings=[building], epws=['Seville.epw'], parameters_type='set setpoints',
+    output_frequencies=['hourly'], script_type='vrf_ac',
+    setpoints_arguments={'set_cooling_setpoint': 27, 'set_heating_setpoint': 21,
+                         'method': 'bisection', 'tr_mode': 'zone', 'ems_fallback': True},
+)
+parametric.set_parameters(accis_params_dict={'set_midpoint': (23.0, 25.0), 'set_band': (4.0, 8.0)})
+```
+
+Ningún gancho comprueba las consignas de un modelo que EnergyPlus simula solo, así que accim lo hace antes de cada
+simulación: lee del fichero las consignas del SET que guarda el modelo y da el `ValueError` del gancho si la de
+calefacción no es menor que la de refrigeración (`patches._check_feedback_setpoints`). Hace falta en las
+optimizaciones, cuyos valores no se conocen de antemano.
+
+**La interfaz gráfica** (`accim/gui`). En la pestaña «3. Setpoints of a hook», la casilla del respaldo y los campos de
+su relajación y de su pendiente valen también con las consignas `set`. La nota de la pestaña dice qué necesita el
+respaldo del SET; el formulario no lo comprueba, y se muestra el error de la función.
+
+**Otros cambios pequeños.** Los mensajes que hablaban del respaldo como algo exclusivo del estándar 24 nombran ahora
+las dos funciones (el error de `run_ep(backend='ems')`, el `MissingHookWarning` y los errores del módulo paramétrico).
+La comprobación 4 de `verify_accim_simulation` no comprueba las zonas simuladas con el respaldo, igual que con el
+estándar 24. Y se ha corregido una frase de la docstring de `run_ep`, que decía que los dos backends simulan estos
+modelos con las consignas del respaldo: con la API se usan las del gancho que guarda el modelo.
+
+**La documentación**: la parte nueva *The fallback of the EMS: `ems_fallback=True`* de la sección 4.9.2 de
+`docs/source/4_detailed use.md` (qué necesita, las mediciones y sus límites), las menciones del respaldo en las
+secciones 4.6.1, 4.9.1, 4.9.3 y 4.10, y un ejemplo nuevo con `'set setpoints'` y el respaldo en
+`docs/source/parametric_and_optimisation.rst`.
+
+**Tests** (ninguno saltado ni rebajado): los nuevos `tests/core/test_set_fallback.py` (9 casos, tres con EnergyPlus:
+los tres días de julio y de enero frente al gancho, y el modelo de ejemplo de EnergyPlus 9.6) y
+`tests/parametric_and_optimisation/test_set_fallback_parameters.py` (6, uno con una simulación paramétrica), un caso
+nuevo en `tests/core/test_gui.py` y dos modelos nuevos en `tests/core/test_verify_hook_setpoints.py`. Han cambiado de
+especificación con esta tarea:
+
+- `tests/core/test_hook_arguments.py`: `ems_slope` en un modelo de `apply_set_setpoints` sin el respaldo daba «cannot
+  change ems_slope» y ahora da el error del modelo sin el respaldo (y hay un caso nuevo: `ems_fallback` no se puede
+  cambiar).
+- `tests/parametric_and_optimisation/test_set_setpoints_parameters.py`: la lista de los parámetros de `'set
+  setpoints'`, con los dos nuevos (la usa también `test_people_inputs_parameters.py`, que no cambia), y
+  `ems_fallback`, que era el ejemplo de argumento que `apply_set_setpoints` no tenía (ahora lo es `comfort_mode`).
+- `tests/parametric_and_optimisation/test_hook_setpoints_parameters.py`: el mensaje para los modelos de una versión de
+  EnergyPlus anterior a la 24.2.
+- `tests/core/test_gui.py`: `ems_fallback` era un campo que el formulario descartaba con las consignas `set` (ahora lo
+  es `tsv_limit`), y el modelo del SET con el respaldo está entre los que simula `run_ep` en el test de la carpeta.
+- `tests/core/test_verify_hook_setpoints.py`: la comprobación 4 sin el gancho incluye el modelo del SET con el
+  respaldo (el módulo simula doce modelos en vez de diez).
+
+**Queda pendiente** (`TODO.md`): el estándar 24 en `AddAccis`; el gancho más rápido del estándar 24; los objetivos y
+restricciones; la pestaña paramétrica de la GUI; y el cuaderno. Las elecciones que no ha hecho el autor (que el
+respaldo exija, con un error, el gancho que lee lo mismo que EnergyPlus; los valores por defecto 0,5 y 1,0 y una sola
+pendiente para toda la simulación; que el modelo no tenga las salidas del TSV causal; que accim compruebe las
+consignas en el módulo paramétrico; y que la GUI no compruebe lo que necesita el respaldo) están en
+`notes/decisions.md` como provisionales, y hay una entrada nueva en `TODO.md` que pregunta por la pendiente.
