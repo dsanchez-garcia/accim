@@ -190,9 +190,40 @@ def verify_accim_simulation(
     outputs, and in the first timestep, from the regime reported, so the setpoints are those of the regime reported and
     the regime is checked against the other conditions (the summary says which); with hourly outputs, these zones are
     not checked, since their regime can change from one timestep to the next. They are checked with the
-    outputs at timestep frequency, or else hourly, of the last environment of the outputs (the run period). The zones
-    whose setpoints a hook of the API backend sets (the setpoints of the ATHB and of the SET of
-    :mod:`accim.sim.comfort_hooks`, with the program ``ApplyHookSetpoints_<zone>``) are not checked. In the zones with
+    outputs at timestep frequency, or else hourly, of the last environment of the outputs (the run period). In the
+    zones whose setpoints a hook of the backend of the Python API sets (those of the ATHB, of the SET, of comfort
+    standard 24 and of the PMV of :mod:`accim.sim.comfort_hooks`, with the program ``ApplyHookSetpoints_<zone>``), the
+    setpoints are those of the hook that the model keeps (since accim 1.2.0:
+    :func:`accim.sim.comfort_hooks.hook_from_model`, with pythermalcomfort where the hook needs it), calculated again.
+    The hook runs in each timestep of the run period with the values that its sensors read at its beginning, taken
+    from the outputs at timestep frequency: the relative humidity that the hook itself reports (``HookRH_<zone>``: its
+    sensor reads that of the last system timestep, which the outputs of the zone do not give), the running mean
+    outdoor temperature of the weather file, the mean radiant temperature, the occupants and the schedules of the
+    People objects of the timestep, and the other values of the timestep before. ``compute_setpoints`` gets its
+    setpoints (``hook_setpoints``) and gives them to the ACCIS as the program ``ApplyHookSetpoints_<zone>`` does, with
+    the tolerance and the minimum and maximum of the setpoints of the zone, so the setpoints of the zone are checked as
+    those of the other zones (``Check4_ACST``, ``Check4_AHST``...; in the timesteps in which the hook gives none, they
+    are those of the comfort standard of the zone); and the other outputs of the hook are those that it set
+    (``Check4_<output>``: ``Check4_ATHB_clo`` and ``Check4_ATHB_met``, the adapted clothing insulation and metabolic
+    rate of the ATHB, ``Check4_ATHB_PMV``, ``Check4_SET``, ``Check4_HookPMV``, ``Check4_TSV_causal``, the hours with a
+    setpoint at a limit of its range...). These zones need the outputs at timestep frequency, ``HookRH_<zone>`` among
+    them (the models prepared with accim 1.2.0 or later have it) and those that the sensors of the hook read
+    (:func:`accim.sim.comfort_hooks.add_people_input_outputs` requests those of the zones and of the schedules of the
+    People objects, and the occupants are those of the ACCIS, ``People Occupant Count_<zone>``); the summary says
+    why a zone is not checked (the model does not keep the arguments of its hook, the hook cannot be made, an output is
+    missing, or the zone has the limiter of the drift) and how many timesteps are not (those without a value that the
+    hook read). The mean air temperature that the sensors read in the first timestep is that of the timestep before
+    the run period, which the outputs have not: the outputs of the hook that depend on it (the index of the zone) are
+    not checked in it, nor in any timestep without the outputs of the temperatures of the zone. A zone prepared for a
+    hook and simulated without it (``HookRH_<zone>`` is 0 in all the timesteps) is a mismatch (``Check4_hook``), and
+    its setpoints are checked as those of its comfort standard; with the fallback of the EMS of comfort standard 24
+    (:mod:`accim.sim.ems.set_feedback`), whose setpoints depend on the SET of the simulation, it is not checked. The
+    values of the outputs are those that the sensors read with all their digits (EnergyPlus 25.1 writes them so in the
+    ESO file, and ReadVarsESO in its CSV files), so the bisection of a hook takes the same steps as in the simulation;
+    with outputs of fewer digits, a setpoint would differ by the tolerance of the bisection in a timestep in which a
+    digit changed one of its comparisons. The time of this check is about that of the hook in the simulation: 2 to 5
+    ms per zone and timestep (measured on 2026-12-10 with two days of the sample model; the longest, those of the
+    bisection of the SET). In the zones with
     the limiter of the drift of the setpoints (:mod:`accim.sim.ems.drift_limiter`), the setpoints applied depend on the
     indoor temperatures of the simulation, so its targets (``DriftTargetAHST_<zone>`` and ``DriftTargetACST_<zone>``,
     the setpoints of the comfort standard without the tolerance, before the minimum and maximum of the setpoints) are
@@ -365,6 +396,26 @@ _RUNNING_MEANS = {
     'RMOT': 'Zone Thermal Comfort CEN 15251 Adaptive Model Running Average Outdoor Air Temperature',
     'PMOT': 'Zone Thermal Comfort ASHRAE 55 Adaptive Model Running Average Outdoor Air Temperature',
 }
+#: The output variables of EnergyPlus whose value at the beginning of a timestep, as the EMS sensors of a hook of the
+#: setpoints read it (at the calling point of the programs of the ACCIS, BeginTimestepBeforePredictor), is that of the
+#: row of the timestep in the outputs: the schedules, the occupants and the mean radiant temperature, which EnergyPlus
+#: has for the timestep already. That of the other variables is the value of the previous timestep, the row before (the
+#: mean air temperature, the clothing insulation of the dynamic clothing model...); measured with the sample model
+#: (``tests/core/test_comfort_hooks.py`` and ``tests/core/test_people_set_inputs.py``)
+_SENSORS_OF_THE_ROW = ('SCHEDULE VALUE', 'PEOPLE OCCUPANT COUNT', 'ZONE MEAN RADIANT TEMPERATURE')
+#: The relative humidity that the sensors of a hook read is neither (that of the last system timestep of the previous
+#: timestep, while its output is the mean of the system timesteps of each row): the hooks report it (``HookRH_<zone>``)
+_HUMIDITY_OUTPUT = 'ZONE AIR RELATIVE HUMIDITY'
+#: The temperatures of a zone that the sensors of a hook read: the mean air temperature, on which no setpoint depends,
+#: and the mean radiant temperature, on which those of the hooks of the SET with ``tr_mode='zone'`` do. Where the others
+#: are not known (the mean air temperature of the first timestep, that of the timestep before the run period; or
+#: without their outputs), the hook gets a temperature in their place and its outputs that depend on them are not
+#: checked
+_ZONE_TEMPERATURES = ('ZONE MEAN AIR TEMPERATURE', 'ZONE MEAN RADIANT TEMPERATURE')
+_TEMPERATURE_IN_PLACE = 25.0
+#: The outputs of the hooks that do not depend on those temperatures (their prefixes, in upper case): the adapted
+#: clothing insulation and metabolic rate of the ATHB, and the hours with a setpoint at a limit of its range
+_TEMPERATURE_FREE_OUTPUTS = ('ATHB_CLO', 'ATHB_MET', 'ATHB_SATURATED', 'SETSATURATED', 'HOOKPMVSATURATED')
 
 
 def _dates_and_times(timestamps: Sequence[str]) -> Tuple[pd.DatetimeIndex, pd.DatetimeIndex]:
@@ -419,6 +470,11 @@ class _Outputs:
     def keys(self, variable: str) -> List[str]:
         """The keys of an output variable."""
         return [str(column[0]) for (_, name), column in self._columns.items() if name == variable.strip().upper()]
+
+    def variable(self, key: str, variable: str) -> Optional[str]:
+        """The name of an output variable as the outputs write it (None if it is not in the outputs)."""
+        column = self._columns.get((str(key).strip().upper(), str(variable).strip().upper()))
+        return None if column is None else str(column[1]).strip()
 
     def previous(self, values: np.ndarray) -> np.ndarray:
         """The values of the previous row (NaN in the first row of each environment)."""
@@ -791,6 +847,212 @@ def _hvac_off_states(building, outputs: '_Outputs', rows: np.ndarray, zone: str,
                           f"not, as the regime reported (the EMS reads the values of the last system timestep).")
 
 
+class _HookController:
+    """What a hook of the setpoints (:mod:`accim.sim.comfort_hooks`) reads and sets in the controller of the backend
+    of the Python API of EnergyPlus, with the values of the outputs of a simulation instead of those of EnergyPlus:
+    ``get`` gives the value of a variable in the current row (None for a variable that the model has not, as the
+    controller of the API does, and where its value is not known; where a variable has a value in its place, that
+    value), and ``set`` keeps what the hook sets in the row.
+
+    :param resolve: A function that gives the values of a variable in the rows (its name in upper case; NaN where they
+        are not known), or None for a variable that the model has not.
+    :param in_place: The values given in place of those of some variables where they are not known, by their names in
+        upper case (``resolve`` can add them).
+    """
+
+    #: No hook runs after the programs (the hooks of the setpoints check that they are not among them)
+    after_programs = ()
+
+    def __init__(self, resolve, in_place: Dict[str, float]):
+        self._resolve = resolve
+        self._values: Dict[str, Optional[np.ndarray]] = {}
+        self.in_place = in_place
+        self.row = 0
+        #: What the hook has set in the current row, the variables that it got with a value in their place, and those
+        #: that it asked for and are not known
+        self.written: Dict[str, float] = {}
+        self.replaced: set = set()
+        self.unknown: set = set()
+
+    def begin(self, row: int) -> None:
+        """Begin a row (a timestep)."""
+        self.row = row
+        self.written, self.replaced, self.unknown = {}, set(), set()
+
+    def get(self, name: str, program: Optional[str] = None) -> Optional[float]:
+        name = str(name).upper()
+        if name in self.written:
+            value = self.written[name]
+            return None if np.isnan(value) else value
+        if name not in self._values:
+            self._values[name] = self._resolve(name)
+        values = self._values[name]
+        if values is None:
+            return None
+        value = values[self.row]
+        if np.isfinite(value):
+            return float(value)
+        if name in self.in_place:
+            self.replaced.add(name)
+            return self.in_place[name]
+        self.unknown.add(name)
+        return None
+
+    def set(self, name: str, value: Optional[float]) -> None:
+        self.written[str(name).upper()] = np.nan if value is None else float(value)
+
+
+def _hook_zone(name: str, zones: Sequence[str]) -> Optional[str]:
+    """The zone of a hook to which an EMS variable belongs (``<prefix>_<zone>``): the longest of the zones with whose
+    name it ends, or None."""
+    found = [zone for zone in zones if str(name).upper().endswith(f'_{zone}'.upper())]
+    return max(found, key=len) if found else None
+
+
+def _replay_hook(building, outputs: '_Outputs', rows: np.ndarray, running_mean: np.ndarray,
+                 timesteps_per_hour: int) -> Tuple[Dict[str, dict], Optional[str]]:
+    """What the hook of the setpoints that a model keeps (:func:`accim.sim.comfort_hooks.hook_from_model`, since accim
+    1.2.0) set in each timestep of the run period of a simulation, calculated again: the hook runs in each row with
+    the values that its sensors read at the beginning of the timestep, taken from the outputs at timestep frequency
+    (see :data:`_SENSORS_OF_THE_ROW`): the relative humidity that it reported (``HookRH_<zone>``), the running mean
+    outdoor temperature of the weather file, the mean radiant temperature, the occupants and the schedules of the row,
+    and the other outputs of the row before; without the output of the variable of a sensor, that of the EMS that
+    reports the sensor (the occupants of the ACCIS, ``People Occupant Count_<zone>``).
+
+    :param outputs: The outputs at timestep frequency.
+    :param rows: The rows of the run period.
+    :param running_mean: The running mean outdoor temperature that the EMS reads in each of those rows (the sensor
+        RMOT of the ACCIS: that of the row before, and 0 in the first one).
+    :return: By the name of each zone of the hook in upper case, ``{'reason': why the zone cannot be checked, or
+        None; 'ran': whether the hook read the relative humidity of the zone in each row of the simulation (it ran);
+        'pairs': its setpoints (heating, cooling) in each row, NaN where it gave none; 'unknown': the rows that could
+        not be calculated again, without a value that the hook read; 'outputs': the other values that it set, by the
+        names of their variables in upper case, NaN where it set none or they depend on a temperature that is not
+        known; 'note': a line for the summary}``; and the reason why no zone can be checked (None if they can).
+    """
+    from accim.sim.comfort_hooks import _CALLING_POINT, hook_from_model
+    from accim.sim.ems.hook_setpoints import HUMIDITY_PREFIX, zone_variables
+
+    try:
+        hook = hook_from_model(building)
+    except (ImportError, ValueError) as error:
+        return {}, str(error)
+    if hook is None:
+        return {}, ('the model does not keep the arguments of its hook, as those prepared with accim 1.2.0 or later '
+                    'do (the program HookArguments): prepare it again to check its setpoints')
+    zones = list(hook.zones)
+    sensors = _ems_sensors(building)
+    # The outputs of the EMS that report a sensor, as People Occupant Count_<zone> of the ACCIS (Occ_count_<zone>): at
+    # timestep frequency, the variable of the sensor in each row
+    reported = {str(output.EMS_Variable_Name).upper(): str(output.Name)
+                for output in building.idfobjects['EnergyManagementSystem:OutputVariable']}
+    count = len(rows)
+    # The relative humidity that the hook read in each timestep (0: no hook ran)
+    humidities: Dict[str, np.ndarray] = {}
+    for zone in zones:
+        found = outputs.get('EMS', f'{HUMIDITY_PREFIX}{zone}')
+        if found is not None:
+            humidities[zone] = np.where(found[rows] > 0, found[rows], np.nan)
+    missing: Dict[str, List[str]] = {zone: [] for zone in zones}
+    without: Dict[str, List[str]] = {zone: [] for zone in zones}
+    in_place: Dict[str, float] = {}
+    # The setpoints of the hooks of the SET with tr_mode='zone' depend on the mean radiant temperature
+    radiant_setpoints = getattr(hook, 'tr_mode', None) == 'zone'
+
+    def resolve(name: str) -> Optional[np.ndarray]:
+        if name == 'RMOT':
+            return running_mean
+        if name == 'ZONETIMESTEP':
+            return np.full(count, 1 / timesteps_per_hour)
+        if name == 'WARMUPFLAG':
+            return np.zeros(count)
+        if name not in sensors:
+            return None
+        key, variable = sensors[name]
+        zone = _hook_zone(name, zones)
+        kind = variable.strip().upper()
+        if kind == _HUMIDITY_OUTPUT and zone is not None:
+            return humidities.get(zone, np.full(count, np.nan))
+        replaceable = kind in _ZONE_TEMPERATURES and not (radiant_setpoints and kind == _ZONE_TEMPERATURES[1])
+        if replaceable:
+            in_place[name] = _TEMPERATURE_IN_PLACE
+        found = outputs.get(key, variable)
+        if found is None and name in reported:
+            found = outputs.get('EMS', reported[name])
+        if found is None:
+            if zone is not None:
+                (without if replaceable else missing)[zone].append(f"'{variable}' of '{key}'")
+            return np.full(count, np.nan)
+        if any(fragment in kind for fragment in _SENSORS_OF_THE_ROW):
+            return found[rows]
+        return outputs.previous(found)[rows]
+
+    controller = _HookController(resolve, in_place)
+    written: Dict[str, np.ndarray] = {}
+    replaced = {zone: np.zeros(count, dtype=bool) for zone in zones}
+    unknown = {zone: np.zeros(count, dtype=bool) for zone in zones}
+    with warnings.catch_warnings():
+        # Those of the hook in a simulation (the ranges of the PMV, a low heating setpoint...)
+        warnings.simplefilter('ignore')
+        prepare = getattr(hook, 'prepare', None)
+        if prepare is not None:
+            prepare()
+        for position in range(count):
+            controller.begin(position)
+            hook(controller, _CALLING_POINT)
+            for name, value in controller.written.items():
+                if name not in written:
+                    written[name] = np.full(count, np.nan)
+                written[name][position] = value
+            for marks, names in ((replaced, controller.replaced), (unknown, controller.unknown)):
+                for name in names:
+                    zone = _hook_zone(name, zones)
+                    if zone is not None:
+                        marks[zone][position] = True
+    results: Dict[str, dict] = {}
+    for zone in zones:
+        flag, heating, cooling = (name.upper() for name in zone_variables(zone))
+        humidity = f'{HUMIDITY_PREFIX}{zone}'
+        if zone not in humidities:
+            results[zone.upper()] = {'reason': (
+                f'without the output {humidity} at timestep frequency, the relative humidity that the hook read, '
+                f'which the models prepared with accim 1.2.0 or later report')}
+            continue
+        if missing[zone]:
+            results[zone.upper()] = {'reason': (
+                f"without the output(s) {', '.join(dict.fromkeys(missing[zone]))} at timestep frequency, which the "
+                f"sensors of the hook read (accim.sim.comfort_hooks.add_people_input_outputs requests those of the "
+                f"zones and of the People objects)")}
+            continue
+        ran = np.isfinite(humidities[zone])
+        # The rows without a value that the hook read cannot be calculated again (those without the humidity are those
+        # in which no hook ran)
+        lost = unknown[zone] & ran
+        given = (written.get(flag, np.full(count, np.nan)) == 1) & ~lost
+        empty = np.full(count, np.nan)
+        pairs = np.column_stack([np.where(given, written.get(name, empty), np.nan) for name in (heating, cooling)])
+        suffix = f'_{zone}'.upper()
+        values = {}
+        for name, array in written.items():
+            if _hook_zone(name, zones) != zone or name in (flag, heating, cooling, humidity.upper()):
+                continue
+            free = name[:-len(suffix)] in _TEMPERATURE_FREE_OUTPUTS
+            values[name] = np.where(lost | (replaced[zone] & (not free)), np.nan, array)
+        note = (f'the setpoints of the hook that the model keeps ({type(hook).__name__}), calculated again with the '
+                f'values that its sensors read at the beginning of each timestep (the relative humidity of {humidity}, '
+                f'the running mean outdoor temperature of the weather file and the outputs at timestep frequency): '
+                f'given in {int(given.sum())} of {count} timesteps')
+        if lost.any():
+            note += f'; {int(lost.sum())} timestep(s) are not checked, without a value that the hook read'
+        if without[zone]:
+            note += (f"; its outputs that depend on the temperatures of the zone are not checked, without the "
+                     f"output(s) {', '.join(dict.fromkeys(without[zone]))} at timestep frequency "
+                     f"(add_people_input_outputs requests them)")
+        results[zone.upper()] = {'reason': None, 'ran': ran, 'pairs': pairs, 'unknown': lost, 'outputs': values,
+                                 'note': note + '.'}
+    return results, None
+
+
 def _setpoint_mismatches(building, data: Mapping[str, pd.DataFrame], epw: str,
                          tolerance: float) -> Tuple[List[dict], List[str]]:
     """Check 4 of :func:`verify_accim_simulation`: the setpoints of each zone of an output IDF of AddAccis against
@@ -807,6 +1069,7 @@ def _setpoint_mismatches(building, data: Mapping[str, pd.DataFrame], epw: str,
                                               parse_regime_program, uses_hvac_conditions)
     from accim.sim.ems.hook_setpoints import PROGRAM_PREFIX as HOOK_PROGRAM_PREFIX, hook_zones
     from accim.sim.ems.inputs import input_programs, read_inputs
+    from accim.sim.ems.set_feedback import PROGRAM_PREFIX as FEEDBACK_PROGRAM_PREFIX, feedback_zones
     from accim.sim.ems.objects import ZONE_SETPOINT_OUTPUT_VARIABLES
     from accim.sim.ems.outdoor_metric import (OUTPUT_PREFIX, begins_with_weather_file, metric_code,
                                               metric_comfort_standards)
@@ -872,20 +1135,55 @@ def _setpoint_mismatches(building, data: Mapping[str, pd.DataFrame], epw: str,
     previews: Dict[Tuple, pd.DataFrame] = {}
     # The outdoor metric of the custom model begins with the values of the weather file of AddAccis, or with PMOT
     metric_start = 'epw' if begins_with_weather_file(building) else 'pmot'
-    # The setpoints of the zones whose setpoints a hook of the API backend sets (accim.sim.ems.hook_setpoints) are not
-    # those of compute_setpoints
+    # The zones whose setpoints a hook of the API backend sets (accim.sim.ems.hook_setpoints): those of the hook that
+    # the model keeps, calculated again with the values that its sensors read in each timestep, which compute_setpoints
+    # gives to the ACCIS as the hook does
     hooked = {zone.upper() for zone in hook_zones(building)}
+    feedback = {zone.upper() for zone in feedback_zones(building)}
+    replayed: Dict[str, dict] = {}
+    not_replayed = None
+    if hooked and frequency != 'Timestep':
+        not_replayed = 'they are checked with the outputs at timestep frequency'
+    elif hooked:
+        # The running mean that the EMS reads at the beginning of each timestep: that of the row before, and 0 in the
+        # first one (as compute_setpoints takes it)
+        of_the_day = running_means['RMOT'].reindex(outputs.dates[rows]).to_numpy(dtype=float)
+        replayed, not_replayed = _replay_hook(building, outputs, rows, np.r_[0.0, of_the_day[:-1]], timesteps_per_hour)
     for zone, program in zone_programs.items():
+        hook = None
         if zone.upper() in hooked:
-            lines.append(f"  '{zone}': not checked (its setpoints are those of a hook of the API backend, "
-                         f"{HOOK_PROGRAM_PREFIX}{zone}).")
-            continue
+            hook = replayed.get(zone.upper(), {'reason': not_replayed or 'it is not a zone of the hook that the '
+                                                                         'model keeps'})
+            if hook['reason'] is not None:
+                lines.append(f"  '{zone}': not checked (its setpoints are those of a hook of the API backend, "
+                             f"{HOOK_PROGRAM_PREFIX}{zone}: {hook['reason']}).")
+                continue
+            if not hook['ran'].any() and zone.upper() in feedback:
+                lines.append(f"  '{zone}': not checked (no hook ran in the simulation, in which the output of the "
+                             f"relative humidity that it reads is 0: the setpoints are those of the fallback of the "
+                             f"EMS, {FEEDBACK_PROGRAM_PREFIX}{zone}).")
+                continue
+            lines.append(f"  '{zone}': {hook['note']}")
+            if not hook['ran'].any():
+                # A model prepared for a hook and simulated without it (run_ep and the backend of the API tell of it)
+                lines.append(f"  '{zone}' Check4_hook: no hook ran in the simulation (the output of the relative "
+                             f"humidity that it reads is 0 in all the timesteps): the setpoints are those of the "
+                             f"comfort standard of the zone, which are checked instead of those of the hook.")
+                mismatches.append({
+                    'timestep': timestamps[0], 'zone_or_window': zone, 'check': 'Check4_hook',
+                    'description': f'no hook ran in the simulation of a zone prepared for the setpoints of a hook '
+                                   f'({HOOK_PROGRAM_PREFIX}{zone})',
+                    'value_found': 0.0, 'value_expected': 1.0})
         try:
             inputs = read_inputs(program)
             arguments = _compute_setpoints_arguments(inputs)
             # The limiter of the drift (accim.sim.ems.drift_limiter): its targets are the setpoints of the comfort
             # standard before the minimum and maximum of the setpoints
             drift = 'DriftMode' in inputs
+            if drift and hook is not None:
+                lines.append(f"  '{zone}': not checked (the limiter of the drift of the setpoints with the setpoints "
+                             f"of a hook).")
+                continue
             if drift:
                 arguments.pop('heating_setpoint_minimum', None)
                 arguments.pop('cooling_setpoint_maximum', None)
@@ -910,7 +1208,12 @@ def _setpoint_mismatches(building, data: Mapping[str, pd.DataFrame], epw: str,
                     lines.append(f"  '{zone}': not checked ({note}).")
                     continue
                 lines.append(f"  '{zone}': {note}")
+                if hook is not None:
+                    settings['hook_setpoints'] = hook['pairs']
                 frame = compute_setpoints(epw, hvac_off=states, **settings, **arguments).set_index('datetime')
+            elif hook is not None:
+                frame = compute_setpoints(epw, hook_setpoints=hook['pairs'], **settings,
+                                          **arguments).set_index('datetime')
             else:
                 key = tuple(sorted(arguments.items()))
                 if key not in previews:
@@ -921,6 +1224,9 @@ def _setpoint_mismatches(building, data: Mapping[str, pd.DataFrame], epw: str,
             continue
         preview = frame.reindex(datetimes)
         inside = preview['Tout'].notna().to_numpy()
+        if hook is not None:
+            # The timesteps that could not be calculated again are not checked
+            inside = inside & ~hook['unknown']
         if drift:
             lines.append(f"  '{zone}': the limiter of the drift of the setpoints: its targets are checked, not the "
                          f"setpoints applied.")
@@ -964,6 +1270,18 @@ def _setpoint_mismatches(building, data: Mapping[str, pd.DataFrame], epw: str,
             expected = np.where(inside, preview['custom_regime'].to_numpy(dtype=float), np.nan)
             new_rows, line = _mismatch_rows(timestamps, found[rows], expected, zone, 'Check4_custom_regime',
                                             f'{REGIME_OUTPUT_PREFIX}{zone} of compute_setpoints', tolerance)
+            mismatches.extend(new_rows)
+            lines.append(line)
+        # The other outputs of the hook (the adapted clothing insulation and metabolic rate of the ATHB, the index of
+        # the zone, its hours at a limit of the range...)
+        for name, expected in (hook['outputs'] if hook is not None else {}).items():
+            found = outputs.get('EMS', name)
+            if found is None:
+                continue
+            # Its name as the model writes it (ATHB_clo_<zone>: Check4_ATHB_clo)
+            output = outputs.variable('EMS', name)
+            new_rows, line = _mismatch_rows(timestamps, found[rows], expected, zone,
+                                            f'Check4_{output[:-len(zone) - 1]}', f'{output} of the hook', tolerance)
             mismatches.extend(new_rows)
             lines.append(line)
     return mismatches, lines

@@ -15,6 +15,42 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-10 — `run_ep`, the GUI and check 4 with the hooks that the models keep (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the fifth of the extensions that the author asked for ([[../TODO.md]], part (2) of the entry "A4
+  and A6", which it closes): `run_ep` simulates each model of a folder with the hook that it keeps, the graphical
+  user interface applies the setpoints of the hooks and runs their models, and check 4 of `verify_accim_simulation`
+  checks the zones of a hook.
+- **Affected files**: `accim/run/run.py`, `accim/sim/energyplus_api/runner.py` and `__init__.py`,
+  `accim/sim/ems/hook_setpoints.py`, `accim/sim/comfort_hooks.py`, `accim/sim/preview.py`,
+  `accim/utils/verification.py`, `accim/gui` (`app.py`, `forms.py`, `tasks.py`), `accim/utils/session.py` (a tab
+  number), `tests/core/test_run_ep_kept_hooks.py` and `tests/core/test_verify_hook_setpoints.py` (new),
+  `tests/core/test_gui.py`, `tests/core/test_preview.py`, `tests/core/test_verification.py`,
+  `tests/core/test_comfort_hooks.py`, `docs/source/4_detailed use.md`, `CHANGELOG.md`, [[../TODO.md]],
+  [[../DEVLOG.md]], [[decisions.md]], `CAMBIOS_CODIGO_v1.2.0.md` (section 89).
+- **Finding or decision**: (1) `run_ep(backend='api')` with no hook of the setpoints given makes the hook of each
+  model in the process of its simulation (the new argument `kept_hook` of the runner of the API); a hook given in
+  `hooks` is still that of all the models. (2) To calculate the setpoints of a hook again, check 4 needs the values
+  that its sensors read. The outputs give all of them but the relative humidity, whose sensor reads that of the last
+  system timestep (the entry of [[../TODO.md]] of 2026-11-19): with the output of the zone, the setpoints of the ATHB
+  differed by up to 0.156 K. So the hooks now report the humidity that they read (`HookRH_<zone>`, one more output of
+  the models prepared for a hook), and check 4 runs the hook itself with the values of the outputs: no mismatch at
+  0.001 K with the four hooks. (3) The variable is 0 without the hook, which tells the models prepared for a hook and
+  simulated without it (`Check4_hook`). (4) The graphical user interface has a third tab, "3. Setpoints of a hook",
+  and the tabs after it another number; the session files open as before. (5) Tests whose specification changed: the
+  list of the tabs and two messages of a session of the graphical user interface, the line of check 4 of the zones of
+  a hook with hourly outputs only, and four tests of the hooks, for the humidity that they report ([[../DEVLOG.md]]
+  lists them); none skipped or weakened. The choices are provisional
+  ([[decisions.md#2026-12-10 — `run_ep`, the GUI and check 4 with the hooks that the models keep: the choices of the implementation|the decision]]).
+- **Validation**: the new and changed tests pass (`tests/core/test_run_ep_kept_hooks.py`, 6;
+  `tests/core/test_verify_hook_setpoints.py`, 12; 19 new cases of `tests/core/test_gui.py` and 4 of
+  `tests/core/test_preview.py`). The whole suite (`tests/core` and `tests/parametric_and_optimisation`, on a copy of
+  the tree, eppy 0.5.69): 2416 passed and 1 skipped, without a failure, in 1 h 12 min 30 s. The docs build: exit 0 in
+  2 min 0 s, with the 59 lines of warnings that it had before this task (the same ones, compared without the folder of
+  each copy and without the numbers of the lines). The measurements are in [[../DEVLOG.md]].
+- **Next step**: the schedules of the People objects as parameters of the parametric module ([[../TODO.md]], the
+  entry of the extensions).
+
 ## 2026-12-10 — The models keep the arguments of the hooks of the ATHB and of the PMV, with their parameters types (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the fourth of the extensions that the author asked for ([[../TODO.md]], part (1) of the entry "A4

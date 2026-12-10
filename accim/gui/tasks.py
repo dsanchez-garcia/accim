@@ -13,9 +13,9 @@ import os
 from typing import Any, Dict, List, Mapping, Tuple
 
 __all__ = ['FIGURE_ANSWERS', 'RENAME_EPWS_ANSWERS', 'SESSION_FORMS', 'apmv_target_keys', 'apply_apmv',
-           'load_comfort_standards', 'make_figure', 'make_table', 'occupied_zones', 'open_session', 'open_table',
-           'parametric_study', 'rename_epws', 'results_size', 'save_session', 'save_table', 'setpoint_ems_code',
-           'table_format']
+           'apply_hook_setpoints', 'load_comfort_standards', 'make_figure', 'make_table', 'occupied_zones',
+           'open_session', 'open_table', 'parametric_study', 'rename_epws', 'results_size', 'save_session',
+           'save_table', 'setpoint_ems_code', 'table_format']
 
 #: The questions of rename_epw_files that the interface answers (the beginning of the question -> the answer): no
 #: amendments of the names of the cities and no exclusions. The others (a city or country that OpenStreetMap does not
@@ -162,6 +162,33 @@ def apply_apmv(arguments: Mapping[str, Any]) -> str:
     return arguments['output_idf']
 
 
+def apply_hook_setpoints(arguments: Mapping[str, Any]) -> str:
+    """Prepare an IDF with the ACCIS for the setpoints of a hook of the backend of the Python API of EnergyPlus (the
+    ATHB, the SET, comfort standard 24 or the PMV of Fanger as temperature setpoints) and save it with another name
+    (the arguments of :func:`accim.gui.forms.hook_setpoints_arguments`). The model keeps the arguments of its hook,
+    with which :func:`accim.run.run_ep` makes it again in each simulation of the model with the backend of the API.
+
+    :return: The name of the IDF written.
+    """
+    from accim.gui.forms import HOOK_SETPOINT_FUNCTIONS
+    from accim.sim import comfort_hooks
+    from accim.sim.accis import load_idf, numbers_with_all_digits, units_from_table
+
+    function = HOOK_SETPOINT_FUNCTIONS[arguments['setpoints']]
+    building = load_idf(arguments['idf'], arguments['energyplus_version'])
+    getattr(comfort_hooks, function)(building, **arguments['hook'])
+    if arguments.get('occupant_outputs'):
+        # The outputs of the inputs of the occupants (the schedules of the People objects...), at the frequencies of
+        # those of the hook
+        comfort_hooks.add_people_input_outputs(building, arguments['hook'].get('output_frequencies'))
+    # As the IDFs of the other tasks: with all the digits of the numbers, and the units of the fields from a table
+    with numbers_with_all_digits(), units_from_table():
+        building.saveas(arguments['output_idf'])
+    print(f'\nThe IDF with the setpoints of the hook ({function}) has been saved as {arguments["output_idf"]}. '
+          f"Simulate it with the backend 'api', which makes its hook from the arguments that the model keeps.")
+    return arguments['output_idf']
+
+
 def rename_epws(arguments: Mapping[str, Any]) -> List[str]:
     """Rename the EPWs of the folder with :class:`accim.data.preprocessing.rename_epw_files` (the arguments of
     :func:`accim.gui.forms.rename_epws_arguments`); the window answers the questions of
@@ -242,7 +269,7 @@ def open_session(path: str) -> Dict[str, Any]:
     session = load_session(path)
     if SESSION_FORMS not in session:
         raise ValueError(f'{path} is a session saved in Python, with {", ".join(session)}, not by the interface. The '
-                         f'tables saved with Table.save open with "Open a table..." in the tab "6. Table and '
+                         f'tables saved with Table.save open with "Open a table..." in the tab "7. Table and '
                          f'figures".')
     return session
 

@@ -36,6 +36,160 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-10
+#### [done] `run_ep`, the GUI and check 4 of `verify_accim_simulation` with the hooks that the models keep (branch `claude/parametric-set-setpoints`, #12)
+- Context: the fifth of the extensions that the author asked for on 2026-12-09, part (2) of what was left of the
+  entry "A4 and A6" of `TODO.md`, which it closes. Since the entry below, the models prepared for the setpoints of
+  the four hooks of accim (the ATHB, the SET, comfort standard 24 and the PMV of Fanger as temperature setpoints)
+  keep the arguments of their hook, and `hook_from_file` makes it again. But `run_ep` still took the hooks as Python
+  objects, the same ones for all the models of a folder (a model simulated without `hooks=[hook]` ran with the
+  setpoints of its comfort standard, with a warning); the graphical user interface could neither apply those
+  setpoints nor run their models; and check 4 of `verify_accim_simulation` left the zones of a hook unchecked.
+- Changes:
+  - `accim/sim/energyplus_api/runner.py`. `run_simulation` has the new argument `kept_hook` (False by default): with
+    True, the hook of the setpoints that the model keeps runs before the EMS programs, before the hooks of
+    `before_programs`. `kept_hooks(idf)` gives it in a list (that of `hook_from_file`; an empty list for a model
+    that keeps none), and `keeps_a_hook(idf)` reads the text of the file, without eppy, so the modules of the hooks
+    are only imported for the models that keep one. The hook is made before the library of the API of EnergyPlus is
+    loaded in the process (the hook of the table of the SET calls pythermalcomfort when it is made).
+    `run_simulations` passes the argument to its simulations (to all of them, or to those of the jobs that give it),
+    so each hook is made in the process of its simulation; in the current process (`processes=0`), all are made
+    before the first simulation, once for each IDF file. A hook that cannot be made (kept arguments that are not
+    those of a hook, or pythermalcomfort missing) is the error of its simulation only. The warning of the models
+    prepared for a hook that get none (`warn_without_setpoint_hook`) leaves out those simulated with the hook that
+    they keep. The package (`__init__.py`) exports `kept_hooks` and `keeps_a_hook`, and its docstring tells of them.
+  - `accim/run/run.py`. `run_ep(backend='api')` without a hook that runs before the EMS programs among `hooks`
+    (none at all, for instance), in a folder with models that keep the arguments of their hook
+    (`_models_keeping_a_hook`), passes `kept_hook=True`: each model runs with its own hook, so a folder can have
+    models of the four hooks and models without one, and nothing but `backend='api'` has to be given. With such a
+    hook among `hooks`, all the models run with it, as before; and the models that keep no arguments (those prepared
+    before accim kept them) are simulated as before, with the warning.
+  - `accim/sim/ems/hook_setpoints.py`. `missing_hook_message` (the error of the EMS backend and the warning of the
+    backend of the API for the models prepared for a hook) names the four functions (`apply_pmv_hook_setpoints` was
+    missing) and tells to simulate the models with `run_ep(backend='api')`, which makes the hook of each one, and
+    with `hooks=[hook]` those that keep no arguments. The new `HUMIDITY_PREFIX` (`'HookRH_'`), with a paragraph of
+    the docstring of the module on the relative humidity that the hooks report.
+  - `accim/sim/comfort_hooks.py`. The hooks report the relative humidity that their sensor read at the beginning of
+    each timestep: `AthbSetpointHook` and `SetSetpointHook` (and so those of comfort standard 24 and of the PMV) set
+    the EMS global variable `HookRH_<zone>` (%) in each timestep, to 0 where they have not the values of the sensors
+    of the zone, and `_add_hook_objects` adds the variable and its averaged EMS output to each zone, after the other
+    ones of the hook, with `Output:Variable` objects at the frequencies of the other outputs of the hook. The
+    docstrings of the module, of the four functions, of `hook_from_model` and of the `from_model` methods tell that
+    `run_ep` makes the hooks.
+  - `accim/sim/preview.py`. `compute_setpoints` has the new argument `hook_setpoints`: the pairs (heating, cooling)
+    that a hook gave to the zone in each timestep from the first one of the run period (NaN or `None` where it gave
+    none, as after the last pair). With it, the program `ApplyHookSetpoints_<zone>` runs right after SetAST, as
+    `RunACCIS_<zone>` runs it in the models prepared for a hook, so the setpoints are those of the hook with the
+    tolerance, the rounding and the minimum and maximum of the setpoints of the zone, and those of the comfort
+    standard in the other timesteps. A `ValueError` for values that are not pairs and for more pairs than timesteps.
+  - `accim/utils/verification.py`. Check 4 (`_setpoint_mismatches`) checks the zones whose setpoints a hook sets.
+    `_replay_hook` makes the hook that the model keeps (`hook_from_model`) and runs it in each timestep of the run
+    period with a controller that gives it the values of the outputs at timestep frequency instead of those of
+    EnergyPlus (`_HookController`): the relative humidity of `HookRH_<zone>`; the running mean outdoor temperature
+    of the weather file (the sensor `RMOT` of the ACCIS: that of the row before, and 0 in the first row, as
+    `compute_setpoints` takes it); the mean radiant temperature, the schedules of the People objects and the
+    occupants of the row of the timestep, and the other variables (the mean air temperature, the clothing
+    insulation of the dynamic clothing model...) of the row before (`_SENSORS_OF_THE_ROW`, as the tests of the
+    hooks measured them with copies of the sensors); a sensor without an output of its variable takes the EMS
+    output that reports it (the occupants: the sensor `Occ_count_<zone>` has no `Output:Variable`, and the ACCIS
+    reports it as `People Occupant Count_<zone>`). The setpoints that the hook gave go to
+    `compute_setpoints(hook_setpoints=...)`, so the setpoints of the zone are checked as those of the other zones
+    (`Check4_ACST`, `Check4_AHST`, `Check4_ACSTnoTol`...), and the other values that the hook set are compared with
+    their outputs (`Check4_<output>`: `Check4_ATHB_PMV`, `Check4_ATHB_clo`, `Check4_ATHB_met`,
+    `Check4_ATHB_saturated`, `Check4_SET`, `Check4_SETsaturated`, `Check4_TSV_causal`, `Check4_HoursInCausalBand`,
+    `Check4_HookPMV`, `Check4_HookPMVsaturated`). The mean air temperature that the sensors read in the first
+    timestep is that of the timestep before the run period, which the outputs have not: the hook gets 25 °C in its
+    place (`_TEMPERATURE_IN_PLACE`; no setpoint depends on it) and its outputs that depend on it are not checked in
+    that timestep (those of `_TEMPERATURE_FREE_OUTPUTS` are); the same in all the timesteps of a simulation without
+    the outputs of the temperatures of the zone, but for the mean radiant temperature of the hooks of the SET with
+    `tr_mode='zone'`, on which their setpoints depend. The summary has a line for each zone with the class of the
+    hook and the timesteps in which it gave its setpoints, and says why a zone is not checked (hourly outputs only;
+    a model that does not keep the arguments of its hook; a hook that cannot be made, with the text of its error;
+    no output `HookRH_<zone>`; no output of a variable that a sensor reads; the limiter of the drift) and how many
+    timesteps are not (those without a value that the hook read). A zone prepared for a hook in whose simulation no
+    hook ran (`HookRH_<zone>` is 0 in all the timesteps) is a mismatch, `Check4_hook`, and its setpoints are checked
+    as those of its comfort standard; with the fallback of the EMS of comfort standard 24, whose setpoints depend on
+    the SET of the simulation, it is not checked. `_Outputs.variable` gives the name of an output as the model
+    writes it.
+  - `accim/gui`. The new tab "3. Setpoints of a hook" (`HookSetpointsTab` of `app.py`; the tabs after it are now 4
+    to 8) prepares an IDF of the folder that has the ACCIS for the setpoints of a hook and saves it with another
+    name: the setpoints (`athb`, `set`, `sun2026` or `pmv`), the arguments of their function (the fields of the
+    other functions are disabled; an empty field leaves the default of the function, which a note shows; the word
+    `people` in the metabolic rate, the clothing insulation or the air speed is `None`, with which the hook reads it
+    from the People objects; `adaptive` is the clothing of the ATHB), the output frequencies, and a box for the
+    outputs of the inputs of the occupants (`add_people_input_outputs`). `forms.hook_setpoints_arguments` makes the
+    arguments from the form and refuses what is not valid with a `FormError` (no setpoint of the SET, which have no
+    defaults; a range that is not two growing numbers; an argument of the fallback of the EMS without its box; the
+    name of the IDF with the ACCIS as that of the new one...), and `tasks.apply_hook_setpoints` applies the function
+    and saves the model as the other tasks save theirs (all the digits of the numbers, and the units of the fields
+    from the table), by default as `<IDF>_ATHB.idf`, `<IDF>_SET.idf`, `<IDF>_Sun2026.idf` or `<IDF>_PMVhook.idf`.
+    The tab of the simulations says that those models need the backend `api`, which runs each one with the hook
+    that it keeps (the tab calls `run_ep` with the values of its form, as before). The texts that name a tab by its
+    number have the new ones (`app.py`, `tasks.py` and `accim/utils/session.py`); the session files name the tabs
+    by their keys, so those saved before open as before, with the new tab as it is.
+  - Docs (`docs/source/4_detailed use.md`): `compute_setpoints(hook_setpoints=...)` in 4.3.1; check 4 with the hook
+    that the model keeps in 4.6.1 (`HookRH_<zone>`, the checks, the outputs that it needs, why a zone or a timestep
+    is not checked, `Check4_hook`, its time); `run_ep(backend='api')` with the hook of each model in 4.9 and in the
+    examples of 4.9.1 to 4.9.4 (no `hooks=[hook]`); and the eight tabs of the graphical user interface in 4.10.
+- Files: those above, `tests/core/test_run_ep_kept_hooks.py` and `tests/core/test_verify_hook_setpoints.py` (new),
+  `tests/core/test_gui.py`, `tests/core/test_preview.py`, `tests/core/test_verification.py`,
+  `tests/core/test_comfort_hooks.py`, `CHANGELOG.md`, `TODO.md` (the entry "A4 and A6" goes; the entry of the
+  extensions, and a line in that of the relative humidity that the hooks read), `notes/decisions.md` (the choices,
+  provisional), `notes/work-log.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 89).
+- Tests whose specification changed with this task (none skipped or weakened; each one checks the new behaviour):
+  - `tests/core/test_gui.py`: `test_the_tabs_of_the_window` has the eight tabs, and
+    `test_a_session_of_the_window_is_saved_and_opened_again` the new numbers of two tabs in the messages of a
+    session ("4. Rename the EPWs" and "8. Parametric study").
+  - `tests/core/test_verification.py`, `test_the_setpoints_against_compute_setpoints`: the line of the summary of
+    the zones of a hook with hourly outputs only (they were not checked before, and are not with those outputs)
+    ends with the reason ("... they are checked with the outputs at timestep frequency").
+  - `tests/core/test_comfort_hooks.py`: `test_the_hook_sets_the_setpoints_and_the_outputs` also checks the relative
+    humidity that the hook of the ATHB reports, and that a hook without the values of its sensors sets that variable
+    to 0 and nothing else (before, it set nothing); `test_apply_set_setpoints_prepares_the_model` counts two EMS
+    outputs for each zone (one before) and checks the new one; and `test_the_set_setpoints_in_energyplus` and
+    `test_the_set_setpoints_by_bisection_in_energyplus`, which give the setpoints of the SET to the model of the
+    ATHB of the other tests after removing the sensors of its hook, also remove its variable and outputs of the
+    relative humidity, which the function of the SET adds again (`_remove_athb_hook`; accim refuses a model with
+    the sensors of another hook, so only a test gets there).
+- Measurements (EnergyPlus 25.1, pythermalcomfort 4.8.1, 15 and 16 July of the sample model of two zones in
+  Seville, full air-conditioning, six timesteps per hour: 288 timesteps):
+  - The relative humidity that the hooks read against the output of the zone in the row before (*Zone Air Relative
+    Humidity*, the mean of the system timesteps of each timestep; the sensor reads that of the last one, the entry
+    of `TODO.md` of 2026-11-19): in the 287 timesteps of each zone with a row before, they differ by more than 0.5
+    percentage points in 50 to 74 of them, by 0.31 to 0.49 on average and by up to 5.9 to 8.3 (the hooks of the
+    ATHB, of the SET by its table, of comfort standard 24 and of the PMV). With the output of the row before in
+    place of the humidity that the hook read, the setpoints of the ATHB of Block1:Zone1 are others by more than
+    0.001 K in 25 (heating) and 36 (cooling) of the 287 timesteps, by up to 0.156 K: no tolerance of check 4 would
+    tell them from a wrong setpoint, hence the output `HookRH_<zone>`.
+  - Check 4 with `HookRH_<zone>` and the default `calculation_tolerance` (0.001): no mismatch in the seven
+    simulations of the tests (the ATHB with numbers and with the inputs of the People objects, the SET by its table
+    with a minimum and a maximum of the setpoints and by bisection with `tr_mode='zone'`, comfort standard 24 with
+    and without the fallback of the EMS, and the PMV), with the setpoints of the hook given in the 288 timesteps of
+    each zone.
+  - The outputs have the digits that the sensors read: EnergyPlus 25.1 writes the values of the ESO file with all
+    their digits (the shortest text that gives the same number), and ReadVarsESO copies them to the CSV files, so
+    the bisection of a hook takes the same steps in check 4 as in the simulation.
+  - The time of check 4 in the zones of a hook is about that of the hook in the simulation: 1.17 s (the SET by its
+    table), 1.34 s (the ATHB), 1.61 s (the PMV), 2.69 s (the SET by bisection with `tr_mode='zone'`) and 2.74 s
+    (comfort standard 24) for the 576 timesteps of the two zones, 2.0 to 4.8 ms per zone and timestep (with other
+    runs on the server at the same time, so they are approximate): 1.8 to 4.2 minutes per zone and year at six
+    timesteps per hour (the documentation gives them rounded: 2 to 5 ms, and 2 to 4.5 minutes).
+- Verification (the server of the author: Windows 11, Python 3.14.3, EnergyPlus 25.1, eppy 0.5.69,
+  pythermalcomfort 4.8.1):
+  - The new and the changed test modules, in the whole suite below: `tests/core/test_run_ep_kept_hooks.py` (6 passed
+    in 57 s), `tests/core/test_verify_hook_setpoints.py` (12 passed in 1 min 57 s, with its ten simulations of two
+    days), `tests/core/test_gui.py` (152 passed, 19 of them new), `tests/core/test_preview.py` (49, 4 new),
+    `tests/core/test_verification.py` and `tests/core/test_comfort_hooks.py` (55 passed in 6 min 19 s).
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): 2416 passed and 1 skipped (that of EnergyPlus
+    26.1), without a failure, in 1 h 12 min 30 s: the 2376 tests of the entry below and the 41 new cases. The copy was
+    made before the commit of the entry below, with the files of both; after it, only totals were written in this file
+    and in `notes/work-log.md` (those of that entry and these).
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`, on a copy, with the docs of this commit): exit 0
+    in 2 min 0 s, with the 59 lines of warnings that it had before this task (the same ones, compared without the
+    folder of each copy and without the numbers of the lines).
+- Next step: the schedules of the People objects as parameters of the parametric module (`TODO.md`, the entry of
+  the extensions).
+
 #### [done] The models keep the arguments of the hooks of the ATHB and of the PMV, with their parameters types (branch `claude/parametric-set-setpoints`, #12)
 - Context: the fourth of the extensions that the author asked for on 2026-12-09, part (1) of what was left of the
   entry "A4 and A6" of `TODO.md`. Since 2026-12-09 the models of the hooks of the SET and of comfort standard 24 keep

@@ -159,6 +159,13 @@ def run_ep(
         whose setpoints the EMS programs of the timestep take;
         the same hooks run in every simulation of the folder; they run in the processes of the simulations, so they
         must be objects that can be pickled (functions or instances of classes defined at the top level of a module).
+        Without a hook that runs before the EMS programs among them (none at all, for instance), each model that keeps
+        the arguments of the hook of its setpoints (since accim 1.2.0, those prepared by ``apply_set_setpoints``,
+        ``apply_sun2026_setpoints``, ``apply_athb_setpoints`` and ``apply_pmv_hook_setpoints`` of
+        :mod:`accim.sim.comfort_hooks`: :mod:`accim.sim.ems.hook_arguments`) is simulated with the hook made from them
+        in the process of its simulation (:func:`accim.sim.comfort_hooks.hook_from_file`; the argument ``kept_hook``
+        of :func:`accim.sim.energyplus_api.run_simulation`): the folder can have models of several hooks, and models
+        without one, and nothing but ``backend='api'`` has to be given.
     :param idf_writer: How eppy writes the copies of the models that are simulated (since accim 1.2.0):
         'eppy_units_table' (the default), with the units of the fields read from a table, which with eppy 0.6 writes
         the same files in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is.
@@ -168,11 +175,12 @@ def run_ep(
     :raises NotImplementedError: If ``hooks`` are given with ``backend='ems'``, whose EMS runs the programs in
         EnergyPlus.
     :raises ValueError: With ``backend='ems'``, if a model of the folder is prepared for the setpoints of a hook of the
-        backend of the API (:func:`accim.sim.comfort_hooks.apply_athb_setpoints`, ``apply_set_setpoints`` or
-        ``apply_sun2026_setpoints``: it has the programs ``ApplyHookSetpoints_<zone>``): the EMS backend would run it
-        without the hook, with the setpoints of the comfort standard of its zones and the outputs of the hook at 0
-        (since accim 1.2.0; finding A4 of the self-audit of 2026-11-11). With ``backend='api'``, a model prepared for
-        a hook that gets no hook with ``runs_before_programs`` is simulated like that, with a warning
+        backend of the API (:func:`accim.sim.comfort_hooks.apply_athb_setpoints`, ``apply_pmv_hook_setpoints``,
+        ``apply_set_setpoints`` or ``apply_sun2026_setpoints``: it has the programs ``ApplyHookSetpoints_<zone>``):
+        the EMS backend would run it without the hook, with the setpoints of the comfort standard of its zones and the
+        outputs of the hook at 0 (since accim 1.2.0; finding A4 of the self-audit of 2026-11-11). With
+        ``backend='api'``, a model prepared for a hook that gets no hook with ``runs_before_programs`` and keeps no
+        arguments of its own (a model prepared before accim kept them) is simulated like that, with a warning
         (:class:`accim.sim.ems.hook_setpoints.MissingHookWarning`). The zones with the fallback of the EMS of comfort
         standard 24 (``apply_sun2026_setpoints(..., ems_fallback=True)``, :mod:`accim.sim.ems.set_feedback`) need no
         hook: neither the error nor the warning names their models, which both backends simulate with the setpoints
@@ -224,12 +232,17 @@ def run_ep(
                 for idf, epw in pairs]
         # The processes of the simulations write their copies with the default of run_simulation, unless another
         # idf_writer is asked for here
-        writer = {} if idf_writer == IDF_WRITERS[0] else {'idf_writer': idf_writer}
+        arguments = {} if idf_writer == IDF_WRITERS[0] else {'idf_writer': idf_writer}
+        before = [hook for hook in hooks or () if getattr(hook, 'runs_before_programs', False)]
+        if not before and _models_keeping_a_hook(idfnames):
+            # No hook of the setpoints is given: each model runs with the hook of the arguments that it keeps, made in
+            # the process of its simulation
+            arguments['kept_hook'] = True
         if hooks:
-            before = [hook for hook in hooks if getattr(hook, 'runs_before_programs', False)]
             after = [hook for hook in hooks if not getattr(hook, 'runs_before_programs', False)]
-            return run_simulations(jobs, processes=processes, before_programs=before, after_programs=after, **writer)
-        return run_simulations(jobs, processes=processes, **writer)
+            return run_simulations(jobs, processes=processes, before_programs=before, after_programs=after,
+                                   **arguments)
+        return run_simulations(jobs, processes=processes, **arguments)
 
     if energyplus_version.lower() == 'auto':
         iddfile = get_iddfile_from_idfs(idfnames) if idfnames else None
@@ -263,15 +276,25 @@ def run_ep(
     return None
 
 
+def _models_keeping_a_hook(idfnames: Sequence[str]) -> List[str]:
+    """The models of the folder that keep the arguments of the hook of their setpoints (since accim 1.2.0,
+    :mod:`accim.sim.ems.hook_arguments`: read from the text of each IDF file, without eppy), which the backend of the
+    API simulates with the hook made from them."""
+    from accim.sim.energyplus_api.runner import keeps_a_hook
+
+    return [name for name in idfnames if keeps_a_hook(name)]
+
+
 def _check_setpoint_hooks(idfnames: Sequence[str], backend: str, hooks: Optional[Sequence[Callable]]) -> None:
     """The models of the folder prepared for the setpoints of a hook of the backend of the Python API
-    (:func:`accim.sim.comfort_hooks.apply_athb_setpoints`, ``apply_set_setpoints`` and ``apply_sun2026_setpoints``,
-    which give them the programs ``ApplyHookSetpoints_<zone>``) cannot be simulated with the EMS backend, which would
-    run them without the hook, with the setpoints of the comfort standard of their zones and the outputs of the hook at
-    0 (finding A4 of the self-audit of 2026-11-11, decided on 2026-11-12): a ValueError names them. With the backend
-    of the API, :func:`accim.sim.energyplus_api.run_simulations` warns of those that get no hook before their EMS
-    programs (``hooks`` with ``runs_before_programs``). The zones with the fallback of the EMS of comfort standard 24
-    (``SetSETFeedback_<zone>``, :mod:`accim.sim.ems.set_feedback`) need no hook, so their models are not named.
+    (:func:`accim.sim.comfort_hooks.apply_athb_setpoints`, ``apply_pmv_hook_setpoints``, ``apply_set_setpoints`` and
+    ``apply_sun2026_setpoints``, which give them the programs ``ApplyHookSetpoints_<zone>``) cannot be simulated with
+    the EMS backend, which would run them without the hook, with the setpoints of the comfort standard of their zones
+    and the outputs of the hook at 0 (finding A4 of the self-audit of 2026-11-11, decided on 2026-11-12): a ValueError
+    names them. With the backend of the API, :func:`accim.sim.energyplus_api.run_simulations` warns of those that get
+    no hook before their EMS programs (``hooks`` with ``runs_before_programs``, or the hook that each model keeps).
+    The zones with the fallback of the EMS of comfort standard 24 (``SetSETFeedback_<zone>``,
+    :mod:`accim.sim.ems.set_feedback`) need no hook, so their models are not named.
 
     :raises ValueError: With ``backend='ems'``, if a model of the folder is prepared for a hook.
     """

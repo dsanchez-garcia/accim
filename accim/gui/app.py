@@ -1263,7 +1263,7 @@ class ApmvTab(_Tab):
                              'ePMV = e·PMV, with the '
                              'expectancy factor e (0.5 to 1) of buildings without air-conditioning in warm climates, '
                              'in the cooling season and on the warm side of the scale; or the PMV. To simulate the new '
-                             'IDF in the tab "4. Run the simulations", uncheck "Only the output IDFs of accim".',
+                             'IDF in the tab "5. Run the simulations", uncheck "Only the output IDFs of accim".',
                   foreground='gray25', wraplength=900).grid(row=4, column=0, columnspan=2, sticky='w')
         self.update_state()
 
@@ -1364,11 +1364,153 @@ class ApmvTab(_Tab):
                                  on_done=done)
 
 
+class HookSetpointsTab(_Tab):
+    """Prepare an IDF of the folder that has the ACCIS for the setpoints that a hook of the backend of the Python API
+    of EnergyPlus calculates in each timestep (:mod:`accim.sim.comfort_hooks`: the ATHB, the SET, comfort standard 24
+    or the PMV of Fanger as temperature setpoints). The model keeps the arguments of its hook, with which the tab of
+    the simulations runs it (the backend 'api')."""
+
+    def __init__(self, app: 'AccimApp'):
+        super().__init__(app, '3. Setpoints of a hook', scrollable=True, bar=True)
+        defaults = forms.HOOK_SETPOINT_DEFAULTS
+        body = self.body
+        body.columnconfigure(0, weight=1)
+        body.columnconfigure(1, weight=1)
+        self.vars: Dict[str, tk.Variable] = {}
+        for name in ('idf', 'output_idf', 'energyplus_version', 'setpoints', *forms.HOOK_SETPOINT_FIELDS):
+            self.vars[name] = tk.StringVar(value=defaults[name])
+        for name in (*forms.HOOK_SETPOINT_OPTIONS, 'occupant_outputs'):
+            self.vars[name] = tk.BooleanVar(value=defaults[name])
+        self.frequencies = {f: tk.BooleanVar(value=f in defaults['output_frequencies'])
+                            for f in forms.OUTPUT_FREQUENCIES}
+        self._folder_row(0, 'Working folder (IDFs with the ACCIS):', refresh=True)
+
+        model = ttk.LabelFrame(body, text='Model', padding=6)
+        model.grid(row=1, column=0, sticky='nsew', padx=(0, 6), pady=4)
+        model.columnconfigure(1, weight=1)
+        self.idf_combo = _grid_combo(model, 0, 'IDF with the ACCIS:', self.vars['idf'], [])
+        _grid_entry(model, 1, 'Output IDF (empty: <IDF>_<setpoints>.idf):', self.vars['output_idf'])
+        _grid_combo(model, 2, 'EnergyPlus version:', self.vars['energyplus_version'], forms.ENERGYPLUS_VERSIONS)
+        ttk.Label(model, text='Output frequencies (none: those of the model):').grid(row=3, column=0, sticky='nw',
+                                                                                    pady=2)
+        checks = ttk.Frame(model)
+        checks.grid(row=3, column=1, sticky='w')
+        for column, (frequency, variable) in enumerate(self.frequencies.items()):
+            ttk.Checkbutton(checks, text=frequency, variable=variable).grid(row=column // 3, column=column % 3,
+                                                                           sticky='w', padx=(0, 6))
+        ttk.Checkbutton(model, text='Also the outputs of the inputs of the occupants: the schedules of the People '
+                                    'objects... (add_people_input_outputs)',
+                        variable=self.vars['occupant_outputs']).grid(row=4, column=0, columnspan=2, sticky='w')
+        ttk.Label(model, text='verify_accim_simulation checks the setpoints of the hook with the outputs at timestep '
+                              'frequency, those of the inputs of the occupants among them when the hook reads them '
+                              'from the People objects.', foreground='gray25',
+                  wraplength=440).grid(row=5, column=0, columnspan=2, sticky='w')
+
+        setpoints = ttk.LabelFrame(body, text='Setpoints of the hook (empty fields: the defaults of its function)',
+                                   padding=6)
+        setpoints.grid(row=1, column=1, sticky='nsew', pady=4)
+        setpoints.columnconfigure(1, weight=1)
+        self.setpoints_combo = _grid_combo(setpoints, 0, 'Setpoints:', self.vars['setpoints'],
+                                           forms.HOOK_SETPOINT_FUNCTIONS, width=10)
+        self.setpoints_combo.bind('<<ComboboxSelected>>', lambda event: self.update_state())
+        self.note = ttk.Label(setpoints, text='', foreground='gray25', wraplength=440)
+        self.note.grid(row=1, column=0, columnspan=2, sticky='w')
+        self.fields: Dict[str, Any] = {}
+        row = 2
+        for name, label in forms.HOOK_SETPOINT_FIELDS.items():
+            if name in forms.HOOK_SETPOINT_CHOICES:
+                self.fields[name] = _grid_combo(setpoints, row, f'{label}:', self.vars[name],
+                                                forms.HOOK_SETPOINT_CHOICES[name], width=10)
+            else:
+                self.fields[name] = _grid_entry(setpoints, row, f'{label}:', self.vars[name], width=10)
+            row += 1
+        for name, label in forms.HOOK_SETPOINT_OPTIONS.items():
+            self.fields[name] = ttk.Checkbutton(setpoints, text=label, variable=self.vars[name])
+            self.fields[name].grid(row=row, column=0, columnspan=2, sticky='w')
+            row += 1
+
+        ttk.Button(self.bar, text='Apply the setpoints of the hook', command=self.apply).pack(side='left')
+        ttk.Label(body, text='The setpoints of these comfort models are calculated in Python in each timestep, by a '
+                             'hook of the backend of the Python API of EnergyPlus (section 4.9 of the documentation), '
+                             'and given to the ACCIS of the model, whose thermostats, windows, hour counters and '
+                             'outputs follow them: choose an output IDF of the tab "1. Add the ACCIS" (with adaptive '
+                             'setpoint temperatures). The word "people" in the metabolic rate, the clothing '
+                             'insulation or the air speed makes the hook read it from the People objects of each zone '
+                             'in each timestep (the default of the SET, with the method "bisection", and of the PMV; '
+                             'comfort standard 24 always reads them). The new IDF keeps the arguments of its hook: '
+                             'simulate it in the tab "5. Run the simulations" with the backend "api", which makes the '
+                             'hook of each model again (with the fallback of the EMS of comfort standard 24, also '
+                             'with the backend "ems").',
+                  foreground='gray25', wraplength=900).grid(row=2, column=0, columnspan=2, sticky='w')
+        self.update_state()
+
+    def refresh(self) -> None:
+        """List the IDFs of the folder (the output IDFs of accim first among the choices: those with '[')."""
+        idfs = forms.idf_files(self.folder.get())
+        idfs = [name for name in idfs if '[' in name] + [name for name in idfs if '[' not in name]
+        self.idf_combo.configure(values=idfs)
+        if self.vars['idf'].get() not in idfs:
+            self.vars['idf'].set(idfs[0] if idfs else '')
+
+    def update_state(self) -> None:
+        """Enable the fields of the function of the setpoints only, and show what they are and their defaults."""
+        setpoints = self.vars['setpoints'].get()
+        enabled = forms.HOOK_SETPOINT_PARAMETERS.get(setpoints, ())
+        for name, widget in self.fields.items():
+            _set_state([widget], name in enabled)
+        if setpoints not in forms.HOOK_SETPOINT_FUNCTIONS:
+            self.note.configure(text='')
+            return
+        defaults = ', '.join(f'{name} {value}' for name, value in forms.hook_setpoint_defaults(setpoints).items())
+        self.note.configure(text=f'{forms.HOOK_SETPOINT_FUNCTIONS[setpoints]}: '
+                                 f'{forms.HOOK_SETPOINT_DESCRIPTIONS[setpoints]}. Defaults: {defaults}.')
+
+    def form(self) -> Dict[str, Any]:
+        """The values of the form, for :func:`accim.gui.forms.hook_setpoints_arguments`."""
+        values: Dict[str, Any] = {name: variable.get() for name, variable in self.vars.items()}
+        values.update(folder=self.folder.get(),
+                      output_frequencies=[f for f, variable in self.frequencies.items() if variable.get()])
+        return values
+
+    def state(self) -> Dict[str, Any]:
+        return dict(super().state(), output_frequencies=_checks_state(self.frequencies))
+
+    def restore(self, state: Mapping[str, Any]) -> List[str]:
+        messages = super().restore(state)
+        messages += _file_messages(self.vars['idf'].get(), forms.idf_files(self.folder.get()),
+                                   'IDF of "3. Setpoints of a hook"')
+        if 'output_frequencies' in state:
+            _restore_checks(self.frequencies, state['output_frequencies'])
+        self.update_state()
+        return messages
+
+    def apply(self) -> bool:
+        """Prepare the IDF for the setpoints of the hook and save it with the new name (in a thread)."""
+        try:
+            arguments = forms.hook_setpoints_arguments(self.form())
+        except forms.FormError as error:
+            self.app.show_error('Setpoints of a hook', str(error))
+            return False
+        function = forms.HOOK_SETPOINT_FUNCTIONS[arguments['setpoints']]
+        question = f'Apply {function} to {arguments["idf"]} and save it as {arguments["output_idf"]}?'
+        if os.path.exists(os.path.join(self.folder.get(), arguments['output_idf'])):
+            question += f' {arguments["output_idf"]} will be overwritten.'
+        if not self.app.ask_yes_no('Setpoints of a hook', question):
+            return False
+
+        def done(written):
+            self.app.folder_changed()
+            self.app.show_info('Setpoints of a hook', f'{written} has been written.')
+
+        return self.app.run_task('Setpoints of a hook', self.folder.get(),
+                                 lambda: tasks.apply_hook_setpoints(arguments), on_done=done)
+
+
 class RenameEpwsTab(_Tab):
     """Rename the EPW files of a folder (:class:`accim.data.preprocessing.rename_epw_files`)."""
 
     def __init__(self, app: 'AccimApp'):
-        super().__init__(app, '3. Rename the EPWs')
+        super().__init__(app, '4. Rename the EPWs')
         body = self.body
         body.columnconfigure(0, weight=1)
         self._folder_row(0, 'Working folder (EPW files):', refresh=True)
@@ -1410,7 +1552,7 @@ class RenameEpwsTab(_Tab):
     def restore(self, state: Mapping[str, Any]) -> List[str]:
         messages = []
         if 'epws' in state:
-            messages += _select(self.epw_list, state['epws'], 'EPWs of "3. Rename the EPWs"')
+            messages += _select(self.epw_list, state['epws'], 'EPWs of "4. Rename the EPWs"')
         for name, text in (('cities', self.cities), ('countries', self.countries)):
             if name in state:
                 text.delete('1.0', 'end')
@@ -1439,7 +1581,7 @@ class RunTab(_Tab):
     """Run the simulations of the IDFs and EPWs of a folder (:func:`accim.run.run_ep`)."""
 
     def __init__(self, app: 'AccimApp'):
-        super().__init__(app, '4. Run the simulations')
+        super().__init__(app, '5. Run the simulations')
         defaults = forms.RUN_DEFAULTS
         body = self.body
         body.columnconfigure(1, weight=1)
@@ -1461,7 +1603,9 @@ class RunTab(_Tab):
                     forms.ENERGYPLUS_VERSIONS, width=10).grid(sticky='w')
         _grid_combo(body, 4, 'Backend:', self.vars['backend'], forms.BACKENDS, width=10).grid(sticky='w')
         ttk.Label(body, text='ems: the Energy Management System of EnergyPlus; api: the Python API of EnergyPlus '
-                             '(EnergyPlus 24.2 or later), with the same results.', foreground='gray25',
+                             '(EnergyPlus 24.2 or later), with the same results. The models with the setpoints of a '
+                             'hook (tab 3) need the backend api, which runs each one with the hook of the arguments '
+                             'that it keeps.', foreground='gray25',
                   wraplength=700).grid(row=5, column=0, columnspan=2, sticky='w', pady=(0, 6))
         buttons = ttk.Frame(body)
         buttons.grid(row=6, column=0, columnspan=2, sticky='w', pady=6)
@@ -1565,7 +1709,7 @@ class HoursTab(_Tab):
                    'the occupied hours (from the EMS outputs of the hours of accim in the CSV files).')
 
     def __init__(self, app: 'AccimApp'):
-        super().__init__(app, '5. Hours within the setpoints')
+        super().__init__(app, '6. Hours within the setpoints')
         body = self.body
         body.columnconfigure(1, weight=1)
         body.rowconfigure(4, weight=1)
@@ -1676,7 +1820,7 @@ class TableTab(_Tab):
     (:class:`accim.data.postprocessing.main.Table`)."""
 
     def __init__(self, app: 'AccimApp'):
-        super().__init__(app, '6. Table and figures', scrollable=True)
+        super().__init__(app, '7. Table and figures', scrollable=True)
         defaults = forms.TABLE_DEFAULTS
         body = self.body
         body.columnconfigure(0, weight=1)
@@ -1924,7 +2068,7 @@ class TableTab(_Tab):
         """Set the fields of the tab, and show the table of the session (``table``), if it has one."""
         messages = super().restore(state)
         messages += _file_messages(self.vars['idf_path'].get(), forms.idf_files(self.folder.get()),
-                                   'IDF of "6. Table and figures"')
+                                   'IDF of "7. Table and figures"')
         for name, checks in (('level', self.levels), ('level_agg_func', self.level_funcs)):
             if name in state:
                 _restore_checks(checks, state[name])
@@ -1935,7 +2079,7 @@ class TableTab(_Tab):
         self.show_table(table)
         for listbox, name in ((self.rows_list, 'vars_to_gather_rows'), (self.cols_list, 'vars_to_gather_cols'),
                               (self.y_list, 'data_on_y_main_axis')):
-            messages += _select(listbox, state.get(name, []), f'Columns of the figure of "6. Table and figures" '
+            messages += _select(listbox, state.get(name, []), f'Columns of the figure of "7. Table and figures" '
                                                                 f'({name})')
         if x_axis in self.y_list.get(0, 'end'):
             self.vars['data_on_x_axis'].set(x_axis)
@@ -1967,7 +2111,7 @@ class ParametricTab(_Tab):
     (:class:`accim.parametric_and_optimisation.main.ParametricSimulation`)."""
 
     def __init__(self, app: 'AccimApp'):
-        super().__init__(app, '7. Parametric study', scrollable=True)
+        super().__init__(app, '8. Parametric study', scrollable=True)
         defaults = forms.PARAMETRIC_DEFAULTS
         body = self.body
         body.columnconfigure(0, weight=1)
@@ -2149,9 +2293,9 @@ class ParametricTab(_Tab):
         """Set the fields of the tab, and show the results of the session (``results``), if it has them."""
         messages = super().restore(state)
         messages += _file_messages(self.vars['idf'].get(), forms.input_idfs(self.folder.get()),
-                                   'Input IDF of "7. Parametric study"')
+                                   'Input IDF of "8. Parametric study"')
         if 'epws' in state:
-            messages += _select(self.epw_list, state['epws'], 'EPWs of "7. Parametric study"')
+            messages += _select(self.epw_list, state['epws'], 'EPWs of "8. Parametric study"')
         if 'parameters' in state:
             # The parameters renamed during the development of accim 1.2.0 get their names
             _set_rows(self.parameter_tree, [(forms.DEPRECATED_ARGUMENT_NAMES.get(name, name), *rest)
@@ -2174,6 +2318,7 @@ class AccimApp:
     :param root: The tkinter window; a new one if None.
     :ivar add_accis: The tab that adds the ACCIS.
     :ivar apmv: The tab of the PMV-based setpoints (aPMV, ePMV or PMV).
+    :ivar hook_setpoints: The tab of the setpoints of the hooks of the backend of the Python API of EnergyPlus.
     :ivar rename_epws: The tab that renames the EPW files.
     :ivar run: The tab that runs the simulations.
     :ivar hours: The tab of the occupied hours within the setpoints.
@@ -2205,6 +2350,7 @@ class AccimApp:
         panes.add(self.notebook, weight=3)
         self.add_accis = AddAccisTab(self)
         self.apmv = ApmvTab(self)
+        self.hook_setpoints = HookSetpointsTab(self)
         self.rename_epws = RenameEpwsTab(self)
         self.run = RunTab(self)
         self.hours = HoursTab(self)
@@ -2228,6 +2374,7 @@ class AccimApp:
         """List the files of the working folder again (the IDFs, EPWs and results of the tabs)."""
         self.add_accis.refresh_idfs()
         self.apmv.refresh()
+        self.hook_setpoints.refresh()
         self.rename_epws.refresh()
         self.run.refresh()
         self.table.refresh()
@@ -2236,8 +2383,9 @@ class AccimApp:
     # Sessions
     def tabs(self) -> Dict[str, _Tab]:
         """The tabs, by the names of their attributes (the keys of their forms in the session files)."""
-        return {'add_accis': self.add_accis, 'apmv': self.apmv, 'rename_epws': self.rename_epws, 'run': self.run,
-                'hours': self.hours, 'table': self.table, 'parametric': self.parametric}
+        return {'add_accis': self.add_accis, 'apmv': self.apmv, 'hook_setpoints': self.hook_setpoints,
+                'rename_epws': self.rename_epws, 'run': self.run, 'hours': self.hours, 'table': self.table,
+                'parametric': self.parametric}
 
     def session_objects(self) -> Dict[str, Any]:
         """The objects of the session file of the window: the values of the forms

@@ -11,6 +11,88 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-10 — `run_ep`, the GUI and check 4 with the hooks that the models keep: the choices of the implementation
+
+- **Status**: provisional, pending author (Claude Code, on the server of the author; on 2026-12-09 he asked for
+  `run_ep`, the graphical user interface and check 4 of `verify_accim_simulation` with the arguments of the hooks
+  that the models keep, the definition of done of the entry "A4 and A6" of `TODO.md`; these are the choices that he
+  has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Context**: the models prepared for the setpoints of a hook keep its arguments (the entry below and those of
+  2026-12-09), and `hook_from_file` makes the hook again. What was left of the entry was to use them where
+  the hooks were still Python objects that the user had to keep and give: the simulations of a folder (`run_ep`),
+  the graphical user interface, and check 4 of `verify_accim_simulation`, which left the zones of a hook unchecked.
+- **Decision**:
+  1. **`run_ep` makes the hook of each model when no hook of the setpoints is given.** With `backend='api'` and no
+     hook with `runs_before_programs` among `hooks`, each model that keeps arguments runs with the hook made from
+     them (`kept_hook=True` of `run_simulation` and `run_simulations`, False by default, so nothing changes for
+     those who call them). A hook of the setpoints given in `hooks` is used for all the models, as before, and the
+     kept ones are not made: the scripts that give `hooks=[hook]` get the results that they got. The other choice,
+     the kept hook always, would have ignored a hook given on purpose (one with other arguments than those kept).
+  2. **Each hook is made in the process of its simulation**, from the text of its IDF file, before the library of
+     the API of EnergyPlus is loaded (the rule of `prepare_hooks`); with `processes=0`, all of them before the
+     first simulation. A hook that cannot be made is the error of its simulation, as an IDF that EnergyPlus refuses,
+     not an error of `run_ep` before any simulation: the other models of the folder are simulated.
+  3. **The hooks report the relative humidity that they read: the output `HookRH_<zone>`.** To calculate the
+     setpoints of a hook again, check 4 needs the values that its sensors read at the beginning of each timestep.
+     The outputs at timestep frequency give all of them (in the row of the timestep or in the row before) but the
+     relative humidity: its sensor reads that of the last system timestep, and the output is the mean of the
+     timestep (the entry of `TODO.md` of 2026-11-19). In two days of July of the sample model, the setpoints of the
+     ATHB calculated with the output differed from those of the simulation by up to 0.156 K, in 36 of 287 timesteps
+     (`DEVLOG.md`). So the hook itself sets a global variable with the humidity that it read, which the model
+     reports. Left aside: a wide tolerance for these zones (it would hide the wrong setpoints that the check is
+     for); the output of the humidity at each system timestep (the frequency `Detailed`: larger outputs, and
+     another reading of them); and an EMS program that copies the sensor, as the tests of the hooks do (a program
+     more for each zone, which the EMS backend would also run). The variable is 0 where the hook had not the values
+     of its sensors and in the simulations without the hook, so it also tells whether the hook ran. `Table` does
+     not name it, as it does not name `HookPMV_<zone>`.
+  4. **Check 4 runs the hook itself**, with a controller that gives it the values of the outputs, and not other
+     code that repeats its calculations: what is checked is that the setpoints and the outputs of the simulation
+     are those of the hook that the model keeps with the values that it read, whatever the hook does (the table of
+     the SET, the bisections, the adaptation of the ATHB, the inputs of the People objects). Its time is that of
+     the hook in the simulation (2 to 5 ms per zone and timestep). The setpoints of the zone are then those of
+     `compute_setpoints`, which gets the pairs of the hook in its new argument `hook_setpoints` (public, as its
+     other arguments: with it the function previews the setpoints of a zone with those of a hook) and runs the
+     program `ApplyHookSetpoints_<zone>` of the models, so the tolerance, the rounding, and the minimum and maximum
+     of the setpoints are checked with the code of the other zones.
+  5. **Only with the outputs at timestep frequency.** The hook runs in each timestep with the values of its
+     beginning; the hourly means are not those values, so the zones of a hook are not checked with hourly outputs
+     only (the summary says it). The first timestep has no row before: the mean air temperature that the hook read
+     in it is not known, so the outputs of the hook that depend on it are not checked in that timestep (the
+     setpoints do not depend on it, and are).
+  6. **What is not checked, with its reason in the summary**: the models that keep no arguments (prepared before
+     accim kept them) or no output `HookRH_<zone>` (prepared before this entry); a hook that cannot be made (for
+     instance, without pythermalcomfort: the reason is the text of its error); a zone without an output that a
+     sensor of the hook reads (`add_people_input_outputs` requests them, and the tab of the graphical user
+     interface has a box for it); the zones with the limiter of the drift of the setpoints, as before; and the
+     zones with the fallback of the EMS of comfort standard 24 simulated without the hook, whose setpoints depend
+     on the SET of the simulation.
+  7. **A model prepared for a hook and simulated without it is a mismatch** (`Check4_hook`, one row for each zone,
+     at its first timestep), since its setpoints are not those that the model was prepared for; its setpoints are
+     then checked as those of the comfort standard of the zone, which is what the ACCIS gives without the hook.
+  8. **The graphical user interface: a tab of its own, the third one.** "3. Setpoints of a hook" comes after the
+     two tabs that prepare the models and before those of the weather files and of the simulations, in the order
+     of the work; the tabs after it have another number. The session files name the tabs by their keys, so they
+     open as before; the texts that named a tab by its number were updated. A tab at the end would have kept the
+     numbers, out of the order of the work.
+  9. **One form for the four functions.** The fields are those of the arguments of the four functions, with those
+     of the others disabled; an empty field leaves the default of the function (a note shows them), so the form
+     does not copy the defaults; the word `people` is `None` (the hook reads the input from the People objects),
+     and `adaptive` is the clothing of the ATHB. The task writes a new IDF, `<IDF>_ATHB.idf`, `<IDF>_SET.idf`,
+     `<IDF>_Sun2026.idf` or `<IDF>_PMVhook.idf` by default, and never the IDF with the ACCIS that it reads (the
+     same name is refused): the other tabs take that IDF too. The tab of the simulations is not changed, but for a
+     sentence: it calls `run_ep` with its form, and the backend `api` now makes the hooks.
+- **Consequences**: the models prepared for a hook from now on have, for each zone, one more EMS global variable,
+  one more EMS output and its `Output:Variable` objects (`HookRH_<zone>`); their other results are the same, digit
+  by digit (tested with the ATHB: the model without those objects, with the same hook). The models prepared for a
+  hook before this entry run as before, and check 4 says that it cannot check their zones; those prepared before
+  2026-12-09 or 2026-12-10 (the hooks of the SET, or those of the ATHB and of the PMV) keep no arguments, and
+  `run_ep(backend='api')` simulates them without a hook, with the warning, unless `hooks=[hook]` is given. If the
+  author decides that the hooks read the humidity ratio of the zone instead of its relative humidity (the entry of
+  `TODO.md` of 2026-11-19), check 4 would take that input from an output of the zone, if EnergyPlus reports the one
+  that the sensor reads, and `HookRH_<zone>` could go. If he prefers the tab elsewhere, or other names for the IDFs
+  that it writes, they are in `accim/gui/app.py` (`HookSetpointsTab`, the order of `AccimApp`) and
+  `accim/gui/forms.py` (`HOOK_SETPOINT_NAMES`).
+
 ## 2026-12-10 — The arguments of the hooks of the ATHB and of the PMV in the model, and their parameters types: the choices of the implementation
 
 - **Status**: provisional, pending author (Claude Code, on the server of the author; on 2026-12-09 he asked for the

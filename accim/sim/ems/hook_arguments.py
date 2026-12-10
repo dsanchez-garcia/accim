@@ -3,7 +3,7 @@
 # Distributed under the GNU General Public License v3 or later.
 
 """The arguments of the setpoints of a hook that a model keeps, with which the hook can be made again from the model
-(the entry "A4 and A6: the setpoints of the ATHB and of the SET in the model" of ``TODO.md``; since accim 1.2.0, for
+(the task "A4 and A6: the setpoints of the ATHB and of the SET in the model" of 2026-12-10; since accim 1.2.0, for
 the setpoints of the SET, of comfort standard 24, of the ATHB and of the PMV of :mod:`accim.sim.comfort_hooks`).
 
 The hooks of :mod:`accim.sim.comfort_hooks` are Python objects: until now, their arguments (the setpoints of the SET,

@@ -453,7 +453,7 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
                       comfort_mode: Optional[Number] = None, *, timesteps_per_hour: int = 6,
                       start_date: Union[int, str] = 1, frequency: str = 'hourly', outdoor_metric_start: str = 'epw',
                       stat_file: Union[PathLike, None] = 'auto', hvac_off: Optional[Sequence] = None,
-                      **custom_arguments) -> pd.DataFrame:
+                      hook_setpoints: Optional[Sequence] = None, **custom_arguments) -> pd.DataFrame:
     """The setpoints of the ACCIS for a comfort standard, category and comfort mode in each hour of a weather file,
     without EnergyPlus.
 
@@ -483,7 +483,12 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
     'hvac_on' depend on the HVAC system of the simulation in the previous timestep (in mixed mode, whether the coils of
     the VRF system of the zone, or the load to the setpoints of its thermostat, were 0), which ``hvac_off`` gives (task
     B2 of the review of accim 1.2.0; :func:`accim.utils.verification.verify_accim_simulation` takes it from the
-    outputs of a simulation).
+    outputs of a simulation). With ``hook_setpoints``, the setpoints that a hook of the backend of the Python API of
+    EnergyPlus gave to the zone in each timestep (:mod:`accim.sim.comfort_hooks`), the program
+    ``ApplyHookSetpoints_<zone>`` of the models prepared for a hook (:mod:`accim.sim.ems.hook_setpoints`) runs right
+    after SetAST, as ``RunACCIS_<zone>`` runs it, so the setpoints are those of the hook in the timesteps in which it
+    gave them, with the tolerance, the rounding and the minimum and maximum of the setpoints of the zone, and those of
+    the comfort standard in the others.
 
     :param epw: The path of the weather file (EPW), of a whole year of 365 days, or of 366 with 29 February and without
         leap years in its header, whose rows are those of the dates of the simulated year of 365 days, without 29
@@ -512,6 +517,12 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
         first one of the run period (true or false, as NoH_NoC_reqs, which the EMS reads at the beginning of each
         timestep); the timesteps after the last value take the HVAC system as on. ``script_type`` ('vrf_mm' or
         'ex_mm', whose EMS reads the coils or the load) is 'vrf_mm' if it is not given: both give the same regimes.
+    :param hook_setpoints: The setpoints that a hook gave to the zone in each timestep from the first one of the run
+        period (since accim 1.2.0): the pairs (heating, cooling) of the operative temperature, without the tolerance of
+        the setpoints (the EMS global variables ``HookAHST_<zone>`` and ``HookACST_<zone>``), with NaN (or None) in
+        the timesteps in which the hook gave none, as in those after the last pair.
+        :func:`accim.utils.verification.verify_accim_simulation` calculates them with the hook that the model keeps
+        and the outputs of a simulation.
     :param custom_arguments: The other arguments of :func:`accim.utils.get_setpoint_ems_code` (``setpoint_tolerance``,
         ``setpoint_accuracy``, ``cooling_season_start``, ``custom_slope``, ``custom_outdoor_metric``,
         ``custom_regimes``, ``static_heating_setpoint``...), with the same defaults.
@@ -532,11 +543,13 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
         running mean of the setpoints (``metric``) and the .stat file read (``stat_file``, or None).
     :raises ValueError: If the arguments are not valid (as in :func:`accim.utils.get_setpoint_ems_programs` and
         :func:`energyplus_running_means`), a regime of ``custom_regimes`` has the condition 'hvac_off' or 'hvac_on'
-        without ``hvac_off`` (or ``hvac_off`` is given without them, or has more values than the timesteps), or
+        without ``hvac_off`` (or ``hvac_off`` is given without them, or has more values than the timesteps),
+        ``hook_setpoints`` is not made of pairs or has more of them than the timesteps, or
         ``drift_mode`` is given (the limiter of the drift depends on the indoor temperature of the simulation).
     """
     from accim.sim.arguments import check_custom_regimes
     from accim.sim.ems import custom_regimes as cr
+    from accim.sim.ems import hook_setpoints as hs
     from accim.sim.ems import outdoor_metric as om
     from accim.sim.ems import program_lines as pl
     from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
@@ -587,6 +600,16 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
     counter = f'CountHours_{_ZONE}'
     programs[counter] = weather_file_lines(counter, pl.format_lines(pl.count_hours_lines(outdoor_metric), zone=_ZONE),
                                            weather_file)
+    # The setpoints of a hook (accim.sim.ems.hook_setpoints), which its program gives to the ACCIS
+    hooked = None
+    apply_hook = f'{hs.PROGRAM_PREFIX}{_ZONE}'
+    hook_flag, hook_heating, hook_cooling = hs.zone_variables(_ZONE)
+    if hook_setpoints is not None:
+        hooked = np.array([(np.nan, np.nan) if pair is None else pair for pair in hook_setpoints], dtype=float)
+        if hooked.size and (hooked.ndim != 2 or hooked.shape[1] != 2):
+            raise ValueError('hook_setpoints must have a pair (heating, cooling) for each timestep.')
+        hooked = hooked.reshape(-1, 2)
+        programs[apply_hook] = hs.program_lines(_ZONE)
     names = set().union(*variables_in_programs(programs).values())
     erl = ErlProgramSet(programs, global_variables=names)
     order = ['SetAppLimits', 'ApplyCAT', 'SetComfTemp', 'SetAST', 'SetASTnoTol', counter]
@@ -594,6 +617,9 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
     limits = f'ApplySetpointLimits_{_ZONE}'
     if limits in programs:
         order.insert(order.index('SetASTnoTol') + 1, limits)
+    # The program of the setpoints of the hook, right after SetAST (before SetASTnoTol and the minimum and maximum)
+    if hooked is not None:
+        order.insert(order.index('SetAST') + 1, apply_hook)
     # The regimes of the custom model (accim.sim.ems.custom_regimes), right before SetAppLimits
     regimes = f'{cr.PROGRAM_PREFIX}{_ZONE}'
     if regimes in programs:
@@ -635,6 +661,16 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
                              f'the end of the year.')
         states = np.zeros(total, dtype=bool)
         states[:len(given)] = given
+    # The setpoints of the hook of each timestep (NaN: none)
+    pairs = None
+    if hooked is not None:
+        total = len(running_means) * 24 * n
+        if len(hooked) > total:
+            raise ValueError(f'hook_setpoints has {len(hooked)} pairs, more than the {total} timesteps from '
+                             f'start_date to the end of the year.')
+        pairs = np.full((total, 2), np.nan)
+        pairs[:len(hooked)] = hooked
+        erl.set(hook_flag, 0)
     records: List[Tuple] = []
     previous_inputs = None
     previous_record: Tuple = ()
@@ -666,7 +702,12 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
                         erl.run(program)
                     tout_metric = erl.get(pl.OUTDOOR_METRIC_VARIABLE)
                 off = None if states is None else bool(states[(24 * index + hour - 1) * n + step - 1])
-                timestep_inputs = (rmot, pmot, tout_metric, day, current_time if uses_time else None, off)
+                pair = None
+                if pairs is not None:
+                    heating, cooling = pairs[(24 * index + hour - 1) * n + step - 1]
+                    if np.isfinite(heating) and np.isfinite(cooling):
+                        pair = (float(heating), float(cooling))
+                timestep_inputs = (rmot, pmot, tout_metric, day, current_time if uses_time else None, off, pair)
                 if timestep_inputs != previous_inputs:
                     # The programs give the same values with the same inputs
                     erl.set('RMOT', rmot)
@@ -679,6 +720,12 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
                         erl.set(f'{_ZONE}_CoolCoil', 0 if off else 1)
                         erl.set(f'{_ZONE}_HeatCoil', 0)
                         erl.set(f'{_ZONE}_LoadToSetpoint', 0 if off else 1)
+                    if pair is not None:
+                        # As the hook gives them before the programs of the timestep (ApplyHookSetpoints_<zone> sets
+                        # the flag back to 0)
+                        erl.set(hook_heating, pair[0])
+                        erl.set(hook_cooling, pair[1])
+                        erl.set(hook_flag, 1)
                     for program in order:
                         erl.run(program)
                     values = [erl.get(variable) for _, variable in reported]

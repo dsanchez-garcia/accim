@@ -43,6 +43,14 @@ __all__ = [
     'FIGURE_COLORS',
     'FIGURE_TYPES',
     'FormError',
+    'HOOK_SETPOINT_CHOICES',
+    'HOOK_SETPOINT_DEFAULTS',
+    'HOOK_SETPOINT_DESCRIPTIONS',
+    'HOOK_SETPOINT_FIELDS',
+    'HOOK_SETPOINT_FUNCTIONS',
+    'HOOK_SETPOINT_NAMES',
+    'HOOK_SETPOINT_OPTIONS',
+    'HOOK_SETPOINT_PARAMETERS',
     'HVAC_MODES',
     'OUTPUT_FREQUENCIES',
     'OUTPUT_TYPES',
@@ -85,6 +93,9 @@ __all__ = [
     'epw_files',
     'existing_hvac_arguments',
     'figure_arguments',
+    'hook_setpoint_argument',
+    'hook_setpoint_defaults',
+    'hook_setpoints_arguments',
     'hours_zones',
     'idf_files',
     'index_setpoint_fields',
@@ -367,6 +378,85 @@ APMV_DEFAULTS = {
     'cooling_season_start': '121',
     'cooling_season_end': '274',
     **{name: '' for name in PMV_INPUT_FIELDS},
+}
+#: The setpoints that a hook of the backend of the Python API of EnergyPlus calculates in each timestep
+#: (accim.sim.comfort_hooks), and the functions that prepare the models with the ACCIS for them: setpoints -> function.
+HOOK_SETPOINT_FUNCTIONS = {'athb': 'apply_athb_setpoints', 'set': 'apply_set_setpoints',
+                           'sun2026': 'apply_sun2026_setpoints', 'pmv': 'apply_pmv_hook_setpoints'}
+#: What the setpoints of each one are (with the section of the detailed use of the documentation).
+HOOK_SETPOINT_DESCRIPTIONS = {
+    'athb': 'the ATHB_PMV of the adaptive thermal heat balance (section 4.9.1)',
+    'set': 'the standard effective temperature, SET (section 4.9.2)',
+    'sun2026': 'the causal SET band of Sun, Brager and Schiavon 2026, comfort standard 24 (section 4.9.3)',
+    'pmv': 'the PMV of Fanger as temperature setpoints (section 4.9.4)',
+}
+#: The name of each one in the name of the IDF that the form writes ('<IDF>_<name>.idf').
+HOOK_SETPOINT_NAMES = {'athb': 'ATHB', 'set': 'SET', 'sun2026': 'Sun2026', 'pmv': 'PMVhook'}
+#: The text fields of the form of the setpoints of the hooks, arguments of those functions: field -> label. The cooling
+#: and heating setpoints are those of the index of each function (``athb_cooling_setpoint``, ``set_cooling_setpoint``
+#: or ``pmv_cooling_setpoint``, and those for heating: :func:`hook_setpoint_argument`); the others have the names of
+#: their arguments. An empty field leaves the default of the function.
+HOOK_SETPOINT_FIELDS = {
+    'cooling_setpoint': 'Cooling setpoint (ATHB_PMV, SET in °C, or PMV)',
+    'heating_setpoint': 'Heating setpoint (ATHB_PMV, SET in °C, or PMV)',
+    'comfort_mode': 'Comfort mode of comfort standard 24 (comfort_mode)',
+    'category': 'Category of comfort standard 24 (category)',
+    'tsv_limit': 'Half-width of the band of TSV (tsv_limit)',
+    'set_offset': 'Offset from the neutral SET, comfort mode 2 (set_offset, K)',
+    'met': 'Metabolic rate (met; or people)',
+    'clo': 'Clothing insulation (clo; or people; or, with the ATHB, adaptive)',
+    'air_speed': 'Air speed (air_speed, m/s; or people)',
+    'air_speed_heating': 'Air speed of the heating setpoint (air_speed_heating, m/s)',
+    'position': 'Posture of the SET (position)',
+    'tr_mode': 'Mean radiant temperature (tr_mode)',
+    'method': 'Method of the SET (method)',
+    'tolerance_k': 'Tolerance of the bisection (tolerance_k, K)',
+    'max_iterations': 'Largest number of iterations of the bisection (max_iterations)',
+    'temperature_range': 'Range of the setpoints (temperature_range, °C): lowest highest',
+    'ems_relaxation': 'Relaxation of the fallback of the EMS (ems_relaxation)',
+    'ems_slope': 'Slope of the fallback of the EMS (ems_slope, K/K)',
+}
+#: The fields of the form with a list of choices (the empty one leaves the default of the function).
+HOOK_SETPOINT_CHOICES = {
+    'comfort_mode': ('', '1', '2'),
+    'category': ('', '80', '90'),
+    'position': ('', 'sitting', 'standing'),
+    'tr_mode': ('', 'zone', 'equal_air'),
+    'method': ('', 'table', 'bisection'),
+}
+#: The boxes of the form, arguments of those functions too: field -> label.
+HOOK_SETPOINT_OPTIONS = {
+    'relative_air_speed': 'The air speed plus that of the activity of the occupants, as in ISO 7730 '
+                          '(relative_air_speed)',
+    'ems_fallback': 'Fallback of the EMS, with which the model also runs with the EMS backend (ems_fallback)',
+}
+#: The fields and boxes of each function (the others are disabled in the form).
+HOOK_SETPOINT_PARAMETERS = {
+    'athb': ('cooling_setpoint', 'heating_setpoint', 'met', 'clo', 'air_speed', 'tolerance_k', 'max_iterations',
+             'temperature_range'),
+    'set': ('cooling_setpoint', 'heating_setpoint', 'met', 'clo', 'air_speed', 'air_speed_heating', 'position',
+            'tr_mode', 'method', 'tolerance_k', 'max_iterations', 'temperature_range'),
+    'sun2026': ('comfort_mode', 'category', 'tsv_limit', 'set_offset', 'air_speed_heating', 'position', 'tr_mode',
+                'tolerance_k', 'max_iterations', 'temperature_range', 'ems_fallback', 'ems_relaxation', 'ems_slope'),
+    'pmv': ('cooling_setpoint', 'heating_setpoint', 'met', 'clo', 'air_speed', 'tr_mode', 'relative_air_speed',
+            'tolerance_k', 'max_iterations', 'temperature_range'),
+}
+#: The inputs of the occupants that the hooks read from the People objects of each zone in each timestep when their
+#: argument is None: the word 'people' in their fields
+_HOOK_PEOPLE_FIELDS = ('met', 'clo', 'air_speed')
+_HOOK_PEOPLE = 'people'
+#: The initial values of the form of the setpoints of the hooks: the fields empty (the defaults of each function,
+#: :func:`hook_setpoint_defaults`), and the boxes as the defaults of their arguments.
+HOOK_SETPOINT_DEFAULTS = {
+    'idf': '',
+    'output_idf': '',
+    'energyplus_version': 'auto',
+    'setpoints': 'athb',
+    **{name: '' for name in HOOK_SETPOINT_FIELDS},
+    'relative_air_speed': True,
+    'ems_fallback': False,
+    'output_frequencies': [],
+    'occupant_outputs': False,
 }
 #: The initial values of the form of rename_epw_files.
 RENAME_EPWS_DEFAULTS = {'epws': [], 'cities': '', 'countries': '', 'delete_originals': False}
@@ -1538,6 +1628,108 @@ def apmv_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         always_occupied=bool(form.get('always_occupied')),
         apmv=apmv,
         pmv_inputs=pmv_inputs,
+    )
+
+
+def hook_setpoint_argument(setpoints: str, field: str) -> str:
+    """The argument of the function of some setpoints of a hook (:data:`HOOK_SETPOINT_FUNCTIONS`) that a field of
+    their form gives: the name of the field, or, for the cooling and heating setpoints, that of the index of the
+    function (``athb_cooling_setpoint``, ``set_heating_setpoint``, ``pmv_cooling_setpoint``...)."""
+    return f'{setpoints}_{field}' if field in ('cooling_setpoint', 'heating_setpoint') else field
+
+
+def hook_setpoint_defaults(setpoints: str) -> Dict[str, str]:
+    """The defaults of the function of some setpoints of a hook (:data:`HOOK_SETPOINT_FUNCTIONS`) that are not None,
+    as the texts of the fields of the form (:data:`HOOK_SETPOINT_PARAMETERS`): those that the empty fields leave. The
+    setpoints of the SET have none, and None is the default of the inputs of the occupants that the hooks of the SET
+    and of the PMV read from the People objects."""
+    import inspect
+
+    from accim.sim import comfort_hooks
+
+    parameters = inspect.signature(getattr(comfort_hooks, HOOK_SETPOINT_FUNCTIONS[setpoints])).parameters
+    defaults = {}
+    for field in HOOK_SETPOINT_PARAMETERS[setpoints]:
+        value = parameters[hook_setpoint_argument(setpoints, field)].default
+        if value is None or value is inspect.Parameter.empty or isinstance(value, bool):
+            continue
+        defaults[field] = ' '.join(f'{number:g}' for number in value) if isinstance(value, tuple) else f'{value}'
+    return defaults
+
+
+def hook_setpoints_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
+    """The arguments of the setpoints of a hook of the backend of the Python API of EnergyPlus
+    (:mod:`accim.sim.comfort_hooks`) from the values of their form (as in :data:`HOOK_SETPOINT_DEFAULTS`, with
+    ``folder``).
+
+    :return: ``idf`` and ``output_idf`` (the names of the IDF with the ACCIS and of the IDF to write, by default
+        '<IDF>_<name>.idf' with the name of the setpoints in :data:`HOOK_SETPOINT_NAMES`, such as '<IDF>_ATHB.idf'),
+        ``setpoints`` (a key of :data:`HOOK_SETPOINT_FUNCTIONS`; 'athb' if the form has none),
+        ``energyplus_version``, ``hook`` (the keyword arguments of the function of the setpoints, such as
+        :func:`accim.sim.comfort_hooks.apply_athb_setpoints`: those of the fields of the function that are not empty,
+        ``None`` for the metabolic rate, the clothing insulation and the air speed with the word 'people', the boxes
+        that differ from the defaults of their arguments, and ``output_frequencies`` if some are checked; none of them
+        means those of the model) and ``occupant_outputs`` (True to request the outputs of the inputs of the
+        occupants too, :func:`accim.sim.comfort_hooks.add_people_input_outputs`).
+    :raises FormError: If a value is missing or not valid.
+    """
+    folder = _folder(form, 'the IDF with the ACCIS')
+    idf = _file_of_folder(form, 'idf', idf_files(folder), 'the IDF with the ACCIS')
+    setpoints = _choice({'setpoints': form.get('setpoints') or 'athb'}, 'setpoints', HOOK_SETPOINT_FUNCTIONS)
+    output_idf = (str(form.get('output_idf', '')).strip()
+                  or f'{os.path.splitext(idf)[0]}_{HOOK_SETPOINT_NAMES[setpoints]}.idf')
+    if not output_idf.lower().endswith('.idf') or os.path.basename(output_idf) != output_idf:
+        raise FormError('output_idf: enter the name of an IDF file of the folder (ending in .idf).')
+    if output_idf.lower() == idf.lower():
+        raise FormError('output_idf: the name must differ from that of the IDF with the ACCIS.')
+    hook: Dict[str, Any] = {}
+    for field in HOOK_SETPOINT_PARAMETERS[setpoints]:
+        argument = hook_setpoint_argument(setpoints, field)
+        if field in HOOK_SETPOINT_OPTIONS:
+            # The boxes that differ from the defaults of their arguments
+            if bool(form.get(field)) != HOOK_SETPOINT_DEFAULTS[field]:
+                hook[argument] = bool(form.get(field))
+            continue
+        text = str(form.get(field, '')).strip()
+        if not text:
+            continue
+        if field in HOOK_SETPOINT_CHOICES:
+            value = _choice(form, field, HOOK_SETPOINT_CHOICES[field])
+            hook[argument] = int(value) if value.isdigit() else value
+        elif field in _HOOK_PEOPLE_FIELDS and text.lower() == _HOOK_PEOPLE:
+            hook[argument] = None
+        elif field == 'clo' and setpoints == 'athb' and text.lower() == 'adaptive':
+            hook[argument] = 'adaptive'
+        elif field == 'temperature_range':
+            numbers = parse_numbers(text, field)
+            if len(numbers) != 2 or not numbers[0] < numbers[1]:
+                raise FormError('temperature_range: enter the lowest and the highest temperature, such as 10 40.')
+            hook[argument] = (numbers[0], numbers[1])
+        elif field == 'max_iterations':
+            value = parse_number(text, field)
+            if not isinstance(value, int) or value < 1:
+                raise FormError('max_iterations: enter a whole number greater than 0.')
+            hook[argument] = value
+        else:
+            hook[argument] = parse_number(text, field)
+    if setpoints == 'set':
+        for field in ('cooling_setpoint', 'heating_setpoint'):
+            if hook_setpoint_argument(setpoints, field) not in hook:
+                raise FormError(f'{field}: enter a number (the setpoints of the SET have no default).')
+    if setpoints == 'sun2026' and not hook.get('ems_fallback'):
+        given = [field for field in ('ems_relaxation', 'ems_slope') if field in hook]
+        if given:
+            raise FormError(f"{given[0]}: it is of the fallback of the EMS; check its box, or leave the field empty.")
+    output_frequencies = [f for f in OUTPUT_FREQUENCIES if f in (form.get('output_frequencies') or [])]
+    if output_frequencies:
+        hook['output_frequencies'] = output_frequencies
+    return dict(
+        idf=idf,
+        output_idf=output_idf,
+        setpoints=setpoints,
+        energyplus_version=_choice(form, 'energyplus_version', ENERGYPLUS_VERSIONS),
+        hook=hook,
+        occupant_outputs=bool(form.get('occupant_outputs')),
     )
 
 

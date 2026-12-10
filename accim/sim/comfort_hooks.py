@@ -24,7 +24,9 @@ The EMS cannot calculate it: it needs the whole PMV (with the iteration of the t
 with the adapted clothing and metabolic rate in each timestep, and EnergyPlus only calculates the PMV with the
 parameters of the People objects. :func:`apply_athb_setpoints` prepares a model with the ACCIS and returns an
 :class:`AthbSetpointHook`, which the backend of the Python API runs at the beginning of each timestep before the EMS
-programs (``run_ep(backend='api', hooks=[hook])``, or ``run_simulation(..., before_programs=[hook])``): for each zone,
+programs (``run_ep(backend='api')``, which makes the hook of each model from the arguments that the model keeps, as
+``run_simulation(..., kept_hook=True)``; or the hook itself, ``run_ep(backend='api', hooks=[hook])`` and
+``run_simulation(..., before_programs=[hook])``): for each zone,
 it finds by bisection the operative temperatures whose ATHB_PMV (with the air temperature and the mean radiant
 temperature equal to them, and the relative humidity of the zone) is the heating and the cooling setpoints of the
 ATHB, and gives them to the ACCIS instead of the adaptive setpoints (:mod:`accim.sim.ems.hook_setpoints`: the program
@@ -101,7 +103,7 @@ author of 2026-11-24, before which the hooks needed full air-conditioning): in m
 setpoints of the hook as the thermostats do, and with the ventilation controls 0 and 2 their ventilation setpoint is
 the midpoint of the setpoints of the hook (:mod:`accim.sim.ems.hook_setpoints`).
 
-The models keep the arguments of their hooks (since accim 1.2.0; the entry "A4 and A6" of ``TODO.md``): the functions
+The models keep the arguments of their hooks (since accim 1.2.0; the task "A4 and A6" of 2026-12-10): the functions
 that prepare them (:func:`apply_set_setpoints`, :func:`apply_sun2026_setpoints`, :func:`apply_athb_setpoints` and
 :func:`apply_pmv_hook_setpoints`) write them as the lines of an EMS program that nothing runs
 (:mod:`accim.sim.ems.hook_arguments`), with the kind of the hook (1, the SET; 2, comfort standard 24; 3, the ATHB; 4,
@@ -121,6 +123,7 @@ import warnings
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from accim.constants import PMV_BODY_SURFACE_AREA, PMV_INPUT_RANGES, PMV_MET_RANGE
+from accim.sim.ems.hook_setpoints import HUMIDITY_PREFIX
 
 __all__ = [
     'ATHB_SATURATED',
@@ -618,7 +621,7 @@ class AthbSetpointHook:
         changed them) and its zones (those with the sensor ``ATHB_RH_<zone>``, with the schedules of their People
         objects when the hook reads the metabolic rate or the air speed from them): the hook that
         :func:`apply_athb_setpoints` returned, for the simulations of the model in another process or another day
-        (``run_ep(backend='api', hooks=[AthbSetpointHook.from_model(building)])``). It does not change the model.
+        (``run_ep(backend='api')`` makes it so for each model of a folder). It does not change the model.
 
         :param building: The model (eppy).
         :return: The hook.
@@ -715,11 +718,13 @@ class AthbSetpointHook:
             return
         _check_before_programs(self, controller)
         t_running_mean = controller.get('RMOT')
-        if t_running_mean is None:
-            return
         for zone in self.zones:
             air, radiant, humidity = (controller.get(f'{prefix}_{zone}') for prefix in _SENSORS)
-            if air is None or radiant is None or humidity is None:
+            known = None not in (t_running_mean, air, radiant, humidity)
+            # The relative humidity that the hook read, with which verify_accim_simulation calculates its setpoints
+            # again (0: the hook did not have the values of its sensors)
+            controller.set(f'{HUMIDITY_PREFIX}{zone}', humidity if known else 0.0)
+            if not known:
                 continue
             inputs = self.zone_inputs(controller, zone)
             if inputs is None:
@@ -781,11 +786,15 @@ def _add_hook_objects(building, keys: Dict[str, str], sensors: Dict[str, str], o
     """Add to each zone the EMS sensors of a hook, and its global variables and averaged EMS output variables (and the
     summed ones of ``summed``, prefix -> units), with Output:Variable objects at the frequencies given, and the EMS
     objects with which the hook gives its setpoints to the ACCIS
-    (:func:`accim.sim.ems.hook_setpoints.set_hook_setpoints_code`)."""
+    (:func:`accim.sim.ems.hook_setpoints.set_hook_setpoints_code`). Among those variables and outputs, that of the
+    relative humidity that the hook reads in each timestep (``HookRH_<zone>``, %, since accim 1.2.0: see
+    :mod:`accim.sim.ems.hook_setpoints`)."""
     from accim.sim.ems.hook_setpoints import set_hook_setpoints_code
 
     kinds = [(prefix, units, 'Averaged') for prefix, units in outputs.items()]
     kinds += [(prefix, units, 'Summed') for prefix, units in (summed or {}).items()]
+    # The last one, so that the other variables and outputs of each zone keep their order
+    kinds += [(HUMIDITY_PREFIX.rstrip('_'), '%', 'Averaged')]
     for zone, key in keys.items():
         for prefix, variable in sensors.items():
             building.newidfobject('EnergyManagementSystem:Sensor', Name=f'{prefix}_{zone}',
@@ -817,8 +826,11 @@ def apply_athb_setpoints(building, athb_cooling_setpoint: float = 0.5, athb_heat
 
     Its zones get the EMS sensors of their mean air temperature, mean radiant temperature and relative humidity
     (``ATHB_MAT_<zone>``, ``ATHB_MRT_<zone>`` and ``ATHB_RH_<zone>``), and the global variables and outputs
-    ``ATHB_PMV_<zone>``, ``ATHB_clo_<zone>`` and ``ATHB_met_<zone>`` (averaged) and ``ATHB_saturated_<zone>`` (the
-    hours in which a setpoint is at a limit of ``temperature_range``, summed), with Output:Variable objects at the
+    ``ATHB_PMV_<zone>``, ``ATHB_clo_<zone>`` and ``ATHB_met_<zone>`` (averaged), ``ATHB_saturated_<zone>`` (the
+    hours in which a setpoint is at a limit of ``temperature_range``, summed) and ``HookRH_<zone>`` (the relative
+    humidity that the hook reads in each timestep, %, averaged, with which check 4 of
+    :func:`accim.utils.verification.verify_accim_simulation` calculates the setpoints of the hook again), with
+    Output:Variable objects at the
     frequencies given, and the program ``ApplyHookSetpoints_<zone>`` with which the hook gives its setpoints to the
     ACCIS (:mod:`accim.sim.ems.hook_setpoints`, run by ``RunACCIS_<zone>`` right after SetAST): the thermostats of the
     ACCIS (dual setpoints of the operative temperature) get them with the tolerance of the setpoints of the zone, as
@@ -831,8 +843,9 @@ def apply_athb_setpoints(building, athb_cooling_setpoint: float = 0.5, athb_heat
     arguments of the hook (since accim 1.2.0: the EMS program ``HookArguments``, which nothing runs,
     :mod:`accim.sim.ems.hook_arguments`), with which :func:`hook_from_model` and :func:`hook_from_file` make the hook
     again and which :func:`modify_athb_setpoints` changes. The model must be simulated
-    with the backend of the Python API and the hook (``run_ep(backend='api', hooks=[hook])``): without the hook (with
-    the EMS backend, for instance), its setpoints are those of the ACCIS and the outputs of the ATHB are 0.
+    with the backend of the Python API and the hook (``run_ep(backend='api')``, which makes the hook of each model
+    from the arguments that it keeps; or ``run_ep(backend='api', hooks=[hook])``): without the hook (with the EMS
+    backend, for instance), its setpoints are those of the ACCIS and the outputs of the ATHB are 0.
 
     :param building: The model (eppy), changed in place.
     :param met: The metabolic rate (met), or None for that of the People objects; and so ``air_speed``, the relative air
@@ -1208,7 +1221,7 @@ class SetSetpointHook:
         (:mod:`accim.sim.ems.hook_arguments`, as :func:`modify_set_setpoints` may have changed them) and its zones (those
         with the sensor ``SET_RH_<zone>``, with their keys and the schedules of their People objects): the hook that the
         function that prepared the model returned, for the simulations of the model in another process or another day
-        (``run_ep(backend='api', hooks=[SetSetpointHook.from_model(building)])``). It does not change the model.
+        (``run_ep(backend='api')`` makes it so for each model of a folder). It does not change the model.
 
         ``SetSetpointHook.from_model`` makes the hook of the kind that the model keeps: a :class:`Sun2026SetpointHook`
         for comfort standard 24, and a :class:`PmvSetpointHook` (a hook by bisection of this class, with the PMV
@@ -1492,6 +1505,9 @@ class SetSetpointHook:
         _check_before_programs(self, controller)
         for zone in self.zones:
             humidity = controller.get(f'SET_RH_{zone}')
+            # The relative humidity that the hook read, with which verify_accim_simulation calculates its setpoints
+            # again (0: none)
+            controller.set(f'{HUMIDITY_PREFIX}{zone}', 0.0 if humidity is None else humidity)
             if humidity is None:
                 self._not_given(controller, zone)
                 continue
@@ -1967,7 +1983,9 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
     Temperature*, *Zone Mean Radiant Temperature* and *Zone Air Relative Humidity*, with which :func:`set_of_results`
     calculates the SET of the zones after the simulation), with ``method='bisection'`` the global variable and output
     ``SET_<zone>`` (the SET of the zone, averaged), with either method the global variable and output
-    ``SETsaturated_<zone>`` (the hours in which a setpoint is at a limit of ``temperature_range``, summed), and the
+    ``SETsaturated_<zone>`` (the hours in which a setpoint is at a limit of ``temperature_range``, summed) and
+    ``HookRH_<zone>`` (the relative humidity that the hook reads in each timestep, %, averaged: see
+    :func:`apply_athb_setpoints`), and the
     program ``ApplyHookSetpoints_<zone>`` with which the hook gives its setpoints to the ACCIS
     (:mod:`accim.sim.ems.hook_setpoints`; see :func:`apply_athb_setpoints`). The model also keeps the arguments of the
     hook (since accim 1.2.0: the EMS program ``HookArguments``, which nothing runs,
@@ -1983,7 +2001,8 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
     Pierce or KSU model, since EnergyPlus reports the clothing insulation that the sensors ``SET_CloValue_<zone>``
     read (*Zone Thermal Comfort Clothing Value*) only with them, and stops before the simulation otherwise (finding A3
     of the self-audit of 2026-11-11). The model must be simulated with the backend of the Python API and the hook
-    (``run_ep(backend='api', hooks=[hook])``): without it, its setpoints are those of the ACCIS (and ``SET_<zone>`` is
+    (``run_ep(backend='api')``, which makes the hook of each model from the arguments that it keeps; or
+    ``run_ep(backend='api', hooks=[hook])``): without it, its setpoints are those of the ACCIS (and ``SET_<zone>`` is
     0).
 
     :param building: The model (eppy), changed in place.
@@ -2057,7 +2076,8 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
     for comfort standard 24, INT Sun2026 SET (the causal SET model of Sun, Brager & Schiavon, 2026, Energy and
     Buildings 370, 118097; task F1 of block F, with the decisions of the author of 2026-11-10 in
     ``notes/decisions.md``), and return its hook (:class:`Sun2026SetpointHook`), which the backend of the Python API
-    runs (``run_ep(backend='api', hooks=[hook])``).
+    runs (``run_ep(backend='api')``, with the hook made from the arguments that the model keeps, or
+    ``run_ep(backend='api', hooks=[hook])``).
 
     The setpoints of the SET of its comfort mode (:func:`sun2026_set_setpoints`: the band of TSV ±tsv_limit, 19.1 and
     28.2 °C with 0.5, or the neutral SET of 23.6 °C ± ``set_offset``) are inverted by bisection in each timestep (to
@@ -2326,9 +2346,10 @@ def hook_from_model(building):
     :class:`SetSetpointHook`, a :class:`Sun2026SetpointHook` for comfort standard 24, an :class:`AthbSetpointHook` or a
     :class:`PmvSetpointHook`, as the function that prepared the model returned it, with the arguments that
     :func:`modify_set_setpoints`, :func:`modify_athb_setpoints` or :func:`modify_pmv_hook_setpoints` may have changed
-    since. For the simulations of the model in another process or another day::
-
-        run_ep(backend='api', hooks=[hook_from_model(building)])
+    since. For the simulations of the model in another process or another day: ``run_ep(backend='api')`` and
+    ``run_simulation(idf, epw, kept_hook=True)`` (:mod:`accim.sim.energyplus_api`) make it so for each model that they
+    simulate, and check 4 of :func:`accim.utils.verification.verify_accim_simulation`, to calculate its setpoints
+    again.
 
     :param building: The model (eppy); it is not changed.
     :return: The hook; None if the model keeps no arguments of a hook (the models without the setpoints of a hook,
@@ -2879,7 +2900,8 @@ def apply_pmv_hook_setpoints(building, pmv_cooling_setpoint: float = 0.5, pmv_he
     also keeps the arguments of the hook (since accim 1.2.0: the EMS program ``HookArguments``, which nothing runs,
     :mod:`accim.sim.ems.hook_arguments`), with which :func:`hook_from_model` and :func:`hook_from_file` make the hook
     again and which :func:`modify_pmv_hook_setpoints` changes. The model
-    must be simulated with the backend of the Python API and the hook (``run_ep(backend='api', hooks=[hook])``):
+    must be simulated with the backend of the Python API and the hook (``run_ep(backend='api')``, which makes the hook
+    of each model from the arguments that it keeps; or ``run_ep(backend='api', hooks=[hook])``):
     without it, its setpoints are those of the ACCIS (and ``HookPMV_<zone>`` is 0). Unlike the Fanger thermostats of
     :func:`accim.sim.apmv.apply_pmv_setpoints`, which control the PMV that EnergyPlus calculates, the setpoints are
     temperatures: everything that the ACCIS does with its setpoints (the tolerance, the minimum and maximum, the hour

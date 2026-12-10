@@ -374,15 +374,17 @@ def test_the_setpoints_against_compute_setpoints(tmp_path):
     rows, lines = _setpoint_mismatches(building, data, str(EPW), 1e-3)
     assert rows == [] and lines == ['  Not checked: the last environment of the outputs begins on 10/03, not on the '
                                     'first day of the RunPeriod (11/03).']
-    # The zones whose setpoints a hook of the API backend sets are not checked (task G1 of the review of 1.2.0)
+    # The zones whose setpoints a hook of the API backend sets are not checked with the hourly outputs (task G1 of the
+    # review of 1.2.0): with those at timestep frequency, the hook that the model keeps is calculated again (the entry
+    # "A4 and A6" of TODO.md, done on 2026-12-10: tests/core/test_verify_hook_setpoints.py)
     from accim.sim.comfort_hooks import apply_athb_setpoints
 
     run_period.Begin_Day_of_Month = 10
     apply_athb_setpoints(building)
     rows, lines = _setpoint_mismatches(building, data, str(EPW), 1e-9)
     assert rows == [] and sorted(lines[3:]) == [
-        f"  '{zone}': not checked (its setpoints are those of a hook of the API backend, ApplyHookSetpoints_{zone})."
-        for zone in ('Block1_Zone1', 'Block1_Zone2')]
+        f"  '{zone}': not checked (its setpoints are those of a hook of the API backend, ApplyHookSetpoints_{zone}: "
+        f"they are checked with the outputs at timestep frequency)." for zone in ('Block1_Zone1', 'Block1_Zone2')]
 
 
 def _run_energyplus(tmp_path, building, begin, end):

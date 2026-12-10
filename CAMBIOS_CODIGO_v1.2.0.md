@@ -4287,3 +4287,102 @@ el check 4 de `verify_accim_simulation` con los argumentos guardados; es la tare
 hecho el autor (los tipos 3 y 4, una función por gancho, los nombres de los tipos de parámetros y de sus parámetros,
 lo que no es parámetro, `athb_clo` solo con números y el módulo nuevo) están en `notes/decisions.md` como
 provisionales.
+
+## 89. `run_ep`, la GUI y el check 4 con los ganchos que guardan los modelos
+
+Quinta de las ampliaciones del 9 de diciembre, y la que cierra la entrada «A4 and A6» de `TODO.md` (que desaparece).
+Desde la sección 88, los modelos preparados para las consignas de cualquiera de los cuatro ganchos de accim (el ATHB,
+el SET, el estándar 24 y el PMV de Fanger como consignas de temperatura) guardan los argumentos de su gancho, y
+`hook_from_file` lo rehace. Pero había tres sitios en los que el gancho seguía siendo un objeto de Python que había
+que conservar y pasar a mano: `run_ep`, la GUI y el check 4 de `verify_accim_simulation`.
+
+**`run_ep` rehace el gancho de cada modelo** (`accim/run/run.py`, `accim/sim/energyplus_api/runner.py`). Con
+`backend='api'` y sin ningún gancho de consignas en `hooks`, cada modelo de la carpeta se simula con el gancho hecho
+a partir de los argumentos que guarda, en el proceso de su simulación. Ya no hace falta `hooks=[hook]`, y una carpeta
+puede tener modelos de los cuatro ganchos mezclados con modelos sin gancho:
+
+```python
+run_ep(backend='api', only_accim_idfs=False, confirm=True)
+```
+
+- Si se da un gancho de consignas en `hooks`, se usa para todos los modelos, como antes (los guiones que ya lo hacían
+  dan los mismos resultados).
+- Los modelos que no guardan argumentos (los preparados antes de que accim los guardase) se simulan como antes: con
+  las consignas del estándar de confort de sus zonas y el aviso `MissingHookWarning`. El aviso, y el error del backend
+  del EMS, nombran ahora las cuatro funciones (faltaba `apply_pmv_hook_setpoints`) y dicen que se simule con
+  `run_ep(backend='api')`.
+- Un gancho que no se puede hacer (argumentos guardados que no valen, o falta pythermalcomfort) es el error de su
+  simulación, no el de las demás.
+- Para quien llame al backend de la API directamente: el argumento nuevo `kept_hook` de `run_simulation` y
+  `run_simulations` (`False` por defecto), y las funciones `kept_hooks(idf)` y `keeps_a_hook(idf)`.
+
+**La GUI tiene una pestaña nueva, «3. Setpoints of a hook»** (`accim/gui`). Aplica a un IDF con el ACCIS las
+consignas de un gancho (`athb`, `set`, `sun2026` o `pmv`) y lo guarda con otro nombre (por defecto `<IDF>_ATHB.idf`,
+`<IDF>_SET.idf`, `<IDF>_Sun2026.idf` o `<IDF>_PMVhook.idf`; nunca sobrescribe el IDF de partida). Los campos son los
+argumentos de cada función: los que no son de la función elegida se desactivan; un campo vacío deja el valor por
+defecto de la función (una nota los muestra); la palabra `people` en la tasa metabólica, la ropa o la velocidad del
+aire hace que el gancho las lea de los objetos People; y hay una casilla para pedir las salidas de esas entradas
+(`add_people_input_outputs`), que son las que necesita el check 4. Los modelos se simulan después en la pestaña de las
+simulaciones con el backend `api`. Las pestañas siguientes cambian de número (de «4. Rename the EPWs» a «8. Parametric
+study»); los archivos de sesión guardados antes se abren igual, porque nombran las pestañas por su clave.
+
+**El check 4 comprueba las zonas con consignas de un gancho**, que antes dejaba sin comprobar («not checked»)
+(`accim/utils/verification.py`). Rehace el gancho que guarda el modelo y lo ejecuta de nuevo en cada paso de tiempo
+del periodo de simulación, dándole los valores que leyeron sus sensores, tomados de las salidas con frecuencia de paso
+de tiempo. Con eso comprueba:
+
+- las consignas de la zona, como las de las demás zonas (`Check4_ACST`, `Check4_AHST`...), con la tolerancia y el
+  mínimo y el máximo de las consignas: `compute_setpoints` tiene el argumento nuevo `hook_setpoints`, con el que da
+  las consignas del gancho al ACCIS igual que el programa `ApplyHookSetpoints_<zona>`;
+- las demás salidas del gancho: la ropa y la tasa metabólica adaptadas del ATHB (`Check4_ATHB_clo`,
+  `Check4_ATHB_met`), `Check4_ATHB_PMV`, `Check4_SET`, `Check4_TSV_causal`, `Check4_HoursInCausalBand`,
+  `Check4_HookPMV` y las horas con una consigna en un límite de su rango;
+- que el gancho se ejecutó: una zona preparada para un gancho y simulada sin él es una discrepancia nueva,
+  `Check4_hook`, y sus consignas se comprueban entonces como las del estándar de confort de la zona.
+
+El resumen dice por qué no se comprueba una zona (solo hay salidas horarias, el modelo no guarda argumentos, el gancho
+no se puede hacer —por ejemplo, sin pythermalcomfort—, falta una salida, la zona tiene el limitador de la deriva, o
+tiene el respaldo del EMS y se simuló sin gancho) y cuántos pasos de tiempo se quedan sin comprobar.
+
+**Una salida nueva en los modelos: `HookRH_<zona>`.** Es lo único que se ha tenido que añadir a los modelos, y es
+la razón de que el check 4 salga exacto. Todos los valores que lee un gancho se pueden tomar de las salidas (de la
+fila del paso o de la anterior) menos la humedad relativa: el sensor lee la del último paso del sistema, y la salida
+de la zona es la media del paso de tiempo (es lo que ya recogía la entrada de `TODO.md` del 19 de noviembre). En dos
+días de julio del modelo de ejemplo, las dos difieren en más de 0,5 puntos en 50 a 74 de los 287 pasos de cada zona
+(hasta 8,3 puntos), y las consignas del ATHB calculadas con la salida de la zona se apartan de las de la simulación
+hasta 0,156 K: ninguna tolerancia distinguiría eso de una consigna mal calculada. Por eso el gancho anota en cada
+paso la humedad que ha leído, en una variable global del EMS que el modelo saca como salida (vale 0 si el gancho no
+tenía los valores de sus sensores, y en las simulaciones sin gancho, que es como el check 4 sabe que no se ejecutó).
+Los demás resultados de los modelos no cambian, dígito a dígito. Los modelos preparados antes de este cambio se
+simulan igual, pero el check 4 avisa de que no puede comprobar sus zonas sin esa salida.
+
+**Medido con EnergyPlus 25.1** (15 y 16 de julio del modelo de ejemplo en Sevilla, 288 pasos de tiempo por zona): el
+check 4 no da ninguna discrepancia a 0,001 K con el ATHB (con números y con las entradas de los objetos People), el
+SET (por su tabla, con mínimo y máximo de las consignas, y por bisección), el estándar 24 (con y sin el respaldo del
+EMS) y el PMV. Tarda lo que el gancho en la simulación: de 2 a 5 ms por zona y paso de tiempo, es decir, de 2 a 4,5
+minutos por zona en un año con seis pasos por hora.
+
+**La documentación** (`docs/source/4_detailed use.md`): `compute_setpoints(hook_setpoints=...)` en la sección 4.3.1,
+el check 4 con los ganchos en la 4.6.1, `run_ep` con el gancho de cada modelo en la 4.9 y en los ejemplos de las
+secciones 4.9.1 a 4.9.4 (ya sin `hooks=[hook]`), y las ocho pestañas de la GUI en la 4.10.
+
+**Tests** (ninguno saltado ni rebajado): los nuevos `tests/core/test_run_ep_kept_hooks.py` (6 casos) y
+`tests/core/test_verify_hook_setpoints.py` (12, con una simulación de dos días por cada gancho y variante), 19 casos
+nuevos en `tests/core/test_gui.py` y 4 en `tests/core/test_preview.py`. Han cambiado de especificación con esta tarea:
+
+- `tests/core/test_gui.py`: la lista de las pestañas (ocho) y dos mensajes de una sesión, con los números nuevos de
+  dos pestañas.
+- `tests/core/test_verification.py`: la línea del resumen de las zonas con gancho cuando solo hay salidas horarias,
+  que ahora termina con ese motivo.
+- `tests/core/test_comfort_hooks.py`, cuatro tests: el del gancho del ATHB comprueba además la humedad que anota (y
+  que sin los valores de sus sensores anota un 0, cuando antes no escribía nada); el de `apply_set_setpoints` cuenta
+  una salida más por zona; y los dos que dan las consignas del SET al modelo del ATHB de los otros tests (quitándole a
+  mano los sensores, porque accim rechaza un modelo que ya tiene los de otro gancho) le quitan también la variable y
+  las salidas de la humedad, que la función del SET vuelve a añadir.
+
+**Queda pendiente** (`TODO.md`, la entrada de las ampliaciones): los horarios de los objetos People como parámetros;
+el respaldo del EMS de `apply_set_setpoints`; el estándar 24 en `AddAccis`; el gancho más rápido del estándar 24; los
+objetivos y restricciones; la pestaña paramétrica de la GUI; y el cuaderno. Las elecciones que no ha hecho el autor
+(que `run_ep` rehaga los ganchos solo cuando no se le da ninguno, la salida `HookRH_<zona>`, que el check 4 ejecute
+el propio gancho y solo con salidas de paso de tiempo, `Check4_hook`, la pestaña en tercer lugar y los nombres de los
+IDF que escribe) están en `notes/decisions.md` como provisionales.
