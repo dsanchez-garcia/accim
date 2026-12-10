@@ -182,7 +182,10 @@ the object does to each model when it is created:
        ``set_band`` (their midpoint, °C of SET, and the width of their band, K), with which they cannot
        cross each other; ``set_met``, ``set_clo`` and
        ``set_air_speed`` (the occupants of the SET, in the models prepared with numbers of them) and
-       ``set_air_speed_heating``; and the arguments of the ACCIS that act on the setpoints of a hook:
+       ``set_air_speed_heating``; ``clothing_insulation``, ``activity_level`` and ``air_velocity``, and
+       those of each season, such as ``clothing_insulation_cooling_season`` (the schedules of the People
+       objects, in the models whose hook reads the occupants from them: see `The occupants of the People
+       objects as parameters`_); and the arguments of the ACCIS that act on the setpoints of a hook:
        ``setpoint_tolerance``, ``setpoint_accuracy``, ``heating_setpoint_minimum``,
        ``cooling_setpoint_maximum``, ``hvac_mode``, ``ventilation_control`` and the other arguments of
        mixed mode, and the limiter of the drift of the setpoints (``drift_mode``...)
@@ -192,7 +195,8 @@ the object does to each model when it is created:
        ``setpoints_arguments`` (since accim 1.2.0)
      - ``tsv_limit`` (0.5, 0.7 or 1.0, as options), ``set_offset`` (K of SET, in comfort mode 2),
        ``set_air_speed_heating``, ``ems_relaxation`` and ``ems_slope`` (in the models with the fallback
-       of the EMS), and the same arguments of the ACCIS
+       of the EMS), the same parameters of the schedules of the People objects (its hook always reads
+       the occupants from them), and the same arguments of the ACCIS
    * - ``'athb setpoints'``
      - Adds accim to each model, and then the setpoints of the adaptive thermal heat balance
        (:func:`~accim.sim.comfort_hooks.apply_athb_setpoints`) with the arguments of
@@ -200,15 +204,18 @@ the object does to each model when it is created:
        hook`_)
      - ``athb_cooling_setpoint`` and ``athb_heating_setpoint`` (of the ATHB_PMV), ``athb_met`` and
        ``athb_air_speed`` (the occupants of the ATHB, in the models prepared with numbers of them),
-       ``athb_clo`` (a clothing insulation, instead of that of the behavioural adaptation), and the
-       same arguments of the ACCIS
+       ``athb_clo`` (a clothing insulation, instead of that of the behavioural adaptation),
+       ``activity_level`` and ``air_velocity`` and those of each season (in the models whose hook reads
+       the metabolic rate or the air speed from the People objects), and the same arguments of the ACCIS
    * - ``'pmv hook setpoints'``
      - Adds accim to each model, and then the PMV of Fanger as temperature setpoints
        (:func:`~accim.sim.comfort_hooks.apply_pmv_hook_setpoints`) with the arguments of
        ``setpoints_arguments`` (since accim 1.2.0)
      - ``pmv_hook_cooling_setpoint`` and ``pmv_hook_heating_setpoint`` (of the PMV), ``pmv_hook_met``,
        ``pmv_hook_clo`` and ``pmv_hook_air_speed`` (the occupants of the PMV, in the models prepared
-       with numbers of them), and the same arguments of the ACCIS
+       with numbers of them), the parameters of the schedules of the People objects of
+       ``'set setpoints'`` (in the models whose hook reads the occupants from them, as it does by
+       default), and the same arguments of the ACCIS
 
 ``sim.get_available_parameters()`` lists the names. The parameters have the names of the arguments
 of :mod:`accim.sim` since accim 1.0.0; their names of accim 0.x (``ComfStand``, ``CustAST_m``,
@@ -317,7 +324,9 @@ pythermalcomfort and gives them to the ACCIS in each timestep, so these studies 
   (``set_midpoint`` and ``set_band`` change both, see below);
   ``set_met``, ``set_clo`` and ``set_air_speed`` are the arguments ``met``, ``clo`` and ``air_speed`` of
   the occupants, in the models prepared with numbers of them (with ``None``, the hook reads them from
-  the schedules of the People objects, and they are not parameters); ``set_air_speed_heating`` is
+  the schedules of the People objects, whose parameters are ``activity_level``,
+  ``clothing_insulation`` and ``air_velocity``: see `The occupants of the People objects as
+  parameters`_); ``set_air_speed_heating`` is
   ``air_speed_heating``, for the fans that the occupants control. ``tsv_limit`` and ``set_offset`` are
   those of comfort standard 24 (the half-width of the band of TSV, and the offset from the neutral SET
   of 23.6 °C in comfort mode 2), and ``ems_relaxation`` and ``ems_slope`` those of its fallback of the
@@ -449,7 +458,8 @@ from the arguments that the model keeps. So they also need ``pip install "accim[
         parameters_type='pmv hook setpoints',
         output_frequencies=['hourly'],
         script_type='vrf_ac',
-        # The occupants as numbers, so that they can be parameters (by default, those of the People objects)
+        # The occupants as numbers, whose parameters are pmv_hook_met, pmv_hook_clo and pmv_hook_air_speed
+        # (by default, the hook reads those of the People objects, whose parameters are their schedules)
         setpoints_arguments={'met': 1.2, 'clo': 0.6, 'air_speed': 0.1},
     )
     # ... the outputs and the readers, as in step 3
@@ -473,9 +483,11 @@ from the arguments that the model keeps. So they also need ``pip install "accim[
   because ``pmv_cooling_setpoint``, ``pmv_heating_setpoint`` and ``pmv_setpoint`` are the parameters of
   ``'apmv setpoints'`` and ``'epmv setpoints'``, which are other setpoints: those of the Fanger
   thermostats, the PMV that EnergyPlus calculates, without a hook.
-- The occupants are parameters in the models prepared with numbers of them. Those that the hook reads
-  from the People objects (``met=None``...) are the schedules of the model, and ``set_parameters``
-  raises a ``ValueError`` for their parameters. ``athb_clo`` is a clothing insulation that takes the
+- These parameters of the occupants are those of the models prepared with numbers of them. Those that
+  the hook reads from the People objects (``met=None``...) are the schedules of the model, whose
+  parameters are others (``activity_level``, ``clothing_insulation_cooling_season``...: see `The
+  occupants of the People objects as parameters`_), and ``set_parameters`` raises a ``ValueError`` for
+  ``pmv_hook_met`` and the like in those models. ``athb_clo`` is a clothing insulation that takes the
   place of that of the behavioural adaptation of the ATHB. The values of the parameters of a study are
   numbers, so ``'adaptive'`` cannot be an option of ``athb_clo``: to compare both, simulate the model
   prepared with ``'adaptive'`` in a study without that parameter.
@@ -506,6 +518,96 @@ computer, so they are approximate), a year took about 2 min 35 s with ``'athb se
 to 3 min 50 s with ``'pmv hook setpoints'`` (with the occupants of the People objects, and with numbers
 of them), against 33 s with EnergyPlus alone; two days of July took 19 s and 24 to 25 s, against 2.1 s.
 Simulate one row first, and plan the size of the study with its time.
+
+The occupants of the People objects as parameters
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The hooks read from the People objects the inputs of the occupants of which they get no number: the
+metabolic rate (their activity level schedule), the clothing insulation (their clothing insulation
+schedule, or that of the dynamic clothing model of ASHRAE 55) and the air speed (their air velocity
+schedule). The hook of comfort standard 24 always reads the three, and that of the PMV by default; that
+of the SET reads those given as ``None`` (``met``, ``clo`` or ``air_speed``, with
+``method='bisection'``), and that of the ATHB the metabolic rate and the air speed given as ``None``
+(never the clothing insulation, which is a number or that of its behavioural adaptation). Since accim
+1.2.0, those occupants are parameters too, through their schedules: the parameters of the inputs of
+the PMV of ``'apmv setpoints'``, and those of each season.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 32 44
+
+   * - Input of the hook
+     - The whole year
+     - A season
+   * - Metabolic rate (``met``)
+     - ``activity_level`` (W/person: 104.76 W/person is 1 met)
+     - ``activity_level_heating_season`` and ``activity_level_cooling_season``
+   * - Clothing insulation (``clo``)
+     - ``clothing_insulation`` (clo)
+     - ``clothing_insulation_heating_season`` and ``clothing_insulation_cooling_season``
+   * - Air speed (``air_speed``)
+     - ``air_velocity`` (m/s)
+     - ``air_velocity_heating_season`` and ``air_velocity_cooling_season``
+
+.. code-block:: python
+
+    from accim.sim.apmv import set_pmv_input_parameters
+
+    # The clothing insulation of both seasons, in the schedules that the parameters of a season read
+    set_pmv_input_parameters(building,
+                             clothing_insulation={'heating_season': 1.0, 'cooling_season': 0.5})
+    sim = ParametricSimulation(
+        buildings=[building],
+        epws=['Seville.epw'],
+        parameters_type='pmv hook setpoints',   # its hook reads the occupants from the People objects
+        output_frequencies=['hourly'],
+        script_type='vrf_ac',
+    )
+    # ... the outputs and the readers, as in step 3
+    sim.set_parameters(accis_params_dict={'clothing_insulation_cooling_season': [0.4, 0.5, 0.6],
+                                          'clothing_insulation_heating_season': [0.9, 1.0, 1.1],
+                                          'air_velocity': [0.1, 0.3]})
+
+- In each simulation, the parameter writes the schedules of all the People objects of its model
+  (``Sch_Clo_<people>``, ``Sch_Act_<people>`` or ``Sch_Vel_<people>``) with
+  :func:`~accim.sim.apmv.set_pmv_input_parameters`, and makes the sensors of the hook read them
+  (:func:`~accim.sim.comfort_hooks.update_people_sensors`, section 4.9.2 of :doc:`4_detailed use`). The
+  People objects also get the Fanger model, beside the thermal comfort models that they have.
+- The parameters of a season take the cooling season of the ACCIS of each zone (its arguments
+  ``cooling_season_start`` and ``cooling_season_end``: from 1 May to 30 September by default), and
+  keep the value of the other season, which they read from the schedule of each People object. So that
+  schedule must have one value for the whole year (a ``Schedule:Constant`` object, or a
+  ``Schedule:Compact`` object with one value for all the days until the end of the year), or be one that
+  :func:`~accim.sim.apmv.set_pmv_input_parameters` wrote with a value for each season and those days of
+  the cooling season. With any other schedule (one whose values change on other days, or by the
+  hours), ``set_parameters`` raises a ``ValueError``: set the values of both seasons in the model
+  before the study, as in the example. In the sample model of two zones of accim, for instance, the
+  activity level and the air velocity have one value for the year, and the clothing insulation changes
+  on 2 April and 1 October, so its clothing insulation needs that.
+- A study takes the parameter of the whole year of an input or those of its seasons, not both (the
+  values of each simulation would depend on the order of the parameters).
+- A model keeps a number of an input of the occupants or reads it from its People objects, so the
+  parameters of the numbers (``set_met``, ``pmv_hook_clo``...) and those of the schedules are of
+  different models: ``set_parameters`` tries them in a copy of each model, and raises a ``ValueError``
+  that names the parameter of the model for those that would not change its setpoints.
+- The values are those of all the People objects of the model. Each People object gets its own
+  schedule, and the hooks read one schedule of each zone, so a model with several People objects in a
+  zone does not take these parameters.
+- The activity level is also the heat that the occupants give to their zone, as in EnergyPlus: its
+  parameters change the internal gains besides the setpoints.
+- With ``'sun2026 setpoints'`` and the fallback of the EMS, the parameters are the same: the Pierce
+  model of EnergyPlus, whose SET the fallback follows, reads the same schedules.
+- ``accim.parametric_and_optimisation.parameters`` has a class for each parameter of a season too
+  (``CloHeatingSeason``, ``CloCoolingSeason``, ``MetHeatingSeason``, ``MetCoolingSeason``,
+  ``AirVelocityHeatingSeason`` and ``AirVelocityCoolingSeason``), as ``Clo``, ``Met`` and
+  ``AirVelocity`` for those of the whole year.
+
+On 15 July of the sample model of two zones in Seville (EnergyPlus 25.1; the setpoints of the PMV of
+−0.5 and 0.5, with the clothing insulation and the air velocity of the model, 0.5 clo and 0.137 m/s),
+``activity_level_cooling_season`` of 110.7 and 140 W/person (1.06 and 1.34 met) gave cooling setpoints
+of 27.1 to 27.7 °C and of 26.1 to 27.0 °C, and 140.9 and 154.0 MJ of electricity for cooling; the row
+with the activity level of the model gives, digit by digit, the results of the model without the
+parameter (measured on 2026-12-10, ``tests/parametric_and_optimisation/test_people_inputs_parameters.py``).
 
 3. Choose the outputs
 ---------------------

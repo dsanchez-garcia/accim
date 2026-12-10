@@ -24,6 +24,16 @@ from the PMV (:mod:`accim.sim.pmv_index`). Since accim 1.2.0, they also set the
 inputs of the PMV of the occupants (the clothing insulation, the activity level
 and the air velocity, with :func:`accim.sim.apmv.set_pmv_input_parameters`).
 
+Those inputs are the schedules of the People objects, so their modifiers are
+also those of the models prepared for the setpoints of a hook that reads the
+occupants from the People objects (:mod:`accim.sim.comfort_hooks`: the
+parameters types ``'set setpoints'``, ``'sun2026 setpoints'``,
+``'athb setpoints'`` and ``'pmv hook setpoints'``), whose sensors they keep on
+the new schedules. For those models there are also the modifiers of the value
+of each season (``change_clothing_insulation_cooling_season_all_zones``...),
+which keep the value of the other season and take the cooling season of the
+ACCIS.
+
 Usage
 -----
 Use these helpers as BESOS parameter modifiers when building parametric or
@@ -35,8 +45,10 @@ change_adaptive_coeff_all_zones(idf, 0.3)
 change_pmv_setpoint_all_zones(idf, 0.5)
 change_expectancy_factor_all_zones(idf, 0.7)
 change_clothing_insulation_all_zones(idf, 0.5)
+change_clothing_insulation_cooling_season_all_zones(idf, 0.5)
 """
 
+import copy
 import re
 
 import besos
@@ -308,11 +320,14 @@ def change_expectancy_factor_all_zones(idf: besos.IDF_class, value: float):
 _PMV_INPUT_UNITS = {'activity_level': 'W/person', 'clothing_insulation': 'clo', 'air_velocity': 'm/s'}
 
 
-def _check_pmv_input(name: str, value) -> float:
+def _check_pmv_input(name: str, value, pmv_input=None) -> float:
     """Check the value of a parameter of the inputs of the PMV (a number), and warn if it is outside the range in which
     ISO 7730:2025 (section 4) uses the PMV (:data:`accim.constants.PMV_INPUT_RANGES`), or, for the clothing
     insulation, above the limit of ASHRAE 55-2020 (:data:`accim.constants.ASHRAE55_MAX_CLOTHING_INSULATION`).
 
+    :param name: The parameter, for the messages.
+    :param pmv_input: The input of the PMV of the parameter (``clothing_insulation``, ``activity_level`` or
+        ``air_velocity``), if the parameter is that of a season; None (the default) if it is the parameter.
     :raises ValueError: If the value is not a number, or is negative.
     """
     import numbers
@@ -322,15 +337,118 @@ def _check_pmv_input(name: str, value) -> float:
 
     if isinstance(value, bool) or not isinstance(value, numbers.Real) or value < 0:
         raise ValueError(f'{name} must be a number of at least 0, not {value!r}.')
-    low, high = PMV_INPUT_RANGES[name]
-    units = _PMV_INPUT_UNITS[name]
+    pmv_input = name if pmv_input is None else pmv_input
+    low, high = PMV_INPUT_RANGES[pmv_input]
+    units = _PMV_INPUT_UNITS[pmv_input]
     if not low <= value <= high:
         warnings.warn(f'{name} {value} {units} is outside {round(low, 1)} to {round(high, 1)} {units}, the range in '
                       f'which ISO 7730:2025 (section 4) uses the PMV.')
-    elif name == 'clothing_insulation' and value > ASHRAE55_MAX_CLOTHING_INSULATION:
-        warnings.warn(f'clothing_insulation {value} clo is above {ASHRAE55_MAX_CLOTHING_INSULATION} clo, with which '
+    elif pmv_input == 'clothing_insulation' and value > ASHRAE55_MAX_CLOTHING_INSULATION:
+        warnings.warn(f'{name} {value} clo is above {ASHRAE55_MAX_CLOTHING_INSULATION} clo, with which '
                       f'ASHRAE 55-2020 does not use the PMV.')
     return float(value)
+
+
+#: The input of the occupants that the hooks of :mod:`accim.sim.comfort_hooks` read from the schedule of the People
+#: objects of each input of the PMV, what the messages call it, and the beginning of the parameter of that input of
+#: the hook of each kind (in the models that keep a number of it; that of comfort standard 24, kind 2, keeps none)
+_HOOK_INPUTS = {'activity_level': ('met', 'the metabolic rate'),
+                'clothing_insulation': ('clo', 'the clothing insulation'),
+                'air_velocity': ('air_speed', 'the air speed')}
+_HOOK_PARAMETERS = {1: 'set', 3: 'athb', 4: 'pmv_hook'}
+
+
+def _cooling_seasons(idf) -> dict:
+    """The targets of a model with the ACCIS (the keys of the values by target of
+    :func:`accim.sim.apmv.set_pmv_input_parameters`) by the cooling season of the ACCIS of their zones:
+    ``{(cooling_season_start, cooling_season_end): [targets]}``, with the days of the year of the inputs
+    ``CoolSeasonStart`` and ``CoolSeasonEnd`` of their programs ``SetInputData_<zone>`` (the arguments
+    ``cooling_season_start`` and ``cooling_season_end`` of the ACCIS: 121 and 274 by default, 1 May and 1 October; the
+    cooling season goes from the first to the day before the second).
+
+    The People objects of the zones without the ACCIS have no cooling season, and are not among them.
+
+    :raises ValueError: If the model has not the ACCIS of accim 1.0.0 or later, with the days of its cooling season.
+    """
+    from accim.sim.ems.inputs import input_programs, read_inputs
+    from accim.sim.targets import resolve_targets
+
+    programs = {str(zone).upper(): program for zone, program in input_programs(idf).items()}
+    seasons = {}
+    for target in resolve_targets(idf):
+        program = programs.get(target.ems_suffix.upper())
+        if program is not None:
+            inputs = read_inputs(program)
+            days = (inputs.get('CoolSeasonStart'), inputs.get('CoolSeasonEnd'))
+            if None not in days:
+                seasons.setdefault(days, []).append(target.df_key)
+    if not seasons:
+        raise ValueError('The model has not the ACCIS (accim 1.0.0 or later), whose cooling season '
+                         '(cooling_season_start and cooling_season_end) is that of the values by season of the '
+                         'schedules of the People objects.')
+    return seasons
+
+
+def _set_pmv_input(idf, name: str, value, season=None) -> None:
+    """Set an input of the PMV of the occupants in the schedules of all the People objects of a model, with
+    :func:`accim.sim.apmv.set_pmv_input_parameters`: its value for the whole year, or that of a season (``season``:
+    'heating_season' or 'cooling_season'), which keeps the value of the other season and has the cooling season of the
+    ACCIS of each zone (:func:`_cooling_seasons`).
+
+    In a model prepared for the setpoints of a hook (:mod:`accim.sim.comfort_hooks`), the hook must read that input
+    from the People objects (:func:`accim.sim.comfort_hooks.kept_people_inputs`), and its sensors are made to read the
+    new schedules (:func:`accim.sim.comfort_hooks.update_people_sensors`).
+
+    :raises ValueError: Before changing the model, if the value is not valid (:func:`_check_pmv_input`), the hook of
+        the model does not read the input from the People objects (the parameter would not change its setpoints), a
+        zone of the hook has several People objects (each would get its schedule, and the hook reads one of each
+        zone), or, for a season, the model has not the ACCIS or the schedule of a People object is not one of those of
+        :func:`accim.sim.apmv.set_pmv_input_parameters` with one value for the year, or with one for each season and
+        the cooling season of its zone.
+    """
+    from accim.sim.apmv import set_pmv_input_parameters
+    from accim.sim.comfort_hooks import _kept_hook_zones, kept_people_inputs, update_people_sensors
+
+    parameter = name if season is None else f'{name}_{season}'
+    value = _check_pmv_input(parameter, value, name)
+    read = kept_people_inputs(idf)
+    if read is not None:
+        from accim.sim.ems.hook_arguments import hook_arguments
+        from accim.sim.targets import resolve_targets
+
+        hook_input, what = _HOOK_INPUTS[name]
+        kind = hook_arguments(idf).get('kind')
+        if hook_input not in read:
+            prefix = _HOOK_PARAMETERS.get(kind)
+            raise ValueError(f'The hook of the setpoints of this model does not read {what} from the People objects, '
+                             f'so {parameter} would not change its setpoints'
+                             + (f': the parameter of {what} of the hook is {prefix}_{hook_input}.' if prefix else '.'))
+        zones = {str(zone).upper() for zone in _kept_hook_zones(idf, kind)}
+        several = {target.ems_suffix: sorted(set(target.people_names)) for target in resolve_targets(idf)
+                   if target.ems_suffix.upper() in zones and len(set(target.people_names)) > 1}
+        if several:
+            raise ValueError(f'{parameter} gives a schedule to each People object, and the hook of the setpoints '
+                             f'reads one schedule of each zone: these zones have several People objects ({several}).')
+    if season is None:
+        set_pmv_input_parameters(idf, verbose=False, **{name: value})
+    else:
+        seasons = _cooling_seasons(idf)
+        # set_pmv_input_parameters raises its errors before changing the model. In a model whose zones have different
+        # cooling seasons it is called once for each of them, so a copy takes the values first
+        for model in ([copy.deepcopy(idf)] if len(seasons) > 1 else []) + [idf]:
+            for (start, end), targets in seasons.items():
+                try:
+                    set_pmv_input_parameters(model, verbose=False, cooling_season_start=start, cooling_season_end=end,
+                                             **{name: {target: {season: value} for target in targets}})
+                except ValueError as error:
+                    if 'only keeps the value of the other season' not in str(error):
+                        raise
+                    raise ValueError(f'{parameter}: {error} For this parameter, set them in the model before the '
+                                     f'study, with accim.sim.apmv.set_pmv_input_parameters and the days of the '
+                                     f'cooling season of the ACCIS (cooling_season_start={start}, '
+                                     f'cooling_season_end={end}).') from error
+    if read:
+        update_people_sensors(idf)
 
 
 def change_clothing_insulation_all_zones(idf: besos.IDF_class, value: float):
@@ -340,7 +458,10 @@ def change_clothing_insulation_all_zones(idf: besos.IDF_class, value: float):
     Parameters
     ----------
     idf : besos.IDF_class
-        IDF object with the setpoints based on the PMV, whose People objects will be updated.
+        IDF object with the setpoints based on the PMV, whose People objects will be updated; or with the setpoints of
+        a hook that reads the clothing insulation from the People objects (``clo`` None,
+        :mod:`accim.sim.comfort_hooks`), whose sensors are made to read the new schedules
+        (:func:`accim.sim.comfort_hooks.update_people_sensors`).
     value : float
         The clothing insulation (clo). It warns outside 0 to 2 clo (ISO 7730:2025, section 4) and above 1.5 clo
         (ASHRAE 55-2020).
@@ -350,18 +471,24 @@ def change_clothing_insulation_all_zones(idf: besos.IDF_class, value: float):
     None
         The IDF is modified in place.
 
+    Raises
+    ------
+    ValueError
+        If the value is not a number of at least 0, or the model keeps the arguments of a hook that does not read the
+        clothing insulation from the People objects (the parameter would not change its setpoints) or has a zone with
+        several People objects.
+
     Usage
     -----
     Use as the modifier of the parameter ``clothing_insulation`` of the parameters types ``'apmv setpoints'`` and
-    ``'epmv setpoints'``.
+    ``'epmv setpoints'``, and of those of the setpoints of a hook (``'set setpoints'``, ``'sun2026 setpoints'`` and
+    ``'pmv hook setpoints'``).
 
     Examples
     --------
     change_clothing_insulation_all_zones(idf, 0.5)
     """
-    from accim.sim.apmv import set_pmv_input_parameters
-
-    set_pmv_input_parameters(idf, clothing_insulation=_check_pmv_input('clothing_insulation', value), verbose=False)
+    _set_pmv_input(idf, 'clothing_insulation', value)
 
 
 def change_activity_level_all_zones(idf: besos.IDF_class, value: float):
@@ -372,7 +499,9 @@ def change_activity_level_all_zones(idf: besos.IDF_class, value: float):
     ----------
     idf : besos.IDF_class
         IDF object with the setpoints based on the PMV, whose People objects will be updated (not those with the
-        metabolic correction of the ePMV, whose activity level is set before the setpoints).
+        metabolic correction of the ePMV, whose activity level is set before the setpoints); or with the setpoints of
+        a hook that reads the metabolic rate from the People objects (``met`` None, :mod:`accim.sim.comfort_hooks`),
+        whose sensors are made to read the new schedules (:func:`accim.sim.comfort_hooks.update_people_sensors`).
     value : float
         The activity level (W/person, as in EnergyPlus). It warns outside 82.8 to 417.6 W/person: the metabolic rates
         of 46 to 232 W/m² (0.8 to 4 met) of ISO 7730:2025 (section 4), with a body surface area of 1.8 m².
@@ -382,18 +511,24 @@ def change_activity_level_all_zones(idf: besos.IDF_class, value: float):
     None
         The IDF is modified in place.
 
+    Raises
+    ------
+    ValueError
+        If the value is not a number of at least 0, or the model keeps the arguments of a hook that does not read the
+        metabolic rate from the People objects (the parameter would not change its setpoints) or has a zone with
+        several People objects.
+
     Usage
     -----
     Use as the modifier of the parameter ``activity_level`` of the parameters types ``'apmv setpoints'`` and
-    ``'epmv setpoints'``.
+    ``'epmv setpoints'``, and of those of the setpoints of a hook (``'set setpoints'``, ``'sun2026 setpoints'``,
+    ``'athb setpoints'`` and ``'pmv hook setpoints'``).
 
     Examples
     --------
     change_activity_level_all_zones(idf, 126)
     """
-    from accim.sim.apmv import set_pmv_input_parameters
-
-    set_pmv_input_parameters(idf, activity_level=_check_pmv_input('activity_level', value), verbose=False)
+    _set_pmv_input(idf, 'activity_level', value)
 
 
 def change_air_velocity_all_zones(idf: besos.IDF_class, value: float):
@@ -403,7 +538,9 @@ def change_air_velocity_all_zones(idf: besos.IDF_class, value: float):
     Parameters
     ----------
     idf : besos.IDF_class
-        IDF object with the setpoints based on the PMV, whose People objects will be updated.
+        IDF object with the setpoints based on the PMV, whose People objects will be updated; or with the setpoints of
+        a hook that reads the air speed from the People objects (``air_speed`` None, :mod:`accim.sim.comfort_hooks`),
+        whose sensors are made to read the new schedules (:func:`accim.sim.comfort_hooks.update_people_sensors`).
     value : float
         The air velocity (m/s). It warns outside 0 to 1 m/s (ISO 7730:2025, section 4).
 
@@ -412,15 +549,265 @@ def change_air_velocity_all_zones(idf: besos.IDF_class, value: float):
     None
         The IDF is modified in place.
 
+    Raises
+    ------
+    ValueError
+        If the value is not a number of at least 0, or the model keeps the arguments of a hook that does not read the
+        air speed from the People objects (the parameter would not change its setpoints) or has a zone with several
+        People objects.
+
     Usage
     -----
     Use as the modifier of the parameter ``air_velocity`` of the parameters types ``'apmv setpoints'`` and
-    ``'epmv setpoints'``.
+    ``'epmv setpoints'``, and of those of the setpoints of a hook (``'set setpoints'``, ``'sun2026 setpoints'``,
+    ``'athb setpoints'`` and ``'pmv hook setpoints'``).
 
     Examples
     --------
     change_air_velocity_all_zones(idf, 0.2)
     """
-    from accim.sim.apmv import set_pmv_input_parameters
+    _set_pmv_input(idf, 'air_velocity', value)
 
-    set_pmv_input_parameters(idf, air_velocity=_check_pmv_input('air_velocity', value), verbose=False)
+
+def change_clothing_insulation_heating_season_all_zones(idf: besos.IDF_class, value: float):
+    """Set the clothing insulation of the heating season of all the People objects (the schedules ``Sch_Clo_<people>``
+    of :func:`accim.sim.apmv.set_pmv_input_parameters`), keeping that of the cooling season.
+
+    Parameters
+    ----------
+    idf : besos.IDF_class
+        IDF object with the ACCIS, whose cooling season (``cooling_season_start`` and ``cooling_season_end`` of each
+        zone: from 1 May to 30 September by default) is that of the schedules. The clothing insulation schedules of
+        its People objects must be those that :func:`accim.sim.apmv.set_pmv_input_parameters` writes, with one value
+        for the year or with one for each season and that cooling season. In a model with the setpoints of a hook
+        (:mod:`accim.sim.comfort_hooks`), the hook must read the clothing insulation from the People objects (``clo``
+        None).
+    value : float
+        The clothing insulation (clo). It warns outside 0 to 2 clo (ISO 7730:2025, section 4) and above 1.5 clo
+        (ASHRAE 55-2020).
+
+    Returns
+    -------
+    None
+        The IDF is modified in place.
+
+    Raises
+    ------
+    ValueError
+        If the value is not a number of at least 0, the model has not the ACCIS, a schedule is not one of those, or
+        the model keeps the arguments of a hook that does not read the clothing insulation from the People objects or
+        has a zone with several People objects.
+
+    Usage
+    -----
+    Use as the modifier of the parameter ``clothing_insulation_heating_season`` of the parameters types of the
+    setpoints of a hook (``'set setpoints'``, ``'sun2026 setpoints'`` and ``'pmv hook setpoints'``).
+
+    Examples
+    --------
+    change_clothing_insulation_heating_season_all_zones(idf, 0.5)
+    """
+    _set_pmv_input(idf, 'clothing_insulation', value, 'heating_season')
+
+
+def change_clothing_insulation_cooling_season_all_zones(idf: besos.IDF_class, value: float):
+    """Set the clothing insulation of the cooling season of all the People objects (the schedules ``Sch_Clo_<people>``
+    of :func:`accim.sim.apmv.set_pmv_input_parameters`), keeping that of the heating season.
+
+    Parameters
+    ----------
+    idf : besos.IDF_class
+        IDF object with the ACCIS, whose cooling season (``cooling_season_start`` and ``cooling_season_end`` of each
+        zone: from 1 May to 30 September by default) is that of the schedules. The clothing insulation schedules of
+        its People objects must be those that :func:`accim.sim.apmv.set_pmv_input_parameters` writes, with one value
+        for the year or with one for each season and that cooling season. In a model with the setpoints of a hook
+        (:mod:`accim.sim.comfort_hooks`), the hook must read the clothing insulation from the People objects (``clo``
+        None).
+    value : float
+        The clothing insulation (clo). It warns outside 0 to 2 clo (ISO 7730:2025, section 4) and above 1.5 clo
+        (ASHRAE 55-2020).
+
+    Returns
+    -------
+    None
+        The IDF is modified in place.
+
+    Raises
+    ------
+    ValueError
+        If the value is not a number of at least 0, the model has not the ACCIS, a schedule is not one of those, or
+        the model keeps the arguments of a hook that does not read the clothing insulation from the People objects or
+        has a zone with several People objects.
+
+    Usage
+    -----
+    Use as the modifier of the parameter ``clothing_insulation_cooling_season`` of the parameters types of the
+    setpoints of a hook (``'set setpoints'``, ``'sun2026 setpoints'`` and ``'pmv hook setpoints'``).
+
+    Examples
+    --------
+    change_clothing_insulation_cooling_season_all_zones(idf, 0.5)
+    """
+    _set_pmv_input(idf, 'clothing_insulation', value, 'cooling_season')
+
+
+def change_activity_level_heating_season_all_zones(idf: besos.IDF_class, value: float):
+    """Set the activity level of the heating season of all the People objects (the schedules ``Sch_Act_<people>`` of
+    :func:`accim.sim.apmv.set_pmv_input_parameters`), keeping that of the cooling season.
+
+    Parameters
+    ----------
+    idf : besos.IDF_class
+        IDF object with the ACCIS, whose cooling season (``cooling_season_start`` and ``cooling_season_end`` of each
+        zone: from 1 May to 30 September by default) is that of the schedules. The activity level schedules of its
+        People objects must be those that :func:`accim.sim.apmv.set_pmv_input_parameters` writes, with one value for
+        the year or with one for each season and that cooling season. In a model with the setpoints of a hook
+        (:mod:`accim.sim.comfort_hooks`), the hook must read the metabolic rate from the People objects (``met``
+        None).
+    value : float
+        The activity level (W/person, as in EnergyPlus). It warns outside 82.8 to 417.6 W/person: the metabolic rates
+        of 46 to 232 W/m² (0.8 to 4 met) of ISO 7730:2025 (section 4), with a body surface area of 1.8 m².
+
+    Returns
+    -------
+    None
+        The IDF is modified in place.
+
+    Raises
+    ------
+    ValueError
+        If the value is not a number of at least 0, the model has not the ACCIS, a schedule is not one of those, or
+        the model keeps the arguments of a hook that does not read the metabolic rate from the People objects or has a
+        zone with several People objects.
+
+    Usage
+    -----
+    Use as the modifier of the parameter ``activity_level_heating_season`` of the parameters types of the setpoints of
+    a hook (``'set setpoints'``, ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``).
+
+    Examples
+    --------
+    change_activity_level_heating_season_all_zones(idf, 126)
+    """
+    _set_pmv_input(idf, 'activity_level', value, 'heating_season')
+
+
+def change_activity_level_cooling_season_all_zones(idf: besos.IDF_class, value: float):
+    """Set the activity level of the cooling season of all the People objects (the schedules ``Sch_Act_<people>`` of
+    :func:`accim.sim.apmv.set_pmv_input_parameters`), keeping that of the heating season.
+
+    Parameters
+    ----------
+    idf : besos.IDF_class
+        IDF object with the ACCIS, whose cooling season (``cooling_season_start`` and ``cooling_season_end`` of each
+        zone: from 1 May to 30 September by default) is that of the schedules. The activity level schedules of its
+        People objects must be those that :func:`accim.sim.apmv.set_pmv_input_parameters` writes, with one value for
+        the year or with one for each season and that cooling season. In a model with the setpoints of a hook
+        (:mod:`accim.sim.comfort_hooks`), the hook must read the metabolic rate from the People objects (``met``
+        None).
+    value : float
+        The activity level (W/person, as in EnergyPlus). It warns outside 82.8 to 417.6 W/person: the metabolic rates
+        of 46 to 232 W/m² (0.8 to 4 met) of ISO 7730:2025 (section 4), with a body surface area of 1.8 m².
+
+    Returns
+    -------
+    None
+        The IDF is modified in place.
+
+    Raises
+    ------
+    ValueError
+        If the value is not a number of at least 0, the model has not the ACCIS, a schedule is not one of those, or
+        the model keeps the arguments of a hook that does not read the metabolic rate from the People objects or has a
+        zone with several People objects.
+
+    Usage
+    -----
+    Use as the modifier of the parameter ``activity_level_cooling_season`` of the parameters types of the setpoints of
+    a hook (``'set setpoints'``, ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``).
+
+    Examples
+    --------
+    change_activity_level_cooling_season_all_zones(idf, 126)
+    """
+    _set_pmv_input(idf, 'activity_level', value, 'cooling_season')
+
+
+def change_air_velocity_heating_season_all_zones(idf: besos.IDF_class, value: float):
+    """Set the air velocity of the heating season of all the People objects (the schedules ``Sch_Vel_<people>`` of
+    :func:`accim.sim.apmv.set_pmv_input_parameters`), keeping that of the cooling season.
+
+    Parameters
+    ----------
+    idf : besos.IDF_class
+        IDF object with the ACCIS, whose cooling season (``cooling_season_start`` and ``cooling_season_end`` of each
+        zone: from 1 May to 30 September by default) is that of the schedules. The air velocity schedules of its
+        People objects must be those that :func:`accim.sim.apmv.set_pmv_input_parameters` writes, with one value for
+        the year or with one for each season and that cooling season. In a model with the setpoints of a hook
+        (:mod:`accim.sim.comfort_hooks`), the hook must read the air speed from the People objects (``air_speed``
+        None).
+    value : float
+        The air velocity (m/s). It warns outside 0 to 1 m/s (ISO 7730:2025, section 4).
+
+    Returns
+    -------
+    None
+        The IDF is modified in place.
+
+    Raises
+    ------
+    ValueError
+        If the value is not a number of at least 0, the model has not the ACCIS, a schedule is not one of those, or
+        the model keeps the arguments of a hook that does not read the air speed from the People objects or has a zone
+        with several People objects.
+
+    Usage
+    -----
+    Use as the modifier of the parameter ``air_velocity_heating_season`` of the parameters types of the setpoints of a
+    hook (``'set setpoints'``, ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``).
+
+    Examples
+    --------
+    change_air_velocity_heating_season_all_zones(idf, 0.2)
+    """
+    _set_pmv_input(idf, 'air_velocity', value, 'heating_season')
+
+
+def change_air_velocity_cooling_season_all_zones(idf: besos.IDF_class, value: float):
+    """Set the air velocity of the cooling season of all the People objects (the schedules ``Sch_Vel_<people>`` of
+    :func:`accim.sim.apmv.set_pmv_input_parameters`), keeping that of the heating season.
+
+    Parameters
+    ----------
+    idf : besos.IDF_class
+        IDF object with the ACCIS, whose cooling season (``cooling_season_start`` and ``cooling_season_end`` of each
+        zone: from 1 May to 30 September by default) is that of the schedules. The air velocity schedules of its
+        People objects must be those that :func:`accim.sim.apmv.set_pmv_input_parameters` writes, with one value for
+        the year or with one for each season and that cooling season. In a model with the setpoints of a hook
+        (:mod:`accim.sim.comfort_hooks`), the hook must read the air speed from the People objects (``air_speed``
+        None).
+    value : float
+        The air velocity (m/s). It warns outside 0 to 1 m/s (ISO 7730:2025, section 4).
+
+    Returns
+    -------
+    None
+        The IDF is modified in place.
+
+    Raises
+    ------
+    ValueError
+        If the value is not a number of at least 0, the model has not the ACCIS, a schedule is not one of those, or
+        the model keeps the arguments of a hook that does not read the air speed from the People objects or has a zone
+        with several People objects.
+
+    Usage
+    -----
+    Use as the modifier of the parameter ``air_velocity_cooling_season`` of the parameters types of the setpoints of a
+    hook (``'set setpoints'``, ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``).
+
+    Examples
+    --------
+    change_air_velocity_cooling_season_all_zones(idf, 0.2)
+    """
+    _set_pmv_input(idf, 'air_velocity', value, 'cooling_season')

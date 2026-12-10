@@ -639,14 +639,15 @@ def test_people_instances_simulate_as_people_with_apmv_setpoints_and_26_2(idf_26
     _run_in_new_process(_APMV_PEOPLE_AND_INSTANCES_SCRIPT, tmp_path)
 
     idfs = _simulated_idfs(tmp_path)
-    # set_pmv_input_parameters sets the schedules of the instances and the Fanger model of their definitions
+    # set_pmv_input_parameters sets the schedules of the instances, and their definitions keep their thermal comfort
+    # models, with the Fanger model that they had (until 2026-12-10 it wrote it over the first one, AdaptiveASH55)
     instances = {fields[0]: (fields[6], fields[10]) for fields in _idf_objects(idfs['instances'], 'People:Instance')}
     assert instances == {
         'People Block1:Zone1': ('Sch_Eff_People_Block1_Zone1', 'Sch_Vel_People_Block1_Zone1'),
         'People Block1:Zone2': ('Sch_Eff_People_Block1_Zone2', 'Sch_Vel_People_Block1_Zone2'),
     }
     definitions = _idf_objects(idfs['instances'], 'People:Definition')
-    assert [fields[10:13] for fields in definitions] == [['Fanger', 'AdaptiveCEN15251', 'Fanger']] * 2
+    assert [fields[10:13] for fields in definitions] == [['AdaptiveASH55', 'AdaptiveCEN15251', 'Fanger']] * 2
     sensors = _ems_objects(idfs['instances'], 'EnergyManagementSystem:Sensor')
     assert sensors == _ems_objects(idfs['people'], 'EnergyManagementSystem:Sensor')
     assert {key for name, key, variable in sensors if variable == 'Zone Thermal Comfort Fanger Model PMV'} == PEOPLE_NAMES

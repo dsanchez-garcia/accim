@@ -53,13 +53,17 @@ PAIRS = ((('athb_heating_setpoint', 'athb_cooling_setpoint'), 'the ATHB'),
 
 def test_the_parameters_of_the_setpoints_of_the_athb_and_of_the_pmv():
     hook_names = list(params_dicts.hook_accis_params)
+    # Between them, the parameters of the schedules of the People objects (test_people_inputs_parameters.py): the
+    # hook of the ATHB never reads the clothing insulation of the People objects
+    people_names = list(params_dicts.people_inputs_params)
     athb = _empty_simulation('athb setpoints')
     assert athb.is_athb_setpoints and athb.is_hook_setpoints and not athb.is_pmv_hook_setpoints
-    assert athb.get_available_parameters() == ATHB_NAMES + hook_names
+    assert athb.get_available_parameters() == ATHB_NAMES + [
+        name for name in people_names if not name.startswith('clothing_insulation')] + hook_names
     assert parameters.get_available_params_athb_setpoints() == athb.get_available_parameters()
     pmv = _empty_simulation('pmv hook setpoints')
     assert pmv.is_pmv_hook_setpoints and pmv.is_hook_setpoints and not pmv.is_athb_setpoints
-    assert pmv.get_available_parameters() == PMV_HOOK_NAMES + hook_names
+    assert pmv.get_available_parameters() == PMV_HOOK_NAMES + people_names + hook_names
     assert parameters.get_available_params_pmv_hook_setpoints() == pmv.get_available_parameters()
     for simulation in (athb, pmv):
         # Their setpoints are temperature setpoints of the ACCIS, as those of the SET
@@ -308,7 +312,8 @@ def test_set_parameters_tries_the_parameters_of_the_athb_in_the_models(tmp_path,
     assert not [item for item in caught if 'overlap' in str(item.message)]
     simulation.sampling_full_set()
     assert len(simulation.parameters_values_df) == 4
-    # In a model whose hook reads the occupants from the People objects, they are not parameters; the clothing is
+    # In a model whose hook reads the occupants from the People objects, athb_met and athb_air_speed are not its
+    # parameters (those of the schedules of the People objects are: test_people_inputs_parameters.py); athb_clo is
     people = _accis_model(tmp_path / 'people')
     simulation = _simulation([people], 'athb setpoints', bypass_add_accis=True,
                              setpoints_arguments={'met': None, 'air_speed': None})
@@ -323,7 +328,8 @@ def test_set_parameters_tries_the_parameters_of_the_athb_in_the_models(tmp_path,
 def test_set_parameters_tries_the_parameters_of_the_pmv_of_the_hook_in_the_models(tmp_path, monkeypatch):
     _pythermalcomfort()
     monkeypatch.chdir(tmp_path)
-    # By default, the hook of the PMV reads the occupants from the People objects: they are not parameters then
+    # By default, the hook of the PMV reads the occupants from the People objects: these are not its parameters then
+    # (those of the schedules of the People objects are: test_people_inputs_parameters.py)
     people = _accis_model(tmp_path / 'people')
     simulation = _simulation([people], 'pmv hook setpoints', bypass_add_accis=True)
     for name in ('pmv_hook_met', 'pmv_hook_clo', 'pmv_hook_air_speed'):

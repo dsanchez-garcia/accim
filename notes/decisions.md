@@ -11,6 +11,72 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-10 — The schedules of the People objects as parameters of the setpoints of the hooks: the choices of the implementation
+
+- **Status**: provisional, pending author (Claude Code, on the server of the author; on 2026-12-09 he asked for the
+  schedules of the People objects, by season, as parameters for the models whose hook reads the occupants from them,
+  one of the extensions of `TODO.md`; these are the choices that he has not made; the branch
+  `claude/parametric-set-setpoints`, #12).
+- **Context**: `clothing_insulation`, `activity_level` and `air_velocity` were parameters of `'apmv setpoints'` and
+  `'epmv setpoints'`, which set the schedules of the People objects with `set_pmv_input_parameters`. The models of
+  the hooks read those schedules through EMS sensors added when they were prepared, and had no parameter of the
+  occupants unless they were prepared with numbers. What is done is in `DEVLOG.md` (2026-12-10); these are its
+  choices.
+- **Decision**:
+  1. **The same parameters, and two more for each input: `<input>_heating_season` and `<input>_cooling_season`.**
+     The three parameters of `'apmv setpoints'` are also those of the four parameters types of a hook (without the
+     clothing insulation with the ATHB, whose hook never reads it from the People objects), and each has one of the
+     heating season and one of the cooling season, named after the keys of the dictionaries by season of
+     `set_pmv_input_parameters`. One parameter with the two values was not possible (a parameter of besos has one
+     value), and the season is what the author asked for.
+  2. **The seasons are those of the ACCIS of each zone**, read from the model (`CoolSeasonStart` and `CoolSeasonEnd`
+     of its EMS programs: the arguments `cooling_season_start` and `cooling_season_end` of `AddAccis`, 1 May and
+     1 October by default, which `modify_accis` changes), and not arguments of the parameters: they are the dates of
+     the seasons that the model already has, and a second pair of dates in a study would be one more thing to keep
+     equal to them. The hooks themselves do not use the season. A model without the ACCIS takes no parameter of a
+     season.
+  3. **The parameters of a season are those of the parameters types of the hooks only.** `'apmv setpoints'` and
+     `'epmv setpoints'` keep their three parameters: their models have not the ACCIS (the cooling season of their
+     setpoints is an argument of `apply_apmv_setpoints` and `apply_epmv_setpoints`), and the author asked for the
+     models of the hooks. An entry of `TODO.md` asks whether they should have them.
+  4. **A parameter of a season keeps the value of the other season by reading the schedule, and stops if it cannot.**
+     `set_pmv_input_parameters` takes a dictionary with one season (a ValueError before), and reads the other value
+     from the schedule of the People object when it has one value for the year or is one that the function wrote for
+     the same days; it does not try to read any schedule (other days, the hours, the days of the week): what the
+     "value of the other season" of such a schedule is has no one answer. The error tells to set both seasons in the
+     model before the study. The other choice, a default for the other season, would have changed the model of the
+     author in silence.
+  5. **The parameter of the whole year and those of the seasons of one input do not go in the same study.** The first
+     writes both seasons, so the values of a simulation would depend on the order of the parameters, which is that
+     of the dictionary of the author; `set_parameters` raises a ValueError.
+  6. **A model takes the parameter of an input only if its hook reads that input from the People objects.** In a
+     model that keeps a number of it, the parameter of the schedule would change the People objects (the PMV that
+     EnergyPlus reports, and the heat of the occupants with the activity level) and not the setpoints, so the
+     occupants of the setpoints and those of the model would be others without notice: the modifier raises a
+     ValueError that names the parameter of the number. Whoever wants that can still change the schedules of the
+     model before the study.
+  7. **A model with several People objects in a zone of the hook does not take these parameters.** The modifiers give
+     each People object its own schedule, and the hooks read one schedule of each input in each zone (they stop if
+     the People objects of a zone have different ones). An entry of `TODO.md` asks whether it is worth solving.
+  8. **`update_people_sensors` is a function of its own, and `set_pmv_input_parameters` does not call it.**
+     `accim.sim.apmv` knows nothing of the hooks, and the same function sets the schedules of the models of the PMV
+     thermostats; its docstring and section 4.8 tell to call it. The modifiers of the parametric module call both.
+  9. **It adds the sensors again and leaves the rest**: the schedules that the People objects had and the requests of
+     their outputs stay (other objects of the model may read them), and the outputs of the new schedules are
+     requested where those of the old ones were.
+  10. **The Fanger model beside the models of the People objects.** `set_pmv_input_parameters` gives it in the first
+      empty field, not over the first model, which was a bug in the models with the ACCIS (`CHANGELOG.md`, *Fixed*).
+      It is still given to the People objects of the models of the hooks, which do not need it: it is what the
+      function does, it costs nothing but the PMV that EnergyPlus calculates, and its outputs are there to ask for.
+- **Consequences**: the lists of the parameters of the four parameters types of a hook are longer (the tests of the
+  lists were updated; `DEVLOG.md`), and a dictionary with one season is no longer an error of
+  `set_pmv_input_parameters` in itself. The studies whose clothing insulation changes with the season in the model
+  on other days than those of the cooling season of the ACCIS (the sample model of two zones does, on 2 April and
+  1 October) need the two seasons set before the study. If the author prefers other names for the parameters, they
+  are the keys of `params_dicts.people_inputs_params` (and those of the six classes of `parameters.py`); if he
+  wants the seasons as arguments, or the parameters of a season in `'apmv setpoints'`, `_set_pmv_input` of
+  `funcs_for_besos/param_apmv.py` is where the cooling season is read.
+
 ## 2026-12-10 — `run_ep`, the GUI and check 4 with the hooks that the models keep: the choices of the implementation
 
 - **Status**: provisional, pending author (Claude Code, on the server of the author; on 2026-12-09 he asked for

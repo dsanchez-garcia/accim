@@ -115,6 +115,12 @@ takes the setpoints of the SET by their midpoint and the width of their band, wi
 (:mod:`accim.parametric_and_optimisation`, the parameters types 'set setpoints', 'sun2026 setpoints', 'athb setpoints'
 and 'pmv hook setpoints') changes them in each model of a study and makes the hook of each simulation in its own
 process (:mod:`accim.sim.energyplus_api.model_hooks`).
+
+The inputs of the occupants of which a model keeps no number are those that its hook reads from the People objects
+(:func:`kept_people_inputs`), with EMS sensors of the schedules that the People objects had when the model was
+prepared. When the People objects get other schedules afterwards (:func:`accim.sim.apmv.set_pmv_input_parameters`),
+:func:`update_people_sensors` makes those sensors read them: the parameters of the schedules of the People objects of
+the parametric module (``clothing_insulation``, ``activity_level_cooling_season``...) do so in each model of a study.
 """
 
 import math
@@ -159,6 +165,7 @@ __all__ = [
     'fanger_pmv',
     'hook_from_file',
     'hook_from_model',
+    'kept_people_inputs',
     'modify_athb_setpoints',
     'modify_pmv_hook_setpoints',
     'modify_set_setpoints',
@@ -170,6 +177,7 @@ __all__ = [
     'standard_effective_temperature',
     'sun2026_set_setpoints',
     'sun2026_zone_outputs',
+    'update_people_sensors',
     'zone_outputs',
 ]
 
@@ -2330,6 +2338,15 @@ def _kept_zones(building, sensor_prefix: str = 'SET_RH',
     return keys
 
 
+def _kept_hook_zones(building, kind: int) -> Dict[str, str]:
+    """The zones of the hook of the kind that a model keeps (1, the SET; 2, comfort standard 24; 3, the ATHB; 4, the
+    PMV), with the key of each one in the outputs of EnergyPlus (:func:`_kept_zones`, with the sensor of the relative
+    humidity of the hook of the kind)."""
+    if kind == 3:
+        return _kept_zones(building, 'ATHB_RH', 'apply_athb_setpoints')
+    return _kept_zones(building)
+
+
 def _keep_arguments(building, hook, **others) -> None:
     """Write in a model the arguments of its hook (its method ``kept_arguments``) and others of the function that
     prepares it (those of the feedback of the EMS of comfort standard 24), as the lines of the EMS program that
@@ -2382,6 +2399,108 @@ def hook_from_file(path):
     return hook_from_model(load_idf(path))
 
 
+#: The inputs of the occupants that the hook of each kind reads from the People objects of its zones when the model
+#: keeps no number of them: the hook of the ATHB (3) never reads the clothing insulation, which is a number or that of
+#: its behavioural adaptation, and that of comfort standard 24 (2) keeps no number, so it reads the three
+_PEOPLE_INPUTS_OF_KIND = {1: ('met', 'clo', 'air_speed'), 2: ('met', 'clo', 'air_speed'), 3: ('met', 'air_speed'),
+                          4: ('met', 'clo', 'air_speed')}
+
+
+def kept_people_inputs(building) -> Optional[List[str]]:
+    """The inputs of the occupants that the hook of a model reads from the schedules of its People objects in each
+    timestep: 'met' (their activity level schedule), 'clo' (their clothing insulation schedule, or the clothing
+    insulation of the dynamic clothing model) and 'air_speed' (their air velocity schedule). They are those of which
+    the model keeps no number among the arguments of its hook (:mod:`accim.sim.ems.hook_arguments`): the hook of the
+    ATHB never reads the clothing insulation, and that of comfort standard 24 always reads the three. They are the
+    inputs that the schedules of the People objects give to the setpoints, and so those that the parameters of the
+    schedules of the People objects of the parametric module can change (``clothing_insulation``,
+    ``activity_level_cooling_season``...).
+
+    :param building: The model (eppy); it is not changed.
+    :return: The inputs, in that order (an empty list if the hook reads none); None if the model keeps no arguments
+        of a hook.
+    """
+    from accim.sim.ems.hook_arguments import hook_arguments
+
+    values = hook_arguments(building)
+    if values is None:
+        return None
+    return [name for name in _PEOPLE_INPUTS_OF_KIND.get(values.get('kind'), ()) if values.get(name) is None]
+
+
+def update_people_sensors(building) -> Dict[str, dict]:
+    """Make the sensors of the hook of a model read the schedules that its People objects have now.
+
+    The functions that prepare a model for the setpoints of a hook (:func:`apply_set_setpoints`,
+    :func:`apply_sun2026_setpoints`, :func:`apply_athb_setpoints` and :func:`apply_pmv_hook_setpoints`) add an EMS
+    sensor for each input of the occupants that the hook reads from the People objects (:func:`kept_people_inputs`):
+    that of the schedule that the People objects of each zone have then (or that of the clothing insulation that
+    EnergyPlus calculates, with the dynamic clothing model of ASHRAE 55). If the People objects get other schedules
+    afterwards (:func:`accim.sim.apmv.set_pmv_input_parameters` writes new ones) or another clothing insulation
+    calculation method (:func:`accim.sim.people.set_clothing_method`), those sensors go on reading the old ones, and
+    the setpoints of the hook would not follow the new inputs: call this function then.
+
+    It removes the sensors of the inputs of the occupants of the zones of the hook and adds them again for the People
+    objects as they are now, as the function that prepared the model would (with a thermal comfort model that reports
+    the clothing insulation, if the dynamic clothing model needs one now). The outputs *Schedule Value* that the model
+    requested of the schedules that the sensors read before (:func:`add_people_input_outputs`) are also requested of
+    those that they read now, with the same frequencies; the old schedules, and the requests of their outputs, stay in
+    the model. The modifiers of the parameters of the schedules of the People objects of the parametric module call it
+    (:mod:`accim.parametric_and_optimisation.funcs_for_besos.param_apmv`).
+
+    :param building: The model (eppy), changed in place.
+    :return: The schedules of the People objects of each zone that the hook reads now (as :func:`people_inputs` gives
+        them); empty, and nothing changes, if the model keeps no arguments of a hook or its hook reads no input from
+        the People objects.
+    :raises ValueError: Before changing anything, if the model has not the zones of the hook, or their People objects
+        cannot give it its inputs: for instance, those of a zone have different schedules (those of a zone with
+        several People objects after :func:`accim.sim.apmv.set_pmv_input_parameters`, which writes one schedule for
+        each People object), or have not a schedule that the hook reads (or that the Pierce model needs, when they get
+        it).
+    """
+    from accim.sim.ems.hook_arguments import hook_arguments
+
+    needed = kept_people_inputs(building)
+    if not needed:
+        return {}
+    # The zones and the People objects of the hook, as from_model reads them, without making the hook (whose table of
+    # the setpoints of the SET would be calculated again)
+    kind = hook_arguments(building)['kind']
+    keys = _kept_hook_zones(building, kind)
+    hook_name = 'the hook of the ATHB' if kind == 3 else (PmvSetpointHook if kind == 4 else SetSetpointHook)._hook_name
+    people = _people_inputs(building, list(keys), needed, hook=hook_name)
+    if 'clo' in needed and _needs_comfort_model(building, people):
+        from accim.sim.people import add_thermal_comfort_model
+
+        if kind != 4:
+            # The schedules that the Pierce model needs, as apply_set_setpoints checks them
+            people = _people_inputs(building, list(keys), needed, pierce=True, hook=hook_name)
+        # It raises its errors before changing anything
+        add_thermal_comfort_model(building, 'Fanger' if kind == 4 else 'Pierce')
+    prefixes = _ATHB_PEOPLE_SENSORS if kind == 3 else _PEOPLE_SENSORS
+    names = {f'{prefix}_{zone}'.upper() for prefix in prefixes.values() for zone in keys}
+    old = [sensor for sensor in building.idfobjects['EnergyManagementSystem:Sensor']
+           if str(sensor.Name).strip().upper() in names]
+    # The schedule that each sensor read, by the name of the sensor
+    before = {str(sensor.Name).strip().upper(): str(sensor.OutputVariable_or_OutputMeter_Index_Key_Name).strip()
+              for sensor in old if str(sensor.OutputVariable_or_OutputMeter_Name).strip().upper() == 'SCHEDULE VALUE'}
+    for sensor in old:
+        building.removeidfobject(sensor)
+    _add_people_sensors(building, people, needed, prefixes=prefixes)
+    # The outputs of a schedule that a sensor read are also requested of the schedule that the sensor reads now
+    requested: Dict[str, List[str]] = {}
+    for output in building.idfobjects['Output:Variable']:
+        if str(output.Variable_Name).strip().upper() == 'SCHEDULE VALUE':
+            requested.setdefault(str(output.Key_Value).strip().upper(), []).append(str(output.Reporting_Frequency))
+    for sensor in list(building.idfobjects['EnergyManagementSystem:Sensor']):
+        schedule = str(sensor.OutputVariable_or_OutputMeter_Index_Key_Name).strip()
+        previous = before.get(str(sensor.Name).strip().upper())
+        if previous is not None and previous.upper() != schedule.upper() and previous.upper() in requested:
+            _add_zone_output_variables(building, {schedule.upper(): schedule}, ['Schedule Value'],
+                                       requested[previous.upper()])
+    return {zone: dict(values, key=keys[zone]) for zone, values in people.items()}
+
+
 def _kept_feedback(building, hook: Sun2026SetpointHook, values: Mapping[str, Any]) -> None:
     """Write again the feedback of the EMS of a model of comfort standard 24 (:mod:`accim.sim.ems.set_feedback`) with
     the setpoints of the SET, the band and the range of a hook, and the relaxation and the slope kept in the model."""
@@ -2413,10 +2532,13 @@ def _modified_occupants_input(values: Mapping[str, Any], name: str, value: Any) 
         value is not a number.
     """
     if values.get(name) is None or value is None:
+        schedule = {'met': 'activity_level', 'clo': 'clothing_insulation', 'air_speed': 'air_velocity'}.get(name)
         raise ValueError(f'{name} can be changed to another number in the models that keep a number of it: '
                          f'whether the hook reads it from the People objects cannot be changed (their sensors '
                          f'are objects of the model). '
-                         + ('This model reads it from the schedules of its People objects.'
+                         + (f'This model reads it from the schedules of its People objects, which {schedule} of '
+                            f'accim.sim.apmv.set_pmv_input_parameters sets (with update_people_sensors after it; '
+                            f'in the parametric module, the parameter {schedule}).'
                             if values.get(name) is None else 'Prepare the model again for that.'))
     return _check_number(name, value)
 

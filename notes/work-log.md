@@ -15,6 +15,51 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-10 — The schedules of the People objects as parameters of the setpoints of the hooks (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the sixth of the extensions that the author asked for ([[../TODO.md]], the entry of the
+  extensions): the metabolic rate, the clothing insulation and the air speed of the People objects, for the whole
+  year and by season, as parameters of the parametric module for the models whose hook reads the occupants from
+  them.
+- **Affected files**: `accim/sim/apmv.py`, `accim/sim/comfort_hooks.py`,
+  `accim/parametric_and_optimisation/funcs_for_besos/param_apmv.py`,
+  `accim/parametric_and_optimisation/params_dicts.py`, `accim/parametric_and_optimisation/parameters.py`,
+  `accim/parametric_and_optimisation/set_setpoints.py`, `tests/core/test_update_people_sensors.py` and
+  `tests/parametric_and_optimisation/test_people_inputs_parameters.py` (new),
+  `tests/core/test_pmv_input_parameters.py`, `tests/parametric_and_optimisation/test_set_setpoints_parameters.py`,
+  `tests/parametric_and_optimisation/test_hook_setpoints_parameters.py`,
+  `tests/parametric_and_optimisation/test_legacy_names.py`, `tests/core/test_energyplus_versions.py`,
+  `docs/source/parametric_and_optimisation.rst`, `docs/source/4_detailed use.md`, `CHANGELOG.md`, [[../TODO.md]],
+  [[../DEVLOG.md]], [[decisions.md]], `CAMBIOS_CODIGO_v1.2.0.md` (section 90).
+- **Finding or decision**: (1) The parameters `clothing_insulation`, `activity_level` and `air_velocity` of
+  `'apmv setpoints'` could not just be added to the parameters types of the hooks: the sensors of a hook read the
+  schedules that the People objects had when the model was prepared, and `set_pmv_input_parameters` gives them new
+  ones, so the setpoints would not have followed the parameter. `update_people_sensors` (new, in
+  `accim.sim.comfort_hooks`) adds the sensors again; the modifiers call it. (2) In a model with the ACCIS,
+  `set_pmv_input_parameters` wrote the Fanger model over the first thermal comfort model of the People objects,
+  whose running mean a sensor of the ACCIS reads, and EnergyPlus stopped with a fatal error: fixed (the Fanger model
+  goes to the first empty field). (3) Six new parameters, the value of each input in the heating season and in the
+  cooling season, which is that of the ACCIS of each zone; each keeps the value of the other season, which
+  `set_pmv_input_parameters` now reads from the schedule of the People object (one value for the year, or one of
+  its own schedules with the same days), and stops with an error for any other schedule. (4) `set_parameters`
+  refuses the parameter of the whole year with those of its seasons, the parameters of an input of which the model
+  keeps a number, and the models with several People objects in a zone of the hook. (5) Tests whose specification
+  changed: one case of the wrong values of `set_pmv_input_parameters`, the lists of the parameters of the four
+  parameters types, that of the names without a name of accim 0.x, and the thermal comfort models that a test of
+  `tests/core/test_energyplus_versions.py` expected after `set_pmv_input_parameters`, which were those of before the
+  fix (the first run of the whole suite found it; [[../DEVLOG.md]] lists them); none skipped or weakened. The
+  choices are provisional
+  ([[decisions.md#2026-12-10 — The schedules of the People objects as parameters of the setpoints of the hooks: the choices of the implementation|the decision]]).
+- **Validation**: the new and changed tests pass (`tests/core/test_update_people_sensors.py`, 17;
+  `tests/parametric_and_optimisation/test_people_inputs_parameters.py`, 10; 10 new cases of
+  `tests/core/test_pmv_input_parameters.py`). The whole suite (`tests/core` and `tests/parametric_and_optimisation`,
+  on a copy of the tree, eppy 0.5.69): 2453 passed and 1 skipped, without a failure, in 1 h 16 min 31 s (the second
+  run: the first one had one failure, the test of `tests/core/test_energyplus_versions.py` whose specification
+  changed, which was then updated). The docs build: exit 0 in 1 min 59 s, with the 59 lines of warnings that it had
+  before this task. The measurements are in [[../DEVLOG.md]].
+- **Next step**: the fallback of the EMS for the setpoints of `apply_set_setpoints` ([[../TODO.md]], the entry of the
+  extensions).
+
 ## 2026-12-10 — `run_ep`, the GUI and check 4 with the hooks that the models keep (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the fifth of the extensions that the author asked for ([[../TODO.md]], part (2) of the entry "A4

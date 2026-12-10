@@ -85,6 +85,10 @@ _SET_MIDPOINT_AND_BAND = ('set_midpoint', 'set_band')
 #: The parameters that take some values only, which a study gives as a list of options and not as a range (the samples
 #: of a range between them cannot be simulated): the half-width of the band of TSV of comfort standard 24
 _OPTIONS_ONLY = ('tsv_limit',)
+#: The inputs of the occupants in the schedules of the People objects, whose parameter of the whole year writes the
+#: value of both seasons: a study takes it or those of its seasons (``<input>_heating_season`` and
+#: ``<input>_cooling_season``), not both
+_PEOPLE_INPUTS = ('clothing_insulation', 'activity_level', 'air_velocity')
 
 
 def _apply_function(parameters_type: str):
@@ -268,6 +272,13 @@ def check_parameters(buildings: Sequence, parameters: Mapping[str, Any]) -> None
     parameters of the fallback of the EMS in a model without it, a ``tsv_limit`` that is not 0.5, 0.7 or 1.0...) are
     found when they are set, and not in the first simulation. The models are not changed.
 
+    The parameters of the schedules of the People objects (``params_dicts.people_inputs_params``: ``activity_level``,
+    ``clothing_insulation_cooling_season``...) are tried too: a model takes them when its hook reads that input of the
+    occupants from the People objects, and those of a season when the schedule of its People objects has a value for
+    the year or for each season (:func:`accim.sim.apmv.set_pmv_input_parameters`). A study takes the parameter of the
+    whole year of an input or those of its seasons, not both (the first would write over the others, or not, by the
+    order of the parameters).
+
     When only one of the setpoints of a pair (those of the SET, of the ATHB or of the PMV) is a parameter, its values
     must not cross the other one, which the model
     keeps. When both are and their ranges overlap, it warns: the samples with a heating setpoint that is not lower than
@@ -284,7 +295,8 @@ def check_parameters(buildings: Sequence, parameters: Mapping[str, Any]) -> None
     :param buildings: The models of the simulation.
     :param parameters: The parameters of accim of the study, ``{name: options or range}``.
     :raises ValueError: If a model cannot take a parameter or one of its values, the study has the setpoints of the
-        SET and their midpoint or band, or a parameter that takes some values only is a range.
+        SET and their midpoint or band, or an input of the People objects for the whole year and for a season, or a
+        parameter that takes some values only is a range.
     """
     from accim.parametric_and_optimisation import params_dicts
     from accim.parametric_and_optimisation.funcs_for_besos import param_hooks, param_set
@@ -296,10 +308,18 @@ def check_parameters(buildings: Sequence, parameters: Mapping[str, Any]) -> None
                                         **params_dicts.sun2026_setpoints_params,
                                         **params_dicts.athb_setpoints_params,
                                         **params_dicts.pmv_hook_setpoints_params}.items()
-                 if getattr(modifier, '__module__', None) in (param_set.__name__, param_hooks.__name__)}
+                 if getattr(modifier, '__module__', None) in (param_set.__name__, param_hooks.__name__)
+                 or name in params_dicts.people_inputs_params}
     names = [name for name in parameters if name in modifiers]
     if not names:
         return
+    for people_input in _PEOPLE_INPUTS:
+        seasons = [name for name in names if name.startswith(f'{people_input}_')]
+        if people_input in names and seasons:
+            raise ValueError(f'The parameter {people_input} sets its value in the whole year, and '
+                             f'{" and ".join(seasons)} that of a season: a study takes the parameter of the whole '
+                             f'year or those of the seasons, not both (the values of each simulation would depend on '
+                             f'the order of the parameters).')
     ranges = [name for name in names if name in _OPTIONS_ONLY and isinstance(parameters[name], tuple)]
     if ranges:
         options = [SUN2026_TSV_LIMIT, *SUN2026_EXTRAPOLATED_TSV_LIMITS]

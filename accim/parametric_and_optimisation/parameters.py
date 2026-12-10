@@ -219,8 +219,9 @@ def get_available_params_set_setpoints():
     list[str]
         Parameter names of the setpoints of the standard effective temperature (the parameters type
         ``'set setpoints'``, accim 1.2.0): the setpoints of the SET (by themselves, or by their midpoint and the
-        width of their band), the metabolic rate, clothing insulation and air speeds of their occupants, and the
-        parameters of the ACCIS that act on the setpoints of a hook (``params_dicts.hook_accis_params``).
+        width of their band), the metabolic rate, clothing insulation and air speeds of their occupants (the
+        numbers that the models keep, or the schedules of the People objects, ``params_dicts.people_inputs_params``),
+        and the parameters of the ACCIS that act on the setpoints of a hook (``params_dicts.hook_accis_params``).
 
     Usage
     -----
@@ -244,8 +245,9 @@ def get_available_params_sun2026_setpoints():
     list[str]
         Parameter names of the setpoints of the causal SET model of Sun, Brager & Schiavon (2026) (the parameters type
         ``'sun2026 setpoints'``, accim 1.2.0): the half-width of the band of TSV, the offset from the neutral SET, the
-        air speed of the heating setpoint, the relaxation and the slope of the fallback of the EMS, and the parameters
-        of the ACCIS that act on the setpoints of a hook (``params_dicts.hook_accis_params``).
+        air speed of the heating setpoint, the relaxation and the slope of the fallback of the EMS, the schedules of
+        the People objects, from which its hook reads the occupants (``params_dicts.people_inputs_params``), and the
+        parameters of the ACCIS that act on the setpoints of a hook (``params_dicts.hook_accis_params``).
 
     Usage
     -----
@@ -269,7 +271,9 @@ def get_available_params_athb_setpoints():
     list[str]
         Parameter names of the setpoints of the adaptive thermal heat balance (the parameters type
         ``'athb setpoints'``, accim 1.2.0): the setpoints of the ATHB_PMV, the metabolic rate, relative air speed and
-        clothing insulation of their occupants, and the parameters of the ACCIS that act on the setpoints of a hook
+        clothing insulation of their occupants (the numbers that the models keep, or the activity level and air
+        velocity schedules of the People objects, those of ``params_dicts.people_inputs_params`` that are not of the
+        clothing insulation), and the parameters of the ACCIS that act on the setpoints of a hook
         (``params_dicts.hook_accis_params``).
 
     Usage
@@ -294,7 +298,8 @@ def get_available_params_pmv_hook_setpoints():
     list[str]
         Parameter names of the PMV of Fanger as temperature setpoints (the parameters type ``'pmv hook setpoints'``,
         accim 1.2.0): the setpoints of the PMV, the metabolic rate, clothing insulation and air speed of their
-        occupants, and the parameters of the ACCIS that act on the setpoints of a hook
+        occupants (the numbers that the models keep, or the schedules of the People objects,
+        ``params_dicts.people_inputs_params``), and the parameters of the ACCIS that act on the setpoints of a hook
         (``params_dicts.hook_accis_params``). Those of the Fanger thermostats are the parameters of
         ``'apmv setpoints'`` and ``'epmv setpoints'``.
 
@@ -2413,7 +2418,9 @@ class Clo:
     """OO wrapper for the parameter ``clothing_insulation``: the clothing insulation of all the People objects (clo),
     with :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Clo_<people>``); it warns outside 0 to 2
     clo (ISO 7730:2025, section 4) and above 1.5 clo (ASHRAE 55-2020). A parameter of the parameters types
-    ``'apmv setpoints'`` and ``'epmv setpoints'`` (accim 1.2.0).
+    ``'apmv setpoints'`` and ``'epmv setpoints'`` (accim 1.2.0), and of those of the setpoints of a hook whose models
+    read the clothing insulation from the People objects (``'set setpoints'``, ``'sun2026 setpoints'`` and
+    ``'pmv hook setpoints'``).
 
     Usage
     -----
@@ -2469,7 +2476,9 @@ class Met:
     """OO wrapper for the parameter ``activity_level``: the activity level of all the People objects (W/person, as in
     EnergyPlus), with :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Act_<people>``); it warns
     outside 82.8 to 417.6 W/person, the 0.8 to 4 met (46 to 232 W/m²) of ISO 7730:2025 (section 4) with a body surface
-    area of 1.8 m². A parameter of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'`` (accim 1.2.0).
+    area of 1.8 m². A parameter of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'`` (accim 1.2.0),
+    and of those of the setpoints of a hook whose models read the metabolic rate from the People objects
+    (``'set setpoints'``, ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``).
 
     Usage
     -----
@@ -2525,7 +2534,8 @@ class AirVelocity:
     """OO wrapper for the parameter ``air_velocity``: the air velocity of all the People objects (m/s), with
     :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Vel_<people>``); it warns outside 0 to 1 m/s
     (ISO 7730:2025, section 4). A parameter of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'`` (accim
-    1.2.0).
+    1.2.0), and of those of the setpoints of a hook whose models read the air speed from the People objects
+    (``'set setpoints'``, ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``).
 
     Usage
     -----
@@ -2576,6 +2586,360 @@ class AirVelocity:
         """
         param_apmv.change_air_velocity_all_zones(idf, value)
 
+
+class CloHeatingSeason:
+    """OO wrapper for the parameter ``clothing_insulation_heating_season``: the clothing insulation (clo) of the
+    heating season of all the People objects, which keeps that of the cooling season, with
+    :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Clo_<people>``) and the cooling season of the
+    ACCIS of each zone. A parameter of the parameters types of the setpoints of a hook (``'set setpoints'``,
+    ``'sun2026 setpoints'`` and ``'pmv hook setpoints'``), for the models whose hook reads the clothing insulation
+    from the People objects (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = CloHeatingSeason()
+    p.modify(idf, 0.5)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        CloHeatingSeason().name
+        'clothing_insulation_heating_season'
+        """
+        self.name = 'clothing_insulation_heating_season'
+
+    def modify(self, idf, value):
+        """Apply parameter ``clothing_insulation_heating_season`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS and clothing insulation schedules of
+            :func:`accim.sim.apmv.set_pmv_input_parameters` (one value for the year, or one for each season).
+        value : float
+            The clothing insulation of the heating season (clo). Written by
+            ``param_apmv.change_clothing_insulation_heating_season_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        CloHeatingSeason().modify(idf, 0.5)
+        """
+        param_apmv.change_clothing_insulation_heating_season_all_zones(idf, value)
+
+class CloCoolingSeason:
+    """OO wrapper for the parameter ``clothing_insulation_cooling_season``: the clothing insulation (clo) of the
+    cooling season of all the People objects, which keeps that of the heating season, with
+    :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Clo_<people>``) and the cooling season of the
+    ACCIS of each zone. A parameter of the parameters types of the setpoints of a hook (``'set setpoints'``,
+    ``'sun2026 setpoints'`` and ``'pmv hook setpoints'``), for the models whose hook reads the clothing insulation
+    from the People objects (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = CloCoolingSeason()
+    p.modify(idf, 0.5)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        CloCoolingSeason().name
+        'clothing_insulation_cooling_season'
+        """
+        self.name = 'clothing_insulation_cooling_season'
+
+    def modify(self, idf, value):
+        """Apply parameter ``clothing_insulation_cooling_season`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS and clothing insulation schedules of
+            :func:`accim.sim.apmv.set_pmv_input_parameters` (one value for the year, or one for each season).
+        value : float
+            The clothing insulation of the cooling season (clo). Written by
+            ``param_apmv.change_clothing_insulation_cooling_season_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        CloCoolingSeason().modify(idf, 0.5)
+        """
+        param_apmv.change_clothing_insulation_cooling_season_all_zones(idf, value)
+
+class MetHeatingSeason:
+    """OO wrapper for the parameter ``activity_level_heating_season``: the activity level (W/person) of the heating
+    season of all the People objects, which keeps that of the cooling season, with
+    :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Act_<people>``) and the cooling season of the
+    ACCIS of each zone. A parameter of the parameters types of the setpoints of a hook (``'set setpoints'``,
+    ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``), for the models whose hook reads the
+    metabolic rate from the People objects (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = MetHeatingSeason()
+    p.modify(idf, 126)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        MetHeatingSeason().name
+        'activity_level_heating_season'
+        """
+        self.name = 'activity_level_heating_season'
+
+    def modify(self, idf, value):
+        """Apply parameter ``activity_level_heating_season`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS and activity level schedules of
+            :func:`accim.sim.apmv.set_pmv_input_parameters` (one value for the year, or one for each season).
+        value : float
+            The activity level of the heating season (W/person). Written by
+            ``param_apmv.change_activity_level_heating_season_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        MetHeatingSeason().modify(idf, 126)
+        """
+        param_apmv.change_activity_level_heating_season_all_zones(idf, value)
+
+class MetCoolingSeason:
+    """OO wrapper for the parameter ``activity_level_cooling_season``: the activity level (W/person) of the cooling
+    season of all the People objects, which keeps that of the heating season, with
+    :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Act_<people>``) and the cooling season of the
+    ACCIS of each zone. A parameter of the parameters types of the setpoints of a hook (``'set setpoints'``,
+    ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``), for the models whose hook reads the
+    metabolic rate from the People objects (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = MetCoolingSeason()
+    p.modify(idf, 126)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        MetCoolingSeason().name
+        'activity_level_cooling_season'
+        """
+        self.name = 'activity_level_cooling_season'
+
+    def modify(self, idf, value):
+        """Apply parameter ``activity_level_cooling_season`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS and activity level schedules of
+            :func:`accim.sim.apmv.set_pmv_input_parameters` (one value for the year, or one for each season).
+        value : float
+            The activity level of the cooling season (W/person). Written by
+            ``param_apmv.change_activity_level_cooling_season_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        MetCoolingSeason().modify(idf, 126)
+        """
+        param_apmv.change_activity_level_cooling_season_all_zones(idf, value)
+
+class AirVelocityHeatingSeason:
+    """OO wrapper for the parameter ``air_velocity_heating_season``: the air velocity (m/s) of the heating season of
+    all the People objects, which keeps that of the cooling season, with
+    :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Vel_<people>``) and the cooling season of the
+    ACCIS of each zone. A parameter of the parameters types of the setpoints of a hook (``'set setpoints'``,
+    ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``), for the models whose hook reads the
+    air speed from the People objects (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = AirVelocityHeatingSeason()
+    p.modify(idf, 0.2)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        AirVelocityHeatingSeason().name
+        'air_velocity_heating_season'
+        """
+        self.name = 'air_velocity_heating_season'
+
+    def modify(self, idf, value):
+        """Apply parameter ``air_velocity_heating_season`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS and air velocity schedules of
+            :func:`accim.sim.apmv.set_pmv_input_parameters` (one value for the year, or one for each season).
+        value : float
+            The air velocity of the heating season (m/s). Written by
+            ``param_apmv.change_air_velocity_heating_season_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        AirVelocityHeatingSeason().modify(idf, 0.2)
+        """
+        param_apmv.change_air_velocity_heating_season_all_zones(idf, value)
+
+class AirVelocityCoolingSeason:
+    """OO wrapper for the parameter ``air_velocity_cooling_season``: the air velocity (m/s) of the cooling season of
+    all the People objects, which keeps that of the heating season, with
+    :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Vel_<people>``) and the cooling season of the
+    ACCIS of each zone. A parameter of the parameters types of the setpoints of a hook (``'set setpoints'``,
+    ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``), for the models whose hook reads the
+    air speed from the People objects (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = AirVelocityCoolingSeason()
+    p.modify(idf, 0.2)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        AirVelocityCoolingSeason().name
+        'air_velocity_cooling_season'
+        """
+        self.name = 'air_velocity_cooling_season'
+
+    def modify(self, idf, value):
+        """Apply parameter ``air_velocity_cooling_season`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS and air velocity schedules of
+            :func:`accim.sim.apmv.set_pmv_input_parameters` (one value for the year, or one for each season).
+        value : float
+            The air velocity of the cooling season (m/s). Written by
+            ``param_apmv.change_air_velocity_cooling_season_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        AirVelocityCoolingSeason().modify(idf, 0.2)
+        """
+        param_apmv.change_air_velocity_cooling_season_all_zones(idf, value)
 
 class ExpectancyFactor:
     """OO wrapper for the parameter ``expectancy_factor``: the expectancy factor of the ePMV setpoints of all the zones

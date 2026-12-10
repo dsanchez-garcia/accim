@@ -111,11 +111,13 @@ def test_the_parameters_of_the_setpoints_of_the_set():
     assert not (simulation.is_accim_predef_model or simulation.is_accim_custom_model
                 or simulation.is_apmv_setpoints or simulation.is_epmv_setpoints)
     hook_names = list(params_dicts.hook_accis_params)
-    assert simulation.get_available_parameters() == SET_NAMES + hook_names
+    # Between them, the parameters of the schedules of the People objects (test_people_inputs_parameters.py)
+    people_names = list(params_dicts.people_inputs_params)
+    assert simulation.get_available_parameters() == SET_NAMES + people_names + hook_names
     assert parameters.get_available_params_set_setpoints() == simulation.get_available_parameters()
     sun2026 = _empty_simulation('sun2026 setpoints')
     assert sun2026.is_sun2026_setpoints and not sun2026.is_set_setpoints
-    assert sun2026.get_available_parameters() == SUN2026_NAMES + hook_names
+    assert sun2026.get_available_parameters() == SUN2026_NAMES + people_names + hook_names
     assert parameters.get_available_params_sun2026_setpoints() == sun2026.get_available_parameters()
     # The other parameters types do not have them
     for parameters_type in ('accim predefined model', 'accim custom model', 'apmv setpoints', 'epmv setpoints'):
@@ -373,7 +375,8 @@ def test_set_parameters_tries_the_parameters_of_the_set_in_the_models(tmp_path, 
     assert not [item for item in caught if 'overlap' in str(item.message)]
     simulation.sampling_full_set()
     assert len(simulation.parameters_values_df) == 4
-    # In a model whose hook reads the occupants from the People objects, they are not parameters
+    # In a model whose hook reads the occupants from the People objects, these are not its parameters (those of the
+    # schedules of the People objects are: test_people_inputs_parameters.py)
     people = _accis_model(tmp_path / 'people')
     simulation = _simulation([people], 'set setpoints', bypass_add_accis=True,
                              setpoints_arguments={'set_cooling_setpoint': 27, 'set_heating_setpoint': 21,

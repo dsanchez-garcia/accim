@@ -4386,3 +4386,112 @@ objetivos y restricciones; la pestaña paramétrica de la GUI; y el cuaderno. La
 (que `run_ep` rehaga los ganchos solo cuando no se le da ninguno, la salida `HookRH_<zona>`, que el check 4 ejecute
 el propio gancho y solo con salidas de paso de tiempo, `Check4_hook`, la pestaña en tercer lugar y los nombres de los
 IDF que escribe) están en `notes/decisions.md` como provisionales.
+
+## 90. Los horarios de los objetos People como parámetros de las consignas de los ganchos
+
+Sexta de las ampliaciones del 9 de diciembre. Los ganchos de accim leen de los objetos People las entradas de los
+ocupantes de las que no se les da un número (`met`, `clo` o `air_speed` a `None`): el del estándar 24 siempre, el
+del PMV por defecto, y los del SET y del ATHB cuando se les pide. Esos modelos no tenían ningún parámetro de sus
+ocupantes en el módulo paramétrico: `set_met`, `pmv_hook_clo` y similares son los de los modelos preparados con
+números, y `clothing_insulation`, `activity_level` y `air_velocity` solo existían en `'apmv setpoints'` y
+`'epmv setpoints'`.
+
+**Los parámetros** (`accim/parametric_and_optimisation/params_dicts.py`, `people_inputs_params`). Los cuatro tipos
+de parámetros de los ganchos (`'set setpoints'`, `'sun2026 setpoints'`, `'athb setpoints'` y
+`'pmv hook setpoints'`) tienen ahora los tres parámetros de todo el año y seis nuevos, uno por entrada y temporada:
+
+| Entrada del gancho | Todo el año | Una temporada |
+|---|---|---|
+| Tasa metabólica (`met`) | `activity_level` (W/persona) | `activity_level_heating_season`, `activity_level_cooling_season` |
+| Ropa (`clo`) | `clothing_insulation` (clo) | `clothing_insulation_heating_season`, `clothing_insulation_cooling_season` |
+| Velocidad del aire (`air_speed`) | `air_velocity` (m/s) | `air_velocity_heating_season`, `air_velocity_cooling_season` |
+
+`'athb setpoints'` no tiene los de la ropa, porque su gancho nunca la lee de los objetos People. Cada parámetro
+nuevo tiene su clase en `parameters.py` (`CloHeatingSeason`, `CloCoolingSeason`, `MetHeatingSeason`,
+`MetCoolingSeason`, `AirVelocityHeatingSeason` y `AirVelocityCoolingSeason`).
+
+```python
+from accim.sim.apmv import set_pmv_input_parameters
+
+# La ropa de las dos temporadas, en los horarios que leen los parámetros de una temporada
+set_pmv_input_parameters(building, clothing_insulation={'heating_season': 1.0, 'cooling_season': 0.5})
+sim = ParametricSimulation(buildings=[building], epws=['Seville.epw'], parameters_type='pmv hook setpoints',
+                           output_frequencies=['hourly'], script_type='vrf_ac')
+sim.set_parameters(accis_params_dict={'clothing_insulation_cooling_season': [0.4, 0.5, 0.6],
+                                      'clothing_insulation_heating_season': [0.9, 1.0, 1.1],
+                                      'air_velocity': [0.1, 0.3]})
+```
+
+Las reglas, que `set_parameters` comprueba al definir los parámetros (probándolos en una copia de cada modelo) y no
+en la primera simulación:
+
+- Los parámetros de una temporada usan la temporada de refrigeración del ACCIS de cada zona (por defecto, del 1 de
+  mayo al 30 de septiembre) y conservan el valor de la otra temporada, que leen del horario de cada objeto People.
+  Ese horario tiene que tener un único valor para todo el año, o ser uno de los que escribe
+  `set_pmv_input_parameters` con un valor por temporada y esos mismos días. Con cualquier otro (por ejemplo, el de la
+  ropa del modelo de ejemplo de dos zonas, que cambia el 2 de abril y el 1 de octubre) da un error que dice qué
+  hacer: fijar las dos temporadas en el modelo antes del estudio, como en el ejemplo.
+- Un estudio lleva el parámetro de todo el año de una entrada o los de sus temporadas, no ambos (el resultado
+  dependería del orden de los parámetros).
+- Un modelo solo admite el parámetro de una entrada si su gancho la lee de los objetos People. Si guarda un número,
+  el error nombra el parámetro de ese número (`set_met`, `athb_air_speed`, `pmv_hook_clo`...).
+- No se admiten los modelos con varios objetos People en una zona del gancho (cada objeto recibe su propio horario, y
+  el gancho lee uno por zona).
+- La actividad es también el calor que desprenden los ocupantes: sus parámetros cambian las ganancias internas además
+  de las consignas.
+
+**Por qué no bastaba con añadir los parámetros a esos tipos** (`accim/sim/comfort_hooks.py`). Los sensores de un
+gancho son los de los horarios que tenían los objetos People cuando se preparó el modelo, y
+`set_pmv_input_parameters` les da horarios nuevos (`Sch_Clo_<people>`...), que esos sensores no leen: las consignas
+no habrían seguido al parámetro. Hay dos funciones nuevas, que también sirven fuera del módulo paramétrico:
+
+- `kept_people_inputs(building)` dice qué entradas lee de los objetos People el gancho de un modelo (`'met'`,
+  `'clo'`, `'air_speed'`; `None` si el modelo no guarda argumentos de un gancho).
+- `update_people_sensors(building)` vuelve a añadir los sensores del gancho para los objetos People tal como están
+  ahora. Hay que llamarla después de cambiar los horarios de los objetos People (o su método de cálculo de la ropa)
+  en un modelo ya preparado para un gancho; los parámetros lo hacen solos en cada simulación.
+
+**`set_pmv_input_parameters`** (`accim/sim/apmv.py`) admite ahora la velocidad del aire por temporada y un
+diccionario con una sola temporada (`{'cooling_season': 0.6}`, que antes era un error), que conserva el valor de la
+otra. Además se ha corregido un fallo: ponía el modelo de Fanger en el primer campo de modelos de confort de los
+objetos People, y en los modelos con el ACCIS ese campo tiene `AdaptiveASH55`, cuya media móvil lee un sensor del
+ACCIS, así que EnergyPlus se paraba con un error fatal. Ahora lo pone en el primer campo vacío, junto a los demás.
+
+**Medido** el 15 de julio del modelo de ejemplo de dos zonas en Sevilla (EnergyPlus 25.1, salidas horarias):
+
+- Consignas del PMV del gancho (−0,5 y 0,5), con el parámetro `activity_level_cooling_season`: con 110,7 W/persona
+  (la actividad del modelo, 1,06 met), consignas de refrigeración de 27,1 a 27,7 °C y 140,9 MJ de electricidad de
+  refrigeración; con 140 W/persona (1,34 met), de 26,1 a 27,0 °C y 154,0 MJ (un 9 % más). La fila con la actividad
+  del modelo da, dígito a dígito, los resultados del modelo sin el parámetro.
+- Un modelo al que se le cambia la ropa a 0,7 clo después de aplicar las consignas, con `update_people_sensors`, da
+  dígito a dígito los resultados del modelo preparado con 0,7 clo antes de aplicarlas: consignas de refrigeración de
+  26,0 a 26,6 °C, entre 0,9 y 1,2 K por debajo de las del modelo (0,5 clo) en todas las horas. Con el respaldo del
+  EMS del estándar 24 y EnergyPlus solo, lo mismo (de 26,4 a 27,5 °C frente a 27,8 a 29,0 °C).
+
+**La documentación**: la subsección nueva *The occupants of the People objects as parameters* de
+`docs/source/parametric_and_optimisation.rst` (con la tabla de los parámetros, un ejemplo y las reglas), y las
+secciones 4.8 y 4.9.2 de `docs/source/4_detailed use.md`.
+
+**Tests** (ninguno saltado ni rebajado): los nuevos `tests/core/test_update_people_sensors.py` (17 casos, dos con
+EnergyPlus) y `tests/parametric_and_optimisation/test_people_inputs_parameters.py` (10, uno con una simulación
+paramétrica), y 10 casos nuevos en `tests/core/test_pmv_input_parameters.py`. Han cambiado de especificación con
+esta tarea:
+
+- `tests/core/test_pmv_input_parameters.py`: el caso del diccionario con una sola temporada, que antes se rechazaba
+  por sus claves y ahora solo porque el horario de la ropa del modelo de ejemplo no se puede leer.
+- `tests/parametric_and_optimisation/test_set_setpoints_parameters.py` y `test_hook_setpoints_parameters.py`: las
+  listas de los parámetros de los cuatro tipos, que tienen los nuevos entre los del gancho y los del ACCIS.
+- `tests/parametric_and_optimisation/test_legacy_names.py`: los seis nombres nuevos, entre los que no tienen nombre
+  de accim 0.x.
+- `tests/core/test_energyplus_versions.py` (`test_people_instances_simulate_as_people_with_apmv_setpoints_and_26_2`):
+  esperaba en los objetos People:Definition del modelo de ejemplo los modelos de confort que dejaba
+  `set_pmv_input_parameters` antes de la corrección (`Fanger`, `AdaptiveCEN15251` y `Fanger`: Fanger escrito sobre
+  `AdaptiveASH55`), y ahora espera los que tenían (`AdaptiveASH55`, `AdaptiveCEN15251` y `Fanger`); el resto del
+  test no cambia. Lo encontró la primera pasada de la suite completa, que se repitió entera después.
+
+**Queda pendiente** (`TODO.md`, la entrada de las ampliaciones): el respaldo del EMS de `apply_set_setpoints`; el
+estándar 24 en `AddAccis`; el gancho más rápido del estándar 24; los objetivos y restricciones; la pestaña
+paramétrica de la GUI; y el cuaderno. Las elecciones que no ha hecho el autor (los nombres de los parámetros de una
+temporada, que la temporada sea la del ACCIS, que solo los tengan los tipos de los ganchos, que se rechace el horario
+que no se puede leer en vez de suponer un valor, y las tres cosas que rechaza `set_parameters`) están en
+`notes/decisions.md` como provisionales, y hay dos entradas nuevas en `TODO.md` con las preguntas que dejan abiertas.

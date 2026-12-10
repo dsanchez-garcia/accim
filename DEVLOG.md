@@ -36,6 +36,165 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-10
+#### [done] The schedules of the People objects as parameters of the setpoints of the hooks (branch `claude/parametric-set-setpoints`, #12)
+- Context: the sixth of the extensions that the author asked for on 2026-12-09 (`TODO.md`, the entry of the
+  extensions). The hooks of accim read from the People objects the inputs of the occupants of which they get no
+  number (`met`, `clo` or `air_speed` None): that of comfort standard 24 always, that of the PMV by default, and those
+  of the SET and of the ATHB when they are asked to. Those models had no parameter of their occupants in the
+  parametric module: `set_met`, `pmv_hook_clo` and the like are those of the models prepared with numbers (the entries
+  below), and `clothing_insulation`, `activity_level` and `air_velocity`, which set the schedules of the People
+  objects with `set_pmv_input_parameters`, were parameters of `'apmv setpoints'` and `'epmv setpoints'` only. Giving
+  them to the parameters types of the hooks as they were would not have worked, for three reasons found on the way:
+  (1) the sensors of a hook are those of the schedules that the People objects had when the model was prepared, and
+  `set_pmv_input_parameters` gives the People objects new schedules (`Sch_Clo_<people>`...), which those sensors do
+  not read, so the setpoints would not have followed the parameter; (2) in a model with the ACCIS,
+  `set_pmv_input_parameters` wrote the Fanger model over the first thermal comfort model of the People objects, and
+  EnergyPlus stopped (below); and (3) the function took the values of the two seasons in one dictionary (and not
+  those of the air velocity), while a parameter has one value.
+- Changes:
+  - `accim/sim/comfort_hooks.py`. `kept_people_inputs(building)` gives the inputs of the occupants that the hook of a
+    model reads from its People objects (those of `'met'`, `'clo'` and `'air_speed'` of which the model keeps no
+    number, by the kind of its hook: the ATHB never reads the clothing insulation; None for a model that keeps no
+    arguments). `update_people_sensors(building)` adds the sensors of those inputs again for the People objects as
+    they are now: it finds the zones of the hook (`_kept_hook_zones`: those of the sensors `SET_RH_<zone>`, or
+    `ATHB_RH_<zone>`), reads their People objects with the checks of the functions that prepare the models
+    (`_people_inputs`: one schedule of each input in each zone, and those that the Pierce model needs), gives the
+    People objects the thermal comfort model that reports the clothing insulation if they have the dynamic clothing
+    model now (Pierce, or Fanger with the hook of the PMV), removes the sensors of the hook of those inputs
+    (`SET_Act_<zone>`, `SET_Clo_<zone>`, `SET_CloValue_<zone>`, `SET_CloMethod_<zone>`, `SET_Vel_<zone>`, or
+    `ATHB_Act_<zone>` and `ATHB_Vel_<zone>`) and adds them again (`_add_people_sensors`); where the model requested
+    the output *Schedule Value* of the schedule of a sensor, it requests that of the new one, with the same
+    frequencies. It raises before changing the model, and does nothing in a model whose hook reads no input from the
+    People objects. The old schedules and the requests of their outputs stay in the model (another object may read
+    them). Both are in `__all__`. The error of `modify_set_setpoints`, `modify_athb_setpoints` and
+    `modify_pmv_hook_setpoints` for a number of an input that the model reads from its People objects
+    (`_modified_occupants_input`) now names the argument of `set_pmv_input_parameters` and the parameter of the
+    parametric module that set it.
+  - `accim/sim/apmv.py` (`set_pmv_input_parameters`). `air_velocity` takes a dictionary by season, as the activity
+    level and the clothing insulation. A dictionary with one season changes its value and keeps that of the other
+    season, read from the schedule that each People object has (`_seasonal_schedule_values`): a `Schedule:Constant`
+    object, or a `Schedule:Compact` object whose fields are those that this function would write with its values,
+    for one value or for the two seasons with the same days (the fields are written again with the values of the
+    object in both orders and compared without spaces and capitals, so no date is read; eppy reads
+    `Until: 24:00,0.5` as one field in memory and as two from a file, and both are taken). Any other schedule (other
+    days, other periods, a `Schedule:File`, none) raises a ValueError that names the People object and its schedule
+    and tells to give both seasons, before the model changes. The Fanger model goes to the first field *Thermal
+    Comfort Model n Type* that is empty (`_give_fanger_model`), and no longer over the first model: the fix below.
+    The docstring tells that the sensors of a hook are those of the schedules that the People objects had, and to
+    call `update_people_sensors` (this function does not call it: `accim.sim.apmv` knows nothing of the hooks).
+  - `accim/parametric_and_optimisation/funcs_for_besos/param_apmv.py`. The modifiers of the three inputs go through
+    `_set_pmv_input`: in a model that keeps the arguments of a hook, it raises a ValueError if the hook does not read
+    that input from the People objects (with the parameter of its number: `set_met`, `athb_air_speed`,
+    `pmv_hook_clo`...), or if a zone of the hook has several People objects (each one gets its own schedule, and the
+    hook reads one of each zone); it sets the schedules, and then calls `update_people_sensors`. In the models
+    without a hook (`'apmv setpoints'`, `'epmv setpoints'`), they do what they did. Six new modifiers,
+    `change_<input>_heating_season_all_zones` and `change_<input>_cooling_season_all_zones`, give
+    `set_pmv_input_parameters` a dictionary with their season for the zones of each cooling season of the ACCIS
+    (`_cooling_seasons`: `CoolSeasonStart` and `CoolSeasonEnd` of `SetInputData_<zone>`, which the zones can have
+    different; with several, the calls are tried in a copy of the model first, so that an error of one zone leaves
+    the model as it was). The error of a schedule that cannot be read adds what to do in a study (set both seasons
+    in the model before it, with the days of the cooling season of the ACCIS). They warn out of the ranges of
+    ISO 7730, as those of the whole year.
+  - `accim/parametric_and_optimisation/params_dicts.py`. `people_inputs_params`, the nine parameters with their
+    modifiers, in `set_setpoints_params` (35 parameters now), `sun2026_setpoints_params` (32),
+    `pmv_hook_setpoints_params` (32) and, without those of the clothing insulation, `athb_setpoints_params` (29),
+    between the parameters of each hook and those of the ACCIS; `all_params` has 79. The six new names have no name
+    of accim 0.x.
+  - `accim/parametric_and_optimisation/parameters.py`. The classes `CloHeatingSeason`, `CloCoolingSeason`,
+    `MetHeatingSeason`, `MetCoolingSeason`, `AirVelocityHeatingSeason` and `AirVelocityCoolingSeason`, as `Clo`,
+    `Met` and `AirVelocity`; the docstrings of the lists of the parameters of the four parameters types.
+  - `accim/parametric_and_optimisation/set_setpoints.py` (`check_parameters`, which `set_parameters` calls with the
+    parameters types of a hook). It also tries the parameters of the People objects in a copy of each model, so
+    their errors are those of `set_parameters` and not those of the first simulation, and refuses the parameter of
+    the whole year of an input with those of its seasons: the first writes both seasons, so the values of each
+    simulation would depend on the order of the parameters.
+  - Fixed: `set_pmv_input_parameters` in a model with the ACCIS. It set the Fanger model in the field *Thermal
+    Comfort Model 1 Type* of the People objects, which in the output IDFs of `AddAccis` has `AdaptiveASH55`; a
+    sensor of the ACCIS reads its running mean, and EnergyPlus 25.1 stopped ("Invalid Output:Variable or
+    Output:Meter Name =ZONE THERMAL COMFORT ASHRAE 55 ADAPTIVE MODEL RUNNING AVERAGE OUTDOOR AIR TEMPERATURE", and
+    the fatal error of the EMS input). Found with the first trial of a parameter in a model of a hook; the People
+    objects of the tests end with `AdaptiveASH55`, `AdaptiveCEN15251` and `Fanger`.
+  - Documentation. `docs/source/parametric_and_optimisation.rst`: the rows of the four parameters types in the table
+    of step 2, a new subsection, *The occupants of the People objects as parameters* (a table of the nine
+    parameters, an example, the rules and a measurement), and the notes of the sections of the SET and of the ATHB
+    and the PMV that said that those occupants were not parameters. `docs/source/4_detailed use.md`: section 4.8
+    (the air velocity by season, a dictionary with one season, the Fanger model beside the others, and the sensors
+    of a hook) and section 4.9.2 (`kept_people_inputs` and `update_people_sensors`, with an example and a
+    measurement).
+  - Tests. New: `tests/core/test_update_people_sensors.py` (17 cases: the inputs that each kind of model reads, the
+    sensors that go on reading the old schedules, those added again, the dynamic clothing model, the outputs of the
+    new schedules, the errors before changing the model, and two with EnergyPlus) and
+    `tests/parametric_and_optimisation/test_people_inputs_parameters.py` (10: the lists of the parameters, the
+    classes, the modifiers of the whole year and of a season, the cooling season of each zone, the four hooks, what
+    they refuse, `set_parameters`, and a parametric simulation with EnergyPlus); 10 new cases in
+    `tests/core/test_pmv_input_parameters.py`. Tests whose specification changed with this task, none skipped or
+    weakened: (1) `test_the_wrong_values_stop_before_changing_the_model` of
+    `tests/core/test_pmv_input_parameters.py`, the case of a dictionary with one season
+    (`clothing_insulation={'heating_season': 1.0}`), which was refused for its keys and is now refused only because
+    the clothing insulation schedule of the sample model cannot be read (its message is the new one); (2)
+    `test_the_parameters_of_the_setpoints_of_the_set` of
+    `tests/parametric_and_optimisation/test_set_setpoints_parameters.py` and (3)
+    `test_the_parameters_of_the_setpoints_of_the_athb_and_of_the_pmv` of
+    `tests/parametric_and_optimisation/test_hook_setpoints_parameters.py`, whose lists of the parameters of each type
+    have the new ones between those of the hook and those of the ACCIS; (4)
+    `test_the_legacy_names_are_those_of_all_the_parameters` of
+    `tests/parametric_and_optimisation/test_legacy_names.py`, with the six new names among those without a name of
+    accim 0.x; (5) `test_people_instances_simulate_as_people_with_apmv_setpoints_and_26_2` of
+    `tests/core/test_energyplus_versions.py`, which expected in the People:Definition objects of the sample model the
+    thermal comfort models that `set_pmv_input_parameters` left before the fix above (`Fanger`, `AdaptiveCEN15251`
+    and `Fanger`: the Fanger model written over `AdaptiveASH55`), and now expects those that the objects had
+    (`AdaptiveASH55`, `AdaptiveCEN15251` and `Fanger`); its other assertions (the schedules of the instances, the
+    sensors of the PMV and the results of the model with People:Instance objects against those of the model with
+    People objects, with EnergyPlus 26.2) are as they were. The first run of the whole suite found it (the tests
+    related to the task that were run before it did not include that file). Three comments of the tests of
+    `test_set_setpoints_parameters.py` and `test_hook_setpoints_parameters.py` that said that the occupants of the
+    People objects were not parameters say now which ones are (no assertion changed).
+- Measurements (the server of the author; EnergyPlus 25.1, pythermalcomfort 4.8.1; 15 July of the sample model of two
+  zones in Seville, full air-conditioning, hourly outputs):
+  - The sensors after the People objects change (`tests/core/test_update_people_sensors.py`, the PMV of the hook,
+    −0.5 and 0.5): the model whose clothing insulation is set to 0.7 clo after the setpoints, with
+    `update_people_sensors`, gives the results of the model prepared with 0.7 clo before them, digit by digit (all
+    the columns of the CSV file, compared exactly). Its cooling setpoints are 26.0 to 26.6 °C, against 27.1 to
+    27.7 °C with the clothing insulation of the model (0.5 clo in summer): 0.9 to 1.2 K lower in every hour, and
+    13 % more electricity for cooling (159.7 MJ against 140.9 MJ).
+  - The same with the fallback of the EMS of comfort standard 24 and EnergyPlus alone, without the hook (its
+    feedback follows the SET of the Pierce model of EnergyPlus, which reads the schedules of the People objects):
+    digit by digit too; cooling setpoints of 26.4 to 27.5 °C against 27.8 to 29.0 °C (1.2 to 1.7 K lower in every
+    hour), and 13 % more electricity for cooling (149.8 MJ against 132.9 MJ).
+  - A parametric simulation (`tests/parametric_and_optimisation/test_people_inputs_parameters.py`, `'pmv hook
+    setpoints'`, `activity_level_cooling_season` of 110.7 and 140 W/person, 1.06 and 1.34 met): the row with the
+    activity level of the model gives, digit by digit, the results of the model without the parameter (the columns
+    of the CSV files: the ESO files number their variables in another order, with the two schedules more of the
+    row); the other row has cooling setpoints of 26.1 to 27.0 °C against 27.1 to 27.7 °C (0.55 to 1.07 K lower in
+    every hour) and 9 % more electricity for cooling (154.0 MJ against 140.9 MJ).
+  - A trial of the four hooks, not a test (the modifiers with 0.8 clo, 130 W/person in the cooling season and
+    0.3 m/s; the cooling setpoints of Block1:Zone1 without and with them): the SET with setpoints of 21 and 27 °C by
+    bisection, 26.8 to 27.8 °C and 24.7 to 25.9 °C; comfort standard 24, 28.0 to 28.9 °C and 26.2 to 27.2 °C (the
+    same with the fallback of the EMS and its hook; with the fallback and EnergyPlus alone, 28.0 to 29.0 °C and 26.4
+    to 27.2 °C); the ATHB, which reads the activity level and the air velocity only, 27.7 to 28.6 °C and 27.8 to
+    28.6 °C (within −0.14 and 0.08 K: the two changes pull its setpoints in opposite directions). No simulation had
+    a severe error.
+- Verification (the server of the author: Windows 11, Python 3.14.3, EnergyPlus 25.1, eppy 0.5.69,
+  pythermalcomfort 4.8.1):
+  - The new and the changed test modules, in the whole suite below: `tests/core/test_update_people_sensors.py` (17
+    passed in 1 min 5 s), `tests/parametric_and_optimisation/test_people_inputs_parameters.py` (10 passed in 2 min 32
+    s), `tests/core/test_pmv_input_parameters.py` (55 passed, 10 more than before),
+    `tests/parametric_and_optimisation/test_set_setpoints_parameters.py` (18 passed),
+    `tests/parametric_and_optimisation/test_hook_setpoints_parameters.py` (12 passed) and
+    `tests/parametric_and_optimisation/test_legacy_names.py` (18 passed).
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): 2453 passed and 1 skipped (that of EnergyPlus
+    26.1), without a failure, in 1 h 16 min 31 s: the 2417 tests of the entry below and 37 more. The copy had the
+    code, the tests, the docs and the notes of this entry; after the run, only these totals were written in this file
+    and in `notes/work-log.md`. A first run of the whole suite, on another copy, had one failure (1 failed, 2452
+    passed and 1 skipped in 1 h 19 min 39 s): the test of `tests/core/test_energyplus_versions.py` whose specification
+    changed with this task ((5), above); it was updated, and the suite was run again, whole, on a new copy: these are
+    the totals of that run.
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`, on a copy, with the docs of this commit): exit 0
+    in 1 min 59 s, with the 59 lines of warnings that it had before this task.
+- Next step: the fallback of the EMS for the setpoints of `apply_set_setpoints` (`TODO.md`, the entry of the
+  extensions).
+
 #### [done] `run_ep`, the GUI and check 4 of `verify_accim_simulation` with the hooks that the models keep (branch `claude/parametric-set-setpoints`, #12)
 - Context: the fifth of the extensions that the author asked for on 2026-12-09, part (2) of what was left of the
   entry "A4 and A6" of `TODO.md`, which it closes. Since the entry below, the models prepared for the setpoints of

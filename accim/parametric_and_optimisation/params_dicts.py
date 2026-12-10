@@ -164,6 +164,24 @@ hook_accis_params = {name: accim_predef_model_params[name] for name in (
     'delta_heat',
     'initial_T_rm_in',
 )}
+#: The inputs of the occupants in the schedules of the People objects (accim 1.2.0): the clothing insulation (clo), the
+#: activity level (W/person) and the air velocity (m/s) of 'apmv setpoints', with their modifiers, and the value of
+#: each of them in the heating season and in the cooling season (that of the ACCIS of each zone), which keeps that of
+#: the other season. In the parameters types of the setpoints of a hook, they are the parameters of the occupants of
+#: the models whose hook reads them from the People objects (``met``, ``clo`` or ``air_speed`` None:
+#: :func:`accim.sim.comfort_hooks.kept_people_inputs`); in a model that keeps a number of one of them, the parameter
+#: is that of the number (``set_met``, ``pmv_hook_clo``...), and these raise a ValueError
+people_inputs_params = {
+    'clothing_insulation': param_apmv.change_clothing_insulation_all_zones,
+    'clothing_insulation_heating_season': param_apmv.change_clothing_insulation_heating_season_all_zones,
+    'clothing_insulation_cooling_season': param_apmv.change_clothing_insulation_cooling_season_all_zones,
+    'activity_level': param_apmv.change_activity_level_all_zones,
+    'activity_level_heating_season': param_apmv.change_activity_level_heating_season_all_zones,
+    'activity_level_cooling_season': param_apmv.change_activity_level_cooling_season_all_zones,
+    'air_velocity': param_apmv.change_air_velocity_all_zones,
+    'air_velocity_heating_season': param_apmv.change_air_velocity_heating_season_all_zones,
+    'air_velocity_cooling_season': param_apmv.change_air_velocity_cooling_season_all_zones,
+}
 set_setpoints_params = {
     # The setpoints of the SET (accim 1.2.0; accim.sim.comfort_hooks.apply_set_setpoints)
     'set_cooling_setpoint': param_set.modify_set_cooling_setpoint,
@@ -176,6 +194,8 @@ set_setpoints_params = {
     'set_clo': param_set.modify_set_clo,
     'set_air_speed': param_set.modify_set_air_speed,
     'set_air_speed_heating': param_set.modify_set_air_speed_heating,
+    # The occupants of the SET in the schedules of the People objects, in the models whose hook reads them from there
+    **people_inputs_params,
     **hook_accis_params,
 }
 sun2026_setpoints_params = {
@@ -186,6 +206,8 @@ sun2026_setpoints_params = {
     # The fallback of the EMS (ems_fallback=True)
     'ems_relaxation': param_set.modify_ems_relaxation,
     'ems_slope': param_set.modify_ems_slope,
+    # Its occupants are always those of the schedules of the People objects
+    **people_inputs_params,
     **hook_accis_params,
 }
 athb_setpoints_params = {
@@ -198,6 +220,10 @@ athb_setpoints_params = {
     'athb_met': param_hooks.modify_athb_met,
     'athb_air_speed': param_hooks.modify_athb_air_speed,
     'athb_clo': param_hooks.modify_athb_clo,
+    # The metabolic rate and the air speed in the schedules of the People objects, in the models whose hook reads them
+    # from there (the hook of the ATHB never reads the clothing insulation of the People objects)
+    **{name: modifier for name, modifier in people_inputs_params.items()
+       if not name.startswith('clothing_insulation')},
     **hook_accis_params,
 }
 pmv_hook_setpoints_params = {
@@ -209,6 +235,8 @@ pmv_hook_setpoints_params = {
     'pmv_hook_met': param_hooks.modify_pmv_hook_met,
     'pmv_hook_clo': param_hooks.modify_pmv_hook_clo,
     'pmv_hook_air_speed': param_hooks.modify_pmv_hook_air_speed,
+    # The occupants of the PMV in the schedules of the People objects, which the hook reads by default
+    **people_inputs_params,
     **hook_accis_params,
 }
 
