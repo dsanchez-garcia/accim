@@ -124,6 +124,8 @@ from accim.sim.generation import (
     GenerationArguments,
     OutputIdfs,
     combinations,
+    hook_setpoints_arguments,
+    hook_zone_arguments_errors,
     output_name,
     set_combination,
     zone_arguments_errors,
@@ -132,7 +134,7 @@ from accim.sim.generation import (
 from accim.sim.model import AccimModel, hvac_template_types
 from accim.sim.outputs import OUTPUT_DATAFRAME_COLUMNS, enable_sizing_calculations, output_variables_dataframe
 from accim.sim.results_size import SIZE_COLUMNS, SimulationSize, estimate_simulation_size, format_size
-from accim.sim.standards import definition_of
+from accim.sim.standards import COMFORT_STANDARDS, HOOK_COMFORT_STANDARDS, definition_of, hook_comfort_standard_error
 from accim.sim.targets import resolve_targets
 
 __all__ = ['AddAccis', 'IDF_WRITERS', 'active_idf_writer', 'add_accis_to_idf', 'addAccis', 'check_idf_writer',
@@ -574,8 +576,10 @@ def _results_size_table(sizes: Dict[str, Optional[SimulationSize]], output_idfs:
     return pd.DataFrame(rows, columns=_RESULTS_SIZE_COLUMNS)
 
 
-def _results_size_message(sizes: Dict[str, Optional[SimulationSize]], output_idfs: int) -> str:
-    """The estimated size of the results of the output IDFs, to choose the outputs before writing them."""
+def _results_size_message(sizes: Dict[str, Optional[SimulationSize]], output_idfs: int, hook_idfs: int = 0) -> str:
+    """The estimated size of the results of the output IDFs, to choose the outputs before writing them.
+    ``hook_idfs`` are the output IDFs of each input IDF of comfort standard 24 (INT Sun2026 SET), which also have the
+    outputs of its hook, with a note (the estimate is that of the model with the ACCIS)."""
     lines = ['The estimated size of the results of each simulation of the output IDFs, from their outputs (without '
              'simulating them):']
     total = kept = 0.0
@@ -593,6 +597,11 @@ def _results_size_message(sizes: Dict[str, Optional[SimulationSize]], output_idf
     lines.append(f'With each EPW, {"the " if count > 1 else ""}{_plural(count, "output IDF")}: {format_size(total)} '
                  f'({format_size(kept)} after accim.run.remove_files(), which keeps the ESO and CSV files).')
     lines += [f'Note, {note}.' for note in notes]
+    if hook_idfs:
+        lines.append(f'Note, the {_plural(hook_idfs, "output IDF")} of comfort standard 24 (INT Sun2026 SET) of each '
+                     f'input IDF also report{"s" if hook_idfs == 1 else ""} the outputs of its hook and of the '
+                     f'feedback of the EMS (the SET, the causal TSV and the conditions of each zone), which this '
+                     f'estimate does not count.')
     lines.append('The outputs decide it (output_type, output_frequencies, outputs_dataframe); '
                  'accim.run.estimate_results_size(simulate=True) measures it in a simulation of an output IDF.')
     return '\n'.join(lines)
@@ -631,10 +640,14 @@ def _warn_hvac_zone_map(hvac_zone_map: Optional[Dict[str, str]]) -> None:
 _OUTDOOR_METRIC_ARGUMENTS = ('custom_outdoor_metric', 'custom_alpha', 'custom_days')
 #: The arguments of the minimum and maximum of the setpoints (accim.sim.ems.setpoint_limits)
 _SETPOINT_LIMIT_ARGUMENTS = ('heating_setpoint_minimum', 'cooling_setpoint_maximum')
+#: The arguments of the output IDFs of comfort standard 24, INT Sun2026 SET (since 2026-12-10): those of
+#: :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints` that AddAccis takes, None by default
+_SUN2026_ARGUMENTS = ('tsv_limit', 'set_offset', 'ems_relaxation', 'ems_slope')
 #: The arguments of the output IDFs that the prompts do not ask, and their defaults
 _NOT_ASKED_ARGUMENTS = (('custom_outdoor_metric', 'pmot'), ('custom_alpha', 0.8), ('custom_days', 30),
                         ('heating_setpoint_minimum', None), ('cooling_setpoint_maximum', None),
-                        *zip(STATIC_SETPOINT_ARGUMENTS, STATIC_SETPOINT_DEFAULTS), *DRIFT_DEFAULTS.items())
+                        *zip(STATIC_SETPOINT_ARGUMENTS, STATIC_SETPOINT_DEFAULTS), *DRIFT_DEFAULTS.items(),
+                        *((name, None) for name in _SUN2026_ARGUMENTS))
 
 
 #: The text of :func:`_warn_rmot_start` for the zones of JPN Aqilah 2025 that lose the running mean of the weather file
@@ -657,9 +670,51 @@ def _warn_rmot_start(where: str) -> None:
                   f'16798-1 with alpha 0.8 from its values.', stacklevel=3)
 
 
+def _hook_comfort_standards(comfort_standard: Any) -> List[int]:
+    """The comfort standards of the argument ``comfort_standard`` of :class:`AddAccis` whose setpoints a hook sets
+    (24, INT Sun2026 SET: :data:`accim.sim.standards.HOOK_COMFORT_STANDARDS`); none if it is not given."""
+    if comfort_standard is None:
+        return []
+    return [number for number in as_list(comfort_standard)
+            if isinstance(number, (int, float)) and number in HOOK_COMFORT_STANDARDS]
+
+
+def _check_sun2026_model(idf, stem: str) -> None:
+    """Check that the model of an input IDF, with the ACCIS, can be that of the output IDFs of comfort standard 24, INT
+    Sun2026 SET (:func:`accim.sim.comfort_hooks.check_sun2026_model`: the schedules of its People objects that the hook
+    and the Pierce model of the feedback of the EMS need...), before any output IDF is written.
+
+    :raises ValueError: If it cannot, with the reason.
+    """
+    from accim.sim.comfort_hooks import check_sun2026_model
+
+    try:
+        check_sun2026_model(idf)
+    except ValueError as error:
+        raise ValueError(f'The output IDFs of comfort standard 24 ({COMFORT_STANDARDS[24].title}) cannot be written '
+                         f'for {stem}: {error}') from error
+
+
+def _warn_unused_sun2026_arguments(given: Dict[str, Any], generation: GenerationArguments,
+                                   setpoint_type: str) -> None:
+    """Warn of the arguments of comfort standard 24, INT Sun2026 SET, that no output IDF uses: all of them without
+    that comfort standard (or with the PMV-based setpoints), and ``set_offset`` without its comfort mode 2."""
+    names = [name for name in _SUN2026_ARGUMENTS if given.get(name) is not None]
+    if not names:
+        return
+    if setpoint_type != 'temperature' or not _hook_comfort_standards(generation.comfort_standard):
+        warnings.warn(f'{", ".join(names)}: arguments of the output IDFs of comfort standard 24 '
+                      f'({COMFORT_STANDARDS[24].title}), which is not among those of this call: they are not used.',
+                      UserWarning, stacklevel=3)
+    elif 'set_offset' in names and 2 not in generation.comfort_mode:
+        warnings.warn("set_offset is the offset of comfort mode 2 ('SET neutral +/- offset') of comfort standard 24 "
+                      "(INT Sun2026 SET), which is not among the comfort modes of this call: it is not used.",
+                      UserWarning, stacklevel=3)
+
+
 def _check_static_setpoint_arguments(heating: Any, cooling: Any, zone_arguments: Dict[Any, Dict[str, Any]]) -> None:
-    """Check the static setpoints of JPN Aqilah 2025 (:mod:`accim.sim.ems.static_setpoints`), of all the zones and of
-    those of ``zone_arguments``.
+    """Check the static setpoints of JPN Aqilah 2025 and of INT Sun2026 SET (:mod:`accim.sim.ems.static_setpoints`), of
+    all the zones and of those of ``zone_arguments``.
 
     :raises ValueError: If they are not valid.
     """
@@ -886,19 +941,38 @@ class AddAccis:
         8 = IND IMAC C MM; 9 = IND IMAC R 7DRM; 10 = IND IMAC R 30DRM; 11 = IND Dhaka; 12 = ROM Udrea;
         13 = AUS Williamson; 14 = AUS DeDear; 15 = BRA Rupp NV; 16 = BRA Rupp AC; 17 = MEX Oropeza Arid;
         18 = MEX Oropeza DryTropic; 19 = MEX Oropeza Temperate; 20 = MEX Oropeza HumTropic;
-        21 = CHL Perez-Fargallo; 22 = INT ISO7730; 23 = JPN Aqilah2025; 99 = CUSTOM; and those of the comfort standards
-        defined by their data of the registry (100 or more, :mod:`accim.sim.standards`). IND IMAC R 7DRM and 30DRM are
+        21 = CHL Perez-Fargallo; 22 = INT ISO7730; 23 = JPN Aqilah2025; 24 = INT Sun2026 SET; 99 = CUSTOM; and those
+        of the comfort standards defined by their data of the registry (100 or more, :mod:`accim.sim.standards`). The
+        setpoints of INT Sun2026 SET (the causal SET model of Sun, Brager & Schiavon, 2026; since 2026-12-10) are not
+        those of an adaptive model: they are the operative temperatures whose standard effective temperature (SET) is
+        that of its comfort mode, which a hook of the backend of the Python API of EnergyPlus calculates in each
+        timestep with the conditions of each zone and the schedules of its People objects (``run_ep(backend='api')``
+        makes it from the arguments that the output IDF keeps), or which a feedback of the EMS follows with the SET of
+        the Pierce model of EnergyPlus (the EMS backend). Its output IDFs are the model with the ACCIS prepared by
+        :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints` with ``ems_fallback=True``, with ``tsv_limit``,
+        ``set_offset``, ``ems_relaxation`` and ``ems_slope``, in all its zones (``zone_arguments`` cannot give them
+        another comfort standard, category or comfort mode, nor give this comfort standard to the zones of the other
+        output IDFs); the zones have neither a comfort temperature nor applicability limits, as those of the static
+        setpoints, and their static setpoints (``static_heating_setpoint`` and ``static_cooling_setpoint``) in the
+        timesteps in which neither the hook nor the feedback gives the setpoints (the first one of each environment,
+        and those with an activity level of 0). The People objects of the input IDFs need the activity level, work
+        efficiency, clothing insulation and air velocity schedules, which are checked before any output IDF is
+        written. Only with ``setpoint_type`` 'temperature'; the prompts do not offer it. IND IMAC R 7DRM and 30DRM are
         models A and B of Rawal et al. (2022), Building and Environment 219, 109187: 9 reads the arithmetic mean of the
         daily means of the 7 previous days, which the EMS calculates (its zones get the EMS code of the outdoor
         metric, 'ndrm' with 7 days, which begins with the values of ``epw``, or with PMOT without it, with a warning),
         and 10 the running mean of 30 days of EnergyPlus (PMOT). Until accim 1.2.0, 9 read PMOT and the setpoints of
         10 the exponential running mean of EnergyPlus (RMOT): their results differ from those of accim 1.1.0.
-    :param category: The categories (a list): 1, 2 or 3 (CAT I, II, III), or 80, 85 or 90 (% of acceptability).
+    :param category: The categories (a list): 1, 2 or 3 (CAT I, II, III), or 80, 85 or 90 (% of acceptability). Those
+        of INT Sun2026 SET (24), 80 and 90, both give the band of TSV of the paper, ±0.5 (``tsv_limit`` gives another).
     :param category_cooling_offset: An offset summed to the cooling setpoint offset of the category.
     :param category_heating_offset: An offset summed to the heating setpoint offset of the category.
     :param comfort_mode: The comfort modes (a list): 0 or 0.X = static; 1 or 1.X = adaptive when applicable,
         otherwise the local static model; 2 = adaptive when applicable, otherwise the international static
-        model; 3 = adaptive when applicable, otherwise the adaptive setpoints extended horizontally.
+        model; 3 = adaptive when applicable, otherwise the adaptive setpoints extended horizontally. Those of INT
+        Sun2026 SET (24) are others: 1 = 'SET band', the setpoints whose SET is that of the limits of the band of TSV
+        (19.1 and 28.2 °C of SET with ±0.5); 2 = 'SET neutral +/- offset', those whose SET is the neutral SET (23.6 °C)
+        ∓ ``set_offset``, without which comfort mode 2 gives no output IDF (a warning).
     :param setpoint_accuracy: The accuracy of the setpoints: 2 rounds them to every half degree, 10 to the first
         decimal...
     :param custom_cooling_upper_limit: Custom model (comfort_standard 99): upper applicability limit of the cooling
@@ -1073,11 +1147,12 @@ class AddAccis:
         the cooling season; between them, the lower limit of the first one and the upper limit of the second one:
         finding A15 of the self-audit of 2026-11-11, :mod:`accim.sim.ems.long_term_discomfort`).
     :param static_heating_setpoint: The static heating setpoint (°C) of the comfort standards whose standard does not
-        give it, in comfort mode 0 and out of the applicability limits in comfort mode 1: only JPN Aqilah 2025
-        (comfort standard 23), whose paper gives no static setpoints (decision D2 of the brief of 1.2.0); 20.0 by
-        default. The other comfort standards ignore it (they have the static setpoints of their standards). Its zones
-        have it as the input ``StaticAHST`` (:mod:`accim.sim.ems.static_setpoints`). Also for each zone in
-        ``zone_arguments``.
+        give it, in comfort mode 0 and out of the applicability limits in comfort mode 1: JPN Aqilah 2025 (comfort
+        standard 23), whose paper gives no static setpoints (decision D2 of the brief of 1.2.0); 20.0 by default. Also
+        that of the zones of INT Sun2026 SET (24) in the timesteps in which neither its hook nor the feedback of the
+        EMS gives the setpoints (since 2026-12-10). The other comfort standards ignore it (they have the static
+        setpoints of their standards). Their zones have it as the input ``StaticAHST``
+        (:mod:`accim.sim.ems.static_setpoints`). Also for each zone in ``zone_arguments``.
     :param static_cooling_setpoint: The static cooling setpoint (°C) of the same comfort standards (the input
         ``StaticACST``); 28.0 by default. It must be higher than ``static_heating_setpoint``.
     :param drift_mode: The limiter of the drift of the setpoints by the indoor thermal history (task F2 of block F,
@@ -1107,6 +1182,19 @@ class AddAccis:
     :param idf_writer: How eppy writes the output IDFs (since accim 1.2.0): 'eppy_units_table' (the default), with
         the units of the fields read from a table, which with eppy 0.6 writes the same files in a fraction of the
         time (:func:`units_from_table`), or 'eppy', eppy as it is.
+    :param tsv_limit: INT Sun2026 SET (comfort standard 24, since 2026-12-10): the half-width of its band of TSV, that
+        of the setpoints of comfort mode 1 and of the hours within the band that both comfort modes report; None (the
+        default) for that of the paper, 0.5; 0.7 and 1.0 are a linear extrapolation of the model, with a warning
+        (:func:`accim.sim.comfort_hooks.sun2026_set_setpoints`). The other comfort standards do not use it, nor the
+        three arguments that follow (a warning if none of the output IDFs does).
+    :param set_offset: INT Sun2026 SET, comfort mode 2: the offset of the setpoints from the neutral SET of 23.6 °C (K
+        of SET, greater than 0). It has no default: without it, comfort mode 2 gives no output IDF. The output IDFs of
+        comfort mode 1 do not use it.
+    :param ems_relaxation: INT Sun2026 SET: the fraction of the way to its estimate that each setpoint of the feedback
+        of the EMS goes in each timestep, greater than 0 and not greater than 1; None (the default) for 0.5
+        (:mod:`accim.sim.ems.set_feedback`).
+    :param ems_slope: INT Sun2026 SET: the growth of the SET per K of operative temperature with which the feedback of
+        the EMS estimates the setpoints (K/K), greater than 0; None (the default) for 1.0.
     :ivar arguments: The arguments, after asking the missing ones.
     :ivar input_idfs: The input IDFs, {'input IDF name': IDF object}.
     :ivar occupied_zones: The occupied zones of each input IDF, as in the EMS objects.
@@ -1126,7 +1214,8 @@ class AddAccis:
         :func:`accim.run.remove_files` keeps ('kept_mb'), the memory to read the values of its CSV file
         ('csv_memory_mb') and the size of the simulations of all its output IDFs with one EPW ('total_mb',
         'total_kept_mb'). :func:`accim.run.estimate_results_size` estimates or measures the size of the results of the
-        output IDFs and EPWs of a folder.
+        output IDFs and EPWs of a folder. The estimate is that of the model with the ACCIS: the output IDFs of comfort
+        standard 24 (INT Sun2026 SET) also report the outputs of its hook, which it does not count (a note says so).
     """
 
     # heating_setpoint_floor and cooling_setpoint_ceiling, the names of the development of 1.2.0
@@ -1204,6 +1293,10 @@ class AddAccis:
         delta_heat: Number = DRIFT_DEFAULTS['delta_heat'],
         initial_T_rm_in: Optional[Number] = DRIFT_DEFAULTS['initial_T_rm_in'],  # noqa: N803
         idf_writer: str = 'eppy_units_table',
+        tsv_limit: Optional[Number] = None,
+        set_offset: Optional[Number] = None,
+        ems_relaxation: Optional[Number] = None,
+        ems_slope: Optional[Number] = None,
     ):
         check_idf_writer(idf_writer)
         files = _input_files(idfs)
@@ -1214,6 +1307,11 @@ class AddAccis:
         epw = _check_outdoor_metric(custom_outdoor_metric, custom_alpha, custom_days, checked_zone_arguments, epw)
         has_limits = _check_setpoint_limits(heating_setpoint_minimum, cooling_setpoint_maximum, checked_zone_arguments)
         _check_static_setpoint_arguments(static_heating_setpoint, static_cooling_setpoint, checked_zone_arguments)
+        # Those of the output IDFs of comfort standard 24, INT Sun2026 SET (since 2026-12-10)
+        sun2026 = dict(tsv_limit=tsv_limit, set_offset=set_offset, ems_relaxation=ems_relaxation, ems_slope=ems_slope)
+        from accim.sim.comfort_hooks import check_sun2026_arguments
+
+        check_sun2026_arguments(**sun2026)
         drift = dict(drift_mode=drift_mode, max_drift_rate=max_drift_rate, alpha_indoor=alpha_indoor,
                      delta_cool=delta_cool, delta_heat=delta_heat, initial_T_rm_in=initial_T_rm_in)
         has_drift = _check_drift_arguments(drift, checked_zone_arguments)
@@ -1292,6 +1390,8 @@ class AddAccis:
         not_working = []
         dataframes = []
         found_zones = set()
+        # The comfort standards given whose setpoints a hook sets (24), for which each model is checked
+        hook_standards = _hook_comfort_standards(comfort_standard) if setpoint_type == 'temperature' else []
         sizes: Dict[str, Optional[SimulationSize]] = {}
         for file in files:
             stem = file[:-len('.idf')]
@@ -1339,6 +1439,9 @@ class AddAccis:
                                   existing_hvac_widen_outdoor_temperature_limits),
                               existing_hvac_ideal_loads_backup=existing_hvac_ideal_loads_backup,
                               existing_hvac_radiant_setpoints=existing_hvac_radiant_setpoints)
+            if hook_standards:
+                # Before any output IDF is written: the People objects that the hook and the Pierce model need
+                _check_sun2026_model(idf, stem)
             # The occupied hours below some temperatures, before the outputs (the standard outputs have them)
             set_hours_below_code(idf, hours_below)
             long_term_outputs = (sum(set_long_term_discomfort_code(idf, long_term_range=long_term_range).values(), [])
@@ -1389,8 +1492,9 @@ class AddAccis:
             name_suffix=name_suffix, custom_outdoor_metric=custom_outdoor_metric, custom_alpha=custom_alpha,
             custom_days=custom_days, heating_setpoint_minimum=heating_setpoint_minimum,
             cooling_setpoint_maximum=cooling_setpoint_maximum, static_heating_setpoint=static_heating_setpoint,
-            static_cooling_setpoint=static_cooling_setpoint, **drift)
+            static_cooling_setpoint=static_cooling_setpoint, **drift, **sun2026)
         self.arguments.update({k: v for k, v in vars(generation).items()})
+        _warn_unused_sun2026_arguments(sun2026, generation, setpoint_type)
         if has_drift:
             # The window of the limiter with the largest tolerance of the output IDFs (finding A9 of the self-audit of
             # 2026-11-11)
@@ -1453,6 +1557,8 @@ class AddAccis:
                 for combination in combos:
                     reasons = zone_arguments_errors(zone_input_arguments(generation, combination, arguments),
                                                     mixed_mode)
+                    # The hook of comfort standard 24 sets the setpoints of all the zones of its output IDFs
+                    reasons += hook_zone_arguments_errors(combination, arguments)
                     if reasons:
                         errors.append(f'zone {zone} of {stem}, in {output_name(stem, combination)}: '
                                       f'{"; ".join(reasons)}')
@@ -1467,8 +1573,23 @@ class AddAccis:
         """Write the output IDFs: for each combination, eppy saves the model with the arguments of the combination
         and the EMS code of the comfort standards of its zones only (and that of the outdoor metric of the custom
         model, which begins with the values of ``epw``, if a zone needs it, and that of the regimes of the custom
-        model in its zones). ``idf_writer`` is that of :func:`units_from_table`."""
+        model in its zones). ``idf_writer`` is that of :func:`units_from_table`.
+
+        The output IDFs of comfort standard 24, INT Sun2026 SET (since 2026-12-10), also have the objects of its hook
+        and of the feedback of the EMS (:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`, with the arguments of
+        :func:`accim.sim.generation.hook_setpoints_arguments`), which are those of each of them only: each one is a
+        model of its own, read from the text of the model with the ACCIS, and the other output IDFs are, as before,
+        one model that eppy saves with the arguments of each combination."""
         from eppy.modeleditor import IDF
+
+        def read_model():
+            # The numbers that eppy would write with fewer digits keep their text, such as the coefficients of the
+            # curves of the VRF systems of accim (since accim 1.2.0; numbers_as_text)
+            with numbers_as_text(only_wide=True):
+                model = IDF(StringIO(text))
+            # eppy has removed the indentation of the program lines when it has read them
+            indent_programs(model)
+            return model
 
         combos = list(combinations(generation, setpoint_type))
         self._check_zone_arguments(models, generation, combos, mixed_mode)
@@ -1478,27 +1599,36 @@ class AddAccis:
         # Before the confirmation, so that other outputs can be chosen
         self.results_size = _results_size_table(sizes, len(combos))
         if combos and any(size is not None for size in sizes.values()):
-            print(_results_size_message(sizes, len(combos)))
+            hook_idfs = sum(hook_setpoints_arguments(generation, combination) is not None for combination in combos)
+            print(_results_size_message(sizes, len(combos), hook_idfs))
         paths: Dict[str, str] = {}
         if not _to_confirmation(confirm):
             self._log('IDF generation has been shut down')
             return paths
         self._log('Generating the following output IDF files:')
         for stem, text in models:
-            # The numbers that eppy would write with fewer digits keep their text, such as the coefficients of the
-            # curves of the VRF systems of accim (since accim 1.2.0; numbers_as_text)
-            with numbers_as_text(only_wide=True):
-                idf = IDF(StringIO(text))
-            # eppy has removed the indentation of the program lines when it has read them
-            indent_programs(idf)
+            shared = None
             for combination in combos:
                 path = output_name(stem, combination, generation.name_suffix)
                 self._log(path)
+                hook_arguments = hook_setpoints_arguments(generation, combination)
+                if hook_arguments is not None:
+                    # Comfort standard 24: the objects of its hook are not those of the other output IDFs
+                    idf = read_model()
+                else:
+                    if shared is None:
+                        shared = read_model()
+                    idf = shared
                 set_combination(idf, generation, combination, self.zone_arguments.get(stem))
                 set_setpoint_limits_code(idf)
                 set_drift_limiter_code(idf, _ems_output_frequencies(idf))
                 set_custom_regimes(idf, regimes)
                 set_comfort_standard_code(idf, zone_comfort_standards(idf), epw)
+                if hook_arguments is not None:
+                    # After the minimum heating setpoints of the zones, which the hook reads for its warning
+                    from accim.sim.comfort_hooks import apply_sun2026_setpoints
+
+                    apply_sun2026_setpoints(idf, **hook_arguments)
                 if has_setpoint_limits(idf):
                     warn_crossed_setpoint_limits(idf, epw)
                 with numbers_with_all_digits(), units_from_table(idf_writer):
@@ -1731,8 +1861,20 @@ def modify_accis(
     The static setpoints of JPN Aqilah 2025 (``static_heating_setpoint`` and ``static_cooling_setpoint``, see
     :class:`AddAccis`) keep their values if they are None: a number, here or in ``zone_arguments``, gives it to the
     zones whose comfort standard is JPN Aqilah 2025 once the arguments are set (the zones that get that comfort
-    standard without them have the defaults, 20 and 28 °C); the other comfort standards ignore them
-    (:mod:`accim.sim.ems.static_setpoints`).
+    standard without them have the defaults, 20 and 28 °C), and to those of INT Sun2026 SET (24), which have them in
+    the timesteps without the setpoints of its hook or of the feedback of the EMS; the other comfort standards ignore
+    them (:mod:`accim.sim.ems.static_setpoints`).
+
+    INT Sun2026 SET (comfort standard 24, since 2026-12-10 in the output IDFs of :class:`AddAccis`) cannot be given to
+    a zone that does not have it: its setpoints are those of a hook of the backend of the Python API of EnergyPlus and
+    of the feedback of the EMS that follows them, whose objects the model needs (:class:`AddAccis` with that comfort
+    standard writes them, and :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints` adds them to a model with
+    another comfort standard). The category and the comfort mode of its zones are those of its hook, which
+    :func:`accim.sim.comfort_hooks.modify_set_setpoints` changes (with ``tsv_limit``, ``set_offset``, ``ems_relaxation``
+    and ``ems_slope``), not this function; the other arguments of its zones (the tolerance, the minimum and maximum of
+    the setpoints, the HVAC mode, the ventilation...) are changed here as those of any zone. A zone that leaves it for
+    another comfort standard keeps the objects of the hook, whose setpoints replace those of its new comfort standard,
+    as in a model prepared with ``apply_sun2026_setpoints``.
 
     The limiter of the drift of the setpoints (``drift_mode``, ``max_drift_rate``, ``alpha_indoor``, ``delta_cool``,
     ``delta_heat`` and ``initial_T_rm_in``, see :class:`AddAccis` and :mod:`accim.sim.ems.drift_limiter`) keeps its
@@ -1764,8 +1906,10 @@ def modify_accis(
     :param cooling_setpoint_maximum: The maximum cooling setpoint (°C), or None to keep it.
     :param custom_regimes: The regimes of the custom model (see :class:`AddAccis`), or None to keep them; an empty
         list removes them.
-    :param static_heating_setpoint: The static heating setpoint of JPN Aqilah 2025 (°C), or None to keep it.
-    :param static_cooling_setpoint: The static cooling setpoint of JPN Aqilah 2025 (°C), or None to keep it.
+    :param static_heating_setpoint: The static heating setpoint of JPN Aqilah 2025 and of INT Sun2026 SET (°C), or
+        None to keep it.
+    :param static_cooling_setpoint: The static cooling setpoint of JPN Aqilah 2025 and of INT Sun2026 SET (°C), or
+        None to keep it.
     :param drift_mode: The limiter of the drift of the setpoints, 'rate' or 'window', or None to keep it ('window' is
         an experimental mode, with a warning when a zone gets it: see :class:`AddAccis`).
     :param max_drift_rate: 'rate': the largest change of the setpoints from one day to the next (K/day), or None to
@@ -1778,10 +1922,11 @@ def modify_accis(
         is given for a model of an earlier version of accim), an argument of the outdoor metric is not valid (or is
         not 'pmot' in a model of an earlier version of accim), 'monthly_mean' has no weather file, a minimum or a
         maximum is not valid (or is given for a model of an earlier version of accim), the static setpoints of a zone
-        of JPN Aqilah 2025 are not valid, the regimes are not valid (or no zone has the custom model, or a condition
-        'hvac_off' or 'hvac_on' is given without mixed mode, or for a model of an earlier version of accim), or the
-        arguments of the limiter of the drift are not valid (or no zone has or gets it, or they are given for a model
-        of an earlier version of accim).
+        of JPN Aqilah 2025 or of INT Sun2026 SET are not valid, the regimes are not valid (or no zone has the custom
+        model, or a condition 'hvac_off' or 'hvac_on' is given without mixed mode, or for a model of an earlier version
+        of accim), the arguments of the limiter of the drift are not valid (or no zone has or gets it, or they are
+        given for a model of an earlier version of accim), or a zone would get comfort standard 24 (INT Sun2026 SET),
+        or another category or comfort mode in a zone that has it.
     """
     arguments = dict(
         comfort_standard=comfort_standard, category=category, category_cooling_offset=category_cooling_offset,
@@ -1833,6 +1978,9 @@ def modify_accis(
             raise ValueError('The model has the ACCIS of an earlier version of accim, whose custom model has one '
                              'regime. To give several, add the ACCIS with this version of accim to the model without '
                              'it.')
+        if comfort_standard is not None and hook_comfort_standard_error(comfort_standard) is not None:
+            raise ValueError(f'modify_accis cannot give comfort standard {comfort_standard} to the zones of a model: '
+                             f'{hook_comfort_standard_error(comfort_standard)}.')
         if comfort_standard is not None and definition_of(comfort_standard) is not None:
             raise ValueError(f'The model has the ACCIS of an earlier version of accim, which does not have the EMS '
                              f'code of the comfort standard {comfort_standard} (JPN Aqilah 2025, and those defined by '
@@ -1850,6 +1998,7 @@ def modify_accis(
     resolved: Dict[str, Dict[str, Any]] = {}
     if zones:
         resolved = resolve_zone_arguments(zones, zone_names(resolve_targets(idf), list(zone_programs)))
+    _check_hook_standard_zones(zone_programs, comfort_standard, category, comfort_mode, resolved)
     metric_given = (bool(outdoor_metric) or epw is not None
                     or any(name in own for own in resolved.values() for name in _OUTDOOR_METRIC_ARGUMENTS))
     if metric_given:
@@ -1913,7 +2062,8 @@ def modify_accis(
         # setpoints of the zones without them
         new_lines = [f'set {name} = {values[name]}' for name in not_set
                      if name in OUTDOOR_METRIC_INPUTS or name in SETPOINT_LIMIT_INPUTS or name in DRIFT_INPUTS]
-        # The static setpoints of the zones of JPN Aqilah 2025 without them (those given, or the defaults)
+        # The static setpoints of the zones of JPN Aqilah 2025 (or of INT Sun2026 SET) without them: those given, or
+        # the defaults
         if has_static_setpoints(values.get('ComfStand', current.get('ComfStand'))):
             new_lines += [f'set {name} = {values.get(name, default)}'
                           for name, default in zip(STATIC_SETPOINT_INPUTS, STATIC_SETPOINT_DEFAULTS)
@@ -1956,11 +2106,41 @@ def modify_accis(
     indent_programs(idf)
 
 
+def _check_hook_standard_zones(zone_programs: Dict[str, Any], comfort_standard: Optional[int],
+                               category: Optional[Number], comfort_mode: Optional[Number],
+                               zone_arguments: Dict[str, Dict[str, Any]]) -> None:
+    """Check, before :func:`modify_accis` changes anything, that no zone gets a comfort standard whose setpoints a hook
+    sets (24, INT Sun2026 SET: :data:`accim.sim.standards.HOOK_COMFORT_STANDARDS`), which needs the objects of the
+    hook, and that the zones that have one keep their category and comfort mode, which are those of the hook
+    (:func:`accim.sim.comfort_hooks.modify_set_setpoints` changes them).
+
+    :raises ValueError: Otherwise.
+    """
+    given = {'comfort_standard': comfort_standard, 'category': category, 'comfort_mode': comfort_mode}
+    for zone, program in zone_programs.items():
+        current = read_inputs(program)
+        new = {name: zone_arguments.get(zone, {}).get(name, value) for name, value in given.items()}
+        standard, wanted = current.get('ComfStand'), new['comfort_standard']
+        if wanted is not None and wanted != standard and hook_comfort_standard_error(wanted) is not None:
+            raise ValueError(f'modify_accis cannot give comfort standard {wanted} to the zone {zone}: '
+                             f'{hook_comfort_standard_error(wanted)}.')
+        if standard in HOOK_COMFORT_STANDARDS and wanted in (None, standard):
+            changed = [name for name, variable in (('category', 'CAT'), ('comfort_mode', 'ComfMod'))
+                       if new[name] is not None and new[name] != current.get(variable)]
+            if changed:
+                those, them = ('are those', 'them') if len(changed) > 1 else ('is that', 'it')
+                raise ValueError(f'The {" and the ".join(name.replace("_", " ") for name in changed)} of the zone '
+                                 f'{zone}, of comfort standard {standard} ({COMFORT_STANDARDS[standard].title}), '
+                                 f'{those} of its hook: change {them} with '
+                                 f'accim.sim.comfort_hooks.modify_set_setpoints, which also sets {them} in the zone.')
+
+
 def _check_zone_static_setpoints(zone_programs: Dict[str, Any], statics: Dict[str, Any],
                                  comfort_standard: Optional[int], zone_arguments: Dict[str, Dict[str, Any]]) -> None:
-    """Check the static setpoints that each zone of JPN Aqilah 2025 gets in :func:`modify_accis` (those of the call,
-    those of ``zone_arguments``, those it has or the defaults), once the comfort standards are set; the numbers given
-    for the other zones are only checked to be numbers, since these zones ignore them."""
+    """Check the static setpoints that each zone of JPN Aqilah 2025, or of INT Sun2026 SET, gets in
+    :func:`modify_accis` (those of the call, those of ``zone_arguments``, those it has or the defaults), once the
+    comfort standards are set; the numbers given for the other zones are only checked to be numbers, since these zones
+    ignore them."""
     for name, value in statics.items():
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f'{name} must be a number (°C), not {value!r}.')

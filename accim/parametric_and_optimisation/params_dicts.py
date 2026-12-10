@@ -76,7 +76,8 @@ accim_predef_model_params = {
     # The minimum heating setpoint and the maximum cooling setpoint (accim 1.2.0)
     'heating_setpoint_minimum': param_accis.modify_AHSTmin,
     'cooling_setpoint_maximum': param_accis.modify_ACSTmax,
-    # The static setpoints of JPN Aqilah 2025 (accim 1.2.0; the other comfort standards ignore them)
+    # The static setpoints of JPN Aqilah 2025, and of the zones of INT Sun2026 SET without the setpoints of its hook
+    # (accim 1.2.0; the other comfort standards ignore them)
     'static_heating_setpoint': param_accis.modify_StaticAHST,
     'static_cooling_setpoint': param_accis.modify_StaticACST,
     # The limiter of the drift of the setpoints (task F2 of block F, accim 1.2.0; drift_mode takes the codes 0, 1, 2)

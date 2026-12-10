@@ -384,6 +384,74 @@ def test_jpn_aqilah_2025_in_the_form(tmp_path):
     assert {'static_heating_setpoint', 'static_cooling_setpoint'} <= set(forms.PREDEFINED_MODEL_PARAMETERS)
 
 
+def test_int_sun_2026_set_in_the_form(tmp_path):
+    # Comfort standard 24 in AddAccis (since 2026-12-10): the form offers it, with the arguments of its hook and of
+    # the feedback of the EMS (empty for their defaults) and the static setpoints of the timesteps without them
+    from accim.gui import tasks
+    from accim.sim.accis import AddAccis
+
+    title = '24 = INT Sun, Brager & Schiavon 2026 (causal SET band)'
+    assert (24, title) in forms.comfort_standard_choices()
+    # A zone cannot have it alone, so the table of the zones does not offer it
+    assert 24 not in [number for number, _ in forms.comfort_standard_choices(hook_standards=False)]
+    assert [number for number, _ in forms.comfort_standard_choices(hook_standards=False)] == \
+        [number for number, _ in forms.comfort_standard_choices() if number != 24]
+    assert forms.SUN2026_STANDARDS == (24,) and forms.STATIC_SETPOINT_STANDARDS == (23, 24)
+    assert list(forms.SUN2026_FIELDS) == ['tsv_limit', 'set_offset', 'ems_relaxation', 'ems_slope']
+    defaults = inspect.signature(AddAccis).parameters
+    assert all(defaults[name].default is None and forms.ADD_ACCIS_DEFAULTS[name] == ''
+               for name in forms.SUN2026_FIELDS)
+    assert {'SUN2026_FIELDS', 'SUN2026_STANDARDS', 'sun2026_arguments'} <= set(forms.__all__)
+    form = _form(tmp_path, comfort_standard=[24], category='80', comfort_mode='1 2', tsv_limit='0.7',
+                 set_offset='2.5', ems_relaxation='0.4', ems_slope='0.9', static_heating_setpoint='19')
+    assert forms.sun2026_arguments(form) == dict(tsv_limit=0.7, set_offset=2.5, ems_relaxation=0.4, ems_slope=0.9)
+    assert forms.sun2026_arguments(_form(tmp_path)) == {}
+    arguments = forms.add_accis_arguments(form)
+    assert {name: arguments[name] for name in (*forms.SUN2026_FIELDS, *forms.STATIC_SETPOINT_FIELDS)} == dict(
+        tsv_limit=0.7, set_offset=2.5, ems_relaxation=0.4, ems_slope=0.9, static_heating_setpoint=19,
+        static_cooling_setpoint=28)
+    assert forms.output_idf_count(arguments) == 2
+    # Without the offset, comfort mode 2 gives no output IDF
+    arguments = forms.add_accis_arguments(dict(form, set_offset=''))
+    assert 'set_offset' not in arguments and forms.output_idf_count(arguments) == 1
+    # Without comfort standard 24, or with the PMV-based setpoints, AddAccis does not get its arguments
+    for values in (dict(comfort_standard=[1], category='1'), dict(setpoint_type='pmv')):
+        assert not set(forms.SUN2026_FIELDS) & set(forms.add_accis_arguments(dict(form, **values)))
+    for values, message in ((dict(tsv_limit='0.6'), r'tsv_limit must be 0\.5 \(the band of Sun, Brager & Schiavon, '
+                                                    r'2026\) or one of \[0\.7, 1\.0\] \(extrapolated\), not 0\.6\.'),
+                            (dict(set_offset='x'), "set_offset: 'x' is not a number"),
+                            (dict(ems_relaxation='2'), 'ems_relaxation must be greater than 0 and not greater than 1'),
+                            (dict(ems_slope='-1'), 'ems_slope must be greater than 0, not -1.0')):
+        with pytest.raises(FormError, match=message):
+            forms.add_accis_arguments(dict(form, **values))
+    # All the zones of its output IDFs have it, with its category and comfort mode; no zone of the others has it
+    for rows, message in (
+            ([('Zone1', 'comfort_standard=1, category=1')],
+             r'Zone1: the hook of comfort standard 24 \(.*\) sets the setpoints of all the zones of the model, with '
+             r'one category and one comfort mode: the zone cannot have another comfort_standard, category in the '
+             r'output IDFs of that comfort standard \(in 2 output IDFs, such as '
+             r'model\[CS_INT Sun2026 SET\[CA_80\[CM_1'),
+            ([('Zone1', 'category=90')], r'the zone cannot have another category in the output IDFs of that comfort '
+                                         r'standard')):
+        with pytest.raises(FormError, match=message):
+            forms.add_accis_arguments(dict(form, zone_arguments=rows))
+    with pytest.raises(FormError, match=r'Zone1: comfort standard 24 \(.*\) cannot be that of some zones only: its '
+                                        r'hook sets the setpoints of all the zones of the model \(give it in '
+                                        r'comfort_standard\) \(in 2 output IDFs'):
+        forms.add_accis_arguments(dict(form, comfort_standard=[1], category='1',
+                                       zone_arguments=[('Zone1', 'comfort_standard=24, category=80')]))
+    arguments = forms.add_accis_arguments(dict(form, zone_arguments=[('Zone1', 'setpoint_tolerance=0.3')]))
+    assert arguments['zone_arguments'] == {'Zone1': {'setpoint_tolerance': 0.3}}
+    # Its EMS code: that of the timesteps without the setpoints of its hook, with the static setpoints of the form
+    [(shown, kwargs)] = forms.setpoint_ems_code_calls(form)
+    assert shown == f'{title}: category 80, comfort mode (all)'
+    assert (kwargs['comfort_standard'], kwargs['category'], kwargs['comfort_mode']) == (24, 80, None)
+    assert (kwargs['static_heating_setpoint'], kwargs['static_cooling_setpoint']) == (19, 28)
+    assert not set(forms.SUN2026_FIELDS) & set(kwargs)
+    text = tasks.setpoint_ems_code([(shown, kwargs)])
+    assert 'run SetAST_CS24_0' in text and 'set StaticAHST = 19' in text and '! No EMS code' not in text
+
+
 def test_the_outdoor_metric_of_the_custom_model_in_the_form(tmp_path):
     from accim.sim.ems.outdoor_metric import OUTDOOR_METRICS
 
@@ -1445,6 +1513,39 @@ def test_the_fields_follow_the_script_type_and_the_comfort_standards(app):
     tab.vars['setpoint_type'].set('pmv')
     assert all(widget.instate(['disabled']) for widget in tab.existing_hvac_temperature_widgets)
     assert not tab.existing_hvac_widgets[-1].instate(['disabled'])
+
+
+def test_the_window_gives_the_arguments_of_int_sun_2026_set(app, tmp_path):
+    # Comfort standard 24 in AddAccis (since 2026-12-10): the list of the comfort standards has it, and the fields of
+    # its arguments are enabled with it
+    (tmp_path / 'model.idf').write_text('')
+    app.folder.set(str(tmp_path))
+    tab = app.add_accis
+    assert len(tab.sun2026_widgets) == len(forms.SUN2026_FIELDS) == 4
+    assert all(widget.instate(['disabled']) for widget in tab.sun2026_widgets)
+    assert not set(forms.SUN2026_FIELDS) & set(forms.add_accis_arguments(tab.form()))
+
+    tab.standard_list.selection_clear(0, 'end')
+    tab.standard_list.selection_set([number for number, _ in tab.standards].index(24))
+    tab.update_state()
+    assert tab.selected_standards() == [24]
+    assert not any(widget.instate(['disabled']) for widget in tab.sun2026_widgets)
+    assert '24 = INT Sun, Brager & Schiavon 2026 (causal SET band): 80, 90' in tab.categories.cget('text')
+    tab.vars['category'].set('80')
+    tab.vars['comfort_mode'].set('1 2')
+    for name, value in (('tsv_limit', '0.7'), ('set_offset', '2.5'), ('ems_slope', '0.9'),
+                        ('static_heating_setpoint', '19')):
+        tab.vars[name].set(value)
+    arguments = forms.add_accis_arguments(tab.form())
+    assert {name: arguments.get(name) for name in forms.SUN2026_FIELDS} == dict(
+        tsv_limit=0.7, set_offset=2.5, ems_relaxation=None, ems_slope=0.9)
+    assert arguments['comfort_standard'] == [24] and arguments['static_heating_setpoint'] == 19
+    assert forms.output_idf_count(arguments) == 2
+    # The table of the zones does not offer it (a zone cannot have it alone)
+    assert not any(str(choice).startswith('24 ') for choice in forms.zone_field_choices('comfort_standard'))
+    # The fields need the adaptive setpoint temperatures
+    tab.vars['setpoint_type'].set('pmv')
+    assert all(widget.instate(['disabled']) for widget in tab.sun2026_widgets)
 
 
 def test_the_window_gives_the_arguments_of_the_existing_hvac_systems(app, tmp_path):

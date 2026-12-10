@@ -22,6 +22,13 @@ editing its program SetInputData_<zone>, as with the other comfort standards who
 the self-audit of 2026-11-11, decided on 2026-11-12; before, EnergyPlus stopped in the warm-up, since StaticACST was not
 initialised). The models without that code (the output IDFs of AddAccis with other comfort standards) have neither the
 variables nor the inputs: they do not change.
+
+Comfort standard 24, INT Sun2026 SET, has them too in the output IDFs that :class:`accim.sim.accis.AddAccis` writes
+for it (since 2026-12-10): its setpoints are those of a hook of the backend of the Python API of EnergyPlus, or of the
+feedback of the EMS that follows them (:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`), and its subprogram
+SetAST_CS24_0 sets those of the timesteps in which neither gives them (the first one of each environment, and those
+with an activity level of 0) with the same lines, so they are a choice of the user as well, with the same arguments and
+defaults (a provisional choice, pending the author: ``notes/decisions.md``, 2026-12-10).
 """
 
 import numbers
@@ -45,8 +52,10 @@ INPUTS = ('StaticAHST', 'StaticACST')
 ARGUMENTS = ('static_heating_setpoint', 'static_cooling_setpoint')
 #: Their defaults (°C): those of decision D2 of the brief of 1.2.0 for JPN Aqilah 2025
 DEFAULTS = (20.0, 28.0)
-#: The comfort standards whose static setpoints are these inputs: those whose standard does not give them
-COMFORT_STANDARDS = frozenset({23})
+#: The comfort standards whose static setpoints are these inputs: those whose standard does not give them (JPN Aqilah
+#: 2025, 23), and INT Sun2026 SET (24), whose zones have them in the timesteps without the setpoints of its hook or of
+#: the feedback of the EMS (in the output IDFs of AddAccis with it)
+COMFORT_STANDARDS = frozenset({23, 24})
 _SUBPROGRAM_PREFIX = 'SetAST_CS'
 
 

@@ -588,7 +588,7 @@ class AddAccisTab(_Tab):
                      'setpoint_tolerance_start', 'setpoint_tolerance_end', 'setpoint_tolerance_step', 'name_suffix',
                      *forms.CUSTOM_MODEL_FIELDS, 'custom_outdoor_metric', *forms.CUSTOM_OUTDOOR_METRIC_FIELDS, 'epw',
                      'custom_regimes', *forms.SETPOINT_LIMIT_FIELDS, *forms.STATIC_SETPOINT_FIELDS,
-                     *forms.DRIFT_FIELDS, 'report_hours_below', 'long_term_range'):
+                     *forms.SUN2026_FIELDS, *forms.DRIFT_FIELDS, 'report_hours_below', 'long_term_range'):
             self.vars[name] = tk.StringVar(value=defaults[name])
         for name in ('keep_existing_outputs', 'add_building_averages', 'debug_ems', 'report_long_term_discomfort',
                      *forms.EXISTING_HVAC_OPTIONS):
@@ -713,9 +713,15 @@ class AddAccisTab(_Tab):
         self.comfort_widgets.append(_grid_entry(frame, 9, 'heating (°C):', self.vars['category_heating_offset']))
         self.comfort_widgets.append(_grid_entry(frame, 10, 'Accuracy of the setpoints (2: half degrees; 10000: none):',
                                                 self.vars['setpoint_accuracy']))
-        # The static setpoints of JPN Aqilah 2025, whose paper gives none (accim.sim.ems.static_setpoints)
+        # The static setpoints of JPN Aqilah 2025, whose paper gives none (accim.sim.ems.static_setpoints), which are
+        # also those of INT Sun2026 SET in the timesteps without the setpoints of its hook
         for row, (name, (label, _)) in enumerate(forms.STATIC_SETPOINT_FIELDS.items(), start=11):
             self.comfort_widgets.append(_grid_entry(frame, row, f'{label}:', self.vars[name]))
+        # The arguments of the output IDFs of INT Sun2026 SET (comfort standard 24), enabled with it
+        self.sun2026_widgets: List[Any] = []
+        first = 11 + len(forms.STATIC_SETPOINT_FIELDS)
+        for row, (name, (label, _)) in enumerate(forms.SUN2026_FIELDS.items(), start=first):
+            self.sun2026_widgets.append(_grid_entry(frame, row, f'{label}:', self.vars[name]))
         return frame
 
     def _mixed_mode_frame(self, parent) -> ttk.LabelFrame:
@@ -977,6 +983,7 @@ class AddAccisTab(_Tab):
         self.zone_table.set_state(temperature, () if mixed_mode else ('hvac_mode', 'ventilation_control'))
         standards = self.selected_standards() if temperature else []
         _set_state(self.custom_widgets, 99 in standards)
+        _set_state(self.sun2026_widgets, bool(set(standards) & set(forms.SUN2026_STANDARDS)))
         # The weather file also begins the outdoor metric of the comfort standards defined by their data that the EMS
         # calculates, that of IND IMAC R 7DRM (9) and that of JPN Aqilah 2025
         if 99 not in standards and forms.weather_file_standards(standards):
@@ -1112,7 +1119,8 @@ class AddAccisTab(_Tab):
         total = arguments.pop('_total')
         if total == 0:
             self.app.show_error('Add the ACCIS', 'These arguments give no output IDF: check the comfort standards, '
-                                                 'categories and comfort modes.')
+                                                 'categories and comfort modes (comfort mode 2 of INT Sun2026 SET '
+                                                 'needs its offset from the neutral SET).')
             return False
         folder = self.folder.get()
         # AddAccis asks before writing the output IDFs, after printing the estimated size of their results

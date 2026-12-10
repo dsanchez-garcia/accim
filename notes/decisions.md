@@ -11,6 +11,102 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-10 — Comfort standard 24 in `AddAccis`: the choices of the implementation
+
+- **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for
+  comfort standard 24 in `AddAccis`, with the fallback of the EMS, one of the extensions of `TODO.md`, whose entry
+  left to the task the design of its arguments, of the comfort temperature and the applicability limits of its zones
+  and of the People objects; these are the choices that the author has not made; the branch
+  `claude/parametric-set-setpoints`, #12).
+- **Context**: comfort standard 24 (INT Sun2026 SET, the decisions of 2026-11-10) is not a model of the outdoor
+  temperature: its setpoints are those of a hook of the backend of the Python API of EnergyPlus, which inverts the SET
+  in each timestep, or those of the feedback of the EMS that follows them (2026-11-18). It had no EMS code, and
+  `AddAccis` refused it: its models were made in two steps, over the output IDF of another comfort standard. The
+  ACCIS, the names of the output IDFs, `zone_arguments`, `modify_accis`, the parameters of the parametric module, the
+  functions of the EMS code and the GUI are all built on comfort standards that are EMS code which the inputs of each
+  zone choose. What is done is in `DEVLOG.md` (2026-12-10); these are its choices.
+- **Decision**:
+  1. **The output IDF of comfort standard 24 is the model of the two steps, made in one, always with the fallback of
+     the EMS.** `AddAccis` writes the model with the ACCIS and prepares it with `apply_sun2026_setpoints(...,
+     ems_fallback=True)`, so there is one code of the hook and of the feedback, and the output IDF is that model
+     object by object (a test compares them, and their results in EnergyPlus). The fallback is not an argument: with
+     the hook it does nothing (the results are those of the model without it, digit by digit), and without it an
+     output IDF of `AddAccis` would not run with the default backend of `run_ep`, nor with EP-Launch.
+  2. **Its EMS code has the static setpoints of the zone, those of `static_heating_setpoint` and
+     `static_cooling_setpoint`** (20 and 28 °C by default, the inputs `StaticAHST` and `StaticACST` that JPN Aqilah
+     2025 has): they are the setpoints of the timesteps in which neither the hook nor the feedback gives them (the
+     first one of each environment with the EMS backend, and those with an activity level of 0), so they hardly
+     matter, and the model gives none in operative temperature (its band is of SET). The alternatives were two numbers
+     fixed in the code, or the setpoints of another comfort standard, which would have brought its category and its
+     running mean with it.
+  3. **Its zones have neither a comfort temperature nor applicability limits**, as the paper gives none: `Comfort
+     Temperature_<zone>` is 0 and the applicability limits are 50, what a comfort standard without a branch in the
+     chains of `SetComfTemp` and `SetAppLimits` already got. So the counters of the hours with applicability count
+     every hour as `Discomfortable Non Applicable Cold Hours_<zone>`, and the hours within the setpoints are those of
+     the counters without applicability and of `HoursInCausalBand_<zone>`. **For the author to decide**: limits that
+     made every hour applicable (a branch of `SetAppLimits`) would give those hours in `Comfortable
+     Hours_Applicability_<zone>` and in the two counters of the applicable discomfort too, and none as non applicable;
+     it was not done because "applicable" would then mean nothing for this comfort standard, and the percentage of the
+     hours within the setpoints of `accim.data` (`setpoint_hours`) already reads the counters without applicability.
+  4. **Its EMS code is only in the models prepared for it** (`setast.HOOK_COMFORT_MODES`, apart from
+     `MODULAR_COMFORT_MODES`): the models with the code of all the comfort standards do not get the subprogram
+     `SetAST_CS24_0`, so no output IDF of the other comfort standards changes (the 31 golden files of before are the
+     same), and no zone can get comfort standard 24 by editing its inputs, which would give it the static setpoints
+     without the hook.
+  5. **Four arguments of `AddAccis`, with one value each**: `tsv_limit`, `set_offset`, `ems_relaxation` and
+     `ems_slope`, those of `apply_sun2026_setpoints` that the entry of `TODO.md` named, None by default (the band of
+     the paper, no offset, and the defaults of the feedback). They are not lists (several bands or offsets in a call
+     would multiply the output IDFs), and they are not in the names of the output IDFs, whose fields are those of the
+     ACCIS (`name_suffix` tells apart those of two calls). The other arguments of the hook keep their defaults, which
+     are those that the fallback needs (the mean radiant temperature of each zone, the occupants of the People
+     objects, no air speed of its own for the heating setpoint); `modify_set_setpoints`, or the two steps, are for the
+     rest. The prompts do not ask them, so they do not offer comfort standard 24.
+  6. **Comfort mode 2 without `set_offset` gives no output IDF, with a warning**, as the combinations of a comfort
+     standard and a comfort mode without setpoints do: a call with several comfort standards and `comfort_mode=[1, 2]`
+     is valid for the others. The categories and comfort modes that are not those of comfort standard 24 give no
+     output IDF without a warning, as with any comfort standard.
+  7. **What can be checked is checked before any output IDF is written**: the four arguments before any model is read,
+     and each input IDF with the ACCIS for what the hook and the Pierce model need of its People objects
+     (`check_sun2026_model`), with an error that names the input IDF. The arguments given that no output IDF uses are
+     a warning, not an error.
+  8. **All the zones of an output IDF of comfort standard 24 have it, with one category and one comfort mode**, since
+     `apply_sun2026_setpoints` sets the setpoints of all the zones of the model with one band: `zone_arguments` cannot
+     give them another comfort standard, category or comfort mode, nor comfort standard 24 to the zones of the other
+     output IDFs (a `ValueError` before anything is written); the other arguments of the zones are taken.
+  9. **`modify_accis` and the parameters of the ACCIS do not give comfort standard 24 to a zone, nor change the
+     category or the comfort mode of the zones that have it**: they are those of the hook, which
+     `modify_set_setpoints` changes, and it keeps the inputs `CAT` and `ComfMod` of those zones in step, so that the
+     model says the same in both places (the EMS code reads neither). A zone can leave comfort standard 24 with
+     `modify_accis`: it is then a model of the two steps, with the hook over another comfort standard.
+  10. **The functions of the EMS code take comfort standard 24** (`get_setpoint_ems_code`, `print_setpoint_ems_code`,
+      `get_setpoint_ems_programs`), with a header that says what its code is; `compute_setpoints` takes it only with
+      the setpoints of the hook (`hook_setpoints`), since without them it would give the static setpoints as if they
+      were those of the model.
+  11. **The graphical user interface has it in the list of the comfort standards of `AddAccis`, with the fields of its
+      four arguments, and not in the table of the zones.**
+  12. **`AddAccis` does not request the outputs that check 4 needs to calculate the hook again**
+      (`add_people_input_outputs`: the temperatures and the humidity of the zones and the schedules of the People
+      objects), as `apply_sun2026_setpoints` does not: they are outputs for one use, at timestep frequency, and the
+      documentation tells how to add them. **For the author to decide** whether `AddAccis` should request them
+      (always, or with an argument).
+  13. **The estimated size of the results does not count the outputs of the hook**, and a note says so with the number
+      of output IDFs that have them: the estimate is made once for each input IDF, from the model with the ACCIS.
+  14. **Two configurations of the golden master, which `runner.py write --legacy` skips** (`configs.NOT_IN_LEGACY`):
+      accim 0.x has no comfort standard 24, and leaving the new arguments out, as with the other new arguments, would
+      not make them run.
+  15. **`drop_invalid_param_combinations` of the parametric module is left as it is**: its table has no comfort
+      standard 24, so it keeps its rows whatever their category; the models of comfort standard 24 of the parametric
+      module are those of `'sun2026 setpoints'`, which does not use it.
+- **Consequences**: comfort standard 24 is one more number in `comfort_standard`, with its name in the names of the
+  output IDFs (`CS_INT Sun2026 SET`), and its output IDFs run with both backends of `run_ep` (with the hook that they
+  keep, or with the feedback of the EMS). Where it is not a comfort standard as the others (the comfort temperature,
+  the applicability, the zones, `modify_accis`, the parameters of the ACCIS, `compute_setpoints`), accim says so with
+  an error or in the documentation instead of giving numbers that mean something else. The two steps stay for the hook
+  over another comfort standard and for its other arguments. If the author prefers other choices, they are decided in
+  `accim/sim/generation.py` (`hook_setpoints_arguments`, `combinations`, `hook_zone_arguments_errors`),
+  `accim/sim/ems/setpoint_lines.py` (the lines of comfort standard 24) and `accim/sim/accis.py` (`_write_output_idfs`,
+  `_check_hook_standard_zones`).
+
 ## 2026-12-10 — The fallback of the EMS for the setpoints of the SET of `apply_set_setpoints`: the choices of the implementation
 
 - **Status**: provisional, pending author (Claude Code, on the server of the author; on 2026-12-09 he asked for a

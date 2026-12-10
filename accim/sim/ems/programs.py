@@ -193,7 +193,8 @@ def set_comfort_standard_code(idf, comfort_standards: Optional[Iterable[int]] = 
             idf.removeidfobject(program)
         for name, lines in subprograms(comfort_standards, outdoor_metric).items():
             add_program(idf, name, lines)
-    # The static setpoints of JPN Aqilah 2025 are inputs of its zones (accim.sim.ems.static_setpoints)
+    # The static setpoints of JPN Aqilah 2025, and those of INT Sun2026 SET, are inputs of their zones
+    # (accim.sim.ems.static_setpoints)
     set_static_setpoint_variables(idf)
     # With the values of a weather file, the code of JPN Aqilah 2025 reads its outdoor metric (finding B4-1 of 1.2.0)
     set_weather_file_lines(idf, outdoor_metric and begins_with_weather_file(idf))

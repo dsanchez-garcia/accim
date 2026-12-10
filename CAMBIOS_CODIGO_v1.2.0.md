@@ -4634,3 +4634,134 @@ respaldo exija, con un error, el gancho que lee lo mismo que EnergyPlus; los val
 pendiente para toda la simulación; que el modelo no tenga las salidas del TSV causal; que accim compruebe las
 consignas en el módulo paramétrico; y que la GUI no compruebe lo que necesita el respaldo) están en
 `notes/decisions.md` como provisionales, y hay una entrada nueva en `TODO.md` que pregunta por la pendiente.
+
+## 92. El estándar de confort 24 (INT Sun2026 SET) en `AddAccis`
+
+Octava de las ampliaciones del 9 de diciembre, y la entrada «`AddAccis` with comfort standard 24 and the fallback of
+the EMS» de `TODO.md`, que se cierra. Hasta ahora, el estándar 24 (la banda causal del SET de Sun, Brager y Schiavon,
+2026) no tenía código EMS y `AddAccis` daba un `ValueError` con él. Sus modelos se hacían en dos pasos: el IDF de
+salida de otro estándar y, después, `apply_sun2026_setpoints`. El resultado llevaba el nombre de ese otro estándar en
+el fichero, y su temperatura de confort y sus límites de aplicabilidad en los resultados.
+
+**Qué hace** (`accim/sim/accis.py`, `accim/sim/generation.py`).
+
+```python
+from accim.run import run_ep
+from accim.sim import accis
+
+accis.AddAccis(
+    script_type='vrf_ac', supply_air_temp_input_method='temperature difference', keep_existing_outputs=False,
+    output_type='standard', output_frequencies=['hourly'], setpoint_type='temperature',
+    comfort_standard=[1, 24], category=[1, 80], comfort_mode=[1, 2],
+    set_offset=2.5,                      # modo de confort 2 del 24: el SET neutro (23,6 °C) ∓ 2,5 K
+    heating_setpoint_minimum=18.0,
+    confirm=True)
+# 4 IDF de salida: INT EN16798 (CA_1, CM_1 y CM_2) e INT Sun2026 SET (CA_80, CM_1 y CM_2)
+run_ep(backend='api', only_accim_idfs=True, confirm=True, energyplus_version='auto')   # el 24, con su gancho
+```
+
+Cada IDF de salida del estándar 24 es el modelo con el ACCIS preparado por `apply_sun2026_setpoints(...,
+ems_fallback=True)`: el mismo código del gancho y del respaldo que en los dos pasos, en uno solo. Lleva `CS_INT
+Sun2026 SET` en el nombre y guarda los argumentos de su gancho, de modo que:
+
+- con `run_ep(backend='api')` se simula con el gancho, que invierte el SET de pythermalcomfort en cada paso de tiempo;
+- con EnergyPlus solo (el backend por defecto de `run_ep`, EP-Launch), las consignas son las del respaldo del EMS, que
+  sigue a las del gancho a partir del SET de Pierce de EnergyPlus.
+
+**Los argumentos nuevos.** Son cuatro, con un valor cada uno para todos los IDF de salida del estándar 24, y `None`
+por defecto:
+
+| Argumento | Qué es | Con `None` |
+|---|---|---|
+| `tsv_limit` | Semiancho de la banda de TSV | 0,5, la del artículo (0,7 y 1,0 son extrapolaciones, con aviso) |
+| `set_offset` | Modo de confort 2: separación de las consignas respecto del SET neutro de 23,6 °C (K de SET) | El modo 2 no da ningún IDF de salida, con un aviso |
+| `ems_relaxation` | Fracción del camino hasta su estimación que recorre cada consigna del respaldo en cada paso de tiempo | 0,5 |
+| `ems_slope` | Crecimiento del SET por K de temperatura operativa con el que el respaldo estima las consignas (K/K) | 1,0 |
+
+Las categorías son 80 y 90 (las dos dan la banda del artículo, ±0,5) y los modos de confort, 1 (`'SET band'`) y 2
+(`'SET neutral +/- offset'`), solo con `setpoint_type='temperature'`. Los cuatro argumentos no van en el nombre de los
+ficheros (para distinguir los de dos llamadas está `name_suffix`), y las preguntas de `AddAccis` no los piden, así que
+tampoco ofrecen el estándar 24. Se comprueban antes de leer ningún modelo, y cada IDF de entrada se comprueba antes de
+escribir ninguno de salida: el gancho y el modelo de Pierce necesitan los horarios de los objetos People, y el error
+nombra el IDF de entrada. Los argumentos que se dan sin que ningún IDF de salida los use producen un aviso.
+
+**Qué tienen sus zonas.**
+
+- *Las consignas del gancho o las del respaldo.* El código EMS del estándar 24 (el subprograma `SetAST_CS24_0`, que
+  solo tienen los modelos preparados para él) pone las de los pasos de tiempo en los que ninguno de los dos las da: el
+  primero de cada entorno con EnergyPlus solo, y los que tienen un nivel de actividad 0. Son las consignas estáticas
+  de la zona, `static_heating_setpoint` y `static_cooling_setpoint` (20 y 28 °C por defecto, las mismas entradas
+  `StaticAHST` y `StaticACST` de JPN Aqilah 2025).
+- *Ni temperatura de confort ni límites de aplicabilidad*, porque el modelo no los da. `Comfort Temperature_<zona>`
+  vale 0 y los límites valen 50, que es lo que ya recibía cualquier estándar sin rama propia en esos programas. En
+  consecuencia, los contadores con aplicabilidad cuentan todas las horas como `Discomfortable Non Applicable Cold
+  Hours_<zona>`. Las horas dentro de las consignas son las de los contadores sin aplicabilidad (`Comfortable Hours_No
+  Applicability_<zona>`, `Occupied Comfortable Hours_No Applicability_<zona>`) y las de `HoursInCausalBand_<zona>`.
+- *El estándar 24 en todas las zonas*, con una categoría y un modo de confort, porque el gancho pone las consignas de
+  todas las zonas del modelo con una sola banda. `zone_arguments` no puede darles otro estándar, categoría o modo, ni
+  dar el 24 a las zonas de los demás IDF de salida (un `ValueError` antes de escribir nada). El resto de los
+  argumentos por zona sí vale.
+
+Los IDF de salida de los demás estándares no cambian: son, byte a byte, los de una llamada sin el 24, y los 31
+ficheros anteriores del *golden master* siguen iguales.
+
+**Dónde no se comporta como los demás estándares, y cómo lo dice.**
+
+- `modify_accis` no da el estándar 24 a una zona, porque le faltarían los objetos del gancho, ni cambia la categoría o
+  el modo de confort de las zonas que lo tienen: son los del gancho, y los cambia `modify_set_setpoints`, que ahora
+  los escribe también en las entradas `CAT` y `ComfMod` de las zonas. El resto de los argumentos de esas zonas se
+  cambia como en cualquier otra, y una zona puede dejar el estándar 24 (queda como un modelo de los dos pasos).
+- En el módulo paramétrico, los parámetros `comfort_standard`, `category` y `comfort_mode` dan un `ValueError` en los
+  mismos casos. Antes, el parámetro del estándar ponía el 24 en un modelo sin su código EMS y EnergyPlus se paraba en
+  el primer paso de tiempo.
+- `get_setpoint_ems_code`, `print_setpoint_ems_code` y `get_setpoint_ems_programs` dan el código del estándar 24, con
+  una cabecera que explica qué es. `compute_setpoints` lo admite solo con las consignas del gancho (`hook_setpoints`),
+  porque sin ellas daría las estáticas como si fueran las del modelo.
+- El mensaje de `hook_comfort_standard_error(24)` ya no dice que el estándar «no tiene código EMS», sino que necesita
+  los objetos del gancho y del respaldo, y cómo conseguirlos.
+
+**La interfaz gráfica** (`accim/gui`). El estándar 24 está en la lista de estándares de la pestaña de `AddAccis`, con
+cuatro campos para sus argumentos que se activan con él. No está en la tabla de las zonas.
+
+**Cuánto se parece al modelo de los dos pasos, y el respaldo al gancho.** Medido el 10 de diciembre con el modelo de
+ejemplo en Sevilla (EnergyPlus 25.1, del 15 al 17 de julio, 6 pasos de tiempo por hora; categoría 80 y modo 1, con los
+valores por defecto):
+
+- El IDF de salida es, objeto a objeto, el modelo de los dos pasos sobre JPN Aqilah 2025 en modo 0 (cuyas consignas
+  son las mismas estáticas), salvo los programas EMS del estándar.
+- Sus resultados coinciden dígito a dígito con los dos backends, salvo 17 de las 118 columnas: la temperatura de
+  confort, los límites de aplicabilidad y las horas con aplicabilidad. Lo mismo ocurre en modo mixto, con EnergyPlus
+  solo, en tres días de mayo en los que las ventanas se abren.
+- Una simulación de esos tres días de julio tarda 2 s con EnergyPlus solo y 50 s con el gancho.
+- A partir del segundo día, las consignas de refrigeración del respaldo quedan 0,20 y 0,22 K por encima de las del
+  gancho de media (0,38 K en valor absoluto, 1,4 K como máximo), y las de calefacción, 0,06 y 0,08 K por encima (0,12
+  y 0,21 K en valor absoluto).
+- La comprobación 4 de `verify_accim_simulation`, sobre el IDF simulado con su gancho, no encuentra ninguna
+  discrepancia en los 432 pasos de tiempo. Necesita las salidas que leen los sensores del gancho, que `AddAccis` no
+  pide: las añade `add_people_input_outputs`.
+
+**La documentación**: la parte nueva *Comfort standard 24 in `AddAccis`* de la sección 4.9.3 de
+`docs/source/4_detailed use.md`, con dos ejemplos ejecutados tal como están escritos; las secciones 4.2 (los
+argumentos y la tabla de los estándares), 4.2.1, 4.3, 4.6.1, 4.9 y 4.10; y un párrafo en
+`docs/source/parametric_and_optimisation.rst`.
+
+**Tests** (ninguno saltado ni rebajado): el nuevo `tests/core/test_sun2026_add_accis.py` (14 casos, dos con
+EnergyPlus: los tres días de julio con los dos backends y la comprobación 4, y los tres de mayo en modo mixto, frente
+al modelo de los dos pasos), dos casos nuevos en `tests/core/test_gui.py` y dos configuraciones nuevas del *golden
+master* (`b23_vrf_ac_sun2026` y `b24_vrf_mm_sun2026_arguments`, 33 en total), que `runner.py write --legacy` se salta
+porque accim 0.x no puede ejecutarlas. Han cambiado de especificación con esta tarea:
+
+- `tests/core/test_sun2026_set.py`: `test_comfort_standard_24_has_no_ems_code`, que fijaba que `AddAccis`, los
+  argumentos por zona, el código EMS de las consignas y la lista de la GUI rechazaban el estándar 24, pasa a llamarse
+  `test_comfort_standard_24_needs_the_objects_of_its_hook`, y fija el mensaje nuevo y que los cuatro lo admiten.
+- `tests/core/test_ems_code.py` y `tests/core/test_zone_arguments.py`: el caso del estándar 24 de sus tablas esperaba
+  «has no EMS code». Ahora hay casos con lo que sigue sin valer (el modo de confort 3 y la categoría 85) y, en el
+  segundo, uno con sus argumentos válidos.
+
+**Queda pendiente** (`TODO.md`): el gancho más rápido del estándar 24 (los 50 s frente a 2 s de arriba); los objetivos
+y restricciones; la pestaña paramétrica de la GUI; y el cuaderno. Las elecciones que no ha hecho el autor están en
+`notes/decisions.md` como provisionales: las consignas estáticas como código EMS del estándar; que no tenga
+temperatura de confort ni límites de aplicabilidad; cuatro argumentos con un solo valor; que el modo 2 sin
+`set_offset` no dé IDF de salida; que el respaldo no sea opcional; y lo que rechazan `zone_arguments`, `modify_accis`
+y los parámetros. Una entrada nueva de `TODO.md` le pregunta dos de ellas: si las horas de sus zonas deben contarse
+como aplicables, y si `AddAccis` debe pedir las salidas que necesita la comprobación 4.

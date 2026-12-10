@@ -1978,7 +1978,9 @@ class StaticHeatingSetpoint:
     """OO wrapper for the ACCIS parameter ``static_heating_setpoint`` (the input ``StaticAHST``, accim 1.2.0): the
     static heating setpoint (°C) of JPN Aqilah 2025 (comfort standard 23) in all the zones, in comfort mode 0 and out
     of the applicability limits in comfort mode 1 (its paper gives no static setpoints: decision D2 of the brief of
-    1.2.0, 20 °C by default). The other comfort standards ignore it (:mod:`accim.sim.ems.static_setpoints`).
+    1.2.0, 20 °C by default). It is also that of the zones of INT Sun2026 SET (24, in the output IDFs of AddAccis with
+    it) in the timesteps without the setpoints of its hook or of the feedback of the EMS. The other comfort standards
+    ignore it (:mod:`accim.sim.ems.static_setpoints`).
 
     Usage
     -----

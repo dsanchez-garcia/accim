@@ -71,6 +71,8 @@ __all__ = [
     'SETPOINT_TYPES',
     'STATIC_SETPOINT_FIELDS',
     'STATIC_SETPOINT_STANDARDS',
+    'SUN2026_FIELDS',
+    'SUN2026_STANDARDS',
     'SUPPLY_AIR_TEMP_INPUT_METHODS',
     'TABLE_DEFAULTS',
     'TABLE_FREQUENCIES',
@@ -122,6 +124,7 @@ __all__ = [
     'split_apmv_zone_setpoints',
     'split_zone_arguments',
     'static_setpoint_arguments',
+    'sun2026_arguments',
     'table_arguments',
     'weather_file_arguments',
     'weather_file_standards',
@@ -212,14 +215,26 @@ DRIFT_FIELDS = {
     'delta_heat': ('window: distance below T_rm_in (K)', '1.0'),
     'initial_T_rm_in': ('window: first T_rm_in (°C; empty: the first occupied day)', ''),
 }
-#: The static setpoints of JPN Aqilah 2025 (accim.sim.ems.static_setpoints), whose paper gives none: argument ->
-#: (label, default).
+#: The static setpoints of JPN Aqilah 2025 (accim.sim.ems.static_setpoints), whose paper gives none, which are also
+#: those of INT Sun2026 SET in the timesteps without the setpoints of its hook (since 2026-12-10): argument -> (label,
+#: default).
 STATIC_SETPOINT_FIELDS = {
-    'static_heating_setpoint': ('Static heating setpoint of JPN Aqilah 2025 (°C)', '20'),
-    'static_cooling_setpoint': ('Static cooling setpoint of JPN Aqilah 2025 (°C)', '28'),
+    'static_heating_setpoint': ('Static heating setpoint of JPN Aqilah 2025 and INT Sun2026 SET (°C)', '20'),
+    'static_cooling_setpoint': ('Static cooling setpoint of JPN Aqilah 2025 and INT Sun2026 SET (°C)', '28'),
 }
 #: The comfort standards whose static setpoints are those of STATIC_SETPOINT_FIELDS
-STATIC_SETPOINT_STANDARDS = (23,)
+STATIC_SETPOINT_STANDARDS = (23, 24)
+#: The arguments of the output IDFs of INT Sun2026 SET (comfort standard 24) of AddAccis (since 2026-12-10; those of
+#: accim.sim.comfort_hooks.apply_sun2026_setpoints), which are None if their fields are empty: argument -> (label,
+#: default).
+SUN2026_FIELDS = {
+    'tsv_limit': ('INT Sun2026 SET: half-width of the band of TSV (empty: 0.5)', ''),
+    'set_offset': ('INT Sun2026 SET, comfort mode 2: offset from the neutral SET (K)', ''),
+    'ems_relaxation': ('INT Sun2026 SET: relaxation of the feedback of the EMS (empty: 0.5)', ''),
+    'ems_slope': ('INT Sun2026 SET: slope of the feedback of the EMS (K/K; empty: 1)', ''),
+}
+#: The comfort standards whose arguments are those of SUN2026_FIELDS
+SUN2026_STANDARDS = (24,)
 _ROMAN = {1: 'I', 2: 'II', 3: 'III', 4: 'IV'}
 #: The minimum operative temperature for heating and the maximum for cooling of Table B.2 of EN 16798-1:2019
 #: (accim.constants.EN16798_TABLE_B2), which fill the fields of the minimum and maximum: description -> (minimum,
@@ -298,6 +313,7 @@ ADD_ACCIS_DEFAULTS = {
     'custom_regimes': '',
     **{name: default for name, (_, default) in SETPOINT_LIMIT_FIELDS.items()},
     **{name: default for name, (_, default) in STATIC_SETPOINT_FIELDS.items()},
+    **{name: default for name, (_, default) in SUN2026_FIELDS.items()},
     **{name: default for name, (_, default) in DRIFT_FIELDS.items()},
     'report_hours_below': '',
     'report_long_term_discomfort': False,
@@ -572,12 +588,13 @@ def parse_numbers(text: Any, name: str, integers: bool = False) -> List[Number]:
     return numbers
 
 
-def comfort_standard_choices() -> List[Tuple[int, str]]:
-    """The comfort standards with EMS code, which AddAccis writes, as (comfort_standard, '1 = INT EN16798'): not those
-    whose setpoints a hook of the API backend sets (:data:`accim.sim.standards.HOOK_COMFORT_STANDARDS`, comfort standard
-    24, task F1)."""
+def comfort_standard_choices(hook_standards: bool = True) -> List[Tuple[int, str]]:
+    """The comfort standards that AddAccis writes, as (comfort_standard, '1 = INT EN16798'). Those whose setpoints a
+    hook of the API backend sets (:data:`accim.sim.standards.HOOK_COMFORT_STANDARDS`: comfort standard 24, INT Sun2026
+    SET, which AddAccis writes since 2026-12-10) are among them unless ``hook_standards`` is False: they are those of
+    all the zones of their output IDFs, so the table of the zones does not offer them."""
     return [(number, standard.title) for number, standard in COMFORT_STANDARDS.items()
-            if number not in HOOK_COMFORT_STANDARDS]
+            if hook_standards or number not in HOOK_COMFORT_STANDARDS]
 
 
 def _hint(standards: Iterable[int], attribute: str, empty: str) -> str:
@@ -758,7 +775,8 @@ def zone_field_choices(name: str, comfort_standard: Any = '') -> List[str]:
     :param comfort_standard: The comfort standard of the zone, for the categories and comfort modes ('' for all).
     """
     if name == 'comfort_standard':
-        values = [title for _, title in comfort_standard_choices()]
+        # Not INT Sun2026 SET (24), whose hook sets the setpoints of all the zones of its output IDFs
+        values = [title for _, title in comfort_standard_choices(hook_standards=False)]
     elif name in ('category', 'comfort_mode'):
         number = _field_value(comfort_standard)
         standards = ([COMFORT_STANDARDS[int(number)]] if number.isdigit() and int(number) in COMFORT_STANDARDS
@@ -981,6 +999,10 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
             raise FormError('long_term_range: the range of the long-term discomfort needs its box '
                             '(report_long_term_discomfort) checked; check it or choose no range.')
         arguments['long_term_range'] = LONG_TERM_RANGE_CHOICES[long_term_range]
+    # The arguments of the hook and of the feedback of the EMS of INT Sun2026 SET (24), if an output IDF has it
+    # (before the zones are checked: the offset decides whether its comfort mode 2 gives output IDFs)
+    if setpoint_type == 'temperature' and set(comfort_standard) & set(SUN2026_STANDARDS):
+        arguments.update(sun2026_arguments(form))
     zones = zone_arguments(form.get('zone_arguments') or [])
     if zones:
         if setpoint_type != 'temperature':
@@ -993,7 +1015,7 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
                             'the comfort standard, category and comfort mode of each of these zones, and the HVAC '
                             'mode and ventilation control of mixed mode only with vrf_mm and ex_mm):\n'
                             + '\n'.join(problems))
-    # The static setpoints of JPN Aqilah 2025, if an output IDF or a zone has it
+    # The static setpoints of JPN Aqilah 2025 and of INT Sun2026 SET, if an output IDF or a zone has one of them
     if setpoint_type == 'temperature' and (
             set(comfort_standard) & set(STATIC_SETPOINT_STANDARDS)
             or any(values.get('comfort_standard') in STATIC_SETPOINT_STANDARDS for values in zones.values())):
@@ -1076,10 +1098,32 @@ def weather_file_standards(standards: Iterable[Any]) -> List[int]:
             and (int(number) in found or int(number) in WEATHER_FILE_METRICS)]
 
 
+def sun2026_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
+    """The arguments of the output IDFs of INT Sun2026 SET (comfort standard 24) of
+    :class:`accim.sim.accis.AddAccis` (``tsv_limit``, ``set_offset``, ``ems_relaxation`` and ``ems_slope``:
+    :data:`SUN2026_FIELDS`) from the values of its form: those whose fields are not empty (the others are None in
+    AddAccis: the band of the paper, no offset, and the defaults of the feedback of the EMS).
+
+    :raises FormError: If a value is not valid (:func:`accim.sim.comfort_hooks.check_sun2026_arguments`).
+    """
+    from accim.sim.comfort_hooks import check_sun2026_arguments
+
+    arguments: Dict[str, Any] = {}
+    for name in SUN2026_FIELDS:
+        text = str(form.get(name, ADD_ACCIS_DEFAULTS[name]) or '').strip()
+        if text:
+            arguments[name] = parse_number(text, name)
+    try:
+        check_sun2026_arguments(**arguments)
+    except ValueError as error:
+        raise FormError(str(error)) from None
+    return arguments
+
+
 def static_setpoint_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
-    """The static setpoints of JPN Aqilah 2025 (``static_heating_setpoint`` and ``static_cooling_setpoint``,
-    :mod:`accim.sim.ems.static_setpoints`) from the values of the form (their defaults of :data:`ADD_ACCIS_DEFAULTS`
-    if the form does not have them).
+    """The static setpoints of JPN Aqilah 2025 and of INT Sun2026 SET (``static_heating_setpoint`` and
+    ``static_cooling_setpoint``, :mod:`accim.sim.ems.static_setpoints`) from the values of the form (their defaults of
+    :data:`ADD_ACCIS_DEFAULTS` if the form does not have them).
 
     :raises FormError: If a value is not a number, or the heating setpoint is not lower than the cooling setpoint.
     """
@@ -1274,7 +1318,8 @@ def zone_arguments_problems(arguments: Mapping[str, Any]) -> List[str]:
 
     :param arguments: The arguments of AddAccis (those of :func:`add_accis_arguments`).
     """
-    from accim.sim.generation import output_name, zone_arguments_errors, zone_input_arguments
+    from accim.sim.generation import (hook_zone_arguments_errors, output_name, zone_arguments_errors,
+                                      zone_input_arguments)
 
     zones = arguments.get('zone_arguments') or {}
     if not zones:
@@ -1287,6 +1332,8 @@ def zone_arguments_problems(arguments: Mapping[str, Any]) -> List[str]:
         found: Dict[str, List[str]] = {}
         for combination in combinations:
             reasons = zone_arguments_errors(zone_input_arguments(generation, combination, zone_input), mixed_mode)
+            # The hook of INT Sun2026 SET (24) sets the setpoints of all the zones of its output IDFs
+            reasons += hook_zone_arguments_errors(combination, zone_input)
             if reasons:
                 found.setdefault('; '.join(reasons), []).append(
                     output_name('model', combination, generation.name_suffix))
@@ -1359,7 +1406,7 @@ def setpoint_ems_code_calls(form: Mapping[str, Any]) -> List[Tuple[str, Dict[str
         # The outdoor metric of the comfort standards defined by their data that the EMS calculates, and that of JPN
         # Aqilah 2025 with the weather file
         common.update(weather_file_arguments(form))
-    # The static setpoints of JPN Aqilah 2025
+    # The static setpoints of JPN Aqilah 2025 and of INT Sun2026 SET
     if set(standards + [values.get('comfort_standard') for values in zones.values()]) & set(STATIC_SETPOINT_STANDARDS):
         common.update(static_setpoint_arguments(form))
 

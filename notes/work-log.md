@@ -15,6 +15,62 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-10 — Comfort standard 24 in `AddAccis`, with its hook and the fallback of the EMS (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the eighth of the extensions that the author asked for ([[../TODO.md]], the entry "`AddAccis` with
+  comfort standard 24 and the fallback of the EMS", which is closed): `AddAccis` writes the output IDFs of comfort
+  standard 24 (INT Sun2026 SET) in one step, with the objects of its hook and of the fallback of the EMS, and with the
+  design that the entry left to the task (its arguments, the comfort temperature and the applicability limits of its
+  zones, the People objects, tests and the golden master).
+- **Affected files**: `accim/sim/accis.py`, `accim/sim/generation.py`, `accim/sim/comfort_hooks.py`,
+  `accim/sim/standards.py`, `accim/sim/preview.py`, `accim/sim/prompts.py`, `accim/sim/ems/setast.py`,
+  `accim/sim/ems/setpoint_lines.py`, `accim/sim/ems/static_setpoints.py`, `accim/sim/ems/inputs.py`,
+  `accim/sim/ems/objects.py`, `accim/sim/ems/programs.py`, `accim/utils/ems_code.py`,
+  `accim/parametric_and_optimisation/funcs_for_besos/param_accis.py`,
+  `accim/parametric_and_optimisation/parameters.py`, `accim/parametric_and_optimisation/params_dicts.py`,
+  `accim/gui/forms.py`, `accim/gui/app.py`, `tests/core/test_sun2026_add_accis.py` (new),
+  `tests/core/test_sun2026_set.py`, `tests/core/test_ems_code.py`, `tests/core/test_zone_arguments.py`,
+  `tests/core/test_gui.py`, `tests/core/test_golden_master.py`, `tests/core/golden_master` (`configs.py`, `runner.py`,
+  `README.md` and the two new golden files), `docs/source/4_detailed use.md`,
+  `docs/source/parametric_and_optimisation.rst`, `CHANGELOG.md`, [[../TODO.md]], [[../DEVLOG.md]], [[decisions.md]],
+  `CAMBIOS_CODIGO_v1.2.0.md` (section 92).
+- **Finding or decision**: (1) The output IDF of comfort standard 24 is the model of the two steps made in one:
+  `AddAccis` writes the model with the ACCIS, sets the arguments of the combination in a model of its own and calls
+  `apply_sun2026_setpoints(..., ems_fallback=True)` with `tsv_limit`, `set_offset` (comfort mode 2 only),
+  `ems_relaxation` and `ems_slope`, so there is one code of the hook and of the feedback. A test compares it, object
+  by object, with the model of the two steps over JPN Aqilah 2025 in comfort mode 0, and their results in EnergyPlus
+  with both backends: the same, digit by digit, but for the outputs of the code of the comfort standard. (2) Comfort
+  standard 24 got EMS code, only in the models prepared for it (`setast.HOOK_COMFORT_MODES`): the static setpoints of
+  the zone in the timesteps without those of the hook or of the feedback. The other programs of the comfort standard
+  needed nothing new: the `else` of their chains gives a comfort standard without a branch no comfort temperature and
+  applicability limits of 50, so every hour is "non applicable cold" for the counters with applicability. The output
+  IDFs of the other comfort standards, and the 31 golden files of before, do not change. (3) What cannot be a comfort
+  standard as the others says so: all the zones of an output IDF of comfort standard 24 have it (`zone_arguments`),
+  `modify_accis` and the parameters of the ACCIS neither give it to a zone nor change the category or the comfort mode
+  of the zones that have it (`modify_set_setpoints` does, in the hook and in the zones), and `compute_setpoints` takes
+  it with the setpoints of the hook only. (4) The first comparison with the model of the two steps differed at the
+  1e-8 to 1e-10 level: that model had been saved with `idf.saveas`, which writes the coefficients of the curves of the
+  VRF systems with 7 digits, while the output IDFs of `AddAccis` keep their text; saved within
+  `numbers_with_all_digits()`, the results are the same. (5) Measured ([[../DEVLOG.md]] has the numbers): one
+  simulation of three days of July takes 2 s with EnergyPlus alone and 50 s with the hook; from the second day, the
+  cooling setpoints of the feedback are 0.20 and 0.22 K above those of the hook on average (0.38 K in absolute value).
+  (6) Tests whose specification changed: the test that fixed that `AddAccis`, the arguments of the zones, the EMS code
+  and the list of the GUI refused comfort standard 24 (`tests/core/test_sun2026_set.py`, renamed), and the cases of
+  comfort standard 24 of the tables of `tests/core/test_ems_code.py` and `tests/core/test_zone_arguments.py`, which
+  expected "has no EMS code"; none skipped or weakened. (7) Two questions are left to the author in a new entry of
+  [[../TODO.md]]: the hours with applicability of the zones of comfort standard 24, and whether `AddAccis` should
+  request the outputs that check 4 needs. The choices are provisional
+  ([[decisions.md#2026-12-10 — Comfort standard 24 in `AddAccis`: the choices of the implementation|the decision]]).
+- **Validation**: the new and changed tests pass (`tests/core/test_sun2026_add_accis.py`, 14; two new cases of
+  `tests/core/test_gui.py`; `tests/core/test_golden_master.py`, 38, with the two new configurations and a new test;
+  `tests/core/test_sun2026_set.py`, `tests/core/test_ems_code.py` and `tests/core/test_zone_arguments.py` with the
+  cases of comfort standard 24 that changed). The whole suite (`tests/core` and `tests/parametric_and_optimisation`,
+  on a copy of the tree, eppy 0.5.69): 2492 passed and 1 skipped, without a failure, in 1 h 23 min 16 s. The docs
+  build: exit 0 in 1 min 54 s, with the 59 lines of warnings that it had before this task. The measurements are in
+  [[../DEVLOG.md]].
+- **Next step**: a faster hook of comfort standard 24 ([[../TODO.md]], the entry of the extensions); then the
+  objectives and constraints of SET comfort, the parametric tab of the GUI and the notebook.
+
 ## 2026-12-10 — The fallback of the EMS for the setpoints of the SET of `apply_set_setpoints` (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the seventh of the extensions that the author asked for ([[../TODO.md]], the entry of the

@@ -555,6 +555,7 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
     from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
     from accim.sim.ems.standard_lines import (WEATHER_FILE_METRICS, built_in_metric, weather_file_definition,
                                               weather_file_lines)
+    from accim.sim.standards import COMFORT_STANDARDS, hook_comfort_standard_error
     from accim.utils.ems_code import get_setpoint_ems_programs
 
     if frequency not in ('hourly', 'timestep'):
@@ -572,6 +573,12 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
     if custom_arguments.get('drift_mode') is not None:
         raise ValueError('compute_setpoints cannot calculate the limiter of the drift of the setpoints (drift_mode): '
                          'it depends on the operative temperature and the occupants of the zone in the simulation.')
+    if hook_setpoints is None and hook_comfort_standard_error(comfort_standard) is not None:
+        # INT Sun2026 SET (24): its EMS code only has the setpoints of the timesteps without those of its hook
+        raise ValueError(f'compute_setpoints cannot calculate the setpoints of comfort standard {comfort_standard} '
+                         f'({COMFORT_STANDARDS[comfort_standard].title}) from the weather file: they are those of its '
+                         f'hook, which depend on the conditions of each zone and of its occupants in the simulation '
+                         f'(give them in hook_setpoints, as accim.utils.verification.verify_accim_simulation does).')
     programs = get_setpoint_ems_programs(comfort_standard, category, comfort_mode,
                                          epw=epw if outdoor_metric_start == 'epw' else None, start_date=start_date,
                                          **custom_arguments)

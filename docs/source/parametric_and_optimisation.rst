@@ -234,6 +234,11 @@ objects from their schedules and set it in each timestep, so
 the setpoints, in the model of the study). The metrics of ``custom_outdoor_metric`` that the EMS calculates begin
 with the running mean of ASHRAE 55 of EnergyPlus, unless the model was given the weather file with
 ``modify_accis(..., custom_outdoor_metric=..., epw=...)`` before the study (``'monthly_mean'`` needs it).
+The parameter ``comfort_standard`` cannot give comfort standard 24 (INT Sun2026 SET) to a model: its setpoints
+are those of a hook, whose objects the model needs (a ``ValueError``; the parameters type
+``'sun2026 setpoints'``, below, prepares the models with them). In a model whose zones have it (an output IDF
+of ``AddAccis`` with comfort standard 24, since 2026-12-10), ``category`` and ``comfort_mode`` cannot change
+those of its zones, which are those of its hook (a ``ValueError`` too).
 ``accim.parametric_and_optimisation.parameters`` also has a class for each of them, which applies it to a model
 (``Clo``, ``Met``, ``AirVelocity``, ``ExpectancyFactor``, ``AdaptiveCoefficientCooling``,
 ``AdaptiveCoefficientHeating``, ``CustAST_metric``, ``CustAST_alpha``, ``CustAST_days``, ``HeatingSetpointMinimum``

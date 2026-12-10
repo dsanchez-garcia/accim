@@ -36,6 +36,175 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-10
+#### [done] Comfort standard 24 (INT Sun2026 SET) in `AddAccis`, with its hook and the fallback of the EMS (branch `claude/parametric-set-setpoints`, #12)
+- Context: the eighth of the extensions that the author asked for on 2026-12-09 (`TODO.md`, the entry "`AddAccis` with
+  comfort standard 24 and the fallback of the EMS", which is closed). Comfort standard 24, the causal SET band of Sun,
+  Brager & Schiavon (2026), had no EMS code: `AddAccis` raised a `ValueError` with it, and its models were made in two
+  steps (the output IDF of another comfort standard, then `apply_sun2026_setpoints`), with the comfort temperature and
+  the applicability limits of that other comfort standard in the outputs and its name in the name of the file. The
+  author asked for `AddAccis` to write it, with the fallback of the EMS; the design of its arguments, of the comfort
+  temperature and the applicability limits of its zones and of the People objects was left to this task (the
+  definition of done of the entry).
+- Changes:
+  - `accim/sim/ems`. Comfort standard 24 has EMS code in the models prepared for it:
+    `setpoint_lines.SETPOINT_LINES[(24, None)]` are the static setpoints of the zone with the tolerance (`set ACST =
+    StaticACST+ACSTtol`, `set AHST = StaticAHST+AHSTtol`), those of the timesteps in which neither the hook nor the
+    feedback of the EMS gives the setpoints (the first one of each environment with the EMS backend, and those with an
+    activity level of 0), whatever the comfort mode is; `setast.HOOK_COMFORT_MODES = {24: [1, 2]}` gives it the
+    subprogram `SetAST_CS24_0`, which `master_program_lines` and `subprograms` write only when comfort standard 24 is
+    given (`_comfort_modes`), so the models with the code of all the comfort standards, and the golden files, do not
+    change; `static_setpoints.COMFORT_STANDARDS` is `{23, 24}`, so its zones have the inputs `StaticAHST` and
+    `StaticACST` (20 and 28 °C by default, `static_heating_setpoint` and `static_cooling_setpoint`). The other
+    programs of the comfort standard of the zones (`set_comfort_standard_code`) are those that a comfort standard
+    without a branch in their chains already got: `SetAppLimits` sets the four applicability limits to 50, `ApplyCAT`
+    and `SetComfTemp` do nothing, `CountHours_<zone>` has the branch of PMOT, and `SetVST` takes the midpoint of the
+    setpoints out of the limits. Comments of `inputs.py`, `objects.py` and `programs.py`.
+  - `accim/sim/generation.py`. `GenerationArguments` has `tsv_limit`, `set_offset`, `ems_relaxation` and `ems_slope`
+    (None by default) and no longer refuses comfort standard 24; `combinations` gives those of its categories (80, 90)
+    and comfort modes (1, 2), and skips those of comfort mode 2 without `set_offset`, with a warning that names them;
+    `zone_arguments_errors` takes comfort standard 24 with its comfort modes; the new
+    `hook_zone_arguments_errors(combination, zone_arguments)` gives the reasons why a zone cannot have another comfort
+    standard, category or comfort mode in an output IDF of comfort standard 24, nor comfort standard 24 in another
+    output IDF; the new `hook_setpoints_arguments(args, combination)` gives the arguments of `apply_sun2026_setpoints`
+    for a combination of comfort standard 24 (its comfort mode and category, `tsv_limit`, `set_offset` with comfort
+    mode 2 only, `ems_fallback=True`, `ems_relaxation`, `ems_slope`), and None for the others.
+  - `accim/sim/accis.py`. `AddAccis(..., tsv_limit=None, set_offset=None, ems_relaxation=None, ems_slope=None)`, after
+    `idf_writer`: the four are checked before any model is read (`comfort_hooks.check_sun2026_arguments`), each input
+    IDF with the ACCIS is checked for the hook before any output IDF is written (`_check_sun2026_model`, which names
+    the input IDF: the schedules of the People objects that the hook and the Pierce model need), and a warning tells
+    of those given that no output IDF uses (`_warn_unused_sun2026_arguments`: without comfort standard 24 or with the
+    PMV-based setpoints, and `set_offset` without comfort mode 2). `_write_output_idfs` reads a model of its own for
+    each output IDF of comfort standard 24 (the objects of its hook are not those of the other output IDFs, which are
+    still one model saved with the arguments of each combination), sets the arguments of the combination in it and
+    then calls `apply_sun2026_setpoints(idf, **hook_arguments)`, after the minimum heating setpoints of the zones,
+    which the hook reads for its warning. The message of the estimated size of the results has a note with the number
+    of output IDFs of comfort standard 24 of each input IDF, whose outputs of the hook the estimate does not count
+    (`_results_size_message(sizes, output_idfs, hook_idfs=0)`). `modify_accis` raises a `ValueError` when a zone would
+    get comfort standard 24 (in all the zones or in `zone_arguments`, also in the models of earlier versions), or
+    another category or comfort mode in a zone that has it (`_check_hook_standard_zones`, before anything changes);
+    the other arguments of those zones are changed as those of any zone, and a zone can leave comfort standard 24 (it
+    keeps the objects of the hook, as a model of the two steps). The docstrings of `AddAccis` and `modify_accis`.
+  - `accim/sim/comfort_hooks.py`. New: `check_sun2026_arguments(tsv_limit, set_offset, ems_relaxation, ems_slope)`
+    (the checks of `sun2026_set_setpoints` and of the fallback, without the warning of the extrapolation, which the
+    function that prepares each model gives) and `check_sun2026_model(building)` (what `apply_sun2026_setpoints` with
+    the fallback needs of a model, without changing it), both in `__all__`. `modify_set_setpoints` keeps the inputs
+    `CAT` and `ComfMod` of the zones of comfort standard 24 in step with the category and the comfort mode of the hook
+    (`_set_hook_standard_inputs`; the zones of another comfort standard, those of the models of the two steps, keep
+    theirs). The docstring of `apply_sun2026_setpoints`.
+  - `accim/sim/standards.py`. `hook_comfort_standard_error(24)` is now the reason why a zone cannot get comfort
+    standard 24 by changing its comfort standard only ("…needs the objects of the hook of the backend of the Python
+    API of EnergyPlus that sets its setpoints and of the feedback of the EMS that follows them (ems_fallback=True):
+    generate the model with AddAccis (comfort_standard=[24]), or with another comfort standard and prepare it with
+    accim.sim.comfort_hooks.apply_sun2026_setpoints"), instead of "…has no EMS code…".
+  - `accim/utils/ems_code.py`. `get_setpoint_ems_code`, `get_setpoint_ems_programs` and `print_setpoint_ems_code` take
+    comfort standard 24, with a header that says that its setpoints are those of its hook or of the feedback of the
+    EMS and that the code is that of the timesteps without them (the category and the comfort mode, "of the setpoints
+    of its hook").
+  - `accim/sim/preview.py`. `compute_setpoints` raises a `ValueError` with comfort standard 24 without
+    `hook_setpoints` (its setpoints depend on the simulation); with them, it gives the setpoints of the hook and the
+    static ones in the timesteps without them, `ComfTemp` NaN and `applicable` 0. `accim/sim/prompts.py`: a comment
+    (the prompts still do not offer comfort standard 24, whose arguments they do not ask).
+  - `accim/parametric_and_optimisation/funcs_for_besos/param_accis.py`. `modify_ComfStand` raises a `ValueError` when
+    it would give comfort standard 24 to a model whose zones do not have it (`_check_hook_standard`; before, the zones
+    got a comfort standard without EMS code and EnergyPlus stopped at the first timestep), and `modify_CAT` and
+    `modify_ComfMod` when they would change those of the zones of comfort standard 24 (`_check_hook_standard_input`).
+    Docstrings of `parameters.py` and a comment of `params_dicts.py` (the static setpoints).
+  - `accim/gui`. `forms.comfort_standard_choices(hook_standards=True)` has comfort standard 24 (the table of the zones
+    asks for it without, `zone_field_choices`); `forms.SUN2026_FIELDS` (the four arguments, empty by default),
+    `SUN2026_STANDARDS`, `sun2026_arguments(form)` and `STATIC_SETPOINT_STANDARDS = (23, 24)`; `add_accis_arguments`
+    passes the four arguments with comfort standard 24 and the setpoint type `temperature`, before the zones are
+    checked (the offset decides whether comfort mode 2 gives output IDFs), and `zone_arguments_problems` has the
+    reasons of `hook_zone_arguments_errors`. `app.py`: the four fields in the frame of the comfort models, enabled
+    with comfort standard 24 (`sun2026_widgets`), and the message of no output IDFs names the offset of comfort mode
+    2.
+  - Golden master. `tests/core/golden_master/configs.py`: `b23_vrf_ac_sun2026` (`vrf2zones`, comfort standards 1 and
+    24, categories 1, 80 and 90, comfort modes 1 and 2, with the defaults of the arguments: 4 output IDFs, two of each
+    comfort standard, since comfort mode 2 of 24 gives none without the offset) and `b24_vrf_mm_sun2026_arguments`
+    (`vrf_mm`, comfort standard 24 with `tsv_limit=0.7`, `set_offset=2.5`, `ems_relaxation=0.4`, `ems_slope=0.9`, the
+    static setpoints 19 and 27 °C and a minimum heating setpoint of 18 °C; HVAC modes 0 and 2 and ventilation controls
+    0 and 2: 6 output IDFs), and `NOT_IN_LEGACY`, the configurations that accim 0.x cannot run. `runner.py`:
+    `names_to_write(only, legacy)`, with which `write --legacy` skips them (and says so). Their golden files,
+    `golden/b23_vrf_ac_sun2026.txt.xz` and `golden/b24_vrf_mm_sun2026_arguments.txt.xz`, are the outputs of this day;
+    the other 31 did not change (the test compares them). The README (33 configurations).
+  - Documentation. `docs/source/4_detailed use.md`: section 4.2 (the table of the arguments, with a row for the four
+    new ones; the comfort standard in the table of the comfort standards and a paragraph after it; the list of the
+    arguments), 4.2.1 (the zones, `modify_accis`), 4.3 and 4.3.1 (the EMS code of the setpoints, `compute_setpoints`),
+    4.6.1 (check 4 needs the outputs of `add_people_input_outputs`), 4.9 (the kept hooks), 4.9.3 (the two ways, and a
+    new part, *Comfort standard 24 in `AddAccis`*, with two examples run as they are written: the arguments, the
+    categories, comfort modes and zones, the EMS code and the counters of the hours, the simulation with each backend
+    and its measurement, the equivalence with the model of the two steps, and how to change it and check it) and 4.10
+    (the GUI). `docs/source/parametric_and_optimisation.rst`: what the parameters of the ACCIS do with comfort
+    standard 24. `CHANGELOG.md`: besides the entries of this task, two sentences of the entries of comfort standard 24
+    and of its fallback of the EMS (*Added* of Unreleased), which said that `AddAccis` does not take it, say since
+    when it does.
+  - Tests. New: `tests/core/test_sun2026_add_accis.py` (14: the EMS code of comfort standard 24; its combinations and
+    the warning of comfort mode 2 without the offset; the arguments of the zones; `compute_setpoints`; `AddAccis` in
+    full air-conditioning and in mixed mode with the four arguments, next to INT EN16798, whose output IDFs are byte
+    by byte those of a call without comfort standard 24; the output IDF against the model of the two steps, object by
+    object, in `vrf_ac` and `vrf_mm`; the errors before any output IDF is written; the warnings of the arguments that
+    are not used; `modify_accis`; the parameters of the ACCIS; and two with EnergyPlus, below), two in
+    `tests/core/test_gui.py` (the form, and the window with its four fields), `b23`, `b24` and
+    `test_the_configurations_of_comfort_standard_24_are_not_run_with_accim_0_x` in `tests/core/test_golden_master.py`.
+    Tests whose specification changed with this task, none skipped or weakened: (1)
+    `test_comfort_standard_24_has_no_ems_code` of `tests/core/test_sun2026_set.py`, which fixed that `AddAccis`, the
+    arguments of the zones, the EMS code of the setpoints and the list of the GUI refused comfort standard 24, is now
+    `test_comfort_standard_24_needs_the_objects_of_its_hook`: the new message of `hook_comfort_standard_error`, and
+    the four take it; (2) the case of comfort standard 24 of `test_the_arguments_that_give_no_setpoints_are_rejected`
+    of `tests/core/test_ems_code.py` ("has no EMS code") is replaced by two: comfort mode 3 and category 85 are not
+    those of comfort standard 24; (3) the case of comfort standard 24 of
+    `test_the_arguments_of_a_zone_must_give_setpoints` of `tests/core/test_zone_arguments.py` (the same message) is
+    replaced by three: its category and comfort mode are valid, comfort mode 3 and category 85 are not; (4) the
+    docstring of `tests/core/test_golden_master.py` (33 configurations).
+- Measurements (2026-12-10; the sample model in Seville, EnergyPlus 25.1, 6 timesteps per hour, pythermalcomfort
+  4.8.1, outputs at timestep frequency; the People objects of the model: 1.06 met, 0.137 m/s, 0.5 clo in summer; the
+  output IDF of comfort standard 24, category 80, comfort mode 1, with the defaults):
+  - The output IDF against the model of the two steps (`AddAccis` with JPN Aqilah 2025 in comfort mode 0, whose
+    setpoints are the same static ones, then `apply_sun2026_setpoints(ems_fallback=True)`, saved with all the digits
+    of its numbers): the same objects, but for the EMS programs of the comfort standard (`SetAST_CS24_0` against
+    `SetAST_CS23_0` and `SetAST_CS23_1`; `ApplyCAT`, `SetAST_Master`, `SetAppLimits`, `SetComfTemp`,
+    `CountHours_<zone>`, `SetInputData_<zone>` and, in mixed mode, `SetVST`). A first comparison of their results
+    differed at the 1e-8 to 1e-10 level: the model of the two steps had been saved with `idf.saveas`, which writes the
+    coefficients of the curves of the VRF systems with 7 digits; saved within `numbers_with_all_digits()`, the results
+    are the same.
+  - 15 to 17 July in full air-conditioning (432 timesteps; `tests/core/test_sun2026_add_accis.py` reproduces it): with
+    the EMS backend, and with the backend of the API and the hook that each model keeps, the results of the two models
+    are the same, digit by digit, but for 17 of the 118 columns, those of the code of the comfort standard: the
+    comfort temperature (0 with comfort standard 24), the inputs and the applicability limits that the ACCIS reports
+    (`z_test_*`: the limits are 50) and the hours with applicability (all of them `Discomfortable Non Applicable Cold
+    Hours` with comfort standard 24). The same in mixed mode (HVAC mode 2, ventilation control 0) in those days, in
+    which the windows of the zones do not open, with both backends; and from 15 to 17 May, in which they open in 106
+    and 118 of the 432 timesteps, with the EMS backend (the test).
+  - The feedback against the hook, in those days of July, in Block1_Zone1 / Block1_Zone2 (the setpoints without the
+    tolerance; the feedback with EnergyPlus alone minus the hook): the first three cooling setpoints are 28.0 (the
+    static one), 28.61 and 28.63 °C with the feedback, against 28.54 / 28.52, 28.54 and 28.58 °C with the hook; from
+    the second day (288 timesteps), cooling setpoints +0.198 / +0.222 K on average (0.375 / 0.382 K in absolute value,
+    1.44 / 1.42 K at most), heating setpoints +0.061 / +0.077 K (0.121 / 0.208 K in absolute value, 0.50 / 0.67 K at
+    most).
+  - The time of one simulation of those three days (with the whole suite of the commit before running on the same
+    server): 2.1 and 2.2 s with the EMS backend (two runs), 49.9 and 49.3 s with the backend of the API and the hook
+    that the model keeps.
+  - Check 4 of `verify_accim_simulation`: on the output IDF simulated with its hook, once `add_people_input_outputs`
+    has requested the outputs that the sensors of the hook read, the hook gives its setpoints in the 432 timesteps and
+    there is no mismatch (the SET, the causal TSV and the hours within the band are checked in 431: not in the first
+    one, whose sensor of the mean air temperature read that of the timestep before it); on the simulation with the EMS
+    backend, the zones are not checked (no hook ran: the setpoints are those of the fallback of the EMS).
+- Verification (the server of the author: Windows 11, Python 3.14.3, EnergyPlus 25.1, eppy 0.5.69, pythermalcomfort
+  4.8.1):
+  - The new and the changed test modules, in the whole suite below: `tests/core/test_sun2026_add_accis.py` (14 passed
+    in 2 min 18 s), `tests/core/test_gui.py` (155 passed, two more than before), `tests/core/test_golden_master.py`
+    (38 passed in 53 s, three more than before), `tests/core/test_sun2026_set.py` (32 passed, as before, one of them
+    with its new name), `tests/core/test_ems_code.py` (36 passed, one more than before) and
+    `tests/core/test_zone_arguments.py` (34 passed, two more than before).
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): 2492 passed and 1 skipped (that of EnergyPlus
+    26.1), without a failure, in 1 h 23 min 16 s: the 2471 tests of the entry below and 22 more. The copy had the
+    code, the tests, the docs and the notes of this entry; after the run, only these totals were written in this file
+    and in `notes/work-log.md`.
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`, on a copy, with the docs of this commit): exit 0
+    in 1 min 54 s, with the 59 lines of warnings that it had before this task.
+- Next step: a faster hook of comfort standard 24 (`TODO.md`, the entry of the extensions): the 50 s of the three days
+  above against the 2 s of EnergyPlus alone are its subject; measure first where they go.
+
 #### [done] The fallback of the EMS for the setpoints of the SET of `apply_set_setpoints` (branch `claude/parametric-set-setpoints`, #12)
 - Context: the seventh of the extensions that the author asked for on 2026-12-09 (`TODO.md`, the entry of the
   extensions). Comfort standard 24 had a fallback in the EMS since 2026-11-18 (`accim.sim.ems.set_feedback`,

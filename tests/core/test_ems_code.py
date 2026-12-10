@@ -112,9 +112,13 @@ def test_the_inputs_of_the_custom_model():
 
 @pytest.mark.parametrize('arguments, message', [
     (dict(comfort_standard=25), 'comfort_standard 25 is not a comfort standard'),
-    # INT Sun2026 SET is set by a hook of the API backend, without EMS code (task F1)
-    (dict(comfort_standard=24, category=80, comfort_mode=1),
-     r'comfort standard 24 \(24 = INT Sun, Brager & Schiavon 2026 \(causal SET band\)\) has no EMS code'),
+    # INT Sun2026 SET is set by a hook of the API backend (task F1); since 2026-12-10 it has the EMS code of the
+    # timesteps without the setpoints of its hook (AddAccis writes its output IDFs: tests/core/
+    # test_sun2026_add_accis.py; until then it had none, which this entry fixed), with the comfort modes of the hook
+    (dict(comfort_standard=24, category=80, comfort_mode=3),
+     r'comfort_standard 24 has no setpoints with comfort_mode 3 \(valid: \[1, 2\]\)'),
+    (dict(comfort_standard=24, category=85, comfort_mode=1),
+     r'category 85 is not a category of comfort_standard 24 \(valid: \[80, 90\]\)'),
     (dict(comfort_standard=1, category=80),
      r'category 80 is not a category of comfort_standard 1 \(valid: \[1, 2, 3\]\)'),
     (dict(comfort_standard=4, comfort_mode=1),

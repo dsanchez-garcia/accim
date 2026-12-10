@@ -62,8 +62,8 @@ class InputVariable:
         setpoint and the maximum cooling setpoint, :mod:`accim.sim.ems.setpoint_limits`, and the limiter of the drift
         of the setpoints, :mod:`accim.sim.ems.drift_limiter`); their default is None.
     :ivar static_only: True for the inputs of the static setpoints of the comfort standards whose standard does not
-        give them (JPN Aqilah 2025, :mod:`accim.sim.ems.static_setpoints`), which only the zones of these comfort
-        standards have.
+        give them (JPN Aqilah 2025, :mod:`accim.sim.ems.static_setpoints`; also those of INT Sun2026 SET in the
+        timesteps without the setpoints of its hook), which only the zones of these comfort standards have.
     """
 
     variable: str

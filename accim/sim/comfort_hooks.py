@@ -162,6 +162,8 @@ __all__ = [
     'athb_met',
     'athb_pmv',
     'causal_tsv',
+    'check_sun2026_arguments',
+    'check_sun2026_model',
     'fanger_pmv',
     'hook_from_file',
     'hook_from_model',
@@ -2196,14 +2198,20 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
     with that of accim (``notes/decisions.md``, task E-F1). The minimum and maximum of the setpoints of the zones
     (``heating_setpoint_minimum`` and ``cooling_setpoint_maximum`` of B5) bound its setpoints after the inversion: give
     them before this function, which reads the minimums for the warning of the hook (see
-    :class:`Sun2026SetpointHook`). Comfort standard 24 has no EMS code of its own: :class:`accim.sim.accis.AddAccis`
-    cannot write it, and the EMS backend cannot run the hook; with ``ems_fallback`` (since accim 1.2.0, way (a) of v03
-    A6), the model also gets a feedback in the EMS on the SET of the previous timestep that EnergyPlus calculates
-    (:mod:`accim.sim.ems.set_feedback`), which gives the setpoints when the hook does not: the model then runs with the
-    EMS backend (and with the backend of the API without the hook), with setpoints that follow those of the hook with a
-    delay of one timestep and the difference between the SET of the Pierce model of EnergyPlus and that of
-    pythermalcomfort. The comfort temperature and the applicability limits of the zones stay those of their comfort
-    standard.
+    :class:`Sun2026SetpointHook`). The EMS backend cannot run the hook; with ``ems_fallback`` (since accim 1.2.0, way
+    (a) of v03 A6), the model also gets a feedback in the EMS on the SET of the previous timestep that EnergyPlus
+    calculates (:mod:`accim.sim.ems.set_feedback`), which gives the setpoints when the hook does not: the model then
+    runs with the EMS backend (and with the backend of the API without the hook), with setpoints that follow those of
+    the hook with a delay of one timestep and the difference between the SET of the Pierce model of EnergyPlus and that
+    of pythermalcomfort. The comfort temperature and the applicability limits of the zones stay those of their comfort
+    standard, whose setpoints the zones have in the timesteps without those of the hook or of the feedback.
+
+    :class:`accim.sim.accis.AddAccis` writes the output IDFs of comfort standard 24 with this function and the fallback
+    (``comfort_standard=[24]``, since 2026-12-10; before, it did not take it, and the model was generated with another
+    comfort standard and prepared with this function, which is still the way to have its setpoints over those of that
+    comfort standard): their zones have comfort standard 24, whose EMS code gives them their static setpoints
+    (:mod:`accim.sim.ems.static_setpoints`) in those timesteps, with neither a comfort temperature nor applicability
+    limits. :func:`check_sun2026_model` checks a model for this function without changing it.
 
     :param building: The model (eppy), changed in place.
     :param comfort_mode: 1 or 'SET band' (the default), or 2 or 'SET neutral +/- offset'.
@@ -2284,6 +2292,46 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
     _keep_arguments(building, hook, ems_fallback=1 if ems_fallback else None, ems_relaxation=ems_relaxation,
                     ems_slope=ems_slope)
     return hook
+
+
+def check_sun2026_arguments(tsv_limit: Any = None, set_offset: Any = None, ems_relaxation: Any = None,
+                            ems_slope: Any = None) -> None:
+    """Check the arguments of comfort standard 24 that :class:`accim.sim.accis.AddAccis` takes for its output IDFs
+    (since 2026-12-10; those of :func:`apply_sun2026_setpoints`), each one by itself and before any model is read.
+    The warning of a band of TSV that the paper does not publish is not given here: the function that prepares each
+    model gives it.
+
+    :param tsv_limit: The half-width of the band of TSV, or None for that of the paper.
+    :param set_offset: The offset of the setpoints of comfort mode 2 from the neutral SET (K of SET), or None.
+    :param ems_relaxation: The relaxation of the feedback of the EMS, or None for its default.
+    :param ems_slope: The slope of the feedback of the EMS (K/K), or None for its default.
+    :raises ValueError: If one is not valid.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        sun2026_set_setpoints(1, tsv_limit)
+        if set_offset is not None:
+            sun2026_set_setpoints(2, tsv_limit, set_offset)
+    _ems_fallback_arguments(True, ems_relaxation, ems_slope, 'zone', None)
+
+
+def check_sun2026_model(building) -> None:
+    """Check that a model with the ACCIS can be prepared for comfort standard 24 with the fallback of the EMS
+    (:func:`apply_sun2026_setpoints` with ``ems_fallback=True``), without changing it:
+    :class:`accim.sim.accis.AddAccis` checks each input IDF with it before it writes any output IDF of comfort standard
+    24 (since 2026-12-10).
+
+    :param building: The model (eppy), with the ACCIS.
+    :raises ValueError: As :func:`apply_sun2026_setpoints`, for what depends on the model only: it has no ACCIS of accim
+        1.0.0 or later, has already the objects of the SET or of the ATHB, or its People objects have not the schedules
+        that the hook and the Pierce model need (or no empty field for the Pierce model).
+    """
+    from accim.sim.people import _comfort_model_changes
+
+    keys = _model_zones(building, 'comfort standard 24 (INT Sun2026 SET)', _HOOK_SENSOR_PREFIXES, running_mean=False)
+    _people_inputs(building, list(keys), ['met', 'clo', 'air_speed'], pierce=True)
+    # The changes of the Pierce model, which are not made
+    _comfort_model_changes(building, ['Pierce'])
 
 
 # The arguments of the hooks that the models keep (since accim 1.2.0) ------------------------------------------------
@@ -2609,6 +2657,21 @@ def _kept_feedback(building, hook: SetSetpointHook, values: Mapping[str, Any]) -
                           hook.temperature_range, causal[1], causal[2], activity_prefix=_PEOPLE_SENSORS['activity'])
 
 
+def _set_hook_standard_inputs(building, hook: 'Sun2026SetpointHook') -> None:
+    """Keep the category and the comfort mode of the zones of comfort standard 24 of a model (the inputs CAT and
+    ComfMod of their programs SetInputData_<zone>, in the output IDFs of :class:`accim.sim.accis.AddAccis` with it,
+    since 2026-12-10) in step with those of its hook, which :func:`modify_set_setpoints` has changed: the EMS code of
+    comfort standard 24 reads neither, but they say which setpoints the model has, as its file name does. The zones of
+    another comfort standard (the models prepared with :func:`apply_sun2026_setpoints` after it) keep theirs."""
+    from accim.sim.ems.inputs import input_programs, read_inputs, set_inputs
+
+    values = {name: value for name, value in (('CAT', hook.category), ('ComfMod', hook.comfort_mode))
+              if value is not None}
+    for program in input_programs(building).values():
+        if read_inputs(program).get('ComfStand') == hook.comfort_standard:
+            set_inputs(program, values)
+
+
 def _modified_occupants_input(values: Mapping[str, Any], name: str, value: Any) -> float:
     """The new number of an input of the occupants (``met``, ``clo`` or ``air_speed``) of the arguments that a model
     keeps, for the functions that change them.
@@ -2676,7 +2739,10 @@ def modify_set_setpoints(building, check: bool = True, **arguments) -> None:
 
     In the models with the fallback of the EMS, of either function, the programs of the feedback
     (``SetSETFeedback_<zone>``) are written again with the new setpoints of the SET, band, range, relaxation and
-    slope, so the model simulated with EnergyPlus alone has them too.
+    slope, so the model simulated with EnergyPlus alone has them too. In the output IDFs of comfort standard 24 of
+    :class:`accim.sim.accis.AddAccis` (since 2026-12-10), whose zones have that comfort standard, the category and the
+    comfort mode of the zones (the inputs CAT and ComfMod of their programs SetInputData_<zone>) follow those of the
+    hook: :func:`accim.sim.accis.modify_accis` does not change them in those zones.
 
     ``method``, ``tr_mode``, ``ems_fallback`` and whether the hook reads ``met``, ``clo`` and ``air_speed`` from the
     People objects cannot be changed: they change the sensors, outputs and programs of the model (prepare the model
@@ -2781,6 +2847,9 @@ def modify_set_setpoints(building, check: bool = True, **arguments) -> None:
             raise ValueError(f"ems_slope must be greater than 0, not {new['ems_slope']!r}.")
         _kept_feedback(building, hook, new)
     set_hook_arguments(building, new)
+    if kind.kept_kind == Sun2026SetpointHook.kept_kind:
+        # The zones of comfort standard 24 of the output IDFs of AddAccis say the category and the comfort mode too
+        _set_hook_standard_inputs(building, hook)
 
 
 def _modify_pmv_setpoints(building, kept_kind: int, check: bool, arguments: Mapping[str, Any]) -> None:
