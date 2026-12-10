@@ -11,6 +11,69 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-10 — The arguments of the hooks of the ATHB and of the PMV in the model, and their parameters types: the choices of the implementation
+
+- **Status**: provisional, pending author (Claude Code, on the server of the author; on 2026-12-09 he asked for the
+  arguments of the hooks of the ATHB and of the PMV in the model, with their parameters types of the parametric
+  module, with the design of the EMS program `HookArguments` that he had accepted for the hooks of the SET; these are
+  the choices that he has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Context**: the models of `apply_set_setpoints` and `apply_sun2026_setpoints` keep the arguments of their hooks
+  since 2026-12-09 (the entries of that day, below), and the parametric module has their parameters types. Doing the
+  same for the hooks of the ATHB (`AthbSetpointHook`) and of the PMV as temperature setpoints (`PmvSetpointHook`)
+  needed choices about what the models keep, the functions that change it, and the names of the parameters types
+  and of their parameters.
+- **Decision**:
+  1. **The kinds.** The same program and the same lines, with two more kinds: 3, the ATHB; 4, the PMV (1 and 2 are
+     the SET and comfort standard 24). `hook_from_model` and `hook_from_file` make the hook of the kind kept.
+  2. **What is kept.** Numbers only, as before. The ATHB keeps a clothing insulation only when one is given: no
+     line for `clo='adaptive'`, its default, since an argument without its line is its default (a code for it, such
+     as 0 clo, would be a number with another meaning). The PMV keeps `relative_air_speed` as 1 or 0, and the mode
+     of the mean radiant temperature by its code, as the hooks of the SET.
+  3. **A function for each hook.** `modify_athb_setpoints` and `modify_pmv_hook_setpoints`, beside
+     `modify_set_setpoints` (of the SET and of comfort standard 24), instead of one function for the four hooks:
+     the arguments of each are those of its function (`modify_set_setpoints` has those of the SET in its name and
+     among its arguments, `set_midpoint` and `set_band`), and each one refuses the models of the other hooks with a
+     message that names the function that changes them.
+  4. **The names of the parameters types**: `'athb setpoints'` and `'pmv hook setpoints'`, after `'set setpoints'`
+     and the functions `apply_athb_setpoints` and `apply_pmv_hook_setpoints`. Not `'pmv setpoints'`: the
+     parameters types `'apmv setpoints'` and `'epmv setpoints'` are those of the Fanger thermostats, which need no
+     hook, and `apply_pmv_setpoints` is their function without adaptation.
+  5. **The names of the parameters**: `athb_cooling_setpoint`, `athb_heating_setpoint`, `athb_met`,
+     `athb_air_speed` and `athb_clo`; `pmv_hook_cooling_setpoint`, `pmv_hook_heating_setpoint`, `pmv_hook_met`,
+     `pmv_hook_clo` and `pmv_hook_air_speed`. The modifier of a parameter is found by its name whatever the
+     parameters type is (`params_dicts.all_params`), and `pmv_cooling_setpoint`, `pmv_heating_setpoint` and
+     `pmv_setpoint` are parameters of `'apmv setpoints'` and `'epmv setpoints'`: so the parameters of the PMV of the
+     hook have a prefix of their own, and the two of its setpoints have not the names of the arguments of
+     `apply_pmv_hook_setpoints` (`pmv_cooling_setpoint`, `pmv_heating_setpoint`), which the documentation says.
+  6. **What is not a parameter.** `tr_mode` and `relative_air_speed` (which change the model of the occupants, not
+     a value of it), and the tolerance, the iterations and the range of the bisection, are those of
+     `setpoints_arguments` in all the simulations of a study, as the same arguments of the SET are. No midpoint and
+     band parameters for these two pairs of setpoints: the author asked for those of the SET; the ranges of both
+     setpoints must not overlap in the samplings that take ranges and in the optimisations (the documentation
+     says it, `sampling_full_set` leaves the crossed rows out and `run_parametric_simulation` stops for a plan
+     with them).
+  7. **`athb_clo` takes numbers in a study.** `set_parameters` makes numbers of the options of all the parameters
+     (rounded to two decimals), so `'adaptive'` cannot be an option of a list beside a clothing insulation:
+     `set_parameters` raises the `ValueError` of that conversion. The modifier called by itself
+     (`param_hooks.modify_athb_clo`) and `modify_athb_setpoints` take it. The comparison of the clothing of the
+     adaptation with a fixed one is made with two studies, or with a model prepared with `'adaptive'` and no
+     `athb_clo`. Changing that conversion for one parameter, or a number that stands for `'adaptive'`, was left
+     aside (for the author, if he wants that option in a study).
+  8. **Where the code is.** A new module of modifiers, `funcs_for_besos/param_hooks.py` (`param_set.py` is that of
+     the SET). `set_setpoints.py` keeps its name and that of `SET_PARAMETERS_TYPES`, now with the four types: they
+     are the checks of the setpoints that a hook gives, and renaming them would change the imports of `main.py`
+     and of the tests for nothing. `check_hook_backend` takes the parameters type for its messages (which name the
+     SET, the ATHB or the PMV) instead of reading the kind from each model.
+- **Consequences**: a model that `apply_athb_setpoints` or `apply_pmv_hook_setpoints` prepared before this change
+  (accim 1.2.0 is not released; the commits before 2026-12-10) keeps no arguments: `hook_from_model` gives `None`
+  for it and the parametric module refuses it, with a message that says to prepare it again. The models of these
+  two functions have one more object, the EMS program `HookArguments`, which nothing runs; EnergyPlus 25.1 reads
+  its lines, the negative setpoint among them, without a warning. If the author prefers other names for the
+  parameters types or their parameters, they are in `main.py` (the three constructors and the checks of
+  `parameters_type`), `set_setpoints.py` (`SET_PARAMETERS_TYPES`, `_SETPOINT_PAIRS`), `params_dicts.py`,
+  `parameters.py`, `param_hooks.py`, `param_accis.py` (`drop_invalid_param_combinations`), the two test modules
+  and the documentation.
+
 ## 2026-12-09 — The sensitivity analysis with the setpoints of the SET: a range of `tsv_limit` is refused, and the plans stay as they are
 
 - **Status**: provisional, pending author (Claude Code, on the server of the author; he asked for the sensitivity

@@ -142,7 +142,9 @@ def _run_energyplus_with_kept_hook(building_path, out_dir=None, epw=None, err_di
     Raises
     ------
     ValueError
-        If the model keeps no arguments of a hook (the models of the hooks of the ATHB and of the PMV).
+        If the model keeps no arguments of a hook (a model prepared for a hook without them: the functions of accim
+        1.2.0 or later that prepare the models for the hooks of the SET, of comfort standard 24, of the ATHB and of
+        the PMV keep them).
     RuntimeError
         If the simulation fails.
 
@@ -165,10 +167,12 @@ def _run_energyplus_with_kept_hook(building_path, out_dir=None, epw=None, err_di
             'programs ApplyHookSetpoints_<zone> of accim.sim.comfort_hooks), and it does not keep the arguments of the '
             'hook, so the parametric module cannot make it: EnergyPlus alone would simulate the model with the '
             'setpoints of the comfort standard of its zones and the outputs of the hook at 0. The models keep the '
-            'arguments of the hooks of the setpoints of the SET (apply_set_setpoints) and of comfort standard 24 '
-            "(apply_sun2026_setpoints) of accim 1.2.0 or later (the parameters types 'set setpoints' and 'sun2026 "
-            "setpoints'), not those of the hooks of the ATHB and of the PMV; comfort standard 24 can also have the "
-            'fallback of the EMS (ems_fallback=True), which needs no hook.')
+            'arguments of the hooks of the setpoints of the SET (apply_set_setpoints), of comfort standard 24 '
+            '(apply_sun2026_setpoints), of the ATHB (apply_athb_setpoints) and of the PMV (apply_pmv_hook_setpoints) '
+            "when those functions of accim 1.2.0 or later prepare them (the parameters types 'set setpoints', "
+            "'sun2026 setpoints', 'athb setpoints' and 'pmv hook setpoints'): prepare the model again with its "
+            'function; comfort standard 24 can also have the fallback of the EMS (ems_fallback=True), which needs no '
+            'hook.')
     output_directory = os.fspath(out_dir) if out_dir else os.path.dirname(os.path.abspath(building_path))
     verbose = stdout_mode == 'Verbose'
     if not verbose:
@@ -207,10 +211,10 @@ def _ensure_run_energyplus_runs_setpoint_hooks():
     ``run_energyplus`` reads the text of each file: the model with zones that need a hook (those with the programs
     ``ApplyHookSetpoints_<zone>`` and without the fallback of the EMS of comfort standard 24) is simulated with the
     backend of the API and the hook that the model keeps (``_run_energyplus_with_kept_hook``; since accim 1.2.0, the
-    models keep the arguments of the hooks of the setpoints of the SET and of comfort standard 24, as the modifiers of
-    the parameters of the study have changed them), and an error is raised for the models that keep none (those of the
-    hooks of the ATHB and of the PMV), which until now were simulated without their setpoints. The other models are
-    simulated by BESOS as before.
+    models keep the arguments of the hooks of the setpoints of the SET, of comfort standard 24, of the ATHB and of the
+    PMV, as the modifiers of the parameters of the study have changed them), and an error is raised for the models
+    that keep none (those prepared for a hook without them), which until now were simulated without their setpoints.
+    The other models are simulated by BESOS as before.
 
     Parameters
     ----------

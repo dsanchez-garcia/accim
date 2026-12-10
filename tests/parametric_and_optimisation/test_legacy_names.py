@@ -31,7 +31,12 @@ PARAMETERS_WITHOUT_LEGACY_NAMES = {'expectancy_factor', 'clothing_insulation', '
                                    # setpoints')
                                    'set_cooling_setpoint', 'set_heating_setpoint', 'set_midpoint', 'set_band',
                                    'set_met', 'set_clo', 'set_air_speed', 'set_air_speed_heating', 'tsv_limit',
-                                   'set_offset', 'ems_relaxation', 'ems_slope'}
+                                   'set_offset', 'ems_relaxation', 'ems_slope',
+                                   # Those of the ATHB and of the PMV as temperature setpoints (parameters types
+                                   # 'athb setpoints' and 'pmv hook setpoints')
+                                   'athb_cooling_setpoint', 'athb_heating_setpoint', 'athb_met', 'athb_air_speed',
+                                   'athb_clo', 'pmv_hook_cooling_setpoint', 'pmv_hook_heating_setpoint',
+                                   'pmv_hook_met', 'pmv_hook_clo', 'pmv_hook_air_speed'}
 
 
 def test_the_legacy_names_are_those_of_all_the_parameters():

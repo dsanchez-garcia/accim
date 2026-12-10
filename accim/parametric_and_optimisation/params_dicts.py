@@ -18,7 +18,7 @@
 
 Exports dictionaries for predefined ACCIM models, custom ACCIM models,
 APMV and ePMV setpoints, the setpoints of the SET and of comfort standard 24,
-and a merged `all_params` dictionary.
+those of the hooks of the ATHB and of the PMV, and a merged `all_params` dictionary.
 
 The names of the parameters are those of the arguments of :mod:`accim.sim` (``comfort_standard``, ``category``,
 ``comfort_mode``...). The names of accim 0.x (``ComfStand``, ``CAT``, ``ComfMod``...), and those of the development
@@ -30,7 +30,11 @@ occupants of the setpoints of the SET are ``set_met``, ``set_clo``, ``set_air_sp
 (the arguments ``met``, ``clo``, ``air_speed`` and ``air_speed_heating`` of
 :func:`accim.sim.comfort_hooks.apply_set_setpoints`): the simulations find the modifier of each parameter in
 :data:`all_params` by its name, whatever the parameters type is, so the names of the parameters of accim must not be
-those that the additional parameters of a study can have.
+those that the additional parameters of a study can have. For the same reason, those of the setpoints of the hooks of
+the ATHB and of the PMV have the prefixes ``athb_`` and ``pmv_hook_`` (``athb_met``, ``pmv_hook_clo``...;
+``pmv_cooling_setpoint`` and ``pmv_heating_setpoint`` are the parameters of the Fanger thermostats of ``'apmv
+setpoints'`` and ``'epmv setpoints'``, and ``pmv_hook_cooling_setpoint`` and ``pmv_hook_heating_setpoint`` those of
+:func:`accim.sim.comfort_hooks.apply_pmv_hook_setpoints`).
 
 Usage
 -----
@@ -46,7 +50,7 @@ import functools
 import re
 import warnings
 
-from accim.parametric_and_optimisation.funcs_for_besos import param_accis, param_apmv, param_set
+from accim.parametric_and_optimisation.funcs_for_besos import param_accis, param_apmv, param_hooks, param_set
 from accim.sim.arguments import DEPRECATED_ARGUMENT_NAMES
 from accim.sim.ems.custom_regimes import REGIME_INPUTS
 
@@ -184,6 +188,29 @@ sun2026_setpoints_params = {
     'ems_slope': param_set.modify_ems_slope,
     **hook_accis_params,
 }
+athb_setpoints_params = {
+    # The setpoints of the ATHB (accim 1.2.0; accim.sim.comfort_hooks.apply_athb_setpoints)
+    'athb_cooling_setpoint': param_hooks.modify_athb_cooling_setpoint,
+    'athb_heating_setpoint': param_hooks.modify_athb_heating_setpoint,
+    # The occupants of the ATHB: the metabolic rate and the air speed, in the models prepared with numbers of them (not
+    # with those of the People objects), and the clothing insulation (a number in a study, instead of that of the
+    # behavioural adaptation, 'adaptive', which the models have by default)
+    'athb_met': param_hooks.modify_athb_met,
+    'athb_air_speed': param_hooks.modify_athb_air_speed,
+    'athb_clo': param_hooks.modify_athb_clo,
+    **hook_accis_params,
+}
+pmv_hook_setpoints_params = {
+    # The PMV of Fanger as temperature setpoints (accim 1.2.0; accim.sim.comfort_hooks.apply_pmv_hook_setpoints).
+    # pmv_cooling_setpoint and pmv_heating_setpoint are the parameters of the Fanger thermostats ('apmv setpoints')
+    'pmv_hook_cooling_setpoint': param_hooks.modify_pmv_hook_cooling_setpoint,
+    'pmv_hook_heating_setpoint': param_hooks.modify_pmv_hook_heating_setpoint,
+    # The occupants of the PMV, in the models prepared with numbers of them (not with those of the People objects)
+    'pmv_hook_met': param_hooks.modify_pmv_hook_met,
+    'pmv_hook_clo': param_hooks.modify_pmv_hook_clo,
+    'pmv_hook_air_speed': param_hooks.modify_pmv_hook_air_speed,
+    **hook_accis_params,
+}
 
 all_params = {}
 all_params.update(accim_predef_model_params)
@@ -192,6 +219,8 @@ all_params.update(apmv_setpoints_params)
 all_params.update(epmv_setpoints_params)
 all_params.update(set_setpoints_params)
 all_params.update(sun2026_setpoints_params)
+all_params.update(athb_setpoints_params)
+all_params.update(pmv_hook_setpoints_params)
 
 #: The coefficients of each regime of the custom model (``custom_regimes``, accim 1.2.0) that are parameters of the
 #: accim custom models: ``custom_regime_<regime>_<field>``, such as ``custom_regime_1_slope``, with these fields of

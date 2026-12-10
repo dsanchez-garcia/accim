@@ -35,6 +35,146 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 
 ## Entries
 
+### 2026-12-10
+#### [done] The models keep the arguments of the hooks of the ATHB and of the PMV, with their parameters types (branch `claude/parametric-set-setpoints`, #12)
+- Context: the fourth of the extensions that the author asked for on 2026-12-09, part (1) of what was left of the
+  entry "A4 and A6" of `TODO.md`. Since 2026-12-09 the models of the hooks of the SET and of comfort standard 24 keep
+  the arguments of their hook (the EMS program `HookArguments`, which nothing runs), and the parametric module
+  changes them in each model and simulates it with the hook made from them. The models of the two other hooks, those
+  of the ATHB (`apply_athb_setpoints`) and of the PMV of Fanger as temperature setpoints
+  (`apply_pmv_hook_setpoints`), kept none: their hooks were only the Python objects that those functions returned,
+  `hook_from_model` gave `None` for them, and the patch of besos stopped with an error for their models.
+- Changes:
+  - `accim/sim/comfort_hooks.py`. `AthbSetpointHook` and `PmvSetpointHook` have a kind in the kept arguments (3 and
+    4; 1 and 2 are the hooks of the SET and of comfort standard 24), `kept_arguments()` and `_kept_to_arguments()`,
+    and `apply_athb_setpoints` and `apply_pmv_hook_setpoints` write them in the model (`_keep_arguments`). The ATHB
+    keeps its two setpoints, the metabolic rate and the air speed given as numbers (not those that the hook reads
+    from the People objects), a clothing insulation when one is given (none for `clo='adaptive'`, that of its
+    behavioural adaptation: the argument without its line is the default), the tolerance, the iterations and the
+    range of the bisection. The PMV keeps its two setpoints, the metabolic rate, the clothing insulation and the air
+    speed given as numbers, the tolerance, the iterations, the range, the mode of the mean radiant temperature (its
+    code, as the hooks of the SET) and `relative_air_speed` as 1 or 0. `AthbSetpointHook.from_model(building)` makes
+    the hook from them and from the zones of the model (those with the sensor `ATHB_RH_<zone>`, with the schedules of
+    their People objects when the hook reads the metabolic rate or the air speed from them); the hook of the PMV is
+    made by the `from_model` that it has from `SetSetpointHook`, whose sensors it shares. `hook_from_model` and
+    `hook_from_file` make the hook of the kind that the model keeps (`_KEPT_HOOKS`; before, always with
+    `SetSetpointHook.from_model`), so `run_kept_hook_simulation` simulates these models too, with nothing changed in
+    it. `modify_athb_setpoints(building, check=True, **arguments)` and `modify_pmv_hook_setpoints(...)` change the
+    kept arguments (the setpoints; `met`, `clo` and `air_speed` when the model keeps numbers of them, and `clo` of
+    the ATHB always, a number or `'adaptive'`; `tolerance_k`, `max_iterations`, `temperature_range`; with the PMV,
+    `relative_air_speed`), make the hook with the new ones to check them, and change nothing if they are not valid;
+    each of the three functions changes the models of its hooks only, and names the function of the hook that a
+    model of another one keeps. What `modify_set_setpoints` did with the inputs of the occupants and with the range
+    is now shared (`_modified_occupants_input`, `_modified_range`, `_kept_hook_class`, `_kept_zones` with the prefix
+    of the sensor).
+  - `accim/sim/ems/hook_arguments.py` and `accim/sim/energyplus_api/model_hooks.py`: their docstrings (the four
+    hooks); no code.
+  - The parametric module. `parameters_type` takes `'athb setpoints'` and `'pmv hook setpoints'` (`main.py`: the
+    three constructors, the flags `is_athb_setpoints` and `is_pmv_hook_setpoints`, and `is_hook_setpoints`, the
+    setpoints that a hook gives to the ACCIS, which `set_parameters`, `sampling_full_set` and
+    `run_parametric_simulation` now ask instead of the two types of the SET), with `setpoints_arguments` as those of
+    their functions. `set_setpoints.py`: `SET_PARAMETERS_TYPES` has the four types (the function and the kind of
+    each); `check_parameters` also tries the modifiers of the new module in a copy of each model, and the only
+    setpoint of a pair in a study against the other one that the model keeps; `check_plan` checks the three pairs of
+    setpoints (`_SETPOINT_PAIRS`: the parameters of the PMV of the hook have other names than the arguments that the
+    models keep); `check_hook_backend` takes the parameters type for its messages (pythermalcomfort and EnergyPlus
+    24.2 are needed for these hooks too; the fallback of the EMS that the message of the SET suggests is that of
+    comfort standard 24 only). `params_dicts.py`: `athb_setpoints_params` (`athb_cooling_setpoint`,
+    `athb_heating_setpoint`, `athb_met`, `athb_air_speed`, `athb_clo`) and `pmv_hook_setpoints_params`
+    (`pmv_hook_cooling_setpoint`, `pmv_hook_heating_setpoint`, `pmv_hook_met`, `pmv_hook_clo`,
+    `pmv_hook_air_speed`), each with the arguments of the ACCIS that act on the setpoints of a hook
+    (`hook_accis_params`). `funcs_for_besos/param_hooks.py` (new): their ten modifiers, which call the two functions
+    above with `check=False` (one argument at a time). `parameters.py`: `get_available_params_athb_setpoints()`,
+    `get_available_params_pmv_hook_setpoints()` and a class for each parameter (`AthbCoolingSetpoint`...,
+    `PmvHookAirSpeed`). `funcs_for_besos/param_accis.py` (`drop_invalid_param_combinations`): the full sets leave out
+    the rows whose heating setpoint of the ATHB or of the PMV of the hook is not lower than the cooling one.
+    `patches.py`: the error of the patch of besos for a model prepared for a hook that keeps no arguments names the
+    four functions and says to prepare the model again (its simulations are those of
+    `run_kept_hook_simulation`, as before).
+  - Tests. `tests/core/test_hook_arguments.py` (24 cases, 14 before): what the models of the ATHB and of the PMV
+    keep, and the hooks made again from the model and from its file (with the inputs of the People objects and with
+    numbers); the kinds; the models without the program; the two new functions (what they change, what they refuse,
+    and that nothing is changed then); and, with EnergyPlus 25.1 (15 July of the sample model in Seville), the
+    simulation of a model of each hook with the hook made from its file, in a new process, whose ESO file is that of
+    the simulation with the hook that prepared it, line by line, and, with the cooling setpoint changed in the model
+    from 0.5 to 0.2, that of the model prepared with 0.2.
+    `tests/parametric_and_optimisation/test_hook_setpoints_parameters.py` (new, 12 cases): the parameters and their
+    modifiers, the wrappers, `setpoints_arguments`, the models (those that the simulation prepares, those of
+    `bypass_add_accis=True`, and those of another hook or without their arguments, which are refused), what the
+    simulations need, `set_parameters` with each parameters type, the full sets and the plans with crossed
+    setpoints, and a parametric simulation of two rows of each type with EnergyPlus 25.1, in two processes: the ESO
+    file of each row is, line by line, that of the simulation of its `in.idf` with the hook that the function makes
+    with the value of the row.
+  - Docs: the section *The setpoints of the ATHB and of the PMV of a hook* of
+    `docs/source/parametric_and_optimisation.rst` (with the two rows of the table of the parameters types), and
+    section 4.9.2 of `docs/source/4_detailed use.md` (what the models of the four hooks keep, the kinds, the two new
+    functions), with a paragraph in the sections of the two hooks (4.9.1 and 4.9.4) and the API page of
+    `funcs_for_besos`.
+- Files: those above, `CHANGELOG.md`, `TODO.md` (the entry "A4 and A6": part (1) done; and the order of what is left
+  in the entry of the extensions), `notes/decisions.md` (the choices, provisional), `notes/work-log.md`,
+  `CAMBIOS_CODIGO_v1.2.0.md` (section 88).
+- Tests whose specification changed with this task (none skipped or weakened; each one checks the new behaviour):
+  - `test_the_models_of_the_other_hooks_keep_no_arguments` of `tests/core/test_hook_arguments.py` (2 cases) checked
+    that the models of the ATHB and of the PMV kept no arguments. It is replaced by
+    `test_the_models_that_keep_no_arguments_of_their_hook` (3 cases), which checks the same behaviour (no hook from
+    the model or from its file, and the errors of `from_model` and of the three functions that change arguments) in
+    the models without the program `HookArguments`, those prepared for a hook before accim kept them.
+  - `tests/parametric_and_optimisation/test_set_setpoints_parameters.py`, three assertions: the list of the
+    parameters types in two messages (four types of a hook, and the `KeyError` of an unknown type); and a model of
+    the ATHB given to `'set setpoints'`, which was refused as a model "whose arguments it does not keep" and is now
+    refused as the model of another hook (kind 3), while the first message stays for the same model without its
+    program.
+  - `tests/parametric_and_optimisation/test_epmv_parameters.py`, one assertion: the same `KeyError`, with the two
+    new types.
+  - `tests/parametric_and_optimisation/test_legacy_names.py`, its list of the parameters added after accim 1.0.0,
+    which have no name of accim 0.x: the ten new parameters are in it. The first run of the whole suite found it
+    without them (the only failure: the verification below).
+- Measurements (EnergyPlus 25.1, pythermalcomfort 4.8.1, 15 July of the sample model of two zones in Seville, full
+  air-conditioning):
+  - The cooling setpoint of the ATHB of 0.5 and 0.2 (1.1 met, 0.1 m/s, the clothing of the adaptation): hourly
+    cooling setpoints of 27.07 to 28.03 °C and of 24.90 to 25.82 °C in the two zones (1.95 to 2.50 K lower in each
+    hour of Block1:Zone1), and 141.7 and 171.7 MJ of cooling electricity, without heating.
+  - The cooling setpoint of the PMV of 0.5 and 0.2 (the inputs of the People objects): 27.07 to 27.70 °C and 26.39
+    to 26.81 °C in Block1:Zone1 (0.68 to 0.94 K lower).
+  - The PMV of the hook (−0.5 and 0.5, 1.2 met, 0.1 m/s) with 0.5 and 1.0 clo: cooling setpoints of 26.42 to
+    26.98 °C and of 23.98 to 24.41 °C, and 150.7 and 214.2 MJ of cooling electricity. With 0.5 clo the heating
+    setpoints of the two zones are 23.7 to 24.2 °C, and the model has 10.8 MJ of heating electricity between 03:00
+    and 09:00 (hourly outdoor air temperatures of 19 to 24 °C), with its windows open in 10 or 11 hours of the day;
+    with 1.0 clo (heating setpoints of 20.3 to 20.7 °C), no heating, and the windows do not open.
+  - No setpoint at a limit of the range of the bisection in any of them.
+  - The time of a simulation with the kept hook (`run_kept_hook_simulation`, a new process; hourly outputs; with
+    other runs on the server at the same time, so they are approximate): two days of July (15 and 16), a week (15
+    to 21 July) and the year took 19.1, 19.9 and 154.3 s with the ATHB (the defaults of `apply_athb_setpoints`:
+    1.1 met, 0.1 m/s, the clothing of the adaptation); 23.7, 26.4 and 216.4 s with the PMV and the inputs of the
+    People objects (the defaults of `apply_pmv_hook_setpoints`); and 24.8, 26.3 and 228.7 s with the PMV and numbers
+    (1.2 met, 0.6 clo, 0.1 m/s). With EnergyPlus alone and the same model, 2.1 s the two days and 33 s the year (the
+    entry of the table of the units of the fields, 2026-12-09, below): 4.7 times in the year with the ATHB, and 6.6
+    to 6.9 times with the PMV.
+- Verification (the server of the author: Windows 11, Python 3.14.3, EnergyPlus 25.1, eppy 0.5.69,
+  pythermalcomfort 4.8.1):
+  - `tests/core/test_hook_arguments.py` (24 cases, 14 before) and
+    `tests/parametric_and_optimisation/test_hook_setpoints_parameters.py` (12): all passed, in 3 min 57 s and 3 min 43
+    s in the whole suite below.
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): the first run, on a copy made before the docs and
+    the notes were finished, gave 2374 passed, 1 skipped (that of EnergyPlus 26.1) and 1 failed, in 1 h 12 min 59 s:
+    `test_the_legacy_names_are_those_of_all_the_parameters` of
+    `tests/parametric_and_optimisation/test_legacy_names.py`, whose list of the parameters without a name of accim 0.x
+    had not the ten new ones. With the list updated (its module: 18 passed in 11.77 s), the whole suite was run again
+    on a fresh copy with the code, the tests and the docs of this commit (after it, only the lines of the notes about
+    that list and these totals were written): 2375 passed and 1 skipped (the same one), without a failure, in 1 h 12
+    min 56 s (the 2354 tests of the entry below, less the 2 cases of the test that was replaced, and the 24 new
+    cases).
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`, on another copy, with the docs of this
+    commit): exit 0, and the 59 lines of warnings that it had before this task (the same ones, compared without the
+    folder of each copy and without the numbers of the lines).
+- The rest of the whole suite of the entry of the table of the units of the fields (2026-12-09, below) with eppy 0.6.7
+  as the eppy of the processes, which its commit and the entry above left running: its other 1410 tests passed in 1 h
+  49 min 41 s (`1410 passed, 936 deselected`); with the first 936 of the run that was cut (935 passed and 1 skipped),
+  the 2346 tests of that commit gave 2345 passed and 1 skipped with eppy 0.6.7, as with eppy 0.5.69.
+- Next step: `run_ep`, the GUI and check 4 of `verify_accim_simulation` with the kept arguments (`TODO.md`, the
+  entry "A4 and A6").
+
 ### 2026-12-09
 #### [done] The sensitivity analysis with the parameters types of the setpoints of the SET (branch `claude/parametric-set-setpoints`, #12)
 - Context: the third of the extensions that the author asked for on 2026-12-09 (`TODO.md`). `sampling_sobol`,

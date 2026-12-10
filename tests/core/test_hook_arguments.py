@@ -1,9 +1,11 @@
-"""Tests for the arguments of the hooks of the setpoints of the SET that the models keep (since accim 1.2.0:
-:mod:`accim.sim.ems.hook_arguments`, and ``hook_from_model``, ``hook_from_file`` and ``modify_set_setpoints`` of
-:mod:`accim.sim.comfort_hooks`), and for the simulations with the hook that a model keeps
+"""Tests for the arguments of the hooks of the setpoints that the models keep (since accim 1.2.0:
+:mod:`accim.sim.ems.hook_arguments`, and ``hook_from_model``, ``hook_from_file``, ``modify_set_setpoints``,
+``modify_athb_setpoints`` and ``modify_pmv_hook_setpoints`` of :mod:`accim.sim.comfort_hooks`): those of the SET and of
+comfort standard 24, and those of the ATHB and of the PMV; and for the simulations with the hook that a model keeps
 (:func:`accim.sim.energyplus_api.run_kept_hook_simulation`), with which the parametric module simulates the models of
 its parameters types 'set setpoints' and 'sun2026 setpoints'
-(``tests/parametric_and_optimisation/test_set_setpoints_parameters.py``).
+(``tests/parametric_and_optimisation/test_set_setpoints_parameters.py``), and 'athb setpoints' and 'pmv hook
+setpoints' (``tests/parametric_and_optimisation/test_hook_setpoints_parameters.py``).
 
 The model keeps the arguments as the lines of an EMS program that nothing runs, ``HookArguments``; the last tests
 simulate the sample model with EnergyPlus 25.1.
@@ -25,6 +27,10 @@ COMMON = ('zones', 'set_cooling_setpoint', 'set_heating_setpoint', 'met', 'clo',
           'position', 'tolerance_k', 'max_iterations', 'temperature_range', 'method', 'tr_mode', 'clothing_sources',
           'keys', 'people', 'table')
 SUN2026 = COMMON + ('comfort_mode', 'category', 'tsv_limit', 'set_offset', 'band', 'heating_minimums')
+#: Those of the hook of the PMV (a hook of the SET by bisection, with its setpoints of the PMV), and of that of the ATHB
+PMV_HOOK = COMMON + ('pmv_cooling_setpoint', 'pmv_heating_setpoint', 'relative_air_speed')
+ATHB = ('zones', 'athb_cooling_setpoint', 'athb_heating_setpoint', 'met', 'air_speed', 'clo', 'tolerance_k',
+        'max_iterations', 'temperature_range', 'people')
 SET_ARGUMENTS = dict(set_cooling_setpoint=27, set_heating_setpoint=21, met=1.1, clo=0.5, air_speed=0.1)
 
 
@@ -186,20 +192,137 @@ def test_the_models_keep_the_arguments_of_comfort_standard_24(tmp_path):
 
 
 @needs_idd
-@pytest.mark.parametrize('apply', [ch.apply_athb_setpoints, ch.apply_pmv_hook_setpoints])
-def test_the_models_of_the_other_hooks_keep_no_arguments(tmp_path, apply):
+def test_the_models_keep_the_arguments_of_the_hook_of_the_athb(tmp_path):
+    # Until 2026-12-09 the models of the hooks of the ATHB and of the PMV kept no arguments, and this module had a
+    # test of that (test_the_models_of_the_other_hooks_keep_no_arguments); they keep them as those of the SET do
+    pythermalcomfort_models()
+    idf = _new_model(tmp_path, 'numbers')
+    hook = ch.apply_athb_setpoints(idf)
+    kept = ha.hook_arguments(idf)
+    # The clothing insulation of the behavioural adaptation ('adaptive') is not kept: the model keeps one that is given
+    assert kept == {'kind': 3, 'athb_cooling_setpoint': 0.5, 'athb_heating_setpoint': -0.5, 'met': 1.1,
+                    'air_speed': 0.1, 'tolerance_k': 0.1, 'max_iterations': 20, 'temperature_low': 10,
+                    'temperature_high': 30}
+    assert kept == {name: value for name, value in hook.kept_arguments().items() if value is not None}
+    again = ch.hook_from_model(idf)
+    _same(hook, again, ATHB)
+    assert again is not hook and again.clo == 'adaptive' and again.people == {} and sorted(again.zones) == ZONES
+    _same(hook, ch.AthbSetpointHook.from_model(idf), ATHB)
+    # From the file of the model, as the processes of the simulations make it
+    idf.save()
+    assert ha.hook_arguments_of_file(tmp_path / 'numbers' / 'model.idf') == kept
+    _same(hook, ch.hook_from_file(tmp_path / 'numbers' / 'model.idf'), ATHB)
+    # The hook of the model is not one of the SET, nor that of the PMV
+    for other in (ch.SetSetpointHook, ch.Sun2026SetpointHook, ch.PmvSetpointHook):
+        with pytest.raises(ValueError, match=f'are those of AthbSetpointHook, not those of {other.__name__}'):
+            other.from_model(idf)
+    # With the inputs of the People objects (which are not kept: the model has their schedules), a clothing insulation
+    # and the other arguments
+    idf = _new_model(tmp_path, 'people')
+    hook = ch.apply_athb_setpoints(idf, athb_cooling_setpoint=0.7, athb_heating_setpoint=-0.2, met=None,
+                                   air_speed=None, clo=0.7, tolerance_k=0.05, max_iterations=25,
+                                   temperature_range=(12, 32))
+    assert ha.hook_arguments(idf) == {
+        'kind': 3, 'athb_cooling_setpoint': 0.7, 'athb_heating_setpoint': -0.2, 'clo': 0.7, 'tolerance_k': 0.05,
+        'max_iterations': 25, 'temperature_low': 12, 'temperature_high': 32}
+    again = ch.hook_from_model(idf)
+    _same(hook, again, ATHB)
+    assert (again.met, again.air_speed, again.clo) == (None, None, 0.7) and sorted(again.people) == ZONES
+    assert isinstance(again.max_iterations, int)
+
+
+@needs_idd
+def test_the_models_keep_the_arguments_of_the_hook_of_the_pmv(tmp_path):
+    pythermalcomfort_models()
+    idf = _new_model(tmp_path, 'people')
+    hook = ch.apply_pmv_hook_setpoints(idf)
+    kept = ha.hook_arguments(idf)
+    # Without the arguments that this hook has not (air_speed_heating, the posture and the method), and with
+    # relative_air_speed as 1 or 0; the inputs of the People objects are not kept
+    assert kept == {'kind': 4, 'pmv_cooling_setpoint': 0.5, 'pmv_heating_setpoint': -0.5, 'tolerance_k': 0.05,
+                    'max_iterations': 20, 'temperature_low': 10, 'temperature_high': 30, 'tr_mode': 2,
+                    'relative_air_speed': 1}
+    assert kept == {name: value for name, value in hook.kept_arguments().items() if value is not None}
+    again = ch.hook_from_model(idf)
+    _same(hook, again, PMV_HOOK)
+    assert again is not hook and sorted(again.people) == ZONES and again.keys == {
+        'Block1_Zone1': 'Block1:Zone1', 'Block1_Zone2': 'Block1:Zone2'}
+    # The class of the hooks of the SET makes the hook of the kind that the model keeps
+    _same(hook, ch.PmvSetpointHook.from_model(idf), PMV_HOOK)
+    _same(hook, ch.SetSetpointHook.from_model(idf), PMV_HOOK)
+    idf.save()
+    assert ha.hook_arguments_of_file(tmp_path / 'people' / 'model.idf') == kept
+    _same(hook, ch.hook_from_file(tmp_path / 'people' / 'model.idf'), PMV_HOOK)
+    for other in (ch.Sun2026SetpointHook, ch.AthbSetpointHook):
+        with pytest.raises(ValueError, match=f'are those of PmvSetpointHook, not those of {other.__name__}'):
+            other.from_model(idf)
+    # With numbers of the occupants and the other arguments
+    idf = _new_model(tmp_path, 'numbers')
+    hook = ch.apply_pmv_hook_setpoints(idf, pmv_cooling_setpoint=0.2, pmv_heating_setpoint=-0.7, met=1.2, clo=0.6,
+                                       air_speed=0.15, tr_mode='equal_air', tolerance_k=0.1, max_iterations=25,
+                                       temperature_range=(15, 28), relative_air_speed=False)
+    assert ha.hook_arguments(idf) == {
+        'kind': 4, 'pmv_cooling_setpoint': 0.2, 'pmv_heating_setpoint': -0.7, 'met': 1.2, 'clo': 0.6,
+        'air_speed': 0.15, 'tolerance_k': 0.1, 'max_iterations': 25, 'temperature_low': 15, 'temperature_high': 28,
+        'tr_mode': 1, 'relative_air_speed': 0}
+    again = ch.hook_from_model(idf)
+    _same(hook, again, PMV_HOOK)
+    assert again.relative_air_speed is False and again.people == {} and isinstance(again.max_iterations, int)
+    # A relative_air_speed that is not 1 or 0 is not that of a hook
+    ha.set_hook_arguments(idf, {**ha.hook_arguments(idf), 'relative_air_speed': 2})
+    with pytest.raises(ValueError, match=r'The relative_air_speed that the model keeps is 2, not 1 \(True\) or 0'):
+        ch.hook_from_model(idf)
+
+
+@needs_idd
+@pytest.mark.parametrize('apply', [ch.apply_athb_setpoints, ch.apply_pmv_hook_setpoints, ch.apply_sun2026_setpoints])
+def test_the_models_that_keep_no_arguments_of_their_hook(tmp_path, apply):
+    # The models prepared for a hook before they kept its arguments: here, without the program of the arguments
     pythermalcomfort_models()
     idf = _model(tmp_path)
     apply(idf)
+    idf.removeidfobject(idf.getobject('EnergyManagementSystem:Program', ha.PROGRAM))
     assert ha.hook_arguments(idf) is None and ch.hook_from_model(idf) is None
     idf.save()
     assert ch.hook_from_file(tmp_path / 'model.idf') is None
-    with pytest.raises(ValueError, match='The model keeps no arguments of a hook'):
-        ch.SetSetpointHook.from_model(idf)
-    with pytest.raises(ValueError, match='The model keeps no arguments of the setpoints of the SET'):
-        ch.modify_set_setpoints(idf, tolerance_k=0.1)
-    with pytest.raises(ValueError, match='The models do not keep the arguments of PmvSetpointHook'):
-        ch.PmvSetpointHook(ZONES, met=1.1, clo=0.5, air_speed=0.1).kept_arguments()
+    for kind in (ch.SetSetpointHook, ch.AthbSetpointHook, ch.PmvSetpointHook):
+        with pytest.raises(ValueError, match='The model keeps no arguments of a hook'):
+            kind.from_model(idf)
+    for modify, of in ((ch.modify_set_setpoints, 'the SET'), (ch.modify_athb_setpoints, 'the ATHB'),
+                       (ch.modify_pmv_hook_setpoints, 'the PMV of the hook')):
+        with pytest.raises(ValueError, match=f'The model keeps no arguments of the setpoints of {of}'):
+            modify(idf, tolerance_k=0.1)
+
+
+@needs_idd
+def test_the_kind_of_the_kept_arguments_is_that_of_a_hook(tmp_path):
+    pythermalcomfort_models()
+    assert {kind: hook.__name__ for kind, hook in ch._KEPT_HOOKS.items()} == {
+        1: 'SetSetpointHook', 2: 'Sun2026SetpointHook', 3: 'AthbSetpointHook', 4: 'PmvSetpointHook'}
+    assert all(hook.kept_kind == kind for kind, hook in ch._KEPT_HOOKS.items())
+    idf = _model(tmp_path)
+    ch.apply_athb_setpoints(idf)
+    ha.set_hook_arguments(idf, {**ha.hook_arguments(idf), 'kind': 9})
+    with pytest.raises(ValueError, match='are kind 9, not those of SetSetpointHook'):
+        ch.hook_from_model(idf)
+    with pytest.raises(ValueError, match='are kind 9, not those of AthbSetpointHook'):
+        ch.AthbSetpointHook.from_model(idf)
+    # A model of the ATHB without the zones of its hook (its sensors)
+    ha.set_hook_arguments(idf, {**ha.hook_arguments(idf), 'kind': 3})
+    for sensor in [s for s in idf.idfobjects['EnergyManagementSystem:Sensor'] if str(s.Name).startswith('ATHB_RH_')]:
+        idf.removeidfobject(sensor)
+    with pytest.raises(ValueError, match=r'has not the zones of the hook whose arguments it keeps \(the programs '
+                                         r'SetInputData_<zone> of the ACCIS and the sensors ATHB_RH_<zone> of '
+                                         r'apply_athb_setpoints\)'):
+        ch.hook_from_model(idf)
+
+    # A hook of another class whose arguments the models do not keep (the hooks of accim all have a kind)
+    class Other(ch.SetSetpointHook):
+        kept_kind = None
+
+    with pytest.raises(ValueError, match='The models do not keep the arguments of Other'):
+        Other(ZONES, met=1.1, clo=0.5, air_speed=0.1, set_cooling_setpoint=27, set_heating_setpoint=21,
+              method='bisection').kept_arguments()
 
 
 # modify_set_setpoints -----------------------------------------------------------------------------------------------
@@ -407,6 +530,165 @@ def test_modify_set_setpoints_writes_the_feedback_of_the_ems_again(tmp_path):
         assert {zone: _program(idf, f'SetSETFeedback_{zone}') for zone in ZONES} == programs
 
 
+# modify_athb_setpoints and modify_pmv_hook_setpoints -----------------------------------------------------------------
+
+@needs_idd
+def test_modify_athb_setpoints_changes_the_kept_arguments(tmp_path):
+    pythermalcomfort_models()
+    idf = _new_model(tmp_path, 'changed')
+    hook = ch.apply_athb_setpoints(idf)
+    objects = {name: len(items) for name, items in idf.idfobjects.items()}
+    ch.modify_athb_setpoints(idf, athb_cooling_setpoint=0.7, athb_heating_setpoint=-0.2, met=1.2, air_speed=0.2,
+                             clo=0.8, tolerance_k=0.05, max_iterations=30, temperature_range=(12, 32))
+    # Only the program of the kept arguments changes: no object more or less
+    assert {name: len(items) for name, items in idf.idfobjects.items()} == objects
+    changed = ch.hook_from_model(idf)
+    assert (changed.athb_cooling_setpoint, changed.athb_heating_setpoint, changed.met, changed.air_speed,
+            changed.clo, changed.tolerance_k, changed.max_iterations, changed.temperature_range) == (
+        0.7, -0.2, 1.2, 0.2, 0.8, 0.05, 30, (12.0, 32.0))
+    # The hook made before is not changed
+    assert (hook.athb_cooling_setpoint, hook.met, hook.clo) == (0.5, 1.1, 'adaptive')
+    # The model prepared with those arguments keeps the same ones
+    other = _new_model(tmp_path, 'prepared')
+    ch.apply_athb_setpoints(other, athb_cooling_setpoint=0.7, athb_heating_setpoint=-0.2, met=1.2, air_speed=0.2,
+                            clo=0.8, tolerance_k=0.05, max_iterations=30, temperature_range=(12, 32))
+    assert ha.hook_arguments(idf) == ha.hook_arguments(other)
+    _same(changed, ch.hook_from_model(other), ATHB)
+    # The clothing insulation of the behavioural adaptation again, and the default range
+    ch.modify_athb_setpoints(idf, clo='adaptive', temperature_range=None)
+    kept = ha.hook_arguments(idf)
+    assert 'clo' not in kept and (kept['temperature_low'], kept['temperature_high']) == ch.ATHB_TEMPERATURE_RANGE
+    assert ch.hook_from_model(idf).clo == 'adaptive'
+    # The setpoints can cross each other on the way, when they are changed one at a time (check=False): the hook of the
+    # crossed ones cannot be made
+    with pytest.raises(ValueError, match=r'athb_heating_setpoint \(0\.9\) must be lower than athb_cooling_setpoint'):
+        ch.modify_athb_setpoints(idf, athb_heating_setpoint=0.9)
+    assert ha.hook_arguments(idf) == kept
+    ch.modify_athb_setpoints(idf, check=False, athb_heating_setpoint=0.9)
+    with pytest.raises(ValueError, match=r'athb_heating_setpoint \(0\.9\) must be lower than athb_cooling_setpoint'):
+        ch.hook_from_model(idf)
+    ch.modify_athb_setpoints(idf, check=False, athb_cooling_setpoint=1.0)
+    assert ch.hook_from_model(idf).athb_heating_setpoint == 0.9
+    ch.modify_athb_setpoints(idf, athb_heating_setpoint=-0.2, athb_cooling_setpoint=0.7)
+    assert ha.hook_arguments(idf) == kept
+
+
+@needs_idd
+def test_modify_athb_setpoints_refuses_what_it_cannot_change(tmp_path):
+    pythermalcomfort_models()
+    idf = _new_model(tmp_path, 'numbers')
+    ch.apply_athb_setpoints(idf)
+    for arguments, message in (
+            ({'clo': None}, "clo must be 'adaptive' .* or a clothing insulation .*, not None"),
+            ({'clo': 'light'}, "clo must be 'adaptive' .* or a clothing insulation .*, not 'light'"),
+            ({'clo': -0.1}, 'clo must be between 0.0 and None'),
+            ({'met': None}, 'met can be changed to another number .* Prepare the model again for that'),
+            ({'met': 0}, 'met must be greater than 0'),
+            ({'air_speed': 'still'}, 'air_speed must be a number'),
+            ({'temperature_range': 5}, r'temperature_range must be \(lower, higher\), not 5'),
+            ({'temperature_range': (30, 10)}, r'temperature_range must be \(lower, higher\)'),
+            ({'max_iterations': 0}, 'max_iterations must be a positive integer'),
+            ({'tolerance_k': 0}, 'tolerance_k must be greater than 0'),
+            ({'tolerance_k': None}, 'have no tolerance_k'),
+            ({'athb_cooling_setpoint': 'warm'}, 'athb_cooling_setpoint must be a number'),
+            ({'athb_cooling_setpoint': -0.6}, 'must be lower than athb_cooling_setpoint'),
+            ({'set_cooling_setpoint': 27}, 'modify_athb_setpoints cannot change set_cooling_setpoint in a model '
+                                           'with the setpoints of AthbSetpointHook'),
+            ({'pmv_cooling_setpoint': 0.2}, 'cannot change pmv_cooling_setpoint'),
+            ({'relative_air_speed': False}, 'cannot change relative_air_speed')):
+        before = ha.hook_arguments(idf)
+        with pytest.raises(ValueError, match=message):
+            ch.modify_athb_setpoints(idf, **arguments)
+        assert ha.hook_arguments(idf) == before, arguments
+    # The other functions do not change the arguments of this hook, and say which one does
+    for modify, of in ((ch.modify_set_setpoints, 'the SET'), (ch.modify_pmv_hook_setpoints, 'the PMV of the hook')):
+        with pytest.raises(ValueError, match=rf'The model keeps no arguments of the setpoints of {of} .* It keeps '
+                                             rf'those of AthbSetpointHook, which modify_athb_setpoints changes'):
+            modify(idf, tolerance_k=0.05)
+    assert ha.hook_arguments(idf) == before
+    # The inputs that the hook reads from the People objects stay so
+    people = _new_model(tmp_path, 'people')
+    ch.apply_athb_setpoints(people, met=None, air_speed=None)
+    for name in ('met', 'air_speed'):
+        with pytest.raises(ValueError, match=f'{name} can be changed to another number .* This model reads it from '
+                                             f'the schedules of its People objects'):
+            ch.modify_athb_setpoints(people, **{name: 1.2})
+
+
+@needs_idd
+def test_modify_pmv_hook_setpoints_changes_the_kept_arguments(tmp_path):
+    pythermalcomfort_models()
+    idf = _new_model(tmp_path, 'changed')
+    hook = ch.apply_pmv_hook_setpoints(idf, met=1.2, clo=0.6, air_speed=0.15)
+    objects = {name: len(items) for name, items in idf.idfobjects.items()}
+    ch.modify_pmv_hook_setpoints(idf, pmv_cooling_setpoint=0.2, pmv_heating_setpoint=-0.7, met=1.4, clo=0.9,
+                                 air_speed=0.3, relative_air_speed=False, tolerance_k=0.1, max_iterations=25,
+                                 temperature_range=(15, 28))
+    assert {name: len(items) for name, items in idf.idfobjects.items()} == objects
+    changed = ch.hook_from_model(idf)
+    assert (changed.pmv_cooling_setpoint, changed.pmv_heating_setpoint, changed.met, changed.clo, changed.air_speed,
+            changed.relative_air_speed, changed.tolerance_k, changed.max_iterations, changed.temperature_range) == (
+        0.2, -0.7, 1.4, 0.9, 0.3, False, 0.1, 25, (15.0, 28.0))
+    assert (hook.pmv_cooling_setpoint, hook.met, hook.relative_air_speed) == (0.5, 1.2, True)
+    # The model prepared with those arguments keeps the same ones
+    other = _new_model(tmp_path, 'prepared')
+    ch.apply_pmv_hook_setpoints(other, pmv_cooling_setpoint=0.2, pmv_heating_setpoint=-0.7, met=1.4, clo=0.9,
+                                air_speed=0.3, relative_air_speed=False, tolerance_k=0.1, max_iterations=25,
+                                temperature_range=(15, 28))
+    assert ha.hook_arguments(idf) == ha.hook_arguments(other)
+    _same(changed, ch.hook_from_model(other), PMV_HOOK)
+    # The default range, and the relative air speed again
+    ch.modify_pmv_hook_setpoints(idf, temperature_range=None, relative_air_speed=True)
+    kept = ha.hook_arguments(idf)
+    assert (kept['temperature_low'], kept['temperature_high'], kept['relative_air_speed']) == (
+        *ch.PMV_HOOK_TEMPERATURE_RANGE, 1)
+    # The setpoints, one at a time (check=False)
+    with pytest.raises(ValueError, match=r'pmv_heating_setpoint \(-0\.7\) must be lower than pmv_cooling_setpoint'):
+        ch.modify_pmv_hook_setpoints(idf, pmv_cooling_setpoint=-0.8)
+    assert ha.hook_arguments(idf) == kept
+    ch.modify_pmv_hook_setpoints(idf, check=False, pmv_cooling_setpoint=-0.8)
+    with pytest.raises(ValueError, match=r'pmv_heating_setpoint \(-0\.7\) must be lower than pmv_cooling_setpoint'):
+        ch.hook_from_model(idf)
+    ch.modify_pmv_hook_setpoints(idf, check=False, pmv_heating_setpoint=-1.0)
+    assert ch.hook_from_model(idf).pmv_cooling_setpoint == -0.8
+
+
+@needs_idd
+def test_modify_pmv_hook_setpoints_refuses_what_it_cannot_change(tmp_path):
+    pythermalcomfort_models()
+    idf = _new_model(tmp_path, 'people')
+    ch.apply_pmv_hook_setpoints(idf)
+    for arguments, message in (
+            ({'met': 1.2}, 'met can be changed to another number .* This model reads it from the schedules'),
+            ({'clo': 0.5}, 'clo can be changed to another number'),
+            ({'air_speed': 0.1}, 'air_speed can be changed to another number'),
+            ({'relative_air_speed': 1}, 'relative_air_speed must be True or False, not 1'),
+            ({'relative_air_speed': None}, 'relative_air_speed must be True or False, not None'),
+            ({'tr_mode': 'equal_air'}, 'modify_pmv_hook_setpoints cannot change tr_mode in a model with the '
+                                       'setpoints of PmvSetpointHook'),
+            ({'air_speed_heating': 0.1}, 'cannot change air_speed_heating'),
+            ({'position': 'standing'}, 'cannot change position'),
+            ({'athb_cooling_setpoint': 0.2}, 'cannot change athb_cooling_setpoint'),
+            ({'set_cooling_setpoint': 27}, 'cannot change set_cooling_setpoint'),
+            ({'temperature_range': (28, 15)}, r'temperature_range must be \(lower, higher\)'),
+            ({'max_iterations': 2.5}, 'max_iterations must be a positive integer'),
+            ({'pmv_heating_setpoint': 0.5}, 'must be lower than pmv_cooling_setpoint')):
+        before = ha.hook_arguments(idf)
+        with pytest.raises(ValueError, match=message):
+            ch.modify_pmv_hook_setpoints(idf, **arguments)
+        assert ha.hook_arguments(idf) == before, arguments
+    for modify, of in ((ch.modify_set_setpoints, 'the SET'), (ch.modify_athb_setpoints, 'the ATHB')):
+        with pytest.raises(ValueError, match=rf'The model keeps no arguments of the setpoints of {of} .* It keeps '
+                                             rf'those of PmvSetpointHook, which modify_pmv_hook_setpoints changes'):
+            modify(idf, tolerance_k=0.05)
+    # Nor does a function of them change those of the SET
+    set_model = _new_model(tmp_path, 'set')
+    ch.apply_set_setpoints(set_model, **SET_ARGUMENTS)
+    for modify in (ch.modify_athb_setpoints, ch.modify_pmv_hook_setpoints):
+        with pytest.raises(ValueError, match='It keeps those of SetSetpointHook, which modify_set_setpoints changes'):
+            modify(set_model, tolerance_k=0.05)
+
+
 # The simulations with the hook that the model keeps -------------------------------------------------------------------
 
 def test_run_kept_hook_simulation_takes_the_hook_of_the_model_only(tmp_path):
@@ -434,9 +716,10 @@ def test_run_kept_hook_simulation_returns_the_errors_of_its_process(tmp_path):
     assert not result.success and 'did not end in 0.01 s' in result.error
 
 
-def _july_model(folder, days=1, **arguments):
+def _july_model(folder, days=1, apply=ch.apply_set_setpoints, **arguments):
     """The sample model with the ACCIS (full air-conditioning, hourly outputs) for 15 July (and the following days),
-    prepared for the setpoints of the SET (``apply_set_setpoints``), saved; return its path and the hook."""
+    prepared for the setpoints of the SET (``apply_set_setpoints``) or for those of the function given, saved; return
+    its path and the hook."""
     from accim.sim.accis import add_accis_to_idf, load_idf
 
     from .test_comfort_hooks import SAMPLE_IDF
@@ -452,7 +735,7 @@ def _july_model(folder, days=1, **arguments):
         add_accis_to_idf(idf, script_type='vrf_ac', supply_air_temp_input_method='temperature difference',
                          output_type='standard', output_frequencies=['hourly'], keep_existing_outputs=False,
                          setpoint_type='temperature', verbose=False)
-    hook = ch.apply_set_setpoints(idf, **arguments)
+    hook = apply(idf, **arguments)
     idf.save()
     return folder / 'model.idf', hook
 
@@ -529,3 +812,63 @@ def test_the_simulation_with_the_hook_that_the_model_keeps(tmp_path):
     assert all(lower.setpoints_of_humidity(h)[1] < hook.setpoints_of_humidity(h)[1] - 1 for h in (20, 40, 60, 80))
     assert len(results) == len(before) > 0
     assert (before[cooling] - results[cooling]).min() > 1
+
+
+@needs_energyplus
+@pytest.mark.parametrize('apply, modify, names, changed', [
+    (ch.apply_athb_setpoints, ch.modify_athb_setpoints, ATHB, {'athb_cooling_setpoint': 0.2}),
+    (ch.apply_pmv_hook_setpoints, ch.modify_pmv_hook_setpoints, PMV_HOOK, {'pmv_cooling_setpoint': 0.2}),
+], ids=['athb', 'pmv'])
+def test_the_simulation_with_the_kept_hook_of_the_athb_and_of_the_pmv(tmp_path, apply, modify, names, changed):
+    # As test_the_simulation_with_the_hook_that_the_model_keeps, with the hooks of the ATHB and of the PMV (their
+    # defaults: the ATHB with 1.1 met and 0.1 m/s, the PMV with the inputs of the People objects of the zones)
+    from accim.sim.accis import load_idf, numbers_as_text
+    from accim.sim.energyplus_api import run_kept_hook_simulation, run_simulations
+
+    pythermalcomfort_models()
+    model, hook = _july_model(tmp_path / 'model', apply=apply)
+    # The negative setpoint of the index is a line of the program of the kept arguments, which EnergyPlus reads
+    [name] = [n for n in ha.hook_arguments_of_file(model) if n.endswith('_heating_setpoint')]
+    assert f'set {ha.PREFIX}{name} = -0.5' in model.read_text(encoding='latin-1')
+    # In a new process, with the hook made from the file
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        kept = run_kept_hook_simulation(model, EPW, output_directory=tmp_path / 'kept', output_prefix='eplus',
+                                        output_suffix='L', readvars=False)
+    assert kept.success, kept.error
+    # The same results, digit by digit, as with the hook that prepared the model; and the model prepared with a
+    # cooling setpoint of the index 0.3 lower, with its hook
+    prepared_model, lower_hook = _july_model(tmp_path / 'prepared', apply=apply, **changed)
+    given, prepared = run_simulations(
+        [(path, EPW, {'output_directory': tmp_path / folder, 'output_prefix': 'eplus', 'output_suffix': 'L',
+                      'readvars': False, 'before_programs': [programs]})
+         for folder, path, programs in (('given', model, hook), ('prepared', prepared_model, lower_hook))],
+        processes=2)
+    for result in (given, prepared):
+        assert result.success, result.error
+    assert _eso(tmp_path / 'kept' / 'eplusout.eso') == _eso(tmp_path / 'given' / 'eplusout.eso')
+    assert _eso(tmp_path / 'kept' / 'eplusout.eso') != _eso(tmp_path / 'prepared' / 'eplusout.eso')
+    # The argument changed in the model is that of its next simulation, whose results are those of the model prepared
+    # with it, digit by digit (the model read with the text of its wide numbers, as in the test above)
+    with numbers_as_text(only_wide=True):
+        idf = load_idf(model)
+    modify(idf, **changed)
+    idf.save()
+    _same(ch.hook_from_file(model), lower_hook, names)
+    again = run_kept_hook_simulation(model, EPW, output_directory=tmp_path / 'changed', output_prefix='eplus',
+                                     output_suffix='L', readvars=False)
+    assert again.success, again.error
+    assert _eso(tmp_path / 'changed' / 'eplusout.eso') == _eso(tmp_path / 'prepared' / 'eplusout.eso')
+    # The hourly cooling setpoints of the zone are lower with the lower setpoint of the index: by 1.95 to 2.50 K with
+    # that of the ATHB (27.07 to 28.00 °C with 0.5, 24.90 to 25.82 °C with 0.2), and by 0.68 to 0.94 K with that of
+    # the PMV (27.07 to 27.70 °C, and 26.39 to 26.81 °C); measured on 2026-12-09
+    results = pd.read_csv(tmp_path / 'changed' / 'eplusout.csv')
+    before = pd.read_csv(tmp_path / 'kept' / 'eplusout.csv')
+    [cooling] = [c for c in results.columns
+                 if c.startswith('EMS:Adaptive Cooling Setpoint Temperature_No Tolerance_Block1_Zone1 [')]
+    assert len(results) == len(before) > 0
+    assert (before[cooling] - results[cooling]).min() > 0.5
+    # No setpoint at a limit of the range of the bisection, with either setpoint
+    saturated = [c for c in results.columns if 'saturated_Block1_' in c]
+    assert len(saturated) == len(ZONES)
+    assert float(results[saturated].sum().sum()) == float(before[saturated].sum().sum()) == 0

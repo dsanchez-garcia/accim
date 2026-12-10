@@ -4166,3 +4166,124 @@ que decida el autor):
 Las elecciones que no ha hecho el autor (rechazar el rango de `tsv_limit` en lugar de redondear las muestras, no
 tocar los muestreos y dejar los tests con los planes que sortea `sampling_morris`) están en `notes/decisions.md` como
 provisionales.
+
+## 88. Los ganchos del ATHB y del PMV guardan sus argumentos en el modelo, con sus tipos de parámetros
+
+Cuarta de las ampliaciones del 9 de diciembre (`TODO.md`; la parte 1 de lo que quedaba de la entrada «A4 and A6»).
+Desde la sección 84, los modelos preparados para los ganchos del SET y del estándar 24 guardan los argumentos de su
+gancho en el programa del EMS `HookArguments` (que nada ejecuta), y el módulo paramétrico los cambia en cada modelo y
+simula cada uno con el gancho hecho a partir de ellos. Los otros dos ganchos de accim, el del ATHB
+(`apply_athb_setpoints`) y el del PMV de Fanger como consignas de temperatura (`apply_pmv_hook_setpoints`), no
+guardaban nada: el gancho solo existía como el objeto de Python que devolvía la función, `hook_from_model` daba `None`
+para sus modelos y el módulo paramétrico se paraba con un error si se le daba uno.
+
+**Qué guarda ahora el modelo.** Las mismas líneas `set HookArg_<argumento> = <número>`, con dos tipos de gancho más
+(el argumento `kind`): 3, el ATHB; 4, el PMV (1 y 2 son el SET y el estándar 24).
+
+- **ATHB**: las dos consignas del ATHB_PMV; la tasa metabólica y la velocidad del aire, si se dieron como números
+  (no si el gancho las lee de los objetos People); el aislamiento de la ropa solo si se dio un número (con
+  `clo='adaptive'`, la ropa de la adaptación conductual, no hay línea: es el valor por defecto); y la tolerancia, las
+  iteraciones y el rango de la bisección.
+- **PMV**: las dos consignas del PMV; la tasa metabólica, la ropa y la velocidad del aire, si se dieron como números;
+  la tolerancia, las iteraciones y el rango; el modo de la temperatura radiante media (con su código, como en el SET);
+  y `relative_air_speed` como 1 o 0.
+
+**Qué se puede hacer con ello** (`accim/sim/comfort_hooks.py`):
+
+- `hook_from_model(building)` y `hook_from_file(path)` rehacen el gancho del tipo que guarde el modelo, sea cual sea
+  de los cuatro (`AthbSetpointHook.from_model` es nuevo; el del PMV usa el `from_model` que hereda del gancho del
+  SET, con el que comparte sensores). Con eso `run_kept_hook_simulation` simula también estos modelos, sin tocarlo.
+- `modify_athb_setpoints(building, **argumentos)` y `modify_pmv_hook_setpoints(building, **argumentos)` cambian los
+  argumentos guardados, como `modify_set_setpoints` con los del SET: las consignas; `met`, `clo` y `air_speed` si el
+  modelo guarda números de ellos (la ropa del ATHB, siempre: un número o `'adaptive'`); la tolerancia, las
+  iteraciones y el rango; y, con el PMV, `relative_air_speed`. Antes de cambiar nada hacen el gancho con los
+  argumentos nuevos para comprobarlos. Cada función cambia solo los modelos de su gancho: si se le da el de otro, el
+  error dice qué función usar.
+
+**En el módulo paramétrico**: dos tipos de parámetros nuevos, que funcionan como los del SET (`setpoints_arguments`
+con los argumentos de la función que prepara los modelos; `bypass_add_accis=True` para los modelos ya preparados;
+cada simulación en su proceso, con el gancho hecho a partir del modelo):
+
+| `parameters_type` | Parámetros propios |
+| :--- | :--- |
+| `'athb setpoints'` | `athb_cooling_setpoint`, `athb_heating_setpoint`, `athb_met`, `athb_air_speed`, `athb_clo` |
+| `'pmv hook setpoints'` | `pmv_hook_cooling_setpoint`, `pmv_hook_heating_setpoint`, `pmv_hook_met`, `pmv_hook_clo`, `pmv_hook_air_speed` |
+
+Los dos tienen además los argumentos del ACCIS que actúan sobre las consignas de un gancho (la tolerancia, el mínimo
+y el máximo, el modo mixto y el limitador de la deriva), como los tipos del SET. Los modificadores están en el módulo
+nuevo `funcs_for_besos/param_hooks.py`, y `accim.parametric_and_optimisation.parameters` tiene una clase por
+parámetro y las funciones `get_available_params_athb_setpoints()` y `get_available_params_pmv_hook_setpoints()`.
+
+Cosas que conviene saber:
+
+- **Los parámetros del PMV del gancho empiezan por `pmv_hook_`** porque `pmv_cooling_setpoint`,
+  `pmv_heating_setpoint` y `pmv_setpoint` ya son parámetros de `'apmv setpoints'` y `'epmv setpoints'` (los
+  termostatos de Fanger, que son otras consignas), y el módulo busca el modificador de cada parámetro por su nombre.
+  Por eso las dos consignas no se llaman como los argumentos de `apply_pmv_hook_setpoints`.
+- **Los ocupantes solo son parámetros en los modelos preparados con números.** El gancho del PMV, por defecto, los lee
+  de los objetos People: para variar `pmv_hook_met`, `pmv_hook_clo` o `pmv_hook_air_speed` hay que dar números en
+  `setpoints_arguments` (por ejemplo `{'met': 1.2, 'clo': 0.6, 'air_speed': 0.1}`); si no, `set_parameters` da un
+  `ValueError` que lo dice. Variar los horarios de los objetos People es la ampliación siguiente de `TODO.md`.
+- **`athb_clo` solo admite números en un estudio**, porque `set_parameters` convierte a número las opciones de todos
+  los parámetros: `'adaptive'` no puede ser una opción de la lista. Para comparar la ropa de la adaptación con una
+  fija se simula el modelo preparado con `'adaptive'` en un estudio sin ese parámetro.
+- **La consigna de calefacción debe quedar por debajo de la de refrigeración en cada simulación**, como con el SET:
+  `sampling_full_set` quita las combinaciones cruzadas, `run_parametric_simulation` se para antes de simular un plan
+  que las tenga y `set_parameters` avisa si los valores de las dos se solapan. No hay parámetros de punto medio y
+  banda para estas consignas (el autor los pidió para el SET): en los muestreos con rangos, el análisis de
+  sensibilidad y las optimizaciones hay que dar rangos que no se solapen, como `(-1.0, -0.2)` y `(0.2, 1.0)`.
+- **Un modelo preparado antes de este cambio** con una de las dos funciones no guarda argumentos:
+  `hook_from_model` da `None` y el módulo paramétrico lo rechaza con un mensaje que dice que se prepare de nuevo.
+
+**Lo medido** (EnergyPlus 25.1, pythermalcomfort 4.8.1; 15 de julio del modelo de ejemplo de dos zonas en Sevilla,
+climatización completa):
+
+- Consigna de refrigeración del ATHB de 0,5 y de 0,2 (1,1 met, 0,1 m/s, ropa de la adaptación): consignas horarias de
+  refrigeración de 27,07 a 28,03 °C y de 24,90 a 25,82 °C, y 141,7 y 171,7 MJ de electricidad de refrigeración, sin
+  calefacción.
+- PMV del gancho (−0,5 y 0,5; 1,2 met; 0,1 m/s) con 0,5 y con 1,0 clo: consignas de refrigeración de 26,42 a 26,98 °C
+  y de 23,98 a 24,41 °C, y 150,7 y 214,2 MJ. Con 0,5 clo las consignas de calefacción son de 23,7 a 24,2 °C y el
+  modelo gasta además 10,8 MJ en calefacción entre las 03:00 y las 09:00 (con el aire exterior a 19–24 °C), con las
+  ventanas abiertas 10 u 11 horas de ese día; con 1,0 clo (consignas de calefacción de 20,3 a 20,7 °C) no hay
+  calefacción y las ventanas no se abren. Es lo mismo que pasaba con las consignas altas de calefacción del SET
+  (sección 87): en un estudio así hay que leer juntas la calefacción y la refrigeración.
+- Ninguna consigna llegó a un extremo del rango de la bisección.
+- Tiempo de una simulación con el gancho guardado (un proceso nuevo, salidas horarias; medido con otras ejecuciones
+  en marcha en el servidor, así que es aproximado): un año, unos 2 min 35 s con el ATHB y de 3 min 35 s a 3 min 50 s
+  con el PMV (leyendo los ocupantes de los objetos People o con números), frente a 33 s con EnergyPlus solo; dos días
+  de julio, 19 s y 24–25 s, frente a 2,1 s. Una semana tarda casi lo mismo que dos días (20 s con el ATHB y 26 s
+  con el PMV): la mayor parte de esos tiempos cortos no depende de los días simulados.
+
+**Los tests.** `tests/core/test_hook_arguments.py` (24 casos; eran 14): lo que guardan los modelos del ATHB y del
+PMV, el gancho rehecho desde el modelo y desde el archivo (leyendo los ocupantes de los objetos People y con
+números), los tipos de gancho, los modelos sin el programa, y las dos funciones nuevas (lo que cambian, lo que
+rechazan y que entonces no cambian nada). Con EnergyPlus, la simulación de un modelo de cada gancho con el gancho
+hecho desde su archivo, en un proceso nuevo, da el mismo archivo ESO, línea a línea, que con el gancho que lo
+preparó; y, cambiando en el modelo la consigna de refrigeración de 0,5 a 0,2, el mismo que el modelo preparado
+directamente con 0,2. `tests/parametric_and_optimisation/test_hook_setpoints_parameters.py` (nuevo, 12 casos): los
+parámetros y sus modificadores, `setpoints_arguments`, los modelos que se aceptan y los que se rechazan,
+`set_parameters`, los conjuntos completos y los planes con consignas cruzadas, y una simulación paramétrica de dos
+filas de cada tipo con EnergyPlus, en dos procesos: el ESO de cada fila es, línea a línea, el de la simulación de su
+`in.idf` con el gancho que hace la función con el valor de la fila.
+
+**Tests cuya especificación cambia con esta tarea** (ninguno se ha saltado ni rebajado; cada uno comprueba el
+comportamiento nuevo):
+
+- `test_the_models_of_the_other_hooks_keep_no_arguments` (`tests/core/test_hook_arguments.py`) comprobaba que los
+  modelos del ATHB y del PMV no guardaban argumentos. Lo sustituye
+  `test_the_models_that_keep_no_arguments_of_their_hook`, que comprueba lo mismo (ningún gancho desde el modelo ni
+  desde el archivo, y los errores de `from_model` y de las tres funciones que cambian argumentos) en los modelos sin
+  el programa `HookArguments`, es decir, los preparados antes de que accim los guardase.
+- Tres aserciones de `tests/parametric_and_optimisation/test_set_setpoints_parameters.py` y una de
+  `test_epmv_parameters.py`: la lista de los tipos de parámetros de dos mensajes de error (ahora con los dos nuevos),
+  y un modelo del ATHB dado a `'set setpoints'`, que antes se rechazaba «porque no guarda sus argumentos» y ahora se
+  rechaza por ser de otro gancho (el primer mensaje se sigue comprobando con ese mismo modelo sin su programa).
+- La lista de `tests/parametric_and_optimisation/test_legacy_names.py` de los parámetros posteriores a accim 1.0.0,
+  que no tienen nombre de accim 0.x: incluye los diez parámetros nuevos. La primera ejecución de la suite completa
+  falló solo en la prueba de esa lista, y la suite se repitió entera con la lista corregida.
+
+**Queda pendiente** (la entrada «A4 and A6» de `TODO.md`): que `run_ep` y la GUI rehagan el gancho de cada modelo, y
+el check 4 de `verify_accim_simulation` con los argumentos guardados; es la tarea siguiente. Las elecciones que no ha
+hecho el autor (los tipos 3 y 4, una función por gancho, los nombres de los tipos de parámetros y de sus parámetros,
+lo que no es parámetro, `athb_clo` solo con números y el módulo nuevo) están en `notes/decisions.md` como
+provisionales.

@@ -3,14 +3,15 @@
 # Distributed under the GNU General Public License v3 or later.
 
 """Simulations of the models that keep the arguments of their hooks (since accim 1.2.0: those of the setpoints of the
-SET and of comfort standard 24, :mod:`accim.sim.ems.hook_arguments`), with the backend of the Python API of EnergyPlus:
+SET, of comfort standard 24, of the ATHB and of the PMV, :mod:`accim.sim.ems.hook_arguments`), with the backend of the
+Python API of EnergyPlus:
 :func:`run_kept_hook_simulation` makes the hook of a model from its IDF file
 (:func:`accim.sim.comfort_hooks.hook_from_file`) and runs it before the EMS programs of its simulation, by default in a
 new process.
 
 The functions that simulate the models of other tools take a file and cannot take a hook: the parametric module
 (:mod:`accim.parametric_and_optimisation`) simulates each model with BESOS, which writes it to a temporary file and
-calls EnergyPlus; its models with the setpoints of the SET are simulated with this function instead
+calls EnergyPlus; its models with the setpoints of a hook are simulated with this function instead
 (:func:`accim.parametric_and_optimisation.patches._ensure_run_energyplus_runs_setpoint_hooks`). Each simulation has
 its own process because:
 
@@ -121,12 +122,13 @@ def run_kept_hook_simulation(idf: PathLike, epw: Optional[PathLike] = None, new_
                              raise_errors: bool = True, timeout: Optional[float] = None,
                              energyplus_dir: Optional[PathLike] = None, **kwargs) -> SimulationResult:
     """Run the simulation of a model with the backend of the Python API of EnergyPlus and the hook that the model
-    keeps (since accim 1.2.0): the hook of the setpoints of the SET or of comfort standard 24 that
-    :func:`accim.sim.comfort_hooks.hook_from_file` makes from the arguments kept in the IDF file
-    (:func:`accim.sim.comfort_hooks.apply_set_setpoints` and ``apply_sun2026_setpoints`` write them, and
-    :func:`accim.sim.comfort_hooks.modify_set_setpoints` changes them), which runs before the EMS programs. A model that
-    keeps none is simulated without a hook, as :func:`accim.sim.energyplus_api.run_simulation` does (with its warning,
-    if the model is prepared for a hook).
+    keeps (since accim 1.2.0): the hook of the setpoints of the SET, of comfort standard 24, of the ATHB or of the PMV
+    that :func:`accim.sim.comfort_hooks.hook_from_file` makes from the arguments kept in the IDF file
+    (:func:`accim.sim.comfort_hooks.apply_set_setpoints`, ``apply_sun2026_setpoints``, ``apply_athb_setpoints`` and
+    ``apply_pmv_hook_setpoints`` write them, and :func:`accim.sim.comfort_hooks.modify_set_setpoints`,
+    ``modify_athb_setpoints`` and ``modify_pmv_hook_setpoints`` change them), which runs before the EMS programs. A
+    model that keeps none is simulated without a hook, as :func:`accim.sim.energyplus_api.run_simulation` does (with
+    its warning, if the model is prepared for a hook).
 
     By default, the simulation runs in a new process (see the module), which this function starts with the Python
     interpreter and the paths of the modules of the current one, and waits for; the warnings of the simulation (such as

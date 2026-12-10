@@ -181,7 +181,8 @@ def test_the_arguments_of_the_setpoints_are_those_of_their_function():
     # They are the arguments of these parameters types only
     for parameters_type in ('accim predefined model', 'accim custom model', 'apmv setpoints', 'epmv setpoints', None):
         with pytest.raises(ValueError, match="setpoints_arguments are the arguments of the setpoints of the "
-                                             r"parameters types \['set setpoints', 'sun2026 setpoints'\]"):
+                                             r"parameters types \['set setpoints', 'sun2026 setpoints', 'athb "
+                                             r"setpoints', 'pmv hook setpoints'\], not of "):
             _empty_simulation(parameters_type, setpoints_arguments={'met': 1.1})
     assert _empty_simulation('set setpoints', setpoints_arguments=dict(SET_ARGUMENTS)).setpoints_arguments == (
         SET_ARGUMENTS)
@@ -189,7 +190,8 @@ def test_the_arguments_of_the_setpoints_are_those_of_their_function():
                                   bypass_add_accis=True,
                                   setpoints_arguments={'ems_fallback': True}).setpoints_arguments == {
         'ems_fallback': True}
-    with pytest.raises(KeyError, match='"epmv setpoints", "set setpoints" or "sun2026 setpoints"'):
+    with pytest.raises(KeyError, match='"epmv setpoints", "set setpoints", "sun2026 setpoints", "athb setpoints" or '
+                                       '"pmv hook setpoints"'):
         _empty_simulation('set')
 
 
@@ -265,10 +267,18 @@ def test_the_models_that_already_have_the_accis_or_the_setpoints(tmp_path, monke
                                          r'accim.sim.ems.hook_arguments\), not those of apply_sun2026_setpoints'):
         _simulation([prepared], 'sun2026 setpoints', bypass_add_accis=True)
     assert hook_arguments(prepared) == kept
-    # The models of the hooks whose arguments are not kept (those of the ATHB and of the PMV) cannot be those of these
-    # parameters types
+    # The models of the other hooks (that of the ATHB, whose arguments the models keep too, kind 3) cannot be those of
+    # these parameters types...
     other = _accis_model(tmp_path / 'athb')
     ch.apply_athb_setpoints(other)
+    with pytest.raises(ValueError, match=r'has the setpoints of another hook \(kind 3 of '
+                                         r'accim.sim.ems.hook_arguments\), not those of apply_set_setpoints'):
+        _simulation([other], 'set setpoints', bypass_add_accis=True)
+    with pytest.raises(ValueError, match='already has the setpoints of a hook: give bypass_add_accis=True'):
+        _simulation([other], 'set setpoints', setpoints_arguments=dict(SET_ARGUMENTS))
+    # ... nor those of a hook whose arguments they do not keep (a model prepared for a hook before accim kept them)
+    other.removeidfobject(other.getobject('EnergyManagementSystem:Program', 'HookArguments'))
+    assert hook_arguments(other) is None
     for bypass in (True, False):
         with pytest.raises(ValueError, match='already has the setpoints of a hook whose arguments it does not keep'):
             _simulation([other], 'set setpoints', bypass_add_accis=bypass, setpoints_arguments=dict(SET_ARGUMENTS))
@@ -635,7 +645,7 @@ def test_besos_simulates_the_models_that_need_a_hook_with_it(tmp_path, besos_run
     assert (besos_runs['hook'][-1][2]['output_directory'], besos_runs['hook'][-1][2]['verbose'],
             besos_runs['hook'][-1][2]['expand_objects']) == (str(tmp_path / 'other'), True, False)
     assert 'Running EnergyPlus with its Python API' not in capsys.readouterr().out
-    # The model that keeps no arguments of its hook (those of the ATHB and of the PMV) is not simulated without it
+    # The model that keeps no arguments of its hook (one prepared for a hook without them) is not simulated without it
     with pytest.raises(ValueError, match='it does not keep the arguments of the hook, so the parametric module cannot '
                                          'make it'):
         eplus_funcs.run_energyplus(paths['unkept'], out_dir=tmp_path / 'out', epw='site.epw')

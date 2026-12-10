@@ -4,7 +4,7 @@
 
 """The arguments of the setpoints of a hook that a model keeps, with which the hook can be made again from the model
 (the entry "A4 and A6: the setpoints of the ATHB and of the SET in the model" of ``TODO.md``; since accim 1.2.0, for
-the setpoints of the SET of :mod:`accim.sim.comfort_hooks`).
+the setpoints of the SET, of comfort standard 24, of the ATHB and of the PMV of :mod:`accim.sim.comfort_hooks`).
 
 The hooks of :mod:`accim.sim.comfort_hooks` are Python objects: until now, their arguments (the setpoints of the SET,
 the metabolic rate, the clothing insulation, the air speed...) were only in the object that the function that prepared
@@ -20,7 +20,8 @@ the inputs of the ACCIS are.
 
 This module keeps and reads numbers by their names: what each one means (the kind of the hook, the codes of the
 arguments that are not numbers, and the arguments that are not kept because the model itself gives them, such as the
-zones and the People objects) is in :mod:`accim.sim.comfort_hooks` (``hook_from_model``, ``modify_set_setpoints``).
+zones and the People objects) is in :mod:`accim.sim.comfort_hooks` (``hook_from_model``, ``modify_set_setpoints``,
+``modify_athb_setpoints``, ``modify_pmv_hook_setpoints``).
 The arguments whose value is None are not kept: an argument without its line is None.
 """
 

@@ -269,7 +269,9 @@ def drop_invalid_param_combinations(samples_df):
     of the drift of the setpoints (`drift_mode` 'window' or 2) is narrower than twice the tolerance of the setpoints
     (`delta_heat` + `delta_cool` < 2·`setpoint_tolerance`, which crosses the setpoints of the thermostats), and those
     whose heating setpoint of the SET is not lower than the cooling one (`set_heating_setpoint` and
-    `set_cooling_setpoint` of the parameters type 'set setpoints', whose hook cannot be made with them). The
+    `set_cooling_setpoint` of the parameters type 'set setpoints', whose hook cannot be made with them), and the same
+    with the setpoints of the ATHB (`athb_heating_setpoint` and `athb_cooling_setpoint`, 'athb setpoints') and of the
+    PMV of the hook (`pmv_hook_heating_setpoint` and `pmv_hook_cooling_setpoint`, 'pmv hook setpoints'). The
     columns can have the names of accim 0.x and those of the development of accim 1.2.0 (`heating_setpoint_floor` and
     `cooling_setpoint_ceiling`, finding A23 of the same self-audit), which are kept.
 
@@ -338,6 +340,10 @@ def drop_invalid_param_combinations(samples_df):
         'setpoint_tolerance': 'ASTtol',
         # The setpoints of the SET (the parameters type 'set setpoints', accim 1.2.0)
         'set_heating_setpoint': 'set_heating_setpoint', 'set_cooling_setpoint': 'set_cooling_setpoint',
+        # Those of the ATHB and of the PMV of the hook (the parameters types 'athb setpoints' and 'pmv hook setpoints')
+        'athb_heating_setpoint': 'athb_heating_setpoint', 'athb_cooling_setpoint': 'athb_cooling_setpoint',
+        'pmv_hook_heating_setpoint': 'pmv_hook_heating_setpoint',
+        'pmv_hook_cooling_setpoint': 'pmv_hook_cooling_setpoint',
     }
     columns = {new: (old if old in samples_df.columns and new not in samples_df.columns else new)
                for new, old in legacy_names.items()}
@@ -379,6 +385,9 @@ def drop_invalid_param_combinations(samples_df):
         lambda v: v('static_heating_setpoint') >= v('static_cooling_setpoint'),
         # The setpoints of the SET that cross each other, with which their hook cannot be made
         lambda v: v('set_heating_setpoint') >= v('set_cooling_setpoint'),
+        # And those of the ATHB and of the PMV of the hook
+        lambda v: v('athb_heating_setpoint') >= v('athb_cooling_setpoint'),
+        lambda v: v('pmv_hook_heating_setpoint') >= v('pmv_hook_cooling_setpoint'),
         # The window of the limiter of the drift narrower than twice the tolerance of the setpoints (finding A9 of the
         # self-audit of 2026-11-11, accim.sim.ems.drift_limiter.check_window_width)
         narrow_window,

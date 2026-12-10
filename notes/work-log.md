@@ -15,6 +15,43 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-10 — The models keep the arguments of the hooks of the ATHB and of the PMV, with their parameters types (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the fourth of the extensions that the author asked for ([[../TODO.md]], part (1) of the entry "A4
+  and A6"): the models of `apply_athb_setpoints` and `apply_pmv_hook_setpoints` keep the arguments of their hooks,
+  as those of the SET do since 2026-12-09, and the parametric module has their parameters types.
+- **Affected files**: `accim/sim/comfort_hooks.py`, `accim/sim/ems/hook_arguments.py` and
+  `accim/sim/energyplus_api/model_hooks.py` (docstrings), `accim/parametric_and_optimisation` (`main.py`,
+  `set_setpoints.py`, `params_dicts.py`, `parameters.py`, `patches.py`, `funcs_for_besos/param_accis.py` and the new
+  `funcs_for_besos/param_hooks.py`), `tests/core/test_hook_arguments.py`,
+  `tests/parametric_and_optimisation/test_hook_setpoints_parameters.py` (new),
+  `tests/parametric_and_optimisation/test_set_setpoints_parameters.py` and `test_epmv_parameters.py` (assertions),
+  `tests/parametric_and_optimisation/test_legacy_names.py` (its list of the parameters without a name of accim 0.x),
+  `docs/source/parametric_and_optimisation.rst`, `docs/source/4_detailed use.md`, the API page of
+  `funcs_for_besos`, `CHANGELOG.md`, [[../TODO.md]], [[../DEVLOG.md]], [[decisions.md]],
+  `CAMBIOS_CODIGO_v1.2.0.md` (section 88).
+- **Finding or decision**: (1) the two hooks got what the hooks of the SET have: a kind (3 and 4), `kept_arguments`,
+  `from_model` and a function that changes the kept arguments (`modify_athb_setpoints`, `modify_pmv_hook_setpoints`);
+  `hook_from_model`, `hook_from_file` and `run_kept_hook_simulation` then serve the four hooks. (2) The parameters
+  types are `'athb setpoints'` and `'pmv hook setpoints'`, with the code of those of the SET (`is_hook_setpoints`).
+  The parameters of the PMV of the hook have the prefix `pmv_hook_`, since `pmv_cooling_setpoint` and
+  `pmv_heating_setpoint` are parameters of `'apmv setpoints'` and the modifiers are found by the name of the
+  parameter. (3) `'adaptive'` cannot be an option of `athb_clo` in a study, because `set_parameters` makes numbers of
+  all the values: the documentation says how to compare it. (4) Tests whose specification changed: one test replaced,
+  four assertions updated and the ten new parameters added to the list of those without a name of accim 0.x
+  ([[../DEVLOG.md]] lists them); none skipped or weakened. (5) With 0.5 clo, the heating setpoint of the PMV of −0.5
+  is about 24 °C, and the sample model has heating on 15 July in Seville, as with the high heating setpoints of the
+  SET of the entry below. The choices are provisional
+  ([[decisions.md#2026-12-10 — The arguments of the hooks of the ATHB and of the PMV in the model, and their parameters types: the choices of the implementation|the decision]]).
+- **Validation**: the new and changed tests pass (`tests/core/test_hook_arguments.py`, 24 cases;
+  `tests/parametric_and_optimisation/test_hook_setpoints_parameters.py`, 12). The whole suite (`tests/core` and
+  `tests/parametric_and_optimisation`, on a copy of the tree, eppy 0.5.69): a first run gave 1 failed (the list of
+  `test_legacy_names.py`, which had not the ten new parameters), 2374 passed and 1 skipped; with the list updated, the
+  second run, on a fresh copy: 2375 passed and 1 skipped, without a failure, in 1 h 12 min 56 s. The docs build ends
+  with exit 0 and the same 59 lines of warnings. The measurements are in [[../DEVLOG.md]].
+- **Next step**: `run_ep`, the GUI and check 4 of `verify_accim_simulation` with the kept arguments
+  ([[../TODO.md]], the entry "A4 and A6").
+
 ## 2026-12-09 — The sensitivity analysis with the setpoints of the SET (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the third of the extensions that the author asked for ([[../TODO.md]]): the sensitivity analysis of

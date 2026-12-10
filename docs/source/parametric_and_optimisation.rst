@@ -6,8 +6,10 @@ different values of the parameters of its control, and analyses the results. It 
 three kinds of control that accim adds to an EnergyPlus model: the adaptive setpoint temperatures
 of the predefined comfort models, the adaptive setpoint temperatures of a custom comfort model,
 and the aPMV setpoints. Since accim 1.2.0, it also works with the ePMV setpoints and with the
-setpoints of the standard effective temperature (SET), which a hook of the Python API of
-EnergyPlus calculates (see `The setpoints of the SET`_). It answers two kinds of questions:
+setpoints that a hook of the Python API of EnergyPlus calculates: those of the standard effective
+temperature (SET; see `The setpoints of the SET`_), and those of the adaptive thermal heat balance
+(ATHB) and of the PMV of Fanger as temperature setpoints (see `The setpoints of the ATHB and of the
+PMV of a hook`_). It answers two kinds of questions:
 
 - **How do the results respond to the parameters?** A *parametric simulation*
   (:class:`~accim.parametric_and_optimisation.main.ParametricSimulation`) simulates a plan of
@@ -191,6 +193,22 @@ the object does to each model when it is created:
      - ``tsv_limit`` (0.5, 0.7 or 1.0, as options), ``set_offset`` (K of SET, in comfort mode 2),
        ``set_air_speed_heating``, ``ems_relaxation`` and ``ems_slope`` (in the models with the fallback
        of the EMS), and the same arguments of the ACCIS
+   * - ``'athb setpoints'``
+     - Adds accim to each model, and then the setpoints of the adaptive thermal heat balance
+       (:func:`~accim.sim.comfort_hooks.apply_athb_setpoints`) with the arguments of
+       ``setpoints_arguments`` (since accim 1.2.0; see `The setpoints of the ATHB and of the PMV of a
+       hook`_)
+     - ``athb_cooling_setpoint`` and ``athb_heating_setpoint`` (of the ATHB_PMV), ``athb_met`` and
+       ``athb_air_speed`` (the occupants of the ATHB, in the models prepared with numbers of them),
+       ``athb_clo`` (a clothing insulation, instead of that of the behavioural adaptation), and the
+       same arguments of the ACCIS
+   * - ``'pmv hook setpoints'``
+     - Adds accim to each model, and then the PMV of Fanger as temperature setpoints
+       (:func:`~accim.sim.comfort_hooks.apply_pmv_hook_setpoints`) with the arguments of
+       ``setpoints_arguments`` (since accim 1.2.0)
+     - ``pmv_hook_cooling_setpoint`` and ``pmv_hook_heating_setpoint`` (of the PMV), ``pmv_hook_met``,
+       ``pmv_hook_clo`` and ``pmv_hook_air_speed`` (the occupants of the PMV, in the models prepared
+       with numbers of them), and the same arguments of the ACCIS
 
 ``sim.get_available_parameters()`` lists the names. The parameters have the names of the arguments
 of :mod:`accim.sim` since accim 1.0.0; their names of accim 0.x (``ComfStand``, ``CustAST_m``,
@@ -408,6 +426,86 @@ optimisations of comfort standard 24:
     )
     # ... the outputs and the readers, as in step 3
     optim.set_parameters(accis_params_dict={'set_offset': (1.0, 4.0)})   # 23.6 °C of SET ± 1 to 4 K
+
+The setpoints of the ATHB and of the PMV of a hook
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Since accim 1.2.0, the setpoints of the two other hooks of accim are parameters types too:
+``'athb setpoints'``, those of the adaptive thermal heat balance (ATHB, section 4.9.1 of
+:doc:`4_detailed use`), and ``'pmv hook setpoints'``, the PMV of Fanger as temperature setpoints (section
+4.9.4). Their studies are as those of the setpoints of the SET, above: the object adds accim to each
+model, and then the setpoints (:func:`~accim.sim.comfort_hooks.apply_athb_setpoints` or
+:func:`~accim.sim.comfort_hooks.apply_pmv_hook_setpoints`) with the arguments of
+``setpoints_arguments``; the model keeps the arguments of its hook, which the parameters change; and
+besos runs each simulation with the API backend of accim, in a process of its own, with the hook made
+from the arguments that the model keeps. So they also need ``pip install "accim[comfort]"`` (Python
+3.11 or later) and models of EnergyPlus 24.2 or later.
+
+.. code-block:: python
+
+    sim = ParametricSimulation(
+        buildings=[building],
+        epws=['Seville.epw'],
+        parameters_type='pmv hook setpoints',
+        output_frequencies=['hourly'],
+        script_type='vrf_ac',
+        # The occupants as numbers, so that they can be parameters (by default, those of the People objects)
+        setpoints_arguments={'met': 1.2, 'clo': 0.6, 'air_speed': 0.1},
+    )
+    # ... the outputs and the readers, as in step 3
+    sim.set_parameters(accis_params_dict={'pmv_hook_cooling_setpoint': [0.2, 0.5, 0.7],
+                                          'pmv_hook_clo': [0.5, 1.0]})
+    sim.set_problem()
+    sim.sampling_full_set()
+    results = sim.run_parametric_simulation(out_dir='pmv_hook_results', processes=4)
+
+- ``setpoints_arguments`` has the arguments of the function of the parameters type, but for the model
+  and ``output_frequencies``. Both functions have defaults for all of them, so it can be ``None``:
+  setpoints of −0.5 and 0.5; with the ATHB, 1.1 met, 0.1 m/s and the clothing insulation of its
+  behavioural adaptation (``clo='adaptive'``); and with the PMV, the metabolic rate, the clothing
+  insulation and the air speed of the People objects of each zone.
+- ``athb_cooling_setpoint`` and ``athb_heating_setpoint`` are the setpoints of the ATHB_PMV, and
+  ``athb_met``, ``athb_air_speed`` and ``athb_clo`` the arguments ``met``, ``air_speed`` and ``clo`` of
+  its occupants. ``pmv_hook_cooling_setpoint`` and ``pmv_hook_heating_setpoint`` are the arguments
+  ``pmv_cooling_setpoint`` and ``pmv_heating_setpoint`` of
+  :func:`~accim.sim.comfort_hooks.apply_pmv_hook_setpoints`, and ``pmv_hook_met``, ``pmv_hook_clo`` and
+  ``pmv_hook_air_speed`` its ``met``, ``clo`` and ``air_speed``. These names begin with ``pmv_hook_``
+  because ``pmv_cooling_setpoint``, ``pmv_heating_setpoint`` and ``pmv_setpoint`` are the parameters of
+  ``'apmv setpoints'`` and ``'epmv setpoints'``, which are other setpoints: those of the Fanger
+  thermostats, the PMV that EnergyPlus calculates, without a hook.
+- The occupants are parameters in the models prepared with numbers of them. Those that the hook reads
+  from the People objects (``met=None``...) are the schedules of the model, and ``set_parameters``
+  raises a ``ValueError`` for their parameters. ``athb_clo`` is a clothing insulation that takes the
+  place of that of the behavioural adaptation of the ATHB. The values of the parameters of a study are
+  numbers, so ``'adaptive'`` cannot be an option of ``athb_clo``: to compare both, simulate the model
+  prepared with ``'adaptive'`` in a study without that parameter.
+- The heating setpoint must be lower than the cooling one in each simulation, as with those of the SET:
+  ``sampling_full_set()`` leaves the other combinations out, ``run_parametric_simulation`` stops before
+  simulating a plan that has them, and ``set_parameters`` warns when the values of both setpoints
+  overlap. These setpoints have no midpoint and band parameters: in the samplings that take ranges, the
+  sensitivity analysis and the optimisations, give them ranges that do not overlap, such as
+  ``(-1.0, -0.2)`` and ``(0.2, 1.0)``.
+- The arguments of the ACCIS that act on the setpoints of a hook are parameters too, as with the
+  setpoints of the SET. The other arguments of the hooks (``tr_mode``, ``relative_air_speed``, and the
+  tolerance, the iterations and the range of the bisection) are those of ``setpoints_arguments`` in all
+  the simulations of the study.
+- With ``bypass_add_accis=True``, the models that already have the setpoints of the parameters type,
+  prepared with its function, are simulated as they are (leave ``setpoints_arguments`` as ``None``), and
+  those with the ACCIS alone get them. A model with the setpoints of another hook is refused, as one
+  prepared before accim kept the arguments of the hooks (prepare it again).
+- The outputs of the hooks are EMS outputs, which the readers and the objectives can take as the other
+  variables: ``ATHB_PMV_<zone>``, ``ATHB_clo_<zone>``, ``ATHB_met_<zone>`` and ``ATHB_saturated_<zone>``
+  (the hours with a setpoint at a limit of its range), and ``HookPMV_<zone>`` and
+  ``HookPMVsaturated_<zone>``.
+
+These hooks calculate their setpoints by bisection in each timestep (about ten ATHB_PMV or PMV for each
+zone and timestep), so each simulation takes longer than with EnergyPlus alone. With the sample model
+of two zones in Seville (EnergyPlus 25.1, hourly outputs; measured on 2026-12-10 with Python 3.14 on
+Windows, as the times of the setpoints of the SET above, but with other simulations running on the
+computer, so they are approximate), a year took about 2 min 35 s with ``'athb setpoints'`` and 3 min 35 s
+to 3 min 50 s with ``'pmv hook setpoints'`` (with the occupants of the People objects, and with numbers
+of them), against 33 s with EnergyPlus alone; two days of July took 19 s and 24 to 25 s, against 2.1 s.
+Simulate one row first, and plan the size of the study with its time.
 
 3. Choose the outputs
 ---------------------
@@ -910,7 +1008,8 @@ Practical advice
 - For the setpoints of the SET, time one simulation before the study: those that need the hook of the
   Python API take longer (in a year of the sample model, 1.7 times with ``'set setpoints'`` and 13 to 14 times
   with comfort standard 24). With comfort standard 24, the fallback of the EMS (``'ems_fallback': True``)
-  runs with EnergyPlus alone.
+  runs with EnergyPlus alone. The same goes for the setpoints of the ATHB and of the PMV of a hook (in
+  that year, about 5 and 7 times).
 
 Where each topic is in the notebooks
 ------------------------------------
