@@ -36,6 +36,140 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-10
+#### [done] A faster hook of comfort standard 24: the SET with the function of the two-node model of pythermalcomfort (branch `claude/parametric-set-setpoints`, #12)
+- Context: the ninth of the extensions that the author asked for on 2026-12-09 (`TODO.md`, the entry of the
+  extensions, which loses its line "A faster hook of comfort standard 24"). The hook of comfort standard 24 calculates
+  its setpoints by bisection of the SET for each zone in each timestep: a year of the sample model took 7 min 30 s
+  with it, against 33 s with EnergyPlus alone, and of the 34.8 s of two days some 33 s were neither eppy nor
+  EnergyPlus (2026-12-09). The entry said to measure first where they went (the first calls of pythermalcomfort and
+  numba, or the bisection itself), and named the table of `SetSetpointHook(method='table')` as a pattern.
+- Where the time went (measured on 2026-12-10 with the code of the commit before; the output IDF of comfort standard
+  24 of the sample model in Seville in full air-conditioning, 15 to 17 July, outputs at timestep frequency; EnergyPlus
+  25.1, Python 3.14.3, pythermalcomfort 4.8.1, numba 0.68.1, numpy 2.4.6; with the whole suite of the commit before
+  running on the same server, so these are approximate):
+  - `run_simulation` with the hook that the model keeps took 46 to 49 s, 37.3 s of them in the hook: 34.7 s in its
+    10966 bisections (3.17 ms each) and 2.3 s in the SET of the zones that it reports. The rest: 3.2 to 3.6 s to
+    import pythermalcomfort (`prepare`), 1.8 s in the two times that the model is read with eppy (one of them to make
+    the hook that it keeps, which takes 1.3 s with it), about 0.9 s in the EMS programs, which run in Python, and
+    about 1.9 s in EnergyPlus itself. The first SET of a process took 0.02 s besides the import (numba loads the
+    compiled functions from its cache on disk), so the first calls were not the problem.
+  - The hook ran in 5485 calls of its calling point: 4188 of them (76 %) in the four design days of the sizing and in
+    their warm-up days, 865 in the six warm-up days of the run period and 432 in its three days. So most of the time
+    of a short simulation with the hook does not depend on its length (the "47 s whatever the length" of 2026-12-09).
+  - A call of `set_tmp` with the two temperatures of a step of the bisection took 206 to 228 µs: about 190 µs whatever
+    the size of its arrays and 11 µs for each set of inputs. `set_tmp` validates its inputs (`SETInputs`), calls
+    `two_nodes_gagge`, which validates them again (`GaggeTwoNodesInputs`) and makes a `numpy.vectorize` of the
+    function of the two-node model that numba compiles (`_gagge_two_nodes_optimized`), and that function takes 7.6 µs
+    for each set of inputs. So nine tenths of the time of each SET were neither the model nor the bisection. (The
+    argument `calculate_ce=True` of `set_tmp`, which calls a function compiled for arrays, gives another SET: that of
+    the cooling effect, without the term of the activity in the convective coefficient.)
+- Changes:
+  - `accim/sim/comfort_hooks.py`, the SET. `standard_effective_temperature` calculates the SET with
+    `_gagge_two_nodes_optimized` itself (`_two_node_set`): the inputs are broadcast and given one set at a time, as
+    numbers of Python, with the arguments that `set_tmp` gives through `two_nodes_gagge` (`_TWO_NODE_ARGUMENTS`: the
+    defaults of both, with their types, so that numba runs the function that it has compiled for `set_tmp`), and with
+    the vapour pressure of the air calculated with numpy from the arrays of the call, as `two_nodes_gagge` does
+    (`pythermalcomfort.psychrometrics.p_sat_torr`). The first SET of each process chooses the function
+    (`_choose_set_function`, kept in `_SET_FUNCTION`): it compares that of the two-node model with `set_tmp` in five
+    sets of inputs (`_SET_CHECKS`), bit by bit, and uses it only if they are equal; else (pythermalcomfort does not
+    have the function where 4.8.1 does, it takes other arguments, or its SET differs) every SET is that of `set_tmp`,
+    with a `UserWarning` that says which of the three it was and that the results are the same. The environment
+    variable `ACCIM_SET_TMP` (`SET_TMP_VARIABLE`; any value but `''` and `'0'`) asks for `set_tmp` without the
+    comparison. The inputs that are not numbers or arrays of numpy of numbers (`_are_numbers`: lists, None, strings,
+    booleans, empty arrays; also the numbers that `set_tmp` refuses, those of numpy of 16 bits and the whole numbers
+    of Python that do not fit in 64 bits) and the postures other than `'sitting'` and `'standing'`
+    (`_TWO_NODE_POSITIONS`) get the SET of `set_tmp`, with its checks and its errors. `set_tmp` is still imported in
+    every call (`_set_tmp`), so without pythermalcomfort every SET raises the `ImportError` that says how to install
+    it.
+  - `accim/sim/comfort_hooks.py`, the bisection. `_bisect` (that of the four hooks) does its arithmetic with the
+    numbers of Python instead of with arrays of numpy of two values: the same temperatures, in 0.1 ms less for each
+    bisection. The index still gets an array of numpy of the two temperatures of each step.
+  - Docstrings: the module, `SetSetpointHook` (the time of its table and of its bisection) and its method `prepare` in
+    `accim/sim/comfort_hooks.py`; the times of the simulations with the hooks that the models keep in
+    `accim/sim/energyplus_api/model_hooks.py` and `accim/parametric_and_optimisation/set_setpoints.py`.
+  - Documentation. `docs/source/4_detailed use.md`: in section 4.9.2, the times of the two methods of the hook of the
+    SET and the new paragraph *The function of the SET* (what accim calls, the comparison of each process, the warning
+    and the fallback, the inputs that `set_tmp` still gets, `ACCIM_SET_TMP`); in 4.9.3, the time of the three days of
+    comfort standard 24 with its hook. `docs/source/parametric_and_optimisation.rst`: the times of the simulations
+    with `'set setpoints'` and `'sun2026 setpoints'`, and those of `'athb setpoints'` and `'pmv hook setpoints'`,
+    measured again.
+  - Tests. New: `tests/core/test_set_function.py` (7): the SET of accim against `set_tmp`, bit by bit, in 1500 random
+    sets of inputs (numbers and arrays of two and of seven values, standing and sitting, from -15 to 60 °C) and 200 of
+    whole numbers, with inputs that are not finite, and that the first SET chooses the function of the two-node model
+    without a warning with the pythermalcomfort of the environment; the choice of the first SET of a process (without
+    the function or its module, with other arguments, with another SET by its last bit, with another vapour pressure,
+    and with the environment variable: the SET is that of `set_tmp` in every case, with the warning that says why);
+    every SET needs pythermalcomfort, also once the process has its function; the inputs that are not those of the
+    hooks get the SET, the type and the errors of `set_tmp` (thirteen cases through `set_tmp`, among them the numbers
+    that it refuses, and twelve through the function of the two-node model, counted); the bisection against that of
+    before in 3000 cases, with indices that are not numbers; the setpoints and the SET of the zones of six hooks in
+    six cases each, and a table of 101 relative humidities, against those with `set_tmp` and the bisection of before;
+    and a simulation of one day of the output IDF of comfort standard 24 with EnergyPlus 25.1, with and without the
+    environment variable, each in a process: the same results, digit by digit (`run.csv`, and `run.eso`, `run.mtr`,
+    `runZsz.csv` and `runMeter.csv` but for the line of their date).
+- Measurements, after (2026-12-10, the same server with nothing else running; the times with `set_tmp` are those of
+  the same code with `ACCIM_SET_TMP=1`):
+  - A SET with the two temperatures of a step of the bisection: 29 to 31 µs, against 204 to 212 µs with `set_tmp`;
+    with numbers, 17 against 185 µs. A bisection of both setpoints of a zone of the hook of comfort standard 24 (13
+    SET of two temperatures): 0.43 ms (0.45 ms in a second run, with the code of the commit), against 2.81 ms (2.77
+    ms) with `set_tmp` and 2.96 ms with `set_tmp` and the bisection of before, with the same setpoints. The table of a
+    hook of the SET (101 bisections): 0.04 s, against 0.24 to 0.26 s. The first SET of a process: 4.1 to 4.5 s, those
+    of importing pythermalcomfort, as before.
+  - The three days of July above (`run_simulation` with the hook that the model keeps, in a process; twice): 14.4 and
+    15.1 s, against 43.1 s with `set_tmp`. The hook: 5.6 and 5.8 s (5.2 and 5.4 s in its 10966 bisections, 0.47 to
+    0.49 ms each, and 0.3 s in the SET of its zones), against 34.3 s (31.7 s in its bisections, 2.89 ms each, and 2.3
+    s in the SET of its zones). The rest, as before: 3.3 to 3.6 s to import pythermalcomfort, 1.8 s to read the model
+    twice with eppy, and EnergyPlus with the EMS programs in Python. The results of these three runs: `run.csv`,
+    `runMeter.csv`, `runZsz.csv`, `run.eso`, `run.mtr`, `run.eio` and `run.rdd` are the same files with the function
+    of the two-node model and with `set_tmp`, byte by byte (the runs began in the same minute, so the line of the date
+    of the last four is the same too).
+  - The simulations as the parametric module runs them (`run_kept_hook_simulation`: a new process for each one; the
+    sample model in Seville in full air-conditioning, hourly outputs), for 2 days of July, 7 days and a year (those of
+    2 days and of a year, twice with the code of now). With the hook of comfort standard 24 (the model without the
+    fallback of the EMS, as those that the parametric module simulates with the hook): 17.3 and 16.8 s, 18.9 s, and
+    120.9 and 117.3 s, against 44.4, 48.5 and 419.2 s with `set_tmp` (50 s for two days and 7 min 30 s for a year on
+    2026-12-09). With the hook of the SET and its table: 11.7 and 11.2 s, 13.2 s, and 64.2 and 61.1 s (12.3, 12.4 and
+    65.2 s with `set_tmp`: its table is made once). With EnergyPlus alone (the model with the ACCIS, without a hook):
+    2.2 and 2.3 s, 2.6 s, and 34.5 and 33.5 s. So a simulation with a hook takes some 9 s more than with EnergyPlus
+    alone whatever its length, some 15 s with the bisections of comfort standard 24 (those of the design days of the
+    sizing and of the warm-up days), and, for a year, about 1.6 and 3 times the time of EnergyPlus alone besides them
+    (11 times with `set_tmp`).
+  - The output IDF of comfort standard 24 of `AddAccis`, which has the objects of the fallback of the EMS too (with
+    the Pierce model of its People objects, which EnergyPlus calculates in each timestep), in the same way: 17.9 and
+    16.4 s, 19.7 s, and 126.0 and 117.1 s with its hook (47.9, 53.6 and 416.7 s with `set_tmp`), and 2.4 s, 2.6 s, and
+    41.2 and 39.6 s with EnergyPlus alone, whose setpoints are those of the feedback.
+  - The other hooks, whose `_bisect` is the same one: a bisection of the ATHB takes 0.57 ms and one of the PMV 0.99 ms
+    (`pmv_athb` and `pmv_ppd_iso` with two temperatures, 54 and 55 µs), so they are now the slow ones. Two days and a
+    year of the sample model took 17.9 and 134.5 s with `'athb setpoints'`, and 22.1 and 183.0 s with `'pmv hook
+    setpoints'` (23.0 and 192.6 s with numbers for its occupants); earlier that day, with the bisection of before and
+    with other simulations running, 19 s and 2 min 35 s, and 24 to 25 s and 3 min 35 s to 3 min 50 s.
+  - The tests with EnergyPlus that the documentation quotes, run alone:
+    `test_the_set_setpoints_by_bisection_in_energyplus` (two days by bisection), 18.8 s (45.4 s in the whole suite of
+    the commit before); `test_the_set_setpoints_in_energyplus` (a week with the table), 16.0 s as the first test of
+    its process, with the imports (12.7 s in that suite).
+- Left as it was, in a new entry of `TODO.md` for the author to decide ("The time of the simulations with the hooks,
+  after the faster SET: what is left"): the bisections of the hooks of the ATHB and of the PMV, the import of
+  pythermalcomfort and the two reads of the model in each simulation with a hook, and the bisections of the design
+  days of the sizing. The choices of the implementation, provisional, are in `notes/decisions.md`.
+- Verification (the server of the author: Windows 11, Python 3.14.3, EnergyPlus 25.1, eppy 0.5.69, pythermalcomfort
+  4.8.1):
+  - The new test module, in the whole suite below: `tests/core/test_set_function.py` (7 passed in 48 s). The modules
+    whose tests run the hooks that calculate the SET (`tests/core/test_comfort_hooks.py`,
+    `tests/core/test_sun2026_set.py`, `tests/core/test_people_set_inputs.py`, `tests/core/test_set_fallback.py`,
+    `tests/core/test_sun2026_add_accis.py`: 120 tests, the same ones as before, none changed) passed in 10 min 54 s,
+    against 18 min 24 s in the suite of the entry below; `test_the_set_setpoints_by_bisection_in_energyplus` took 17.6
+    s in it, against 45.4 s.
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): 2499 passed and 1 skipped (that of EnergyPlus
+    26.1), without a failure, in 1 h 13 min 59 s: the 2493 tests of the entry below and 7 more. The copy had the code,
+    the tests, the docs and the notes of this entry; after the run, only these totals were written in this file and in
+    `notes/work-log.md`.
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`, on a copy, with the docs of this commit): exit 0
+    in 2 min 6 s, with the 59 lines of warnings that it had before this task.
+- Next step: none of the list is begun. The author asked on 2026-12-10 to finish the tasks that were begun and to
+  leave the others pending: the objectives and constraints of the comfort of the SET, the parameters types of the
+  setpoints of the SET in the parametric tab of the GUI, and the notebook (`TODO.md`, the entry of the extensions).
+
 #### [done] Comfort standard 24 (INT Sun2026 SET) in `AddAccis`, with its hook and the fallback of the EMS (branch `claude/parametric-set-setpoints`, #12)
 - Context: the eighth of the extensions that the author asked for on 2026-12-09 (`TODO.md`, the entry "`AddAccis` with
   comfort standard 24 and the fallback of the EMS", which is closed). Comfort standard 24, the causal SET band of Sun,

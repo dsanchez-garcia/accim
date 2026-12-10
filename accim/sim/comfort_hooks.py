@@ -72,7 +72,10 @@ numba: in the development environment of accim 1.2.0 (Python 3.14.3, numba 0.68.
 been loaded in the process before (in a callback of the API, or before the simulation), and worked when it was made
 before loading that library, after which it also works in the callbacks; the review of 1.2.0 ran it inside the
 callbacks with Python 3.12 and numba 0.68.1 without such a call. So ``run_simulation`` calls the method ``prepare`` of
-the hooks in the process of the simulation before it loads the library (:meth:`SetSetpointHook.prepare`). Those of the
+the hooks in the process of the simulation before it loads the library (:meth:`SetSetpointHook.prepare`). Since
+2026-12-10, accim calculates the SET with the function of the two-node model that ``set_tmp`` calls for each set of
+inputs, which numba compiles too, once the first SET of the process has compared both: the same SET, bit by bit, in
+about a seventh of the time of each call (:func:`standard_effective_temperature`). Those of the
 predicted percentage of dissatisfied (PPD) of the categories of ISO 7730:2025 (Table A.1: PPD < 6, 10, 15 and 25 %) are
 those of the PMV of :func:`accim.sim.apmv.apply_pmv_setpoints` (−0.2 and 0.2, −0.5 and 0.5, −0.7 and 0.7, and −1.0 and
 1.0), which the EMS controls. With ``method='bisection'``, the metabolic rate, the clothing insulation and the air speed
@@ -123,8 +126,11 @@ prepared. When the People objects get other schedules afterwards (:func:`accim.s
 the parametric module (``clothing_insulation``, ``activity_level_cooling_season``...) do so in each model of a study.
 """
 
+import functools
+import importlib
 import math
 import numbers
+import os
 import warnings
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -466,24 +472,34 @@ def _bisect(index, targets: Tuple[float, float], temperature_range: Tuple[float,
     both: ``index(temperatures)`` gives the index of an array of two temperatures. The targets out of the range give
     its limits.
 
+    The index gets arrays of numpy, as before, and the bisection does its own arithmetic with the numbers of Python
+    (since 2026-12-10; before, with arrays of numpy of two values, which gave the same temperatures and took 0.1 ms of
+    each bisection, a quarter of the time of that of the SET since its function takes less:
+    :func:`standard_effective_temperature`).
+
     :return: The two temperatures, in the order of the targets.
     """
     import numpy as np
 
-    targets = np.asarray(targets, dtype=float)
-    low = np.full(2, temperature_range[0])
-    high = np.full(2, temperature_range[1])
-    below_range = index(low) >= targets
-    above_range = index(high) <= targets
+    targets = [float(target) for target in targets]
+    lowest, highest = (float(limit) for limit in temperature_range)
+    low, high = [lowest, lowest], [highest, highest]
+    at_lowest, at_highest = index(np.array(low)), index(np.array(high))
+    below_range = [at_lowest[n] >= targets[n] for n in (0, 1)]
+    above_range = [at_highest[n] <= targets[n] for n in (0, 1)]
     for _ in range(max_iterations):
-        if float(np.max(high - low)) <= tolerance:
+        if max(high[0] - low[0], high[1] - low[1]) <= tolerance:
             break
-        middle = (low + high) / 2
-        higher = index(middle) < targets
-        low = np.where(higher, middle, low)
-        high = np.where(higher, high, middle)
-    result = np.where(below_range, temperature_range[0], np.where(above_range, temperature_range[1], (low + high) / 2))
-    return float(result[0]), float(result[1])
+        middle = [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2]
+        values = index(np.array(middle))
+        for n in (0, 1):
+            if values[n] < targets[n]:
+                low[n] = middle[n]
+            else:
+                high[n] = middle[n]
+    heating, cooling = (lowest if below_range[n] else highest if above_range[n] else (low[n] + high[n]) / 2
+                        for n in (0, 1))
+    return heating, cooling
 
 
 class AthbSetpointHook:
@@ -916,18 +932,197 @@ def standard_effective_temperature(air_temperature, mean_radiant_temperature, ai
     :param position: 'standing' (the default of pythermalcomfort) or 'sitting'.
     :return: The SET (a number, or an array for arrays).
     :raises ImportError: If pythermalcomfort is not installed.
+
+    Since 2026-12-10, accim calculates it with the function of the two-node model that ``set_tmp`` itself calls for
+    each set of inputs (``_gagge_two_nodes_optimized`` of ``pythermalcomfort.models.two_nodes_gagge``, which numba
+    compiles), with the vapour pressure of the air calculated as ``two_nodes_gagge`` does and with the arguments that
+    ``set_tmp`` gives it (:func:`_two_node_set`): the SET is the same number, bit by bit, and a call takes about a
+    seventh of the time (measured that day in the development environment of accim 1.2.0, with pythermalcomfort 4.8.1:
+    30 µs instead of 208 µs for the two temperatures of a step of the bisection of the hooks, since ``set_tmp``
+    validates its inputs twice and makes a ``numpy.vectorize`` of that function in each call, which took nine tenths
+    of its time). That function is not part of the interface of pythermalcomfort, so the first SET of each process
+    compares it with ``set_tmp`` in five sets of inputs (:data:`_SET_CHECKS`), and accim uses it only if they are
+    equal; otherwise, or with the environment variable :data:`SET_TMP_VARIABLE`, every SET is that of ``set_tmp``,
+    as before (with a warning, unless it is the variable that asks for it). So is that of the inputs that are not
+    numbers or arrays of numpy of numbers (a list, None) and of the postures other than those two, with the checks
+    and the errors of ``set_tmp``.
+    """
+    global _SET_FUNCTION
+    # In every call, as when every SET was that of set_tmp: without pythermalcomfort, the error that says how to
+    # install it
+    _set_tmp()
+    if _SET_FUNCTION is None:
+        _SET_FUNCTION = _choose_set_function()
+    result = _SET_FUNCTION(air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo, position)
+    try:
+        return float(result)
+    except TypeError:
+        return result
+
+
+#: The environment variable with which accim calculates every SET with ``set_tmp`` of pythermalcomfort itself (with any
+#: value but '' and '0') instead of with the function of its two-node model
+#: (:func:`standard_effective_temperature`); the processes of the simulations inherit it
+SET_TMP_VARIABLE = 'ACCIM_SET_TMP'
+#: The arguments that ``set_tmp`` of pythermalcomfort 4.8.1 gives, through ``two_nodes_gagge``, to the function of its
+#: two-node model besides the inputs of the SET: before the posture, the external work (met), the body surface area
+#: (m²) and the atmospheric pressure (Pa), the defaults of ``set_tmp``; after it, whether the SET is that of the
+#: cooling effect (it is not), and the maximum skin blood flow, the maximum sweating rate and the maximum skin
+#: wettedness (False: that of the model), the defaults of ``two_nodes_gagge``. With the types of those defaults, so
+#: that numba runs the function that it has compiled for ``set_tmp``
+_TWO_NODE_ARGUMENTS = ((0.0, 1.8258, 101325), (False, 90, 500, False))
+#: The postures with which accim calls the function of the two-node model itself: the two of the hooks, which
+#: ``set_tmp`` gives it as they are. ``set_tmp`` refuses the postures that are not its own, and takes one more
+#: ('standing, forced convection'), its own in another case and arrays of them: with those, the SET is that of
+#: ``set_tmp`` (:func:`_two_node_set`)
+_TWO_NODE_POSITIONS = ('sitting', 'standing')
+#: The inputs with which the first SET of a process compares that of the function of the two-node model with that of
+#: ``set_tmp`` (:func:`_choose_set_function`): the air temperature, the mean radiant temperature, the air speed, the
+#: relative humidity, the metabolic rate, the clothing insulation and the posture; with the arrays of two temperatures
+#: of the bisection of the hooks (the tuples: with the mean radiant temperature of the zone, and with that of the air
+#: and the air speed of each setpoint) and with numbers, standing and sitting, from a cold environment to a hot and
+#: humid one (where the skin wettedness is at its maximum), and below and above the 0.85 met of the convective
+#: coefficient of the activity
+_SET_CHECKS = (
+    ((18.0, 31.0), 26.5, 0.137, 45.0, 1.06, 0.5, 'standing'),
+    ((20.5, 29.5), (20.5, 29.5), (0.1, 0.9), 62.0, 1.3, 1.0, 'sitting'),
+    (24.3, 25.1, 0.2, 55.0, 1.1, 0.74, 'sitting'),
+    ((36.0, 41.0), 38.0, 0.4, 85.0, 2.0, 0.3, 'standing'),
+    ((5.0, 12.0), 8.0, 0.05, 30.0, 0.8, 1.4, 'sitting'),
+)
+#: The function with which :func:`standard_effective_temperature` calculates the SET in this process: None until its
+#: first SET, which chooses it (:func:`_choose_set_function`)
+_SET_FUNCTION = None
+
+
+def _set_tmp():
+    """``set_tmp`` of pythermalcomfort.
+
+    :raises ImportError: If pythermalcomfort is not installed, with how to install it.
     """
     try:
         from pythermalcomfort.models import set_tmp
     except ImportError as error:
         raise ImportError('The setpoints of the SET need pythermalcomfort (4.8 or later, Python 3.11 or later): '
                           'install it with pip install accim[comfort] (or pip install pythermalcomfort).') from error
-    result = set_tmp(tdb=air_temperature, tr=mean_radiant_temperature, v=air_speed, rh=relative_humidity, met=met,
-                     clo=clo, position=position, limit_inputs=False, round_output=False).set
+    return set_tmp
+
+
+def _set_tmp_set(air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo, position):
+    """The SET (°C) of ``set_tmp`` of pythermalcomfort, without the limits of its inputs and without rounding (see
+    :func:`standard_effective_temperature`).
+
+    :raises ImportError: If pythermalcomfort is not installed.
+    """
+    return _set_tmp()(tdb=air_temperature, tr=mean_radiant_temperature, v=air_speed, rh=relative_humidity, met=met,
+                      clo=clo, position=position, limit_inputs=False, round_output=False).set
+
+
+def _two_node_functions():
+    """The function of the two-node model of pythermalcomfort that ``set_tmp`` calls for each set of inputs, through
+    ``two_nodes_gagge`` (``_gagge_two_nodes_optimized`` of ``pythermalcomfort.models.two_nodes_gagge``, 4.8.1), and
+    that of the saturation vapour pressure with which ``two_nodes_gagge`` calculates the vapour pressure of the air
+    (``pythermalcomfort.psychrometrics.p_sat_torr``); None if this pythermalcomfort does not have them there."""
     try:
-        return float(result)
-    except TypeError:
-        return result
+        # The module: pythermalcomfort.models gives its function the same name, two_nodes_gagge
+        module = importlib.import_module('pythermalcomfort.models.two_nodes_gagge')
+        psychrometrics = importlib.import_module('pythermalcomfort.psychrometrics')
+    except ImportError:
+        return None
+    functions = (getattr(module, '_gagge_two_nodes_optimized', None), getattr(psychrometrics, 'p_sat_torr', None))
+    return functions if all(callable(function) for function in functions) else None
+
+
+def _are_numbers(*values) -> bool:
+    """True if every value is a number of Python or of numpy, or an array of numpy of them that is not empty: the
+    inputs with which the function of the two-node model gets what ``set_tmp`` would give it (:func:`_two_node_set`).
+    Not booleans, None, strings, lists and so on, which ``set_tmp`` takes or refuses with its own checks; nor the
+    floating point numbers of numpy that are not of 32 or 64 bits and the whole numbers of Python that do not fit in
+    64 bits, which ``set_tmp`` refuses (measured with pythermalcomfort 4.8.1 and numba 0.68.1)."""
+    import numpy as np
+
+    for value in values:
+        if isinstance(value, (np.ndarray, np.floating, np.integer)):
+            kind = value.dtype.kind
+            if not value.size or not (kind in 'iu' or (kind == 'f' and value.dtype.itemsize in (4, 8))):
+                return False
+        elif isinstance(value, (bool, np.bool_)) or not isinstance(value, (float, int)):
+            return False
+        elif isinstance(value, int) and not -2 ** 63 <= value < 2 ** 64:
+            return False
+    return True
+
+
+def _two_node_set(functions, air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo,
+                  position):
+    """The SET (°C) of the function of the two-node model of pythermalcomfort (:func:`_two_node_functions`), called
+    for each set of inputs as ``set_tmp`` does through ``two_nodes_gagge`` and ``numpy.vectorize``, without what they
+    do in each call besides it (see :func:`standard_effective_temperature`): the inputs are broadcast, each one is
+    given as a number of Python (as ``numpy.vectorize`` does), and the vapour pressure of the air (torr) is calculated
+    with numpy from the arrays of the call, as ``two_nodes_gagge`` does (the exponential of numpy for an array need
+    not be, bit by bit, that of ``math`` for each of its numbers).
+
+    That is so with the inputs of the hooks: numbers and arrays of numbers (:func:`_are_numbers`) and the postures of
+    :data:`_TWO_NODE_POSITIONS`. With any other input (a list, None, a posture that ``set_tmp`` refuses or takes
+    otherwise), the SET is that of ``set_tmp`` (:func:`_set_tmp_set`), with its checks and its errors.
+
+    :param functions: The two functions of :func:`_two_node_functions`.
+    :return: The SET: a number, or an array for arrays.
+    """
+    import numpy as np
+
+    if not (isinstance(position, str) and position in _TWO_NODE_POSITIONS
+            and _are_numbers(air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo)):
+        return _set_tmp_set(air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo, position)
+    two_nodes, p_sat_torr = functions
+    air_temperature = np.asarray(air_temperature, dtype=float)
+    vapor_pressure = np.asarray(relative_humidity) * p_sat_torr(air_temperature) / 100
+    inputs = np.broadcast(air_temperature, mean_radiant_temperature, air_speed, met, clo, vapor_pressure)
+    before, after = _TWO_NODE_ARGUMENTS
+    values = [two_nodes(float(tdb), float(tr), float(v), float(m), float(c), float(p), *before, position, *after)[0]
+              for tdb, tr, v, m, c, p in inputs]
+    return values[0] if not inputs.shape else np.array(values, dtype=float).reshape(inputs.shape)
+
+
+def _choose_set_function():
+    """The function with which a process calculates the SET (:func:`standard_effective_temperature`): that of the
+    two-node model of pythermalcomfort (:func:`_two_node_set`) if its SET is that of ``set_tmp``, bit by bit, with the
+    inputs of :data:`_SET_CHECKS`; else, ``set_tmp`` itself (:func:`_set_tmp_set`), with a warning: when
+    pythermalcomfort does not have that function where 4.8.1 does, when it does not take those arguments, or when its
+    SET differs. With the environment variable :data:`SET_TMP_VARIABLE`, ``set_tmp`` itself, without the comparison.
+
+    :raises ImportError: If pythermalcomfort is not installed.
+    """
+    import numpy as np
+
+    if os.environ.get(SET_TMP_VARIABLE, '0') not in ('', '0'):
+        return _set_tmp_set
+    checks = [tuple(np.array(value) if isinstance(value, tuple) else value for value in inputs)
+              for inputs in _SET_CHECKS]
+    # The SET of set_tmp first: without pythermalcomfort, its error
+    expected = [_set_tmp_set(*inputs) for inputs in checks]
+    functions = _two_node_functions()
+    if functions is None:
+        problem = 'this pythermalcomfort does not have it where pythermalcomfort 4.8.1 does'
+    else:
+        two_node_set = functools.partial(_two_node_set, functions)
+        try:
+            found = [two_node_set(*inputs) for inputs in checks]
+        except Exception as error:  # noqa: BLE001 (that of another pythermalcomfort can take other arguments)
+            problem = (f'it failed with the arguments of that of pythermalcomfort 4.8.1 '
+                       f'({type(error).__name__}: {error})')
+        else:
+            if all(np.array_equal(one, other) for one, other in zip(found, expected)):
+                return two_node_set
+            problem = 'its SET was not that of set_tmp with the inputs with which accim compares them'
+    import pythermalcomfort
+
+    warnings.warn(f'accim calculates the SET with set_tmp of pythermalcomfort '
+                  f'{getattr(pythermalcomfort, "__version__", "")} in every call, and not with the function of its '
+                  f'two-node model that set_tmp calls, with which it calculates the same SET in about a seventh of '
+                  f'the time: {problem}. The setpoints and the results are the same; the hooks that calculate the '
+                  f'SET by bisection in each timestep take longer.', UserWarning, stacklevel=3)
+    return _set_tmp_set
 
 
 def _occupant_set(hook, air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo,
@@ -975,8 +1170,14 @@ class SetSetpointHook:
 
     - ``'table'`` (the default): the setpoints of each relative humidity from 0 to 100 % (every 1 %) are calculated when
       the hook is made, and interpolated linearly in each timestep (:meth:`setpoints_of_humidity`), so pythermalcomfort
-      does not run in the callbacks of EnergyPlus (about 1.5 s to make the hook).
-    - ``'bisection'``: the setpoints are calculated by bisection in each timestep (about ten SET for each zone), and the
+      does not run in the callbacks of EnergyPlus (0.04 s to make the hook since 2026-12-10, when accim calculates
+      the SET with the function of the two-node model of pythermalcomfort, :func:`standard_effective_temperature`,
+      and 0.25 s with ``set_tmp``; besides the 3 to 4 s of the first SET of a process, those of importing
+      pythermalcomfort).
+    - ``'bisection'``: the setpoints are calculated by bisection in each timestep (about ten SET for each zone: with
+      ``tr_mode='zone'`` and a tolerance of 0.05 K, 13 SET of two temperatures, which take 0.4 ms for each zone and
+      timestep since 2026-12-10 and took 3.0 ms until then, with ``set_tmp`` and the bisection with arrays of numpy:
+      :func:`standard_effective_temperature` and :func:`_bisect`), and the
       SET of each zone, from the values of its sensors ``SET_MAT_<zone>``, ``SET_MRT_<zone>`` and ``SET_RH_<zone>``
       (its mean air temperature of the previous timestep, its relative humidity of the last system timestep of the
       previous timestep, and the mean radiant temperature that EnergyPlus has calculated for the timestep itself:
@@ -1285,7 +1486,9 @@ class SetSetpointHook:
         """Calculate the SET with numbers and with arrays of two values (the calls of the bisection, also with the mean
         radiant temperature of the zone), which :func:`accim.sim.energyplus_api.run_simulation` does in the process of
         the simulation before it loads the library of the API of EnergyPlus, so that the first calls of ``set_tmp``
-        (and the compilation of numba) are made before it (see the class). The inputs that the hook reads from the
+        (and the compilation of numba) are made before it (see the class); the first SET of a process also chooses the
+        function with which it calculates the others (:func:`standard_effective_temperature`). The inputs that the
+        hook reads from the
         People objects are 1.1 met, 0.5 clo and 0.1 m/s in these calls (numba compiles the functions for the types of
         their arguments, not for their values). With ``method='table'``, it calculates nothing. It also resets
         :attr:`saturated_hours`.

@@ -11,6 +11,77 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-10 — A faster hook of comfort standard 24: the choices of the implementation
+
+- **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for a
+  faster hook of comfort standard 24, one of the extensions of `TODO.md`, whose entry said to measure first where its
+  time went and named the table of `SetSetpointHook(method='table')` as a pattern; these are the choices that the
+  author has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Context**: the hook of comfort standard 24 (as `SetSetpointHook(method='bisection')`) inverts the SET of
+  pythermalcomfort by bisection for each zone in each timestep: with the mean radiant temperature of the zone and a
+  tolerance of 0.05 K, 13 calls of `set_tmp` with two temperatures. Measured (`DEVLOG.md`, 2026-12-10), nine tenths of
+  the time of each call were not the two-node model, which numba compiles, but what `set_tmp` does around it in each
+  call: it validates its inputs twice (in `set_tmp` and in `two_nodes_gagge`) and makes a `numpy.vectorize` of the
+  function of the model. And three quarters of the calls of the hook in a simulation of three days are those of the
+  design days of the sizing and of their warm-up days.
+- **Decision**:
+  1. **accim calls the function of the two-node model of pythermalcomfort itself** (`_gagge_two_nodes_optimized` of
+     `pythermalcomfort.models.two_nodes_gagge`, the one that `set_tmp` calls for each set of inputs through
+     `two_nodes_gagge` and `numpy.vectorize`), with the arguments that `set_tmp` gives it and with the vapour pressure
+     of the air calculated as `two_nodes_gagge` does (with numpy, from the arrays of the call): the SET is the same
+     number, bit by bit, so the setpoints and the results of the simulations are the same, digit by digit. The
+     alternatives: a table as that of `SetSetpointHook(method='table')` does not fit comfort standard 24, whose
+     setpoints depend on five inputs of each zone in each timestep (its relative humidity and mean radiant
+     temperature, and the metabolic rate, the clothing insulation and the air speed of its People objects), and its
+     setpoints would be interpolated ones, not those of the bisection; an implementation of the two-node model in
+     accim would be a second copy of the model to keep equal to that of pythermalcomfort, against the rule of the
+     project of not writing what its libraries have; and fewer SET for each bisection (a wider tolerance, or the
+     setpoints of the timestep before as its start) would change the setpoints.
+  2. **That function is not part of the interface of pythermalcomfort, so each process checks it before using it**:
+     the first SET of a process compares it with `set_tmp` in five sets of inputs (`_SET_CHECKS`: arrays of two
+     temperatures and numbers, standing and sitting, from a cold environment to a hot and humid one), bit by bit, and
+     accim uses it only if they are equal. With a pythermalcomfort in which the function is not where 4.8.1 has it,
+     takes other arguments or gives another SET, every SET is that of `set_tmp`, as before, with a warning that says
+     why: the results are right, and the simulations slower. The comparison takes a few milliseconds in each process.
+  3. **An environment variable, `ACCIM_SET_TMP`, asks for `set_tmp` itself, and not an argument**: the results do not
+     depend on it, so it is not an input of a model or of a hook (the models keep the arguments of their hooks, and it
+     would be one more in every model, in the functions that prepare them and in the parameters of the parametric
+     module). It is a switch to compare both or to rule the new function out when something looks wrong, and the
+     processes of the simulations (those of `run_kept_hook_simulation` and of besos) inherit it.
+  4. **`set_tmp` still answers what the hooks do not ask**: the function of the two-node model gets the numbers and
+     the arrays of numbers with the postures `'sitting'` and `'standing'`. Any other input (a list, None, a string, a
+     posture that `set_tmp` refuses, its third posture, postures in an array, and the numbers that `set_tmp` refuses:
+     those of numpy of 16 bits, and the whole numbers of Python that do not fit in 64 bits) goes to `set_tmp`, with
+     its checks and its errors: `standard_effective_temperature` is a public function, and without them the function
+     of the model takes a posture that it does not know as standing, without an error.
+  5. **The new function is inside `standard_effective_temperature`**, through which accim calculates every SET (the
+     bisection of the hooks, the table, the SET of the zones that the hooks report, check 4 of
+     `verify_accim_simulation` and the tests of the fallback of the EMS, some of which replace it there).
+     `pythermalcomfort.models.set_tmp` is still imported in every call, so that without pythermalcomfort every SET
+     raises the error that says how to install it, as before (a test of the fallback of the EMS depends on it).
+  6. **The bisection of the four hooks does its own arithmetic with the numbers of Python** (`_bisect`; before, with
+     arrays of numpy of two values): the same temperatures (a test compares 3000 cases with the code of before, also
+     with indices that are not numbers), in 0.1 ms less for each bisection, which was a quarter of the time of that of
+     the SET once its function took less. The index still gets arrays of numpy of two temperatures, so the hooks of
+     the ATHB and of the PMV run as before.
+  7. **The design days of the sizing are not skipped**, though three quarters of the calls of the hook in a simulation
+     of three days are theirs: the setpoints of those days are part of the sizing of the systems, and so of the
+     results.
+  8. **What was measured and is left as it was** (an entry of `TODO.md`, for the author to decide): the bisections of
+     the hooks of the ATHB and of the PMV, which now take longer than that of the SET (`pmv_athb` and `pmv_ppd_iso` of
+     pythermalcomfort validate their inputs in each call too, around a function that numba compiles); the import of
+     pythermalcomfort in each process of a simulation with a hook (3 to 4 s); and the two times that such a process
+     reads the model with eppy (once to make the hook that it keeps, once in `run_simulation`).
+- **Consequences**: a pythermalcomfort later than 4.8.1 that moves or changes `_gagge_two_nodes_optimized` or
+  `p_sat_torr` does not break accim, nor change its results: the simulations with the hooks that calculate the SET in
+  each timestep take the time of before, with one warning in each process. The tests of accim fix that the SET is that
+  of `set_tmp` with the pythermalcomfort of the environment in which they run (1500 random cases, bit by bit), and
+  that the first SET chooses the function of the two-node model without a warning there, so a new pythermalcomfort
+  with which accim falls back to `set_tmp` shows up in the suite. If the author prefers not to depend on a function
+  that pythermalcomfort does not document, the alternative is to ask pythermalcomfort for a way of calling its
+  two-node model without the checks of each call (`set_tmp` has `limit_inputs`, which does not skip them), and the
+  environment variable set by default until then.
+
 ## 2026-12-10 — Comfort standard 24 in `AddAccis`: the choices of the implementation
 
 - **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for

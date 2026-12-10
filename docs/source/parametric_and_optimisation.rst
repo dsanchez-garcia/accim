@@ -404,15 +404,18 @@ together.
 hook with the API backend of accim (section 4.9 of :doc:`4_detailed use`), in a process of its own,
 with the hook made from the arguments that the model keeps. The EMS programs of the model run in
 Python there, so each simulation takes longer than with EnergyPlus alone: some 9 s more whatever its
-length with ``'set setpoints'`` (the new process, and the model read and written again) and some 47 s
-with ``'sun2026 setpoints'``, and more time for each simulated day, above all when the hook calculates
-the SET by bisection in each timestep, as that of comfort standard 24 does. With the sample model of
-two zones in Seville (EnergyPlus 25.1, hourly outputs; measured on 2026-12-09 with Python 3.14 on
-Windows), a year took 56 to 60 s with ``'set setpoints'`` (with its default method, the table of the
-setpoints) and 7 min 30 s with ``'sun2026 setpoints'``, against 33 s with EnergyPlus alone; two days of
-July took 11 s and 50 s, against 2.1 s. In a parametric simulation of four rows, each row took 13 s
-for those two days and 61 s for the year with ``'set setpoints'``. Simulate one row first, and plan
-the size of the study with its time.
+length with ``'set setpoints'`` (the new process, which imports pythermalcomfort, and the model read
+and written again) and some 15 s with ``'sun2026 setpoints'``, whose hook calculates the SET by
+bisection in each timestep, also in those of the design days of the sizing; and more time for each
+simulated day. With the sample model of two zones in Seville (EnergyPlus 25.1, hourly outputs; measured
+on 2026-12-10 with Python 3.14 on Windows), a year took 61 to 64 s with ``'set setpoints'`` (with its
+default method, the table of the setpoints) and about 2 min with ``'sun2026 setpoints'``, against 34 s
+with EnergyPlus alone; two days of July took 11 to 12 s and 17 s, against 2.2 s. Until that day,
+``'sun2026 setpoints'`` took 7 min 30 s and 50 s: accim calculated each SET with ``set_tmp`` of
+pythermalcomfort, and it now calls the function of its two-node model, which gives the same SET
+(*The function of the SET*, in section 4.9.2 of :doc:`4_detailed use`). In a parametric simulation of
+four rows, each row took 13 s for those two days and 61 s for the year with ``'set setpoints'``
+(measured on 2026-12-09). Simulate one row first, and plan the size of the study with its time.
 
 Before each simulation, besos writes its model with eppy, with every parameters type. eppy 0.6.1 and
 later, the versions that ``pip`` installs today, write the units of each field in its comment, and
@@ -552,11 +555,12 @@ from the arguments that the model keeps. So they also need ``pip install "accim[
 These hooks calculate their setpoints by bisection in each timestep (about ten ATHB_PMV or PMV for each
 zone and timestep), so each simulation takes longer than with EnergyPlus alone. With the sample model
 of two zones in Seville (EnergyPlus 25.1, hourly outputs; measured on 2026-12-10 with Python 3.14 on
-Windows, as the times of the setpoints of the SET above, but with other simulations running on the
-computer, so they are approximate), a year took about 2 min 35 s with ``'athb setpoints'`` and 3 min 35 s
-to 3 min 50 s with ``'pmv hook setpoints'`` (with the occupants of the People objects, and with numbers
-of them), against 33 s with EnergyPlus alone; two days of July took 19 s and 24 to 25 s, against 2.1 s.
-Simulate one row first, and plan the size of the study with its time.
+Windows, as the times of the setpoints of the SET above), a year took 2 min 15 s with
+``'athb setpoints'`` and 3 min 3 s to 3 min 13 s with ``'pmv hook setpoints'`` (with the occupants of
+the People objects, and with numbers of them), against 34 s with EnergyPlus alone; two days of July
+took 18 s and 22 to 23 s, against 2.2 s. A bisection of these hooks takes longer than that of the SET
+since 2026-12-10 (0.57 and 0.99 ms, against 0.43 ms). Simulate one row first, and plan the size of the
+study with its time.
 
 The occupants of the People objects as parameters
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

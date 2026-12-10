@@ -15,6 +15,46 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-10 — A faster hook of comfort standard 24: the SET with the function of the two-node model of pythermalcomfort (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the ninth of the extensions that the author asked for ([[../TODO.md]], the entry of the extensions,
+  which loses its line "A faster hook of comfort standard 24"): find where the time of the hook of comfort standard 24
+  goes (7 min 30 s for a year of the sample model, against 33 s with EnergyPlus alone) and make it faster without
+  changing its setpoints.
+- **Affected files**: `accim/sim/comfort_hooks.py`, `accim/sim/energyplus_api/model_hooks.py` and
+  `accim/parametric_and_optimisation/set_setpoints.py` (their docstrings), `tests/core/test_set_function.py` (new),
+  `docs/source/4_detailed use.md`, `docs/source/parametric_and_optimisation.rst`, `CHANGELOG.md`, `DEVLOG.md`,
+  `TODO.md`, `notes/decisions.md`, `notes/work-log.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 93).
+- **Finding or decision**: (1) Nine tenths of the time of each SET were not the two-node model: `set_tmp` validates
+  its inputs twice and makes a `numpy.vectorize` of the function of the model that numba compiles in each call (about
+  190 of the 208 µs of a call with two temperatures; the function itself takes 7.6 µs for each set of inputs). The
+  first calls of pythermalcomfort and numba were not the problem (0.02 s besides the import), nor the bisection
+  itself. (2) accim now calls that function itself (`_gagge_two_nodes_optimized`), with the arguments and the vapour
+  pressure that `set_tmp` gives it: the same SET, bit by bit, in 30 µs. It is not part of the interface of
+  pythermalcomfort, so the first SET of each process compares it with `set_tmp` in five sets of inputs and falls back
+  to `set_tmp`, with a warning, if they differ or the function is not there; the environment variable `ACCIM_SET_TMP`
+  asks for `set_tmp`; and the inputs that the hooks do not give (lists, None, other postures) still go to `set_tmp`,
+  with its checks. (3) The bisection of the hooks does its arithmetic with the numbers of Python (0.1 ms less each,
+  the same temperatures). (4) Three quarters of the calls of the hook in a simulation of three days are those of the
+  design days of the sizing and of their warm-up days, which are not skipped (the sizing would change). (5) A table as
+  that of `SetSetpointHook(method='table')` does not fit comfort standard 24, whose setpoints depend on five inputs of
+  each zone in each timestep. (6) The result: a bisection of both setpoints takes 0.43 ms instead of 2.96 ms; three
+  days of the sample model with the hook, 14 to 15 s instead of 43 s; a year, about 2 min instead of 7 min 30 s,
+  against 34 s with EnergyPlus alone; and the output files of EnergyPlus are the same, digit by digit. (7) The hooks
+  of the ATHB and of the PMV are now the slow ones (0.57 and 0.99 ms for each bisection): they are left to the author,
+  with the import of pythermalcomfort and the two reads of the model in each simulation, in a new entry of
+  [[../TODO.md]]. The choices, provisional, are in `notes/decisions.md` (2026-12-10).
+- **Validation**: the new tests pass (`tests/core/test_set_function.py`, 7: the SET against `set_tmp`, bit by bit; the
+  choice of the first SET of a process; the inputs that still get `set_tmp`; the bisection against that of before; the
+  setpoints of the hooks; and a simulation with EnergyPlus with the same results, digit by digit), and those of the
+  hooks pass as they were, none changed. The whole suite (`tests/core` and `tests/parametric_and_optimisation`, on a
+  copy of the tree, eppy 0.5.69): 2499 passed and 1 skipped, without a failure, in 1 h 13 min 59 s. The docs build:
+  exit 0 in 2 min 6 s, with the 59 lines of warnings that it had before this task. The measurements are in
+  [[../DEVLOG.md]].
+- **Next step**: none of the list is begun: the author asked on 2026-12-10 to finish the tasks that were begun and to
+  leave the others pending (the objectives and constraints of the comfort of the SET, the parametric tab of the GUI
+  and the notebook: [[../TODO.md]], the entry of the extensions).
+
 ## 2026-12-10 — Comfort standard 24 in `AddAccis`, with its hook and the fallback of the EMS (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the eighth of the extensions that the author asked for ([[../TODO.md]], the entry "`AddAccis` with

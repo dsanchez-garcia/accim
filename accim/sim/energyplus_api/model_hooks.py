@@ -26,15 +26,18 @@ its own process because:
   the interpreter and the paths of the modules (``sys.path``) of the current one, and imports no script.
 
 Each simulation takes some 9 s more than with the EMS of EnergyPlus whatever its length (the new process, importing
-accim, reading the model with eppy and making the hook, about 1.5 s for the table of a hook of the SET, and reading it
-again and writing the copy that the backend simulates, :func:`accim.sim.energyplus_api.run_simulation`), and more time
-for each simulated day, since the EMS programs run in Python. Measured on 2026-12-09 with EnergyPlus 25.1 and the
-sample model of two zones (hourly outputs; Python 3.14 on Windows): with the hook of the SET and its table, 11 s for
-two days of July and 56 to 60 s for a year, against 2.1 s and 33 s with the EMS of EnergyPlus; with the hook of comfort
-standard 24, which calculates the SET by bisection in each timestep, 50 s and 7 min 30 s (some 47 s of them whatever
-the length of the simulation). Those are the times with eppy 0.5.69 and with eppy 0.6.7, which writes that copy with
-the units of its fields read from a table (the argument ``idf_writer``, :func:`accim.sim.accis.units_from_table`);
-with eppy 0.6.7 as it is (``idf_writer='eppy'``), each simulation takes 34 s more, those of writing the copy.
+accim and pythermalcomfort, reading the model with eppy and making the hook, and reading it again and writing the copy
+that the backend simulates, :func:`accim.sim.energyplus_api.run_simulation`), and more time for each simulated day,
+since the EMS programs run in Python. Measured on 2026-12-10 with EnergyPlus 25.1 and the sample model of two zones
+(hourly outputs; Python 3.14 on Windows): with the hook of the SET and its table, 11 to 12 s for two days of July and
+61 to 64 s for a year, against 2.2 s and 34 s with the EMS of EnergyPlus; with the hook of comfort standard 24, which
+calculates the SET by bisection in each timestep, 17 s and about 2 min (some 15 s of them whatever the length of the
+simulation: most of its bisections in a short simulation are those of the design days of the sizing and of the warm-up
+days). Until that day, when accim began to calculate the SET with the function of the two-node model of
+pythermalcomfort (:func:`accim.sim.comfort_hooks.standard_effective_temperature`), those of comfort standard 24 took
+50 s and 7 min 30 s. Those are the times with eppy 0.5.69 and with eppy 0.6.7, which writes that copy with the units
+of its fields read from a table (the argument ``idf_writer``, :func:`accim.sim.accis.units_from_table`); with eppy
+0.6.7 as it is (``idf_writer='eppy'``), each simulation takes 34 s more, those of writing the copy.
 """
 
 import json

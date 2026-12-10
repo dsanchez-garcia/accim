@@ -22,9 +22,9 @@ of a study from a file that BESOS writes, so:
   (:func:`accim.sim.energyplus_api.run_kept_hook_simulation`, which the patch of BESOS
   ``_ensure_run_energyplus_runs_setpoint_hooks`` of :mod:`accim.parametric_and_optimisation.patches` calls). The EMS
   programs of the model run in Python there, so a simulation takes longer than with EnergyPlus alone: some 9 s more
-  for each simulation with the table of ``'set setpoints'`` and some 47 s with the bisection of comfort standard 24,
-  and more time for each simulated day (about 1.5 times and 13 times in the sample model; the times measured on
-  2026-12-09 are in :mod:`accim.sim.energyplus_api.model_hooks`);
+  for each simulation with the table of ``'set setpoints'`` and some 15 s with the bisection of comfort standard 24,
+  and more time for each simulated day (about 1.6 times and 3 times in the sample model; the times measured on
+  2026-12-10 are in :mod:`accim.sim.energyplus_api.model_hooks`);
 - the models prepared with the fallback of the EMS (``ems_fallback=True``: those of comfort standard 24 and, since
   2026-12-10, those of ``'set setpoints'`` whose hook reads the occupants from the People objects) need no hook: BESOS
   simulates them with EnergyPlus as the other models, with the setpoints of the feedback

@@ -4765,3 +4765,72 @@ temperatura de confort ni límites de aplicabilidad; cuatro argumentos con un so
 `set_offset` no dé IDF de salida; que el respaldo no sea opcional; y lo que rechazan `zone_arguments`, `modify_accis`
 y los parámetros. Una entrada nueva de `TODO.md` le pregunta dos de ellas: si las horas de sus zonas deben contarse
 como aplicables, y si `AddAccis` debe pedir las salidas que necesita la comprobación 4.
+
+## 93. Un gancho más rápido para el estándar de confort 24: el SET con la función del modelo de dos nodos de pythermalcomfort
+
+Novena de las ampliaciones del 9 de diciembre («A faster hook of comfort standard 24» de `TODO.md`). El gancho del
+estándar 24 calcula las consignas por bisección del SET en cada zona y en cada paso de tiempo, y un año del modelo de
+ejemplo tardaba 7 min 30 s con él, frente a 33 s con EnergyPlus solo. La entrada pedía medir primero dónde se iba el
+tiempo.
+
+**Dónde se iba** (medido el 10 de diciembre con pythermalcomfort 4.8.1). No era el modelo de dos nodos, ni la
+bisección, ni las primeras llamadas de numba. Nueve décimas partes del tiempo de cada SET eran lo que `set_tmp` hace
+alrededor del modelo en cada llamada: valida las entradas dos veces (en `set_tmp` y en `two_nodes_gagge`) y construye
+un `numpy.vectorize` de la función compilada del modelo. Una llamada con las dos temperaturas de un paso de la
+bisección tardaba 208 µs, de los que la función del modelo gastaba unos 15.
+
+Además, tres cuartas partes de las llamadas del gancho en una simulación de tres días son las de los días de diseño
+del dimensionado y sus días de calentamiento. Por eso la mayor parte del tiempo de una simulación corta no depende de
+su duración.
+
+**Qué cambia** (`accim/sim/comfort_hooks.py`).
+
+- `standard_effective_temperature` llama directamente a la función que `set_tmp` llama para cada conjunto de entradas
+  (`_gagge_two_nodes_optimized`, compilada por numba), con los mismos argumentos y con la presión de vapor calculada
+  igual que en `two_nodes_gagge`. El SET es el mismo número, bit a bit; por tanto, las consignas y los resultados de
+  las simulaciones no cambian.
+- Esa función no forma parte de la interfaz de pythermalcomfort. Por eso el primer SET de cada proceso la compara con
+  `set_tmp` en cinco conjuntos de entradas y solo la usa si coinciden. Si no está donde la tiene pythermalcomfort
+  4.8.1, si admite otros argumentos o si da otro SET, accim avisa (`UserWarning`) y calcula todos los SET con
+  `set_tmp`, como antes: los resultados son los mismos y las simulaciones, más lentas.
+- La variable de entorno `ACCIM_SET_TMP` (cualquier valor salvo vacío y `0`) pide `set_tmp` en todos los SET, por
+  ejemplo para comparar. La heredan los procesos de las simulaciones.
+- Las entradas que no dan los ganchos (listas, `None`, cadenas, posturas distintas de `'sitting'` y `'standing'`)
+  siguen yendo a `set_tmp`, con sus comprobaciones y sus errores.
+- La bisección de los cuatro ganchos (`_bisect`) hace su aritmética con números de Python en vez de con matrices de
+  numpy de dos valores: da las mismas temperaturas y tarda 0,1 ms menos.
+
+```python
+import os
+from accim.sim import comfort_hooks as ch
+
+ch.standard_effective_temperature(25.0, 25.0, 0.1, 50.0, 1.1, 0.5)   # 24.19710463905256, el SET de set_tmp
+os.environ['ACCIM_SET_TMP'] = '1'   # antes del primer SET del proceso: todos los SET con set_tmp
+```
+
+**Tiempos** (el servidor sin nada más en marcha; modelo de ejemplo de dos zonas en Sevilla, EnergyPlus 25.1).
+
+| Qué se mide | Con `set_tmp` | Ahora |
+|---|---|---|
+| Un SET de dos temperaturas | 208 µs | 30 µs |
+| Una bisección de las dos consignas de una zona | 2,81 ms (2,96 ms con la bisección anterior) | 0,43 ms |
+| La tabla de `SetSetpointHook(method='table')` | 0,25 s | 0,04 s |
+| Tres días de julio con el gancho del estándar 24 (salidas por paso de tiempo) | 43 s | 14 a 15 s |
+| Dos días con `'sun2026 setpoints'` (proceso propio, salidas horarias) | 44 s | 17 s |
+| Un año con `'sun2026 setpoints'` | 6 min 59 s | 1 min 57 s a 2 min 1 s |
+
+Con EnergyPlus solo, esos dos días y ese año tardan 2,2 y 34 s. Los ficheros de salida de EnergyPlus de los tres días
+son los mismos, dígito a dígito, con las dos formas de calcular el SET.
+
+**Qué no cambia y qué queda abierto.** Los días de diseño no se saltan, porque sus consignas forman parte del
+dimensionado. Una tabla como la de `SetSetpointHook(method='table')` no sirve para el estándar 24, cuyas consignas
+dependen de cinco entradas de cada zona en cada paso. Quedan para el autor, en una entrada nueva de `TODO.md`:
+
+- las bisecciones de los ganchos del ATHB y del PMV, que ahora son las lentas (0,57 y 0,99 ms cada una);
+- la importación de pythermalcomfort en cada proceso (de 3 a 4 s);
+- las dos lecturas del modelo con eppy en cada simulación con gancho.
+
+**Tests.** El nuevo `tests/core/test_set_function.py` (7 tests) comprueba: el SET de accim frente al de `set_tmp`, bit
+a bit, en 1700 casos; la elección de la función en el primer SET de cada proceso, con el aviso y la variable de
+entorno; las entradas que siguen yendo a `set_tmp`; la bisección frente a la anterior en 3000 casos; las consignas de
+seis ganchos; y una simulación con EnergyPlus con los mismos resultados, dígito a dígito.
