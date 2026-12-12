@@ -567,6 +567,12 @@ took 18 s and 22 to 23 s, against 2.2 s. A bisection of these hooks takes longer
 since 2026-12-10 (0.57 and 0.99 ms, against 0.43 ms). Simulate one row first, and plan the size of the
 study with its time.
 
+Since 2026-12-12, the graphical user interface runs basic studies of these four parameters types (those
+of the setpoints of the SET, above, and these two) in its tab of the parametric study: the full set of
+the options of their parameters or a Latin hypercube sample of their ranges, with the arguments of
+``setpoints_arguments`` in the fields of its form and the sums of some meters as the results
+(:ref:`graphical-user-interface`).
+
 The occupants of the People objects as parameters
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

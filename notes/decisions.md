@@ -11,6 +11,76 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-12 — The setpoints of the hooks in the parametric tab of the GUI: the choices of the implementation
+
+- **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for the
+  parameters types of the setpoints of the SET in the parametric tab of the GUI, one of the extensions of `TODO.md`,
+  whose entry said that the tab could take those of the ATHB and of the PMV of the hook with them and that the fields
+  of `setpoints_arguments` could follow those of the tab "3. Setpoints of a hook", and asked on 2026-12-12 to go on
+  with the list autonomously; these are the choices that the author has not made; the branch
+  `claude/parametric-set-setpoints`, #12).
+- **Context**: the tab "8. Parametric study" of the GUI ran a basic `ParametricSimulation` of the predefined and the
+  custom models: a list of the parameters of the type, their options or ranges, the full set or a Latin hypercube
+  sample, and the sums of some meters as the results. The parametric module has four parameters types of the setpoints
+  that a hook gives to the ACCIS (`'set setpoints'`, `'sun2026 setpoints'`, `'athb setpoints'`, `'pmv hook
+  setpoints'`), whose simulation prepares each model with a function of `accim.sim.comfort_hooks` and the arguments of
+  `setpoints_arguments`, checks the parameters in a copy of each model when they are set
+  (`set_setpoints.check_parameters`) and the plan before its simulations (`check_plan`). The forms of the GUI
+  (`accim/gui/forms.py`) work without tkinter and without the parametric module, which needs besos.
+- **Decision**:
+  1. **The four parameters types, not those of the SET alone.** The entry of `TODO.md` said that the tab could take
+     those of the ATHB and of the PMV of the hook with them: the four are prepared and checked by the same code of the
+     parametric module, and the tab 3 has the fields of the four functions.
+  2. **The arguments of `setpoints_arguments` are the fields of the tab 3, in a frame of the tab 8**: the same fields,
+     labels, choices and boxes (`HOOK_SETPOINT_FIELDS`, `HOOK_SETPOINT_CHOICES`, `HOOK_SETPOINT_OPTIONS`), those of
+     the function of the type enabled (`HOOK_SETPOINT_PARAMETERS`), with the same rules (an empty field is the default
+     of the function, `people`, `adaptive`, the two numbers of the range, the relaxation and the slope only with the
+     box of the fallback). One function builds the arguments for both forms (`_hook_function_arguments`, the loop that
+     `hook_setpoints_arguments` had). The frequencies of the outputs of the hook and the box of the outputs of the
+     occupants of the tab 3 are not in the tab 8: the outputs of a study are its meters, and the simulation gives the
+     hook its frequency.
+  3. **The parameters of each type are written in `accim/gui/forms.py`**, as those of the predefined and the custom
+     models, and a test compares them with `accim.parametric_and_optimisation.params_dicts` (their names and their
+     order): the forms do not import the parametric module.
+  4. **`parametric_arguments` returns `setpoints_arguments` with those types only**, so the arguments and the steps of
+     the predefined and the custom models are what they were, to the last key (no test of before was changed).
+  5. **What the form checks, and what it leaves to the parametric module.** The form checks what needs no model and
+     what its user could not mend otherwise: that `tsv_limit` has its three values (read from
+     `accim.sim.comfort_hooks`) as options, never a range; and that, in a Latin hypercube sample, the ranges of the
+     heating and the cooling setpoint of a pair do not overlap. The parametric module warns about those ranges and
+     stops before simulating a plan with a row whose setpoints cross each other, with a message that says to remove
+     the rows from the plan, which the GUI cannot do: the form refuses them (also when they only touch, as the module
+     warns then) and names `set_midpoint` and `set_band` for the setpoints of the SET. Everything else is the check of
+     the module, not written again in the form: the task calls `set_setpoints.check_parameters` with the models of the
+     simulation as soon as they have their setpoints, so its `ValueError` is shown before the test simulation that
+     finds the outputs, and not after it (`set_parameters` runs the same check later, as in Python).
+  6. **The Latin hypercube sample for the four types**, as for the custom models: their parameters take ranges in the
+     parametric module, but for `tsv_limit`.
+  7. **The results are the sums of the meters, as with the other types.** The reducers and the reader of the comfort
+     of the SET of 2026-12-12 are not in the tab: which outputs of which zones, and the percentages of the occupied
+     hours, are a design of their own, left for the author in `TODO.md`.
+  8. **The three script types of the tab** (`vrf_mm`, `vrf_ac`, `ex_ac`), which the parametric module takes with these
+     parameters types as with the models of accim. Measured with the three: the sample model with `vrf_ac` and
+     `vrf_mm`, and a model with an HVAC system of its own (that of the PTAC units of the tests of the golden master)
+     with `ex_ac` (`DEVLOG.md`, 2026-12-12). The form does not limit them by parameters type.
+  9. **The fields of the functions of the other types keep their values, disabled**, as in the tab 3, and are left out
+     of the arguments: changing the parameters type and back loses nothing. A value typed for another function in a
+     field that both share (the cooling setpoint of the SET, in °C, and that of the ATHB) stays there, as in the tab
+     3, and the function refuses it if it is not one of its setpoints.
+  10. **What was considered and not done**: a tab of its own for the studies of the hooks (the same form twice); the
+      IDFs that the tab 3 writes as the models of the study (the simulation of the tab adds the ACCIS and the
+      setpoints to an input IDF itself, as it adds the ACCIS with the other types; the parametric module takes the
+      models that already have the setpoints with `bypass_add_accis`, which the tab has not); all the checks of the
+      parameters in the form (the rules of the module written twice); and no check in the form at all (the Latin
+      hypercube sample of two ranges that overlap would stop after the test simulation with a message for Python).
+- **Consequences**: a user of the GUI can run a study of the setpoints of the SET, of comfort standard 24, of the ATHB
+  or of the PMV of the hook without writing Python, with the full set or a Latin hypercube sample, and gets the energy
+  of each simulation; the comfort of each one (the hours within the causal band, the mean causal TSV) still needs
+  Python. Each simulation with a hook runs with the Python API of EnergyPlus in its own process, so these studies take
+  longer than those of the models of accim (the tab says so), unless the fallback of the EMS is used. The sessions
+  saved before open as they did, and those saved now have the fields of the hook too. The parameters of the form must
+  follow those of `params_dicts` when these change: the test of their names fails otherwise.
+
 ## 2026-12-12 — The objectives and the constraints of the comfort of the SET: the choices of the implementation
 
 - **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for

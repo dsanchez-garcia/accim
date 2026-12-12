@@ -302,7 +302,10 @@ def parametric_study(arguments: Mapping[str, Any]):
     """Run a basic parametric study with :class:`accim.parametric_and_optimisation.main.ParametricSimulation` (the
     arguments of :func:`accim.gui.forms.parametric_arguments`): the outputs are the meters of the form, the plan is
     the full set of the options or a Latin hypercube sample of the ranges, and the coefficients of the custom model
-    that are not parameters take the default values.
+    that are not parameters take the default values. With the parameters types of the setpoints of a hook (since
+    2026-12-12), the simulation prepares the model with the arguments of the form (``setpoints_arguments``), and each
+    simulation of the study runs with the hook that its model keeps, with the Python API of EnergyPlus in its own
+    process (or with EnergyPlus alone, with the fallback of the EMS).
 
     :return: The results (a pandas DataFrame, also saved in ``out_dir``).
     """
@@ -310,10 +313,20 @@ def parametric_study(arguments: Mapping[str, Any]):
     from accim.sim.accis import load_idf
 
     building = load_idf(arguments['idf'], 'auto')
+    # The arguments of the setpoints of a hook, only with their parameters types
+    setpoints = ({'setpoints_arguments': dict(arguments['setpoints_arguments'])}
+                 if arguments.get('setpoints_arguments') is not None else {})
     simulation = ParametricSimulation(buildings=[building], epws=list(arguments['epws']),
                                       parameters_type=arguments['parameters_type'],
                                       output_frequencies=['hourly'], script_type=arguments['script_type'],
-                                      **dict(arguments.get('existing_hvac') or {}))
+                                      **dict(arguments.get('existing_hvac') or {}), **setpoints)
+    if setpoints:
+        # The values of the parameters that the model cannot take (a setpoint that crosses the other one of its pair,
+        # a parameter of the occupants that the hook does not read...) are found here, with the check of
+        # set_parameters, and not after the test simulation of the outputs
+        from accim.parametric_and_optimisation import set_setpoints
+
+        set_setpoints.check_parameters(simulation.buildings, arguments['accis_params_dict'])
     simulation.discover_available_outputs(reduce_sim_time=True, prefer='testsimeplus')
     selection = simulation.select_outputs(meters=list(arguments['meters']), match='case_insensitive',
                                           on_missing='raise', suggest=True)

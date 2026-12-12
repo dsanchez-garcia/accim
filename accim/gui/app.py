@@ -261,10 +261,11 @@ def _grid_entry(parent, row: int, label: str, variable: tk.Variable, width: int 
     return entry
 
 
-def _grid_combo(parent, row: int, label: str, variable: tk.Variable, values, width: int = 24) -> ttk.Combobox:
-    ttk.Label(parent, text=label).grid(row=row, column=0, sticky='w', padx=(0, 6), pady=2)
+def _grid_combo(parent, row: int, label: str, variable: tk.Variable, values, width: int = 24,
+                column: int = 0) -> ttk.Combobox:
+    ttk.Label(parent, text=label).grid(row=row, column=column, sticky='w', padx=(0, 6), pady=2)
     combo = ttk.Combobox(parent, textvariable=variable, values=list(values), state='readonly', width=width)
-    combo.grid(row=row, column=1, sticky='ew', pady=2)
+    combo.grid(row=row, column=column + 1, sticky='ew', pady=2)
     return combo
 
 
@@ -2117,7 +2118,10 @@ class TableTab(_Tab):
 
 class ParametricTab(_Tab):
     """A basic parametric study of the accim models
-    (:class:`accim.parametric_and_optimisation.main.ParametricSimulation`)."""
+    (:class:`accim.parametric_and_optimisation.main.ParametricSimulation`): the predefined and the custom models
+    and, since 2026-12-12, the setpoints of a hook of the Python API of EnergyPlus (those of the SET, of comfort
+    standard 24, of the ATHB and of the PMV of Fanger as temperature setpoints), whose function prepares the model
+    with the arguments of the fields of the form (``setpoints_arguments``)."""
 
     def __init__(self, app: 'AccimApp'):
         super().__init__(app, '8. Parametric study', scrollable=True)
@@ -2130,6 +2134,11 @@ class ParametricTab(_Tab):
             for name in ('idf', 'parameters_type', 'script_type', 'sampling', 'samples', 'meters', 'processes',
                          'out_dir', 'existing_hvac_availability_schedule')}
         for name in forms.EXISTING_HVAC_OPTIONS:
+            self.vars[name] = tk.BooleanVar(value=defaults[name])
+        # The arguments of the setpoints of a hook (setpoints_arguments), as in the tab of the setpoints of the hooks
+        for name in forms.HOOK_SETPOINT_FIELDS:
+            self.vars[name] = tk.StringVar(value=defaults[name])
+        for name in forms.HOOK_SETPOINT_OPTIONS:
             self.vars[name] = tk.BooleanVar(value=defaults[name])
         self.results = None
         self._folder_row(0, 'Working folder (IDF and EPWs):', refresh=True)
@@ -2163,7 +2172,8 @@ class ParametricTab(_Tab):
         ttk.Button(buttons, text='Remove the selected parameters', command=self.remove_parameters).pack(
             side='left', padx=6)
         ttk.Label(parameters, text='Options, separated by commas (1, 2, 3), for the full set; or a range (0.2 to 0.6) '
-                                   'for the Latin hypercube sample of the custom models.', foreground='gray25',
+                                   'for the Latin hypercube sample of the custom models and of the setpoints of a '
+                                   'hook.', foreground='gray25',
                   wraplength=420).grid(row=4, column=0, columnspan=3, sticky='w')
 
         existing = ttk.LabelFrame(body, text='Existing HVAC systems (script type ex_ac): keep the operative temperature '
@@ -2172,8 +2182,35 @@ class ParametricTab(_Tab):
         (self.existing_hvac_widgets, self.existing_hvac_temperature_widgets,
          self.availability_combo) = _existing_hvac_widgets(existing, self.vars)
 
+        hook = ttk.LabelFrame(body, text='Setpoints of a hook (its parameters types): the values that the parameters '
+                                         'do not change (setpoints_arguments; empty fields: the defaults of the '
+                                         'function)', padding=6)
+        hook.grid(row=3, column=0, columnspan=2, sticky='ew', pady=4)
+        hook.columnconfigure(1, weight=1)
+        hook.columnconfigure(3, weight=1)
+        self.hook_note = ttk.Label(hook, text='', foreground='gray25', wraplength=900)
+        self.hook_note.grid(row=0, column=0, columnspan=4, sticky='w')
+        self.hook_fields: Dict[str, Any] = {}
+        names = list(forms.HOOK_SETPOINT_FIELDS)
+        rows = -(-len(names) // 2)
+        for index, name in enumerate(names):
+            # Two columns of fields, in the order of the tab of the setpoints of the hooks
+            row, column = 1 + index % rows, 2 * (index // rows)
+            label = f'{forms.HOOK_SETPOINT_FIELDS[name]}:'
+            if name in forms.HOOK_SETPOINT_CHOICES:
+                self.hook_fields[name] = _grid_combo(hook, row, label, self.vars[name],
+                                                     forms.HOOK_SETPOINT_CHOICES[name], width=10, column=column)
+            else:
+                self.hook_fields[name] = _grid_entry(hook, row, label, self.vars[name], width=10, column=column)
+            if column:
+                # Some room between the two columns of fields
+                hook.grid_slaves(row=row, column=column)[0].grid_configure(padx=(16, 6))
+        for index, (name, label) in enumerate(forms.HOOK_SETPOINT_OPTIONS.items()):
+            self.hook_fields[name] = ttk.Checkbutton(hook, text=label, variable=self.vars[name])
+            self.hook_fields[name].grid(row=1 + rows + index, column=0, columnspan=4, sticky='w')
+
         plan = ttk.LabelFrame(body, text='Plan, outputs and run', padding=6)
-        plan.grid(row=3, column=0, columnspan=2, sticky='ew', pady=4)
+        plan.grid(row=4, column=0, columnspan=2, sticky='ew', pady=4)
         plan.columnconfigure(1, weight=1)
         _grid_combo(plan, 0, 'Plan:', self.vars['sampling'], forms.SAMPLINGS).grid(sticky='w')
         self.samples_entry = _grid_entry(plan, 1, 'Number of samples (Latin hypercube):', self.vars['samples'],
@@ -2194,21 +2231,33 @@ class ParametricTab(_Tab):
         ttk.Label(plan, textvariable=self.count, wraplength=900).grid(row=6, column=0, columnspan=2, sticky='w')
 
         self.tree = _tree(body, height=8)
-        self.tree.master.grid(row=4, column=0, columnspan=2, sticky='nsew', pady=4)
+        self.tree.master.grid(row=5, column=0, columnspan=2, sticky='nsew', pady=4)
         ttk.Label(body, text='The model gets accim with each combination of the parameters (the coefficients of the '
                              'custom model that are not parameters take the default values), and the results are the '
-                             'sums of the meters over the run period of each simulation. Other outputs, objectives, '
+                             'sums of the meters over the run period of each simulation. With the parameters types '
+                             'of the setpoints of a hook (those of the SET, comfort standard 24, the ATHB and the PMV '
+                             'of the hook: sections 4.9.1 to 4.9.4 of the documentation), the model also gets those '
+                             'setpoints, with the arguments of the frame above (as in the tab "3. Setpoints of a '
+                             'hook": the word "people" in the metabolic rate, the clothing insulation or the air '
+                             'speed makes the hook read it from the People objects, whose schedules the parameters '
+                             'activity_level, clothing_insulation and air_velocity change), and each simulation runs '
+                             'with the Python API of EnergyPlus in its own process (EnergyPlus 24.2 or later and '
+                             'accim[comfort]), which takes longer; with the fallback of the EMS, EnergyPlus alone '
+                             'runs them. In a Latin hypercube sample, the ranges of a heating and a cooling setpoint '
+                             'must not overlap (those of the SET can be given by their midpoint and band, '
+                             'set_midpoint and set_band). Other outputs, objectives, '
                              'optimisations, the m-n filter and the plots need Python: see the parametric and '
                              'optimisation section of the documentation.',
-                  foreground='gray25', wraplength=900).grid(row=5, column=0, columnspan=2, sticky='w')
+                  foreground='gray25', wraplength=900).grid(row=6, column=0, columnspan=2, sticky='w')
         self.vars['parameters_type'].trace_add('write', lambda *args: self.update_state())
         self.vars['sampling'].trace_add('write', lambda *args: self.update_state())
         self.vars['script_type'].trace_add('write', lambda *args: self.update_state())
         self.update_state()
 
     def update_state(self) -> None:
-        """The parameters of the type of model, the number of samples only for the Latin hypercube, and the options of
-        the existing HVAC systems only with them."""
+        """The parameters of the type of model, the number of samples only for the Latin hypercube, the options of
+        the existing HVAC systems only with them, and the fields of the function of the setpoints of a hook only with
+        its parameters type (with what the setpoints are and the defaults of the function)."""
         names = list(forms.PARAMETERS_TYPES.get(self.vars['parameters_type'].get(), ()))
         self.parameter_combo.configure(values=names)
         if self.parameter_name.get() not in names:
@@ -2216,6 +2265,17 @@ class ParametricTab(_Tab):
         _set_state([self.samples_entry], self.vars['sampling'].get() == 'lhs')
         _set_existing_hvac_state(self.existing_hvac_widgets, self.existing_hvac_temperature_widgets,
                                  self.availability_combo, self.vars['script_type'].get().startswith('ex'))
+        setpoints = forms.PARAMETRIC_HOOK_SETPOINTS.get(self.vars['parameters_type'].get())
+        enabled = forms.HOOK_SETPOINT_PARAMETERS.get(setpoints, ())
+        for name, widget in self.hook_fields.items():
+            _set_state([widget], name in enabled)
+        if setpoints is None:
+            self.hook_note.configure(text='Only with the parameters types of the setpoints of a hook: '
+                                          f'{", ".join(forms.PARAMETRIC_HOOK_SETPOINTS)}.')
+            return
+        defaults = ', '.join(f'{name} {value}' for name, value in forms.hook_setpoint_defaults(setpoints).items())
+        self.hook_note.configure(text=f'{forms.HOOK_SETPOINT_FUNCTIONS[setpoints]}: '
+                                      f'{forms.HOOK_SETPOINT_DESCRIPTIONS[setpoints]}. Defaults: {defaults}.')
 
     def refresh(self) -> None:
         """List the input IDFs and the EPWs of the folder."""
@@ -2273,8 +2333,10 @@ class ParametricTab(_Tab):
             self.app.show_error('Parametric study', str(error))
             return False
         count = forms.parametric_simulation_count(arguments)
-        self.count.set(f'At most {count} simulations (the invalid combinations of the predefined models are '
-                       f'left out), and a short test simulation that finds the outputs.')
+        left_out = ('the combinations whose heating setpoint is not lower than the cooling one'
+                    if 'setpoints_arguments' in arguments else 'the invalid combinations of the predefined models')
+        self.count.set(f'At most {count} simulations ({left_out} are left out), and a short test simulation that '
+                       f'finds the outputs.')
         if not self.app.ask_yes_no('Parametric study', f'Run up to {count} simulations, with the results in '
                                                        f'{arguments["out_dir"]}?'):
             return False

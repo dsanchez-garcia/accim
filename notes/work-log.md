@@ -15,6 +15,43 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-12 — The setpoints of the hooks in the parametric study of the GUI (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the eleventh of the extensions that the author asked for ([[../TODO.md]], the entry of the
+  extensions, which loses its line "The parameters types of the setpoints of the SET in the parametric tab of the
+  GUI"; the second of the three that the author asked on 2026-12-12 to go on with, autonomously): the tab "8.
+  Parametric study" of the GUI with the parameters types of the setpoints of a hook, and the arguments of
+  `setpoints_arguments` in fields as those of the tab "3. Setpoints of a hook".
+- **Affected files**: `accim/gui/forms.py`, `accim/gui/app.py`, `accim/gui/tasks.py`, `tests/core/test_gui.py`,
+  `docs/source/4_detailed use.md` (section 4.10), `docs/source/parametric_and_optimisation.rst`, `CHANGELOG.md`,
+  `DEVLOG.md`, `TODO.md`, `notes/decisions.md`, `notes/work-log.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 95).
+- **Finding or decision**: (1) The four parameters types of the hooks (`set setpoints`, `sun2026 setpoints`, `athb
+  setpoints`, `pmv hook setpoints`) in `PARAMETERS_TYPES`, with the parameters of `params_dicts` written in the forms
+  module and a test that compares them. (2) `setpoints_arguments` from the fields of the tab 3, in a frame of the tab
+  8, built by one function for both forms (`_hook_function_arguments`), and returned with those types only: the
+  arguments and the steps of the other types are what they were. (3) The form checks what needs no model (`tsv_limit`
+  as options with its three values; in a Latin hypercube sample, ranges of a heating and a cooling setpoint that do
+  not overlap), and the task runs the check of the parameters of the parametric module
+  (`set_setpoints.check_parameters`) before the test simulation of the outputs, so its errors are shown at once. (4)
+  The results are the sums of the meters, as with the other types: the results of the comfort of the SET in the tab
+  are left for the author
+  ([[decisions.md#2026-12-12 — The setpoints of the hooks in the parametric tab of the GUI: the choices of the implementation|the decision]],
+  provisional).
+- **Validation**: the new tests pass (24 more in `tests/core/test_gui.py`: the parameters of the form against those of
+  the parametric module; the arguments of a study of each type and 18 forms that are refused; the task with a
+  simulation that records its calls; the tab and its sessions; and two studies with EnergyPlus on the sample model, of
+  comfort standard 24 with the fallback of the EMS and of the setpoints of the SET with their hook), and the 155 of
+  the module of before pass as they were, none changed. The whole suite (`tests/core` and
+  `tests/parametric_and_optimisation`, on a copy of the tree, eppy 0.5.69): 2539 passed and 1 skipped, without a
+  failure, in 1 h 19 min 4 s. The docs build: exit 0 in 1 min 59 s, with the 59 lines of warnings that it had before
+  this task. The measurements (ten studies run by the task of the GUI with the arguments of its form, in full
+  air-conditioning, in mixed mode and with a model that has an HVAC system of its own) are in [[../DEVLOG.md]].
+- **Next step**: the last of the extensions ([[../TODO.md]], the entry of the extensions): the notebook with a
+  parametric simulation and an optimisation of the setpoints of the SET. What this one left for the author to decide
+  is in a new entry of [[../TODO.md]] ("The parametric study of the GUI with the setpoints of the hooks: the results
+  of the comfort of the SET"), and a finding of its measurements, which it did not change, in another ("The test
+  simulation of the outputs stops with a model whose outputs have a schedule of their own").
+
 ## 2026-12-12 — Objectives and constraints of the comfort of the SET for the optimisations (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the tenth of the extensions that the author asked for ([[../TODO.md]], the entry of the extensions,

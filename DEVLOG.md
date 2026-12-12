@@ -36,6 +36,124 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-12
+#### [done] The setpoints of the hooks in the parametric study of the GUI (branch `claude/parametric-set-setpoints`, #12)
+- Context: the eleventh of the extensions that the author asked for on 2026-12-09 (`TODO.md`, the entry of the
+  extensions, which loses its line "The parameters types of the setpoints of the SET in the parametric tab of the
+  GUI"), the second of the three that the author asked on 2026-12-12 to go on with, autonomously. The tab "8.
+  Parametric study" of the GUI ran a basic `ParametricSimulation` of the predefined and the custom models of accim
+  (`PARAMETERS_TYPES` of `accim/gui/forms.py`). The parametric module has four parameters types of the setpoints that
+  a hook of the Python API of EnergyPlus gives to the ACCIS: `'set setpoints'` and `'sun2026 setpoints'` (the SET and
+  comfort standard 24), and `'athb setpoints'` and `'pmv hook setpoints'` (2026-12-10), whose simulation prepares each
+  model with a function of `accim.sim.comfort_hooks` and the arguments of `setpoints_arguments`. The entry said that
+  the tab could take the four, and that the fields of `setpoints_arguments` could follow those of the tab "3.
+  Setpoints of a hook" (2026-12-10).
+- Changes:
+  - `accim/gui/forms.py`, the parameters. `PARAMETERS_TYPES` has the four parameters types with their parameters,
+    those of `accim.parametric_and_optimisation.params_dicts` in their order: `SET_SETPOINTS_PARAMETERS`,
+    `SUN2026_SETPOINTS_PARAMETERS`, `ATHB_SETPOINTS_PARAMETERS` and `PMV_HOOK_SETPOINTS_PARAMETERS`, which share
+    `PEOPLE_INPUT_PARAMETERS` (the schedules of the People objects; the ATHB has not those of the clothing insulation)
+    and `HOOK_ACCIS_PARAMETERS` (the arguments of the ACCIS that act on the setpoints of a hook). They are written in
+    the module, as those of the predefined and the custom models: the forms do not import the parametric module, which
+    needs besos, and a test compares them. `PARAMETRIC_HOOK_SETPOINTS` gives the setpoints of each type in
+    `HOOK_SETPOINT_FUNCTIONS`, whose function prepares its models.
+  - `accim/gui/forms.py`, the arguments. `parametric_arguments` returns `setpoints_arguments` with those types, and
+    only with them: the keyword arguments of the function of the type from the fields and the boxes of the form of the
+    setpoints of the hooks (`HOOK_SETPOINT_FIELDS`, `HOOK_SETPOINT_CHOICES` and `HOOK_SETPOINT_OPTIONS`; those of the
+    function, `HOOK_SETPOINT_PARAMETERS`), which `PARAMETRIC_DEFAULTS` now has (the fields empty, the boxes as the
+    defaults of their arguments). `_hook_function_arguments` builds them for both forms: it is the loop that
+    `hook_setpoints_arguments` had, which gives what it gave. The form checks what needs no model: `tsv_limit` takes
+    its three values (those of `accim.sim.comfort_hooks`) as options, never as a range; and, in a Latin hypercube
+    sample, the ranges of the heating and the cooling setpoint of a pair must not overlap (a `FormError` that names
+    `set_midpoint` and `set_band` for those of the SET), since the parametric module stops before simulating a plan
+    with a row whose setpoints cross each other, and the form cannot edit the plan.
+  - `accim/gui/tasks.py`. `parametric_study` gives `setpoints_arguments` to the simulation when its arguments have
+    them, and then calls `accim.parametric_and_optimisation.set_setpoints.check_parameters` with the models of the
+    simulation, the check that `set_parameters` runs later: the values of the parameters that a model cannot take (a
+    setpoint that crosses the one that the model keeps, `set_offset` in comfort mode 1, a parameter of the occupants
+    that the hook does not read from the People objects, the setpoints of the SET together with their midpoint or
+    band...) stop the study before the test simulation that finds its outputs, and not after it. The steps of the
+    other parameters types are those of before.
+  - `accim/gui/app.py`, the tab. A frame "Setpoints of a hook" with the fields of the tab 3 in two columns
+    (`_grid_combo` takes a `column`, as `_grid_entry`), enabled with the parameters types of the hooks (those of the
+    function of the type only), and a note with the function, what its setpoints are and its defaults, or with the
+    parameters types that enable the frame; the hint of the values and the help text of the tab say what these studies
+    need; and the count of the simulations says what the full set leaves out with each type. The values of the fields
+    are saved in the sessions with those of the tab, and a session saved before leaves them as they are.
+  - Documentation. `docs/source/4_detailed use.md`: item 8 of section 4.10.
+    `docs/source/parametric_and_optimisation.rst`: a paragraph at the end of the section of the setpoints of the ATHB
+    and of the PMV of a hook, which points to it.
+  - Tests. `tests/core/test_gui.py` (24 more; two of them with EnergyPlus): the parameters of the form against those
+    of `params_dicts`, the parameters types against `SET_PARAMETERS_TYPES` and their functions, the arguments of all
+    the fields of each function against `check_setpoints_arguments`, and the parameters that take some values only and
+    the pairs of setpoints against those of the parametric module; the arguments of a study of each type (the fields
+    of the other functions left out, `people`, `adaptive`, the boxes, the full set and the Latin hypercube sample, and
+    none with the predefined and the custom models, whatever their fields have); 18 forms that are refused, with their
+    messages; the task with a simulation that records its calls (the arguments of the hook, the check of the
+    parameters before the test simulation, and the steps of the other types as they were); the tab (the fields enabled
+    with each type, its notes, a value that is refused, the count, the task with the arguments of the form, and the
+    sessions, with one saved before); a study of comfort standard 24 with the fallback of the EMS on the sample model,
+    whose model keeps the arguments of the form and whose result with `tsv_limit` as an argument of the form is that
+    of `tsv_limit` as the parameter, digit by digit; and a study of the setpoints of the SET with its hook, with a
+    value of the parameter that crosses the heating setpoint of the form refused before any simulation. No test was
+    changed.
+- Measurements (2026-12-12; the sample model of two zones in Seville, the days 15 and 16 of July, EnergyPlus 25.1;
+  each study run by `accim.gui.tasks.parametric_study` with the arguments that `accim.gui.forms.parametric_arguments`
+  gives for a form, two simulations at the same time; the times are those of the whole task, with the ACCIS, the
+  setpoints and the test simulation of the outputs, while the whole suite ran on the same server):
+  - Comfort standard 24 in full air-conditioning (`vrf_ac`), `tsv_limit` of 0.5 and 1.0: with the fallback of the EMS,
+    283.5 and 121.0 MJ of cooling in 34 s, the values of the same study in Python (the example of step 3 of the
+    documentation of the parametric module, in the entry below); with the hook, 270.8 and 109.2 MJ in 49 s.
+  - The setpoints of the SET (27 and 21 °C of SET, 1.1 met, 0.5 clo and 0.1 m/s in the fields of the form) with
+    `set_cooling_setpoint` of 26 and 28 °C: 329.1 and 266.9 MJ in 44 s. A Latin hypercube sample of three rows of
+    `set_midpoint` (23 to 26 °C) and `set_band` (3 to 6 K): 57 s.
+  - The setpoints of the ATHB with `athb_cooling_setpoint` of 0.3 and 0.6: 342.9 and 281.1 MJ in 50 s. The PMV of the
+    hook with `pmv_hook_cooling_setpoint` of 0.3 and 0.6: 310.2 and 282.4 MJ in 55 s; and with `clothing_insulation`
+    of 0.5 and 0.9 clo, the schedules of the People objects that its hook reads: 291.3 and 374.6 MJ of cooling, and
+    89.8 and 0.1 MJ of heating, in 55 s.
+  - Mixed mode (`vrf_mm`, the script type of the form by default) with comfort standard 24 and its hook: the full set
+    of `tsv_limit` (0.5 and 1.0) and `hvac_mode` (0 and 2), an argument of the ACCIS, four simulations in 69 s: 295.4
+    MJ of cooling with both modes with 0.5, and 205.0 MJ in full air-conditioning and 97.3 MJ in mixed mode with 1.0.
+  - A model with an HVAC system of its own (`ex_ac`, with the arguments of the existing HVAC system of the form as
+    they are by default): that of the PTAC units of the tests of the golden master
+    (`tests/core/golden_master/inputs/exptac.idf.xz`), without its own outputs. Comfort standard 24 with its hook and
+    `tsv_limit` of 0.5 and 1.0: 107.7 and 10.2 MJ of cooling in 55 s. The setpoints of the SET with
+    `set_cooling_setpoint` of 26 and 28 °C: 158.3 and 109.2 MJ in 47 s.
+  - A finding that this task does not change, with every parameters type: with that model as it is, the study stops in
+    the test simulation that finds its outputs (`AttributeError: 'NoneType' object has no attribute 'keys'`, in
+    `print_available_outputs_mod` of `accim/utils/outputs.py`). Eight of its 224 `Output:Variable` objects have a
+    schedule (`On` in their field Schedule Name); EnergyPlus writes the name of the schedule at the end of their lines
+    of the data dictionary of the ESO file, which besos cannot read (`could not match`); the patch of accim for the
+    ESO files that besos cannot read (`accim/_besos_compat.py`) warns and returns nothing, and the discovery of the
+    outputs takes it as results. The same study with the predefined models of accim (`comfort_standard` 1 and
+    `category` 1 and 3) stops in the same way, and runs without those eight outputs (96.6 and 50.2 MJ of cooling in 33
+    s): the code of that path is that of before this task. A new entry of `TODO.md` has it.
+  - The results of the six studies of full air-conditioning with options (all those above but the Latin hypercube
+    sample, the mixed mode and the model with an HVAC system of its own) were the same, digit by digit, before and
+    after the last changes of the form and of the task (the check of the parameters before the test simulation, the
+    ranges that overlap), which do not change the models; the rows of a Latin hypercube sample are random.
+- Left for the author to decide, in a new entry of `TODO.md` ("The parametric study of the GUI with the setpoints of
+  the hooks: the results of the comfort of the SET"; the choices, in `notes/decisions.md`, 2026-12-12, provisional):
+  whether the tab should have the results of the comfort of the SET (the occupied hours within the causal band, the
+  mean causal TSV and the hours with a setpoint at a limit, of each zone), which need Python now. The finding about
+  the outputs with a schedule of their own has an entry of its own ("The test simulation of the outputs stops with a
+  model whose outputs have a schedule of their own").
+- Verification (the server of the author: Windows 11, Python 3.14.3, EnergyPlus 25.1, eppy 0.5.69, pythermalcomfort
+  4.8.1):
+  - The new tests, in the whole suite below: the 24 more of `tests/core/test_gui.py` passed in 1 min 20 s (nearly all
+    of it, the two with EnergyPlus: 43 s and 37 s), and the 155 of the module of before passed, none changed (179 in 1
+    min 56 s).
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): 2539 passed and 1 skipped (that of EnergyPlus
+    26.1), without a failure, in 1 h 19 min 4 s: the 2516 tests of the entry below, each with its name, and 24 more.
+    The copy had the code, the tests, the docs and the notes of this entry; after the suite, only these totals were
+    written.
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`, on that copy, with the docs of this commit): exit
+    0 in 1 min 59 s, with the 59 lines of warnings that it had before this task.
+  - The tab was looked at in pictures of the window (the frame with each parameters type, and with those of the models
+    of accim, whose fields are disabled).
+- Next step: the last of the extensions (`TODO.md`, the entry of the extensions): the notebook with a parametric
+  simulation and an optimisation of the setpoints of the SET.
+
 #### [done] Objectives and constraints of the comfort of the SET for the optimisations (branch `claude/parametric-set-setpoints`, #12)
 - Context: the tenth of the extensions that the author asked for on 2026-12-09 (`TODO.md`, the entry of the
   extensions, which loses its line "Objectives and constraints of the comfort of the SET for the optimisations"). The

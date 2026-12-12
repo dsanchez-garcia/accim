@@ -4930,3 +4930,93 @@ EnergyPlus) comprueba: los tres reductores y sus errores; las siete métricas de
 edificio, con resultados hechos a mano; sus errores; su `setup` con modelos reales; una evaluación de besos de una
 semana con días de diseño, frente a las salidas horarias; una simulación paramétrica con los reductores, frente a los
 CSV de sus simulaciones; y dos optimizaciones, una con el respaldo del EMS y otra con el gancho.
+
+## 95. Las consignas de los ganchos en el estudio paramétrico de la interfaz gráfica
+
+Undécima de las ampliaciones del 9 de diciembre («The parameters types of the setpoints of the SET in the parametric
+tab of the GUI» de `TODO.md`), y segunda de las tres que el autor pidió continuar de forma autónoma el 12 de
+diciembre.
+
+La pestaña «8. Parametric study» de la interfaz gráfica solo hacía estudios de los modelos predefinidos y del modelo
+personalizado de accim. Ahora hace también estudios básicos de las consignas que un gancho de la API de Python de
+EnergyPlus da al ACCIS, con los cuatro tipos de parámetros del módulo paramétrico:
+
+| Tipo de parámetros | Consignas | Función que prepara el modelo |
+|---|---|---|
+| `set setpoints` | Las del SET (sección 4.9.2) | `apply_set_setpoints` |
+| `sun2026 setpoints` | Las del estándar de confort 24, la banda causal del SET (4.9.3) | `apply_sun2026_setpoints` |
+| `athb setpoints` | Las del ATHB (4.9.1) | `apply_athb_setpoints` |
+| `pmv hook setpoints` | El PMV de Fanger como consignas de temperatura (4.9.4) | `apply_pmv_hook_setpoints` |
+
+**Qué hay de nuevo en la pestaña.**
+
+- La lista de parámetros tiene los de cada tipo: las consignas y los ocupantes del gancho (`set_cooling_setpoint`,
+  `set_midpoint`, `set_band`, `tsv_limit`, `set_offset`, `athb_cooling_setpoint`, `pmv_hook_clo`...), los horarios de
+  los objetos People (`clothing_insulation`, `activity_level`, `air_velocity` y los de cada estación) y los argumentos
+  del ACCIS que actúan sobre las consignas de un gancho (`hvac_mode`, `ventilation_control`, `setpoint_tolerance`...).
+- Un marco nuevo, «Setpoints of a hook», tiene los campos de la pestaña «3. Setpoints of a hook» para los argumentos
+  de la función que prepara el modelo (`setpoints_arguments`): son los valores que los parámetros no cambian. Solo se
+  activan los campos de la función del tipo elegido; un campo vacío deja el valor por defecto de la función, y las
+  consignas del SET hay que escribirlas, porque no tienen valor por defecto. Una nota dice qué función es y cuáles son
+  sus valores por defecto.
+- El plan es el conjunto completo de las opciones o una muestra de hipercubo latino de los rangos, como con el modelo
+  personalizado.
+- Los resultados son las sumas de los contadores de energía, como con los otros tipos.
+
+**Qué comprueba el formulario y qué comprueba el módulo paramétrico.** El formulario (`accim/gui/forms.py`) comprueba
+lo que no necesita el modelo: que `tsv_limit` tenga sus tres valores (0,5, 0,7 y 1,0) como opciones y nunca como
+rango, y que, en una muestra de hipercubo latino, los rangos de una consigna de calefacción y de la de refrigeración
+de su pareja no se solapen. En ese caso el módulo paramétrico se detiene antes de simular un plan con una fila de
+consignas cruzadas y pide quitar esas filas del plan, cosa que la interfaz no permite; por eso el formulario rechaza
+esos rangos y, para las consignas del SET, propone `set_midpoint` y `set_band`, que no pueden cruzarse. Todo lo demás
+lo comprueba el propio módulo paramétrico (`set_setpoints.check_parameters`), sin repetir sus reglas en el formulario:
+la tarea lo llama en cuanto el modelo tiene sus consignas, así que un valor que el modelo no admite (una consigna que
+cruza la del formulario, `set_offset` en el modo de confort 1, un parámetro de los ocupantes que el gancho no lee de
+los objetos People...) se muestra antes de la simulación de prueba que busca las salidas, y no después.
+
+**Qué no cambia.** Los argumentos y los pasos de los estudios de los modelos predefinidos y del modelo personalizado
+son los de antes: `parametric_arguments` solo devuelve `setpoints_arguments` con los tipos de los ganchos, y no se ha
+cambiado ningún test. Las sesiones guardadas antes se abren igual; las nuevas guardan también los campos del gancho.
+
+**Qué se midió** (12 de diciembre; modelo de ejemplo de dos zonas en Sevilla, 15 y 16 de julio, EnergyPlus 25.1; cada
+estudio lanzado con la tarea de la interfaz y los argumentos de su formulario, con dos simulaciones a la vez; los
+tiempos son los de la tarea entera).
+
+| Estudio | Refrigeración (MJ) | Tiempo |
+|---|---|---|
+| Estándar 24 con el respaldo del EMS, `tsv_limit` 0,5 y 1,0 | 283,5 y 121,0 | 34 s |
+| Estándar 24 con el gancho, `tsv_limit` 0,5 y 1,0 | 270,8 y 109,2 | 49 s |
+| SET, `set_cooling_setpoint` 26 y 28 °C | 329,1 y 266,9 | 44 s |
+| SET, hipercubo latino de `set_midpoint` y `set_band` (3 filas) | (filas aleatorias) | 57 s |
+| ATHB, `athb_cooling_setpoint` 0,3 y 0,6 | 342,9 y 281,1 | 50 s |
+| PMV del gancho, `pmv_hook_cooling_setpoint` 0,3 y 0,6 | 310,2 y 282,4 | 55 s |
+| PMV del gancho, `clothing_insulation` 0,5 y 0,9 clo | 291,3 y 374,6 | 55 s |
+| Estándar 24 con el gancho en modo mixto (`vrf_mm`), `tsv_limit` 0,5 y 1,0 con `hvac_mode` 0 y 2 | 295,4 y 295,4; 205,0 y 97,3 | 69 s |
+| Estándar 24 con el gancho y un HVAC propio (`ex_ac`), `tsv_limit` 0,5 y 1,0 | 107,7 y 10,2 | 55 s |
+| SET con un HVAC propio (`ex_ac`), `set_cooling_setpoint` 26 y 28 °C | 158,3 y 109,2 | 47 s |
+
+Los dos valores del estudio con el respaldo del EMS son los del mismo estudio hecho con Python (el ejemplo del paso 3
+de la documentación del módulo paramétrico, sección 94). El modo mixto es el tipo de script por defecto del
+formulario, y `hvac_mode` es un argumento del ACCIS (0, climatización completa; 2, modo mixto). El modelo con HVAC
+propio es el de las unidades PTAC de los tests del *golden master*, sin sus propias salidas.
+
+**Un hallazgo ajeno a esta tarea.** Con ese modelo tal cual, el estudio se detiene en la simulación de prueba que
+busca las salidas, con un error que no dice la causa (`AttributeError: 'NoneType' object has no attribute 'keys'`).
+Ocho de sus 224 objetos `Output:Variable` tienen un horario propio (`On` en el campo Schedule Name); EnergyPlus
+escribe el nombre del horario al final de sus líneas del diccionario de datos del archivo ESO, y besos no sabe leer
+esas líneas. Pasa con todos los tipos de parámetros, también con los modelos predefinidos de accim, y el código de ese
+camino es el de antes de esta tarea: sin esas ocho salidas, los estudios funcionan. No se ha cambiado nada; queda en
+una entrada nueva de `TODO.md`.
+
+**Qué queda abierto**, para el autor, en dos entradas nuevas de `TODO.md`:
+
+- si la pestaña debe dar también los resultados del confort del SET de cada zona (horas ocupadas dentro de la banda
+  causal, TSV causal medio y horas con una consigna en un límite), que hoy requieren Python;
+- qué hacer con los modelos cuyas salidas tienen un horario propio (el hallazgo de arriba, en una entrada aparte).
+
+**Tests.** 24 tests nuevos en `tests/core/test_gui.py` (dos con EnergyPlus): los parámetros del formulario frente a
+los del módulo paramétrico; los argumentos de un estudio de cada tipo y 18 formularios que se rechazan, con sus
+mensajes; la tarea, con un sustituto de la simulación que anota sus llamadas; la pestaña (campos activos con cada
+tipo, notas, sesiones); un estudio del estándar 24 con el respaldo del EMS, cuyo resultado con `tsv_limit` como
+argumento del formulario coincide cifra a cifra con el de `tsv_limit` como parámetro; y un estudio de las consignas
+del SET con su gancho.

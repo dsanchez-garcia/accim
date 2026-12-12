@@ -28,6 +28,7 @@ __all__ = [
     'APMV_OPTIONS',
     'APMV_SETPOINT_FIELDS',
     'APMV_ZONE_FIELDS',
+    'ATHB_SETPOINTS_PARAMETERS',
     'BACKENDS',
     'CUSTOM_MODEL_FIELDS',
     'CUSTOM_OUTDOOR_METRICS',
@@ -43,6 +44,7 @@ __all__ = [
     'FIGURE_COLORS',
     'FIGURE_TYPES',
     'FormError',
+    'HOOK_ACCIS_PARAMETERS',
     'HOOK_SETPOINT_CHOICES',
     'HOOK_SETPOINT_DEFAULTS',
     'HOOK_SETPOINT_DESCRIPTIONS',
@@ -55,8 +57,11 @@ __all__ = [
     'OUTPUT_FREQUENCIES',
     'OUTPUT_TYPES',
     'PARAMETRIC_DEFAULTS',
+    'PARAMETRIC_HOOK_SETPOINTS',
     'PARAMETRIC_SCRIPT_TYPES',
     'PARAMETERS_TYPES',
+    'PEOPLE_INPUT_PARAMETERS',
+    'PMV_HOOK_SETPOINTS_PARAMETERS',
     'PMV_INDEX_FUNCTIONS',
     'PMV_INDEX_NAMES',
     'PMV_INDEX_PARAMETERS',
@@ -69,9 +74,11 @@ __all__ = [
     'DRIFT_FIELDS',
     'SETPOINT_LIMIT_FIELDS',
     'SETPOINT_TYPES',
+    'SET_SETPOINTS_PARAMETERS',
     'STATIC_SETPOINT_FIELDS',
     'STATIC_SETPOINT_STANDARDS',
     'SUN2026_FIELDS',
+    'SUN2026_SETPOINTS_PARAMETERS',
     'SUN2026_STANDARDS',
     'SUPPLY_AIR_TEMP_INPUT_METHODS',
     'TABLE_DEFAULTS',
@@ -526,8 +533,59 @@ CUSTOM_MODEL_PARAMETERS = (
     'cooling_setpoint_maximum', 'custom_outdoor_metric', 'custom_alpha', 'custom_days', 'drift_mode', 'max_drift_rate',
     'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in',
 )
+#: The parameters of the parameters types of the setpoints of a hook of the parametric module (since 2026-12-12; those
+#: of accim.parametric_and_optimisation.params_dicts too): those of the ACCIS that act on the setpoints that a hook
+#: gives to it, and those of the occupants in the schedules of the People objects, which the four types share...
+HOOK_ACCIS_PARAMETERS = (
+    'setpoint_accuracy', 'setpoint_tolerance', 'heating_setpoint_minimum', 'cooling_setpoint_maximum', 'hvac_mode',
+    'ventilation_control', 'opening_factor_max_temp_diff', 'opening_factor_min_temp_diff', 'min_opening_factor',
+    'ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed', 'drift_mode', 'max_drift_rate',
+    'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in',
+)
+PEOPLE_INPUT_PARAMETERS = (
+    'clothing_insulation', 'clothing_insulation_heating_season', 'clothing_insulation_cooling_season',
+    'activity_level', 'activity_level_heating_season', 'activity_level_cooling_season',
+    'air_velocity', 'air_velocity_heating_season', 'air_velocity_cooling_season',
+)
+#: ... and those of each one: the setpoints of the SET ('set setpoints'), comfort standard 24 ('sun2026 setpoints'),
+#: the setpoints of the ATHB ('athb setpoints', whose hook never reads the clothing insulation of the People objects)
+#: and the PMV of Fanger as temperature setpoints ('pmv hook setpoints')
+SET_SETPOINTS_PARAMETERS = (
+    'set_cooling_setpoint', 'set_heating_setpoint', 'set_midpoint', 'set_band', 'set_met', 'set_clo', 'set_air_speed',
+    'set_air_speed_heating', 'ems_relaxation', 'ems_slope', *PEOPLE_INPUT_PARAMETERS, *HOOK_ACCIS_PARAMETERS,
+)
+SUN2026_SETPOINTS_PARAMETERS = (
+    'tsv_limit', 'set_offset', 'set_air_speed_heating', 'ems_relaxation', 'ems_slope', *PEOPLE_INPUT_PARAMETERS,
+    *HOOK_ACCIS_PARAMETERS,
+)
+ATHB_SETPOINTS_PARAMETERS = (
+    'athb_cooling_setpoint', 'athb_heating_setpoint', 'athb_met', 'athb_air_speed', 'athb_clo',
+    *(name for name in PEOPLE_INPUT_PARAMETERS if not name.startswith('clothing_insulation')),
+    *HOOK_ACCIS_PARAMETERS,
+)
+PMV_HOOK_SETPOINTS_PARAMETERS = (
+    'pmv_hook_cooling_setpoint', 'pmv_hook_heating_setpoint', 'pmv_hook_met', 'pmv_hook_clo', 'pmv_hook_air_speed',
+    *PEOPLE_INPUT_PARAMETERS, *HOOK_ACCIS_PARAMETERS,
+)
 PARAMETERS_TYPES = {'accim predefined model': PREDEFINED_MODEL_PARAMETERS,
-                    'accim custom model': CUSTOM_MODEL_PARAMETERS}
+                    'accim custom model': CUSTOM_MODEL_PARAMETERS,
+                    'set setpoints': SET_SETPOINTS_PARAMETERS,
+                    'sun2026 setpoints': SUN2026_SETPOINTS_PARAMETERS,
+                    'athb setpoints': ATHB_SETPOINTS_PARAMETERS,
+                    'pmv hook setpoints': PMV_HOOK_SETPOINTS_PARAMETERS}
+#: The parameters types of the setpoints of a hook: parameters type -> its setpoints in
+#: :data:`HOOK_SETPOINT_FUNCTIONS`, whose function prepares the models of the study with the arguments of the fields
+#: of the form (:data:`HOOK_SETPOINT_PARAMETERS`), the argument ``setpoints_arguments`` of the simulation
+PARAMETRIC_HOOK_SETPOINTS = {'set setpoints': 'set', 'sun2026 setpoints': 'sun2026', 'athb setpoints': 'athb',
+                             'pmv hook setpoints': 'pmv'}
+#: The parameters of those types that take some values only, which are options and never a range: parameter -> the
+#: attributes of accim.sim.comfort_hooks with its values (the half-width of the band of TSV of comfort standard 24)
+_OPTIONS_ONLY_PARAMETERS = {'tsv_limit': ('SUN2026_TSV_LIMIT', 'SUN2026_EXTRAPOLATED_TSV_LIMITS')}
+#: The pairs of setpoints of those types, (heating, cooling): the heating one must be lower than the cooling one in
+#: each simulation of a study
+_SETPOINT_PAIR_PARAMETERS = (('set_heating_setpoint', 'set_cooling_setpoint'),
+                             ('athb_heating_setpoint', 'athb_cooling_setpoint'),
+                             ('pmv_hook_heating_setpoint', 'pmv_hook_cooling_setpoint'))
 #: The script types of the parametric module.
 PARAMETRIC_SCRIPT_TYPES = ('vrf_mm', 'vrf_ac', 'ex_ac')
 #: The samplings of the plan of the parametric study.
@@ -545,6 +603,10 @@ PARAMETRIC_DEFAULTS = {
     'processes': '2',
     'out_dir': 'gui_parametric_results',
     **EXISTING_HVAC_DEFAULTS,
+    # The arguments of the setpoints of a hook (setpoints_arguments), with its parameters types: the fields and the
+    # boxes of the form of the setpoints of the hooks
+    **{name: '' for name in HOOK_SETPOINT_FIELDS},
+    **{name: HOOK_SETPOINT_DEFAULTS[name] for name in HOOK_SETPOINT_OPTIONS},
 }
 
 _SEPARATORS = re.compile(r'[\s,;]+')
@@ -1705,31 +1767,15 @@ def hook_setpoint_defaults(setpoints: str) -> Dict[str, str]:
     return defaults
 
 
-def hook_setpoints_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
-    """The arguments of the setpoints of a hook of the backend of the Python API of EnergyPlus
-    (:mod:`accim.sim.comfort_hooks`) from the values of their form (as in :data:`HOOK_SETPOINT_DEFAULTS`, with
-    ``folder``).
+def _hook_function_arguments(form: Mapping[str, Any], setpoints: str) -> Dict[str, Any]:
+    """The keyword arguments of the function of some setpoints of a hook (:data:`HOOK_SETPOINT_FUNCTIONS`) that the
+    fields and the boxes of a form give (:data:`HOOK_SETPOINT_PARAMETERS`; those of the other functions are left out):
+    those of the fields that are not empty, ``None`` for the metabolic rate, the clothing insulation and the air speed
+    with the word 'people', and the boxes that differ from the defaults of their arguments.
 
-    :return: ``idf`` and ``output_idf`` (the names of the IDF with the ACCIS and of the IDF to write, by default
-        '<IDF>_<name>.idf' with the name of the setpoints in :data:`HOOK_SETPOINT_NAMES`, such as '<IDF>_ATHB.idf'),
-        ``setpoints`` (a key of :data:`HOOK_SETPOINT_FUNCTIONS`; 'athb' if the form has none),
-        ``energyplus_version``, ``hook`` (the keyword arguments of the function of the setpoints, such as
-        :func:`accim.sim.comfort_hooks.apply_athb_setpoints`: those of the fields of the function that are not empty,
-        ``None`` for the metabolic rate, the clothing insulation and the air speed with the word 'people', the boxes
-        that differ from the defaults of their arguments, and ``output_frequencies`` if some are checked; none of them
-        means those of the model) and ``occupant_outputs`` (True to request the outputs of the inputs of the
-        occupants too, :func:`accim.sim.comfort_hooks.add_people_input_outputs`).
-    :raises FormError: If a value is missing or not valid.
+    :raises FormError: If a value is not valid, a setpoint of the SET is missing, or the relaxation or the slope of
+        the fallback of the EMS is given without it.
     """
-    folder = _folder(form, 'the IDF with the ACCIS')
-    idf = _file_of_folder(form, 'idf', idf_files(folder), 'the IDF with the ACCIS')
-    setpoints = _choice({'setpoints': form.get('setpoints') or 'athb'}, 'setpoints', HOOK_SETPOINT_FUNCTIONS)
-    output_idf = (str(form.get('output_idf', '')).strip()
-                  or f'{os.path.splitext(idf)[0]}_{HOOK_SETPOINT_NAMES[setpoints]}.idf')
-    if not output_idf.lower().endswith('.idf') or os.path.basename(output_idf) != output_idf:
-        raise FormError('output_idf: enter the name of an IDF file of the folder (ending in .idf).')
-    if output_idf.lower() == idf.lower():
-        raise FormError('output_idf: the name must differ from that of the IDF with the ACCIS.')
     hook: Dict[str, Any] = {}
     for field in HOOK_SETPOINT_PARAMETERS[setpoints]:
         argument = hook_setpoint_argument(setpoints, field)
@@ -1768,6 +1814,35 @@ def hook_setpoints_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         given = [field for field in ('ems_relaxation', 'ems_slope') if field in hook]
         if given:
             raise FormError(f"{given[0]}: it is of the fallback of the EMS; check its box, or leave the field empty.")
+    return hook
+
+
+def hook_setpoints_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
+    """The arguments of the setpoints of a hook of the backend of the Python API of EnergyPlus
+    (:mod:`accim.sim.comfort_hooks`) from the values of their form (as in :data:`HOOK_SETPOINT_DEFAULTS`, with
+    ``folder``).
+
+    :return: ``idf`` and ``output_idf`` (the names of the IDF with the ACCIS and of the IDF to write, by default
+        '<IDF>_<name>.idf' with the name of the setpoints in :data:`HOOK_SETPOINT_NAMES`, such as '<IDF>_ATHB.idf'),
+        ``setpoints`` (a key of :data:`HOOK_SETPOINT_FUNCTIONS`; 'athb' if the form has none),
+        ``energyplus_version``, ``hook`` (the keyword arguments of the function of the setpoints, such as
+        :func:`accim.sim.comfort_hooks.apply_athb_setpoints`: those of the fields of the function that are not empty,
+        ``None`` for the metabolic rate, the clothing insulation and the air speed with the word 'people', the boxes
+        that differ from the defaults of their arguments, and ``output_frequencies`` if some are checked; none of them
+        means those of the model) and ``occupant_outputs`` (True to request the outputs of the inputs of the
+        occupants too, :func:`accim.sim.comfort_hooks.add_people_input_outputs`).
+    :raises FormError: If a value is missing or not valid.
+    """
+    folder = _folder(form, 'the IDF with the ACCIS')
+    idf = _file_of_folder(form, 'idf', idf_files(folder), 'the IDF with the ACCIS')
+    setpoints = _choice({'setpoints': form.get('setpoints') or 'athb'}, 'setpoints', HOOK_SETPOINT_FUNCTIONS)
+    output_idf = (str(form.get('output_idf', '')).strip()
+                  or f'{os.path.splitext(idf)[0]}_{HOOK_SETPOINT_NAMES[setpoints]}.idf')
+    if not output_idf.lower().endswith('.idf') or os.path.basename(output_idf) != output_idf:
+        raise FormError('output_idf: enter the name of an IDF file of the folder (ending in .idf).')
+    if output_idf.lower() == idf.lower():
+        raise FormError('output_idf: the name must differ from that of the IDF with the ACCIS.')
+    hook = _hook_function_arguments(form, setpoints)
     output_frequencies = [f for f in OUTPUT_FREQUENCIES if f in (form.get('output_frequencies') or [])]
     if output_frequencies:
         hook['output_frequencies'] = output_frequencies
@@ -1947,6 +2022,23 @@ def parse_parameter_values(text: Any, name: str) -> Union[List[Number], Tuple[Nu
     return values
 
 
+def _options_only_values(name: str) -> List[Number]:
+    """The values that a parameter of :data:`_OPTIONS_ONLY_PARAMETERS` takes (those of accim.sim.comfort_hooks)."""
+    from accim.sim import comfort_hooks
+
+    values: List[Number] = []
+    for attribute in _OPTIONS_ONLY_PARAMETERS[name]:
+        value = getattr(comfort_hooks, attribute)
+        values.extend(value if isinstance(value, (list, tuple)) else [value])
+    return values
+
+
+def _options_text(name: str) -> str:
+    """Those values, as the messages of the form say them ('0.5, 0.7 and 1.0')."""
+    values = [str(value) for value in _options_only_values(name)]
+    return f'{", ".join(values[:-1])} and {values[-1]}'
+
+
 def parametric_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     """The arguments of a basic parametric study (:class:`accim.parametric_and_optimisation.main.ParametricSimulation`)
     from the values of its form (as in :data:`PARAMETRIC_DEFAULTS`, with ``folder``, ``epws``, the selected EPWs, and
@@ -1956,7 +2048,14 @@ def parametric_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         ``set_parameters``), ``sampling`` ('full set' or 'lhs'), ``samples``, ``meters`` (the outputs, read as the
         results), ``processes``, ``out_dir`` (the folder of the results, in the working folder) and
         ``existing_hvac`` (with 'ex_ac', the arguments of the existing HVAC systems, :func:`existing_hvac_arguments`;
-        otherwise empty).
+        otherwise empty); and, with the parameters types of the setpoints of a hook
+        (:data:`PARAMETRIC_HOOK_SETPOINTS`, since 2026-12-12), ``setpoints_arguments``: the arguments of the function
+        that prepares the models of the study (such as :func:`accim.sim.comfort_hooks.apply_set_setpoints`), the
+        values that the parameters do not change, from the fields and the boxes of the form of the setpoints of the
+        hooks (:data:`HOOK_SETPOINT_PARAMETERS`, as in :func:`hook_setpoints_arguments`; the outputs of the hook have
+        the frequency of the study). The values of the parameters that the models cannot take (a setpoint that crosses
+        the other one of its pair, a parameter of the occupants that the hook does not read from the People
+        objects...) are those of the checks of the parametric module, which the task runs before its test simulation.
     :raises FormError: If a value is missing or not valid.
     """
     folder = _folder(form, 'the IDF and the EPWs')
@@ -1993,6 +2092,22 @@ def parametric_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
                             f'{options}.')
         if parameters_type == 'accim predefined model':
             raise FormError('sampling: the predefined models need options (the full set).')
+        only_options = [name for name in ranges if name in _OPTIONS_ONLY_PARAMETERS]
+        if only_options:
+            raise FormError(f'parameters: {only_options[0]} takes some values only '
+                            f'({_options_text(only_options[0])}), so it needs options (the full set), not a range.')
+        for heating, cooling in _SETPOINT_PAIR_PARAMETERS:
+            # The samples of two ranges that overlap can have a heating setpoint that is not lower than the cooling
+            # one, with which the parametric module stops before its simulations (the form cannot edit the plan)
+            if heating in ranges and cooling in ranges and (
+                    max(accis_params_dict[heating]) >= min(accis_params_dict[cooling])):
+                low, high = (' to '.join(f'{value:g}' for value in accis_params_dict[name])
+                             for name in (heating, cooling))
+                raise FormError(
+                    f'parameters: the ranges of {heating} ({low}) and of {cooling} ({high}) overlap, and the heating '
+                    f'setpoint must be lower than the cooling one in each simulation: give ranges that do not overlap'
+                    + (', or the parameters set_midpoint and set_band, which cannot cross each other.'
+                       if heating.startswith('set_') else '.'))
         samples = parse_number(form.get('samples', ''), 'samples')
         if not isinstance(samples, int) or samples < 1:
             raise FormError('samples: enter a whole number greater than 0.')
@@ -2003,15 +2118,25 @@ def parametric_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     if not out_dir or re.search(r'[\\/:*?"<>|]', out_dir):
         raise FormError('out_dir: enter the name of a folder for the results (inside the working folder).')
     script_type = _choice(form, 'script_type', PARAMETRIC_SCRIPT_TYPES)
-    return dict(idf=idf, epws=epws, parameters_type=parameters_type, script_type=script_type,
-                accis_params_dict=accis_params_dict, sampling=sampling, samples=samples, meters=meters,
-                processes=_processes(form), out_dir=out_dir,
-                existing_hvac=existing_hvac_arguments(form) if script_type.startswith('ex') else {})
+    arguments = dict(idf=idf, epws=epws, parameters_type=parameters_type, script_type=script_type,
+                     accis_params_dict=accis_params_dict, sampling=sampling, samples=samples, meters=meters,
+                     processes=_processes(form), out_dir=out_dir,
+                     existing_hvac=existing_hvac_arguments(form) if script_type.startswith('ex') else {})
+    if parameters_type in PARAMETRIC_HOOK_SETPOINTS:
+        for name, values in accis_params_dict.items():
+            if name in _OPTIONS_ONLY_PARAMETERS and isinstance(values, list):
+                wrong = [value for value in values if value not in _options_only_values(name)]
+                if wrong:
+                    raise FormError(f'parameters: {name} takes the values {_options_text(name)} only, not '
+                                    f'{", ".join(f"{value:g}" for value in wrong)}.')
+        arguments['setpoints_arguments'] = _hook_function_arguments(form, PARAMETRIC_HOOK_SETPOINTS[parameters_type])
+    return arguments
 
 
 def parametric_simulation_count(arguments: Mapping[str, Any]) -> int:
     """The number of simulations of a parametric study (those of :func:`parametric_arguments`): at most, before the
-    invalid combinations of the predefined models are dropped."""
+    invalid combinations of the predefined models are dropped (and, with the setpoints of a hook, those whose heating
+    setpoint is not lower than the cooling one)."""
     if arguments['sampling'] == 'full set':
         plans = 1
         for values in arguments['accis_params_dict'].values():
