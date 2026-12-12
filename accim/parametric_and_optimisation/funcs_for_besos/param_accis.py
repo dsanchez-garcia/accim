@@ -95,6 +95,44 @@ CUSTOM_MODEL_VARIABLES = {
 _INDEPENDENT_OF = {0: ('category', 'comfort_mode'), 22: ('comfort_mode',)}
 
 
+def _check_hook_standard(idf, value) -> None:
+    """Refuse to give a comfort standard whose setpoints a hook sets (24, INT Sun2026 SET:
+    :data:`accim.sim.standards.HOOK_COMFORT_STANDARDS`) to a model whose zones do not have it: it needs the objects of
+    the hook and of the feedback of the EMS, which changing the comfort standard does not add (since 2026-12-10; before,
+    the zones got a comfort standard without EMS code, and EnergyPlus stopped at the first timestep).
+
+    :raises ValueError: If ``value`` is such a comfort standard and a zone of the model has another one.
+    """
+    from accim.sim.standards import hook_comfort_standard_error
+
+    reason = hook_comfort_standard_error(value)
+    if reason is None:
+        return
+    zone_programs = input_programs(idf)
+    if zone_programs and all(read_inputs(program).get('ComfStand') == value for program in zone_programs.values()):
+        return
+    raise ValueError(f"The parameter of the comfort standard cannot give comfort standard {value} to a model: {reason} "
+                     f"(in the parametric module, with the parameters type 'sun2026 setpoints').")
+
+
+def _check_hook_standard_input(idf, parameter: str, variable: str, value) -> None:
+    """Refuse to change the category or the comfort mode of the zones of a comfort standard whose setpoints a hook
+    sets (24, INT Sun2026 SET, in the output IDFs of AddAccis with it): they are those of the hook, which the inputs
+    of the zones only repeat.
+
+    :raises ValueError: If a zone of such a comfort standard would get another value.
+    """
+    from accim.sim.standards import COMFORT_STANDARDS, HOOK_COMFORT_STANDARDS
+
+    for zone, program in input_programs(idf).items():
+        current = read_inputs(program)
+        standard = current.get('ComfStand')
+        if standard in HOOK_COMFORT_STANDARDS and current.get(variable) != value:
+            raise ValueError(f'The parameter {parameter} cannot change the {parameter.replace("_", " ")} of the zone '
+                             f'{zone}, of comfort standard {standard} ({COMFORT_STANDARDS[standard].title}): it is '
+                             f'that of its hook, which accim.sim.comfort_hooks.modify_set_setpoints changes.')
+
+
 def _set_inputs(idf, values: dict) -> None:
     """Set some inputs of the ACCIS ({EMS variable: value}) in all the zones of a model: in its programs
     SetInputData_<zone> or, in the models of earlier versions of accim, in the lines where they are.
@@ -267,7 +305,11 @@ def drop_invalid_param_combinations(samples_df):
     setpoint of JPN Aqilah 2025 is not lower than its static cooling setpoint (`static_heating_setpoint` and
     `static_cooling_setpoint`), and, since the self-audit of 2026-11-11 (finding A9), those whose window of the limiter
     of the drift of the setpoints (`drift_mode` 'window' or 2) is narrower than twice the tolerance of the setpoints
-    (`delta_heat` + `delta_cool` < 2·`setpoint_tolerance`, which crosses the setpoints of the thermostats). The
+    (`delta_heat` + `delta_cool` < 2·`setpoint_tolerance`, which crosses the setpoints of the thermostats), and those
+    whose heating setpoint of the SET is not lower than the cooling one (`set_heating_setpoint` and
+    `set_cooling_setpoint` of the parameters type 'set setpoints', whose hook cannot be made with them), and the same
+    with the setpoints of the ATHB (`athb_heating_setpoint` and `athb_cooling_setpoint`, 'athb setpoints') and of the
+    PMV of the hook (`pmv_hook_heating_setpoint` and `pmv_hook_cooling_setpoint`, 'pmv hook setpoints'). The
     columns can have the names of accim 0.x and those of the development of accim 1.2.0 (`heating_setpoint_floor` and
     `cooling_setpoint_ceiling`, finding A23 of the same self-audit), which are kept.
 
@@ -334,6 +376,12 @@ def drop_invalid_param_combinations(samples_df):
         'static_heating_setpoint': 'static_heating_setpoint', 'static_cooling_setpoint': 'static_cooling_setpoint',
         'drift_mode': 'drift_mode', 'delta_heat': 'delta_heat', 'delta_cool': 'delta_cool',
         'setpoint_tolerance': 'ASTtol',
+        # The setpoints of the SET (the parameters type 'set setpoints', accim 1.2.0)
+        'set_heating_setpoint': 'set_heating_setpoint', 'set_cooling_setpoint': 'set_cooling_setpoint',
+        # Those of the ATHB and of the PMV of the hook (the parameters types 'athb setpoints' and 'pmv hook setpoints')
+        'athb_heating_setpoint': 'athb_heating_setpoint', 'athb_cooling_setpoint': 'athb_cooling_setpoint',
+        'pmv_hook_heating_setpoint': 'pmv_hook_heating_setpoint',
+        'pmv_hook_cooling_setpoint': 'pmv_hook_cooling_setpoint',
     }
     columns = {new: (old if old in samples_df.columns and new not in samples_df.columns else new)
                for new, old in legacy_names.items()}
@@ -373,6 +421,11 @@ def drop_invalid_param_combinations(samples_df):
         lambda v: v('min_opening_factor') < 0 or v('min_opening_factor') > 1,
         lambda v: v('heating_setpoint_minimum') >= v('cooling_setpoint_maximum'),
         lambda v: v('static_heating_setpoint') >= v('static_cooling_setpoint'),
+        # The setpoints of the SET that cross each other, with which their hook cannot be made
+        lambda v: v('set_heating_setpoint') >= v('set_cooling_setpoint'),
+        # And those of the ATHB and of the PMV of the hook
+        lambda v: v('athb_heating_setpoint') >= v('athb_cooling_setpoint'),
+        lambda v: v('pmv_hook_heating_setpoint') >= v('pmv_hook_cooling_setpoint'),
         # The window of the limiter of the drift narrower than twice the tolerance of the setpoints (finding A9 of the
         # self-audit of 2026-11-11, accim.sim.ems.drift_limiter.check_window_width)
         narrow_window,
@@ -411,6 +464,10 @@ def modify_ComfStand(idf: besos.IDF_class, value: int):
     or ``modify_accis`` with ``epw``), or the RMOT of EnergyPlus otherwise.
     The models of earlier versions of accim do not have the comfort standards defined by their data (JPN Aqilah 2025,
     23, and those of the registry): a ``ValueError`` says so.
+    INT Sun2026 SET (24) cannot be given to a model whose zones do not have it (a ``ValueError``): its setpoints are
+    those of a hook and of the feedback of the EMS that follows them, whose objects the model needs (those of the
+    output IDFs of AddAccis with that comfort standard, and those of the models of the parameters type ``'sun2026
+    setpoints'``).
     
     :param idf: The eppy or besos IDF class instance.
     :param value: The value to be applied in the argument.
@@ -426,6 +483,7 @@ def modify_ComfStand(idf: besos.IDF_class, value: int):
     """
     from accim.sim.standards import definition_of
 
+    _check_hook_standard(idf, value)
     if not input_programs(idf) and definition_of(value) is not None:
         raise ValueError(f'The model has the ACCIS of an earlier version of accim, which does not have the EMS code of '
                          f'the comfort standard {value}. Add the ACCIS with this version of accim to the model without '
@@ -483,10 +541,11 @@ def _refresh_outdoor_metric_code(idf) -> None:
 
 
 def _set_static_setpoint(idf, variable: str, value: float) -> None:
-    """Set the static heating (StaticAHST) or cooling (StaticACST) setpoint of JPN Aqilah 2025 in all the zones of a
-    model of accim 1.0.0 or later, adding the line to the programs SetInputData_<zone> that do not have it
-    (:mod:`accim.sim.ems.static_setpoints`). The zones of the other comfort standards ignore it, and keep it if a
-    parameter ``comfort_standard`` applied after it gives them JPN Aqilah 2025.
+    """Set the static heating (StaticAHST) or cooling (StaticACST) setpoint of JPN Aqilah 2025 (and of INT Sun2026
+    SET, in the timesteps without the setpoints of its hook) in all the zones of a model of accim 1.0.0 or later,
+    adding the line to the programs SetInputData_<zone> that do not have it (:mod:`accim.sim.ems.static_setpoints`).
+    The zones of the other comfort standards ignore it, and keep it if a parameter ``comfort_standard`` applied after
+    it gives them JPN Aqilah 2025.
 
     :raises ValueError: If the model has the ACCIS of an earlier version, the value is not a number, or the static
         heating setpoint of a zone would not be lower than its static cooling setpoint.
@@ -510,7 +569,9 @@ def _set_static_setpoint(idf, variable: str, value: float) -> None:
 def modify_StaticAHST(idf: besos.IDF_class, value: float):
     """Modifies the static heating setpoint of JPN Aqilah 2025 (``static_heating_setpoint``, the input StaticAHST) of
     all the zones (°C): its setpoint in comfort mode 0, and out of the applicability limits in comfort mode 1 (decision
-    D2 of accim 1.2.0, :mod:`accim.sim.ems.static_setpoints`). The other comfort standards ignore it.
+    D2 of accim 1.2.0, :mod:`accim.sim.ems.static_setpoints`). It is also that of the zones of INT Sun2026 SET (24) in
+    the timesteps without the setpoints of its hook or of the feedback of the EMS. The other comfort standards ignore
+    it.
 
     :param idf: The eppy or besos IDF class instance, with the ACCIS of accim 1.0.0 or later.
     :param value: The static heating setpoint (°C).
@@ -994,6 +1055,8 @@ def modify_CAT(idf: besos.IDF_class, value: int):
     --------
     result = modify_CAT(idf=..., value=...)
     """
+    # That of the zones of comfort standard 24 (INT Sun2026 SET) is that of its hook
+    _check_hook_standard_input(idf, 'category', 'CAT', value)
     _set_inputs(idf, {'CAT': value})
 
 
@@ -1048,6 +1111,8 @@ def modify_ComfMod(idf: besos.IDF_class, value: float):
     --------
     result = modify_ComfMod(idf=..., value=...)
     """
+    # That of the zones of comfort standard 24 (INT Sun2026 SET) is that of its hook
+    _check_hook_standard_input(idf, 'comfort_mode', 'ComfMod', value)
     _set_inputs(idf, {'ComfMod': value})
 
 

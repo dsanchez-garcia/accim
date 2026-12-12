@@ -8,6 +8,12 @@
 of EnergyPlus) that calculate the setpoints of a comfort standard, category and comfort mode, as they are in the
 output IDFs of :class:`accim.sim.accis.AddAccis`, and :func:`print_setpoint_ems_code` prints them: which setpoints
 apply, and what happens out of the applicability limits of the comfort standard.
+
+The setpoints of INT Sun2026 SET (comfort standard 24) are those of a hook of the backend of the Python API of
+EnergyPlus, or of the feedback of the EMS that follows them (:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`),
+whose programs depend on the model and are not here: its code (since 2026-12-10, when
+:class:`accim.sim.accis.AddAccis` began to write its output IDFs; before, these functions did not take it) is that of
+the setpoints of the timesteps in which neither gives them, the static setpoints of the zone.
 """
 
 from typing import Dict, Iterable, List, Optional, Sequence, Union
@@ -24,6 +30,7 @@ from accim.sim.ems.erl import format_number
 from accim.sim.ems.inputs import INPUT_VARIABLES, input_values
 from accim.sim.ems.programs import indent_lines
 from accim.sim.ems.setast import (
+    HOOK_COMFORT_MODES,
     MODULAR_COMFORT_MODES,
     depends_on_comfort_mode,
     get_setpoint_lines,
@@ -43,8 +50,7 @@ from accim.sim.ems.standard_lines import (
     weather_file_definition,
     weather_file_lines,
 )
-from accim.sim.standards import (COMFORT_STANDARDS, FIRST_REGISTRY_NUMBER, comfort_standard_definition, definition_of,
-                                 hook_comfort_standard_error)
+from accim.sim.standards import COMFORT_STANDARDS, FIRST_REGISTRY_NUMBER, comfort_standard_definition, definition_of
 
 __all__ = ['get_setpoint_ems_code', 'get_setpoint_ems_programs', 'print_setpoint_ems_code']
 
@@ -112,6 +118,19 @@ _REGIME_LEGEND = (
     '! outdoor metric sets its inputs (CustAST_metric...) and Tout_metric to ToutRegime_<regime>_<zone>, which',
     '! SetOutdoorMetric_<zone> calculates.',
 )
+#: The comments of the header of a comfort standard whose setpoints a hook sets (24, INT Sun2026 SET:
+#: accim.sim.ems.setast.HOOK_COMFORT_MODES), after those of its category and comfort mode
+_HOOK_STANDARD_HEADER = (
+    '! Its setpoints are not those of this code, which reads neither the category nor the comfort mode: a hook of',
+    '! the backend of the Python API of EnergyPlus calculates them in each timestep',
+    '! (accim.sim.comfort_hooks.Sun2026SetpointHook), or the feedback of the EMS that follows them with the SET of',
+    '! EnergyPlus (the programs SetSETFeedback_<zone>, accim.sim.ems.set_feedback), and the program',
+    '! ApplyHookSetpoints_<zone> gives them to the ACCIS right after SetAST (accim.sim.ems.hook_setpoints). The',
+    '! output IDFs of AddAccis have those programs, with the arguments of the hook (tsv_limit, set_offset...). This',
+    '! code sets the setpoints of the timesteps in which neither gives them (the first one of each environment, and',
+    '! those with an activity level of 0): the static setpoints of the zone. The comfort standard has neither a',
+    '! comfort temperature nor applicability limits (ComfTemp is not set, and the limits are 50).',
+)
 #: The lines that set NoH_NoC_reqs in each script type of mixed mode (accim.sim.ems.program_lines)
 _HVAC_OFF_LINES = {'vrf_mm': pl.HVAC_OFF_FROM_COILS, 'ex_mm': pl.HVAC_OFF_FROM_LOAD}
 
@@ -129,6 +148,15 @@ def _header(comfort_standard: int, category: Optional[Number], comfort_mode: Opt
     standard = COMFORT_STANDARDS[comfort_standard]
     lines = ['! The EMS code (Erl) with which the ACCIS calculates the setpoints, as in the output IDFs of AddAccis',
              f'! Comfort standard (ComfStand): {standard.title}']
+    if comfort_standard in HOOK_COMFORT_MODES:
+        # INT Sun2026 SET (24): the category and the comfort mode are those of the setpoints of its hook
+        categories = standard.categories if category is None else {category: standard.categories[category]}
+        modes = _valid_comfort_modes(comfort_standard) if comfort_mode is None else [comfort_mode]
+        lines.append(f'! {"Categories" if category is None else "Category"} (CAT), of the setpoints of its hook:')
+        lines += [f'!     {_number(number)} = {text}' for number, text in categories.items()]
+        lines.append(f'! Comfort mode{"s" if comfort_mode is None else ""} (ComfMod), of the setpoints of its hook:')
+        lines += [f'!     {_number(mode)} = {standard.comfort_modes.get(mode, "")}' for mode in modes]
+        return [*lines, *_HOOK_STANDARD_HEADER, _static_setpoints_line(arguments or {})]
     if standard.categories:
         if category is None:
             lines.append('! Categories (CAT), whose offsets are in ApplyCAT:')
@@ -140,12 +168,28 @@ def _header(comfort_standard: int, category: Optional[Number], comfort_mode: Opt
     elif comfort_mode is None:
         lines.append('! Comfort modes (ComfMod), whose setpoints are in the subprograms SetAST_CS<n>_<chunk>:')
         lines += [f'!     {_number(mode)} = {standard.comfort_modes.get(mode, "")}'
-                  for mode in MODULAR_COMFORT_MODES[comfort_standard] if has_setpoints(comfort_standard, mode)]
+                  for mode in _valid_comfort_modes(comfort_standard)]
     else:
         lines.append(f'! Comfort mode (ComfMod): {_number(comfort_mode)} = '
                      f'{standard.comfort_modes.get(comfort_mode, "")}')
     lines += _definition_lines(comfort_standard, arguments or {}, weather_file)
     return lines
+
+
+def _valid_comfort_modes(comfort_standard: int) -> List[Number]:
+    """The comfort modes with which a comfort standard has setpoints: those of its subprograms, or those of its hook
+    (INT Sun2026 SET, 24: :data:`accim.sim.ems.setast.HOOK_COMFORT_MODES`)."""
+    if comfort_standard in HOOK_COMFORT_MODES:
+        return list(HOOK_COMFORT_MODES[comfort_standard])
+    return [mode for mode in MODULAR_COMFORT_MODES[comfort_standard] if has_setpoints(comfort_standard, mode)]
+
+
+def _static_setpoints_line(arguments: dict) -> str:
+    """The comment with the static setpoints of the zone of a comfort standard that has them as inputs
+    (:mod:`accim.sim.ems.static_setpoints`): those of ``arguments``, or their defaults."""
+    heating, cooling = (arguments.get(name, default) for name, default in zip(ss.ARGUMENTS, ss.DEFAULTS))
+    return (f'! Static setpoints: {heating} for heating and {cooling} for cooling (the inputs StaticAHST and '
+            f'StaticACST of the zone: static_heating_setpoint and static_cooling_setpoint)')
 
 
 def _evidence_text(value) -> str:
@@ -197,9 +241,7 @@ def _definition_lines(comfort_standard: int, arguments: dict, weather_file: bool
         lines.append('! Regimes (the first one whose condition holds, in each timestep):')
         lines += [f'!     {number} = {_regime_text(regime)}' for number, regime in enumerate(definition.regimes, 1)]
     if ss.has_static_setpoints(comfort_standard):
-        heating, cooling = (arguments.get(name, default) for name, default in zip(ss.ARGUMENTS, ss.DEFAULTS))
-        lines.append(f'! Static setpoints: {heating} for heating and {cooling} for cooling (the inputs StaticAHST and '
-                     f'StaticACST of the zone: static_heating_setpoint and static_cooling_setpoint)')
+        lines.append(_static_setpoints_line(arguments))
     elif definition.static_setpoints is not None:
         lines.append(f'! Static setpoints: {definition.static_setpoints[0]} for heating and '
                      f'{definition.static_setpoints[1]} for cooling')
@@ -237,7 +279,7 @@ def _input_lines(comfort_standard: int, category: Optional[Number], comfort_mode
         if weather is not None:
             values.update(standard_inputs(weather))
     # The minimum and maximum of the setpoints, if they are given, the limiter of the drift, if it is given, and the
-    # static setpoints of JPN Aqilah 2025
+    # static setpoints of JPN Aqilah 2025 and of INT Sun2026 SET
     wanted |= set(sl.INPUTS) | set(dl.INPUTS)
     if ss.has_static_setpoints(comfort_standard):
         wanted |= set(ss.INPUTS)
@@ -249,7 +291,8 @@ def _input_lines(comfort_standard: int, category: Optional[Number], comfort_mode
             lines.append(f'set {item.variable} = {_number(values[item.variable])}')
         elif item.variable == 'CAT' and COMFORT_STANDARDS[comfort_standard].categories:
             lines.append('! set CAT = <the category>')
-        elif item.variable == 'ComfMod' and depends_on_comfort_mode(comfort_standard):
+        elif item.variable == 'ComfMod' and (depends_on_comfort_mode(comfort_standard)
+                                             or comfort_standard in HOOK_COMFORT_MODES):
             lines.append('! set ComfMod = <the comfort mode>')
     return lines
 
@@ -276,8 +319,8 @@ def _drift_programs(arguments: dict) -> Dict[str, List[str]]:
 
 
 def _check_static_setpoints(comfort_standard: int, arguments: dict) -> None:
-    """Check the static setpoints of JPN Aqilah 2025 (:mod:`accim.sim.ems.static_setpoints`), which the other comfort
-    standards ignore."""
+    """Check the static setpoints of JPN Aqilah 2025 and of INT Sun2026 SET (:mod:`accim.sim.ems.static_setpoints`),
+    which the other comfort standards ignore."""
     if ss.has_static_setpoints(comfort_standard):
         ss.check_static_setpoints(*(arguments.get(name, default) for name, default in zip(ss.ARGUMENTS, ss.DEFAULTS)))
 
@@ -373,17 +416,15 @@ def _checked_arguments(comfort_standard: int, category: Optional[Number], comfor
     if comfort_standard not in COMFORT_STANDARDS:
         raise ValueError(f'comfort_standard {comfort_standard!r} is not a comfort standard '
                          f'(valid: {list(COMFORT_STANDARDS)})')
-    # Comfort standard 24 (INT Sun2026 SET) is set by a hook of the API backend, without EMS code (task F1)
-    reason = hook_comfort_standard_error(comfort_standard)
-    if reason is not None:
-        raise ValueError(f'{reason}.')
     comfort_standard = int(comfort_standard)
     categories = COMFORT_STANDARDS[comfort_standard].categories
     if category is not None and categories and category not in categories:
         raise ValueError(f'category {category!r} is not a category of comfort_standard {comfort_standard} '
                          f'(valid: {list(categories)})')
-    if comfort_mode is not None and not has_setpoints(comfort_standard, comfort_mode):
-        valid = [mode for mode in MODULAR_COMFORT_MODES[comfort_standard] if has_setpoints(comfort_standard, mode)]
+    # The comfort modes of INT Sun2026 SET (24) are those of its hook: its EMS code does not depend on them
+    valid = _valid_comfort_modes(comfort_standard)
+    if comfort_mode is not None and (comfort_mode not in valid if comfort_standard in HOOK_COMFORT_MODES
+                                     else not has_setpoints(comfort_standard, comfort_mode)):
         raise ValueError(f'comfort_standard {comfort_standard} has no setpoints with comfort_mode {comfort_mode!r} '
                          f'(valid: {valid})')
     return arguments
@@ -444,6 +485,13 @@ def get_setpoint_ems_code(
     ``drift_mode``, the program ``ApplyDriftLimiter_<zone>`` comes before ``SetASTnoTol``, and ``InitDriftLimiter``
     first (see :mod:`accim.sim.ems.drift_limiter`). Comments (lines that begin with ``!``) explain the variables.
 
+    The code of INT Sun2026 SET (comfort standard 24, since 2026-12-10) is that of the setpoints of the timesteps
+    without those of its hook or of the feedback of the EMS that follows them: the static setpoints of the zone, in
+    the subprogram ``SetAST_CS24_0``, whatever the comfort mode is. The programs of the hook and of the feedback
+    (``ApplyHookSetpoints_<zone>``, ``SetSETFeedback_<zone>``), which the output IDFs of
+    :class:`accim.sim.accis.AddAccis` have, are those of :mod:`accim.sim.ems.hook_setpoints` and
+    :mod:`accim.sim.ems.set_feedback`.
+
     The arguments are those of :func:`accim.sim.accis.modify_accis`, with one value each, and the same defaults.
 
     :param comfort_standard: The comfort standard: 0 = ESP CTE; 1 = INT EN16798-1; 2 = INT ASHRAE55; 3 = JPN Rijal;
@@ -451,13 +499,15 @@ def get_setpoint_ems_code(
         9 = IND IMAC R 7DRM; 10 = IND IMAC R 30DRM; 11 = IND Dhaka; 12 = ROM Udrea; 13 = AUS Williamson;
         14 = AUS DeDear; 15 = BRA Rupp NV; 16 = BRA Rupp AC; 17 = MEX Oropeza Arid; 18 = MEX Oropeza DryTropic;
         19 = MEX Oropeza Temperate; 20 = MEX Oropeza HumTropic; 21 = CHL Perez-Fargallo; 22 = INT ISO7730;
-        23 = JPN Aqilah2025; 99 = CUSTOM; and those of the registry (100 or more, :mod:`accim.sim.standards`).
+        23 = JPN Aqilah2025; 24 = INT Sun2026 SET; 99 = CUSTOM; and those of the registry (100 or more,
+        :mod:`accim.sim.standards`).
     :param category: The category: 1, 2 or 3 (CAT I, II, III), or 80, 85 or 90 (% of acceptability); None for all
         of them (the offsets of each one are in ApplyCAT).
     :param comfort_mode: The comfort mode: 0 or 0.X = static; 1 or 1.X = adaptive when applicable, otherwise the local
         static model; 2 = adaptive when applicable, otherwise the international static model; 3 = adaptive when
         applicable, otherwise the adaptive setpoints extended horizontally. None for all of them (the subprograms of
-        the comfort standard, whole).
+        the comfort standard, whole). Those of INT Sun2026 SET (24) are 1 ('SET band') and 2 ('SET neutral +/-
+        offset'), which its code does not read.
     :param setpoint_tolerance: The tolerance of the setpoints.
     :param setpoint_accuracy: The accuracy of the setpoints: 2 rounds them to every half degree, 10 to the first
         decimal...
@@ -580,8 +630,11 @@ def get_setpoint_ems_code(
                           f'rounding', weather_file_lines(name, get_setpoint_lines(comfort_standard, comfort_mode,
                                                                                  outdoor_metric), weather_file))
     else:
+        # INT Sun2026 SET (24): those of the timesteps without the setpoints of its hook or of the feedback of the EMS
+        which = ('the setpoints of the timesteps without those of the hook or of the feedback of the EMS'
+                 if comfort_standard in HOOK_COMFORT_MODES else 'the setpoints')
         for name, subprogram in subprograms([comfort_standard], outdoor_metric).items():
-            lines += _section(f'{name}: the setpoints, and their rounding',
+            lines += _section(f'{name}: {which}, and their rounding',
                               weather_file_lines(name, subprogram, weather_file))
     if drift_programs:
         lines += _section(f'{dl.PROGRAM_PREFIX}{_ZONE}: after the setpoints, the limiter of their drift',
@@ -689,8 +742,8 @@ def get_setpoint_ems_programs(
         raise ValueError(f'comfort_standard {comfort_standard} needs a category '
                          f'(valid: {list(COMFORT_STANDARDS[comfort_standard].categories)})')
     if comfort_mode is None and depends_on_comfort_mode(comfort_standard):
-        valid = [mode for mode in MODULAR_COMFORT_MODES[comfort_standard] if has_setpoints(comfort_standard, mode)]
-        raise ValueError(f'comfort_standard {comfort_standard} needs a comfort_mode (valid: {valid})')
+        raise ValueError(f'comfort_standard {comfort_standard} needs a comfort_mode '
+                         f'(valid: {_valid_comfort_modes(comfort_standard)})')
     metric_programs = _outdoor_metric_programs(comfort_standard, arguments, epw, start_date)
     outdoor_metric = bool(metric_programs)
     # JPN Aqilah 2025 with the weather file reads its outdoor metric, Tout_metric (finding B4-1 of accim 1.2.0)

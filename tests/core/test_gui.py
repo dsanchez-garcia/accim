@@ -384,6 +384,74 @@ def test_jpn_aqilah_2025_in_the_form(tmp_path):
     assert {'static_heating_setpoint', 'static_cooling_setpoint'} <= set(forms.PREDEFINED_MODEL_PARAMETERS)
 
 
+def test_int_sun_2026_set_in_the_form(tmp_path):
+    # Comfort standard 24 in AddAccis (since 2026-12-10): the form offers it, with the arguments of its hook and of
+    # the feedback of the EMS (empty for their defaults) and the static setpoints of the timesteps without them
+    from accim.gui import tasks
+    from accim.sim.accis import AddAccis
+
+    title = '24 = INT Sun, Brager & Schiavon 2026 (causal SET band)'
+    assert (24, title) in forms.comfort_standard_choices()
+    # A zone cannot have it alone, so the table of the zones does not offer it
+    assert 24 not in [number for number, _ in forms.comfort_standard_choices(hook_standards=False)]
+    assert [number for number, _ in forms.comfort_standard_choices(hook_standards=False)] == \
+        [number for number, _ in forms.comfort_standard_choices() if number != 24]
+    assert forms.SUN2026_STANDARDS == (24,) and forms.STATIC_SETPOINT_STANDARDS == (23, 24)
+    assert list(forms.SUN2026_FIELDS) == ['tsv_limit', 'set_offset', 'ems_relaxation', 'ems_slope']
+    defaults = inspect.signature(AddAccis).parameters
+    assert all(defaults[name].default is None and forms.ADD_ACCIS_DEFAULTS[name] == ''
+               for name in forms.SUN2026_FIELDS)
+    assert {'SUN2026_FIELDS', 'SUN2026_STANDARDS', 'sun2026_arguments'} <= set(forms.__all__)
+    form = _form(tmp_path, comfort_standard=[24], category='80', comfort_mode='1 2', tsv_limit='0.7',
+                 set_offset='2.5', ems_relaxation='0.4', ems_slope='0.9', static_heating_setpoint='19')
+    assert forms.sun2026_arguments(form) == dict(tsv_limit=0.7, set_offset=2.5, ems_relaxation=0.4, ems_slope=0.9)
+    assert forms.sun2026_arguments(_form(tmp_path)) == {}
+    arguments = forms.add_accis_arguments(form)
+    assert {name: arguments[name] for name in (*forms.SUN2026_FIELDS, *forms.STATIC_SETPOINT_FIELDS)} == dict(
+        tsv_limit=0.7, set_offset=2.5, ems_relaxation=0.4, ems_slope=0.9, static_heating_setpoint=19,
+        static_cooling_setpoint=28)
+    assert forms.output_idf_count(arguments) == 2
+    # Without the offset, comfort mode 2 gives no output IDF
+    arguments = forms.add_accis_arguments(dict(form, set_offset=''))
+    assert 'set_offset' not in arguments and forms.output_idf_count(arguments) == 1
+    # Without comfort standard 24, or with the PMV-based setpoints, AddAccis does not get its arguments
+    for values in (dict(comfort_standard=[1], category='1'), dict(setpoint_type='pmv')):
+        assert not set(forms.SUN2026_FIELDS) & set(forms.add_accis_arguments(dict(form, **values)))
+    for values, message in ((dict(tsv_limit='0.6'), r'tsv_limit must be 0\.5 \(the band of Sun, Brager & Schiavon, '
+                                                    r'2026\) or one of \[0\.7, 1\.0\] \(extrapolated\), not 0\.6\.'),
+                            (dict(set_offset='x'), "set_offset: 'x' is not a number"),
+                            (dict(ems_relaxation='2'), 'ems_relaxation must be greater than 0 and not greater than 1'),
+                            (dict(ems_slope='-1'), 'ems_slope must be greater than 0, not -1.0')):
+        with pytest.raises(FormError, match=message):
+            forms.add_accis_arguments(dict(form, **values))
+    # All the zones of its output IDFs have it, with its category and comfort mode; no zone of the others has it
+    for rows, message in (
+            ([('Zone1', 'comfort_standard=1, category=1')],
+             r'Zone1: the hook of comfort standard 24 \(.*\) sets the setpoints of all the zones of the model, with '
+             r'one category and one comfort mode: the zone cannot have another comfort_standard, category in the '
+             r'output IDFs of that comfort standard \(in 2 output IDFs, such as '
+             r'model\[CS_INT Sun2026 SET\[CA_80\[CM_1'),
+            ([('Zone1', 'category=90')], r'the zone cannot have another category in the output IDFs of that comfort '
+                                         r'standard')):
+        with pytest.raises(FormError, match=message):
+            forms.add_accis_arguments(dict(form, zone_arguments=rows))
+    with pytest.raises(FormError, match=r'Zone1: comfort standard 24 \(.*\) cannot be that of some zones only: its '
+                                        r'hook sets the setpoints of all the zones of the model \(give it in '
+                                        r'comfort_standard\) \(in 2 output IDFs'):
+        forms.add_accis_arguments(dict(form, comfort_standard=[1], category='1',
+                                       zone_arguments=[('Zone1', 'comfort_standard=24, category=80')]))
+    arguments = forms.add_accis_arguments(dict(form, zone_arguments=[('Zone1', 'setpoint_tolerance=0.3')]))
+    assert arguments['zone_arguments'] == {'Zone1': {'setpoint_tolerance': 0.3}}
+    # Its EMS code: that of the timesteps without the setpoints of its hook, with the static setpoints of the form
+    [(shown, kwargs)] = forms.setpoint_ems_code_calls(form)
+    assert shown == f'{title}: category 80, comfort mode (all)'
+    assert (kwargs['comfort_standard'], kwargs['category'], kwargs['comfort_mode']) == (24, 80, None)
+    assert (kwargs['static_heating_setpoint'], kwargs['static_cooling_setpoint']) == (19, 28)
+    assert not set(forms.SUN2026_FIELDS) & set(kwargs)
+    text = tasks.setpoint_ems_code([(shown, kwargs)])
+    assert 'run SetAST_CS24_0' in text and 'set StaticAHST = 19' in text and '! No EMS code' not in text
+
+
 def test_the_outdoor_metric_of_the_custom_model_in_the_form(tmp_path):
     from accim.sim.ems.outdoor_metric import OUTDOOR_METRICS
 
@@ -734,6 +802,101 @@ def test_arguments_of_rename_epw_files(tmp_path):
             forms.rename_epws_arguments(dict(form, **values))
 
 
+def _hook_form(folder, **values):
+    return dict(dict(forms.HOOK_SETPOINT_DEFAULTS, folder=str(folder), idf='model[x.idf'), **values)
+
+
+def test_arguments_of_the_setpoints_of_the_hooks(tmp_path):
+    from accim.sim import comfort_hooks
+
+    (tmp_path / 'model[x.idf').write_text('')
+
+    # The form as it opens: the setpoints of the ATHB with the defaults of its function (no argument)
+    assert forms.hook_setpoints_arguments(_hook_form(tmp_path)) == dict(
+        idf='model[x.idf', output_idf='model[x_ATHB.idf', setpoints='athb', energyplus_version='auto', hook={},
+        occupant_outputs=False)
+    arguments = forms.hook_setpoints_arguments(_hook_form(
+        tmp_path, cooling_setpoint='0.4', heating_setpoint='-0.3', met='people', clo='0.7', air_speed=' ',
+        temperature_range='12, 32', max_iterations='30', output_frequencies=['hourly', 'timestep'],
+        occupant_outputs=True, tsv_limit='0.7', tr_mode='zone', ems_fallback=True, output_idf='new.idf'))
+    assert arguments['output_idf'] == 'new.idf' and arguments['occupant_outputs'] is True
+    # The fields of the other functions are left out (tsv_limit, tr_mode, ems_fallback); 'people' is None
+    assert arguments['hook'] == dict(athb_cooling_setpoint=0.4, athb_heating_setpoint=-0.3, met=None, clo=0.7,
+                                     temperature_range=(12, 32), max_iterations=30,
+                                     output_frequencies=['timestep', 'hourly'])
+    assert forms.hook_setpoints_arguments(_hook_form(tmp_path, clo='Adaptive'))['hook'] == {'clo': 'adaptive'}
+    # Each function, with the names of its arguments
+    arguments = forms.hook_setpoints_arguments(_hook_form(
+        tmp_path, setpoints='set', cooling_setpoint='28', heating_setpoint='20', method='bisection', tr_mode='zone',
+        position='sitting', air_speed_heating='0.1', clo='people', relative_air_speed=False, tsv_limit='0.7'))
+    assert arguments['output_idf'] == 'model[x_SET.idf'
+    assert arguments['hook'] == dict(set_cooling_setpoint=28, set_heating_setpoint=20, clo=None, air_speed_heating=0.1,
+                                     position='sitting', tr_mode='zone', method='bisection')
+    # Its fallback of the EMS (since 2026-12-10), with the fields of its relaxation and of its slope
+    arguments = forms.hook_setpoints_arguments(_hook_form(
+        tmp_path, setpoints='set', cooling_setpoint='28', heating_setpoint='20', method='bisection', tr_mode='zone',
+        ems_fallback=True, ems_slope='0.8'))
+    assert arguments['hook'] == dict(set_cooling_setpoint=28, set_heating_setpoint=20, tr_mode='zone',
+                                     method='bisection', ems_fallback=True, ems_slope=0.8)
+    arguments = forms.hook_setpoints_arguments(_hook_form(
+        tmp_path, setpoints='sun2026', comfort_mode='2', category='90', set_offset='2.5', ems_fallback=True,
+        ems_relaxation='0.4', cooling_setpoint='0.3', met='1.2'))
+    assert arguments['output_idf'] == 'model[x_Sun2026.idf'
+    assert arguments['hook'] == dict(comfort_mode=2, category=90, set_offset=2.5, ems_fallback=True, ems_relaxation=0.4)
+    arguments = forms.hook_setpoints_arguments(_hook_form(tmp_path, setpoints='pmv', cooling_setpoint='0.7',
+                                                          relative_air_speed=False))
+    assert arguments['output_idf'] == 'model[x_PMVhook.idf'
+    assert arguments['hook'] == dict(pmv_cooling_setpoint=0.7, relative_air_speed=False)
+    # The form has all the arguments of each function, and its boxes open as their defaults
+    for setpoints, function in forms.HOOK_SETPOINT_FUNCTIONS.items():
+        parameters = inspect.signature(getattr(comfort_hooks, function)).parameters
+        fields = forms.HOOK_SETPOINT_PARAMETERS[setpoints]
+        assert set(fields) <= set(forms.HOOK_SETPOINT_FIELDS) | set(forms.HOOK_SETPOINT_OPTIONS)
+        assert ({forms.hook_setpoint_argument(setpoints, field) for field in fields}
+                | {'building', 'output_frequencies'}) == set(parameters), setpoints
+        for name in forms.HOOK_SETPOINT_OPTIONS:
+            if name in fields:
+                assert parameters[name].default is forms.HOOK_SETPOINT_DEFAULTS[name]
+        assert set(forms.HOOK_SETPOINT_NAMES) == set(forms.HOOK_SETPOINT_DESCRIPTIONS) == set(
+            forms.HOOK_SETPOINT_FUNCTIONS)
+    # The defaults that the empty fields leave, for the note of the form
+    assert forms.hook_setpoint_defaults('athb') == {
+        'cooling_setpoint': '0.5', 'heating_setpoint': '-0.5', 'met': '1.1', 'clo': 'adaptive', 'air_speed': '0.1',
+        'tolerance_k': '0.1', 'max_iterations': '20', 'temperature_range': '10 30'}
+    assert forms.hook_setpoint_defaults('set') == {'tr_mode': 'equal_air', 'method': 'table', 'tolerance_k': '0.1',
+                                                   'max_iterations': '20'}
+    assert forms.hook_setpoint_defaults('sun2026') == {'comfort_mode': '1', 'category': '80', 'tr_mode': 'zone',
+                                                       'tolerance_k': '0.05', 'max_iterations': '20'}
+    assert forms.hook_setpoint_defaults('pmv') == {'cooling_setpoint': '0.5', 'heating_setpoint': '-0.5',
+                                                   'tr_mode': 'zone', 'tolerance_k': '0.05', 'max_iterations': '20'}
+
+
+@pytest.mark.parametrize('values, message', [
+    (dict(idf=''), 'idf: choose the IDF with the ACCIS'),
+    (dict(idf='other.idf'), "'other.idf' is not in the folder"),
+    (dict(output_idf='model[x.idf'), 'must differ from that of the IDF with the ACCIS'),
+    (dict(output_idf='new.txt'), 'enter the name of an IDF file'),
+    (dict(setpoints='fanger'), 'setpoints: choose one of'),
+    (dict(energyplus_version='1.0'), 'energyplus_version: choose one of'),
+    (dict(cooling_setpoint='high'), "cooling_setpoint: 'high' is not a number"),
+    (dict(met='schedule'), "met: 'schedule' is not a number"),
+    (dict(setpoints='set', cooling_setpoint='28', heating_setpoint='20', clo='adaptive'),
+     "clo: 'adaptive' is not a number"),
+    (dict(setpoints='set', cooling_setpoint='28'), r'heating_setpoint: enter a number \(the setpoints of the SET'),
+    (dict(temperature_range='10'), 'temperature_range: enter the lowest and the highest temperature'),
+    (dict(temperature_range='30 10'), 'temperature_range: enter the lowest and the highest temperature'),
+    (dict(max_iterations='2.5'), 'max_iterations: enter a whole number greater than 0'),
+    (dict(setpoints='sun2026', comfort_mode='3'), 'comfort_mode: choose one of'),
+    (dict(setpoints='sun2026', ems_slope='1.2'), 'ems_slope: it is of the fallback of the EMS'),
+    (dict(setpoints='set', cooling_setpoint='28', heating_setpoint='20', ems_relaxation='0.4'),
+     'ems_relaxation: it is of the fallback of the EMS'),
+])
+def test_wrong_arguments_of_the_setpoints_of_the_hooks(tmp_path, values, message):
+    (tmp_path / 'model[x.idf').write_text('')
+    with pytest.raises(FormError, match=message):
+        forms.hook_setpoints_arguments(_hook_form(tmp_path, **values))
+
+
 def test_arguments_of_table(tmp_path):
     for name in ('model.idf', 'model[CS_INT EN16798[CA_3.idf', 'model[CS_INT EN16798[CA_3[Seville.csv',
                  'model[CS_INT EN16798[CA_3[SevilleTable.csv', 'model[CS_INT EN16798[CA_3[SevilleMeter.csv',
@@ -887,6 +1050,155 @@ def test_wrong_arguments_of_the_parametric_study(tmp_path, values, message):
         forms.parametric_arguments(_parametric_form(tmp_path, **values))
 
 
+def test_the_parameters_of_the_setpoints_of_the_hooks_are_those_of_the_parametric_module():
+    # The parametric module (it needs besos)
+    pytest.importorskip('besos')
+    from accim.parametric_and_optimisation import params_dicts, set_setpoints
+
+    assert list(forms.HOOK_ACCIS_PARAMETERS) == list(params_dicts.hook_accis_params)
+    assert list(forms.PEOPLE_INPUT_PARAMETERS) == list(params_dicts.people_inputs_params)
+    assert list(forms.SET_SETPOINTS_PARAMETERS) == list(params_dicts.set_setpoints_params)
+    assert list(forms.SUN2026_SETPOINTS_PARAMETERS) == list(params_dicts.sun2026_setpoints_params)
+    assert list(forms.ATHB_SETPOINTS_PARAMETERS) == list(params_dicts.athb_setpoints_params)
+    assert list(forms.PMV_HOOK_SETPOINTS_PARAMETERS) == list(params_dicts.pmv_hook_setpoints_params)
+    # The parameters types of the setpoints of a hook follow those of the models of accim, with the functions that
+    # prepare their models
+    assert list(forms.PARAMETRIC_HOOK_SETPOINTS) == list(set_setpoints.SET_PARAMETERS_TYPES)
+    assert list(forms.PARAMETERS_TYPES) == ['accim predefined model', 'accim custom model',
+                                            *set_setpoints.SET_PARAMETERS_TYPES]
+    for parameters_type, setpoints in forms.PARAMETRIC_HOOK_SETPOINTS.items():
+        assert forms.HOOK_SETPOINT_FUNCTIONS[setpoints] == set_setpoints.SET_PARAMETERS_TYPES[parameters_type][0]
+        # The simulation takes the arguments of all the fields of the function in the form
+        arguments = {forms.hook_setpoint_argument(setpoints, field): None
+                     for field in forms.HOOK_SETPOINT_PARAMETERS[setpoints]}
+        assert set_setpoints.check_setpoints_arguments(parameters_type, arguments) == arguments
+    # The parameters that take some values only, and their values
+    assert tuple(forms._OPTIONS_ONLY_PARAMETERS) == set_setpoints._OPTIONS_ONLY
+    assert forms._options_only_values('tsv_limit') == [0.5, 0.7, 1.0]
+    # The pairs of setpoints, whose heating one must be lower than the cooling one
+    assert forms._SETPOINT_PAIR_PARAMETERS == tuple(pair for pair, _, _ in set_setpoints._SETPOINT_PAIRS)
+    for heating, cooling in forms._SETPOINT_PAIR_PARAMETERS:
+        assert any(heating in names and cooling in names for names in forms.PARAMETERS_TYPES.values())
+    assert {'ATHB_SETPOINTS_PARAMETERS', 'HOOK_ACCIS_PARAMETERS', 'PARAMETRIC_HOOK_SETPOINTS',
+            'PEOPLE_INPUT_PARAMETERS', 'PMV_HOOK_SETPOINTS_PARAMETERS', 'SET_SETPOINTS_PARAMETERS',
+            'SUN2026_SETPOINTS_PARAMETERS'} <= set(forms.__all__)
+
+
+def test_arguments_of_the_parametric_study_of_the_setpoints_of_the_hooks(tmp_path):
+    # The setpoints of the SET: the arguments of apply_set_setpoints are those of the fields of its function in the
+    # form (those of the other functions, such as tsv_limit, are left out), the values that the parameters do not
+    # change
+    arguments = forms.parametric_arguments(_parametric_form(
+        tmp_path, parameters_type='set setpoints', script_type='vrf_ac',
+        parameters=[('set_cooling_setpoint', '26, 27, 28'), ('set_clo', '0.5 0.7')],
+        cooling_setpoint='27', heating_setpoint='21', met='1.1', clo='0.5', air_speed='0.1', tsv_limit='0.7',
+        comfort_mode='2'))
+    assert arguments == dict(
+        idf='model.idf', epws=['a.epw', 'b.epw'], parameters_type='set setpoints', script_type='vrf_ac',
+        accis_params_dict={'set_cooling_setpoint': [26, 27, 28], 'set_clo': [0.5, 0.7]}, sampling='full set',
+        samples=0, meters=['Heating:Electricity', 'Cooling:Electricity'], processes=2,
+        out_dir='gui_parametric_results', existing_hvac={},
+        setpoints_arguments=dict(set_cooling_setpoint=27, set_heating_setpoint=21, met=1.1, clo=0.5, air_speed=0.1))
+    assert forms.parametric_simulation_count(arguments) == 3 * 2 * 2
+    # Their midpoint and the width of their band as ranges of a Latin hypercube sample, with the hook that reads the
+    # occupants from the People objects ('people') and the fallback of the EMS
+    lhs = forms.parametric_arguments(_parametric_form(
+        tmp_path, parameters_type='set setpoints', sampling='lhs', samples='6',
+        parameters=[('set_midpoint', '22 to 26'), ('set_band', '2 to 8')], cooling_setpoint='27',
+        heating_setpoint='21', met='people', method='bisection', tr_mode='zone', ems_fallback=True, ems_slope='0.8'))
+    assert lhs['accis_params_dict'] == {'set_midpoint': (22, 26), 'set_band': (2, 8)}
+    assert lhs['setpoints_arguments'] == dict(set_cooling_setpoint=27, set_heating_setpoint=21, met=None,
+                                              tr_mode='zone', method='bisection', ems_fallback=True, ems_slope=0.8)
+    assert forms.parametric_simulation_count(lhs) == 6 * 2
+    # The ranges of both setpoints, when they do not overlap
+    lhs = forms.parametric_arguments(_parametric_form(
+        tmp_path, parameters_type='set setpoints', sampling='lhs', samples='6',
+        parameters=[('set_heating_setpoint', '18 to 21.5'), ('set_cooling_setpoint', '22 to 28')],
+        cooling_setpoint='27', heating_setpoint='21'))
+    assert lhs['accis_params_dict'] == {'set_heating_setpoint': (18, 21.5), 'set_cooling_setpoint': (22, 28)}
+    # Their options can overlap: the full set leaves out the combinations whose setpoints cross each other
+    full = forms.parametric_arguments(_parametric_form(
+        tmp_path, parameters_type='set setpoints', cooling_setpoint='27', heating_setpoint='21',
+        parameters=[('set_heating_setpoint', '20, 24'), ('set_cooling_setpoint', '22, 26')]))
+    assert forms.parametric_simulation_count(full) == 2 * 2 * 2
+    # Comfort standard 24 needs no arguments (the defaults of its function); tsv_limit takes its three values
+    sun2026 = forms.parametric_arguments(_parametric_form(
+        tmp_path, parameters_type='sun2026 setpoints', parameters=[('tsv_limit', '0.5, 0.7, 1.0')]))
+    assert sun2026['setpoints_arguments'] == {} and sun2026['accis_params_dict'] == {'tsv_limit': [0.5, 0.7, 1.0]}
+    sun2026 = forms.parametric_arguments(_parametric_form(
+        tmp_path, parameters_type='sun2026 setpoints', sampling='lhs', samples='4',
+        parameters=[('set_offset', '1 to 5')], comfort_mode='2', set_offset='2', ems_fallback=True,
+        cooling_setpoint='27', met='1.2'))
+    assert sun2026['setpoints_arguments'] == dict(comfort_mode=2, set_offset=2, ems_fallback=True)
+    # The setpoints of the ATHB and those of the PMV of the hook, with the names of the arguments of their functions
+    athb = forms.parametric_arguments(_parametric_form(
+        tmp_path, parameters_type='athb setpoints', parameters=[('athb_cooling_setpoint', '0.3, 0.5')],
+        heating_setpoint='-0.4', met='1.2', clo='adaptive', temperature_range='12 32', relative_air_speed=False))
+    assert athb['setpoints_arguments'] == dict(athb_heating_setpoint=-0.4, met=1.2, clo='adaptive',
+                                               temperature_range=(12, 32))
+    pmv = forms.parametric_arguments(_parametric_form(
+        tmp_path, parameters_type='pmv hook setpoints',
+        parameters=[('pmv_hook_cooling_setpoint', '0.5, 0.7'), ('clothing_insulation', '0.5, 0.7')],
+        heating_setpoint='-0.7', relative_air_speed=False, ems_fallback=True))
+    assert pmv['setpoints_arguments'] == dict(pmv_heating_setpoint=-0.7, relative_air_speed=False)
+    # The parameters types of the models of accim have no arguments of a hook, whatever its fields have
+    assert 'setpoints_arguments' not in forms.parametric_arguments(_parametric_form(tmp_path, cooling_setpoint='27'))
+    assert 'setpoints_arguments' not in forms.parametric_arguments(_parametric_form(
+        tmp_path, parameters_type='accim custom model', parameters=[('custom_slope', '0.3, 0.4')], met='x'))
+    # The form opens with the fields of the setpoints of a hook empty, and its boxes as those of their form
+    assert all(forms.PARAMETRIC_DEFAULTS[name] == '' for name in forms.HOOK_SETPOINT_FIELDS)
+    assert {name: forms.PARAMETRIC_DEFAULTS[name] for name in forms.HOOK_SETPOINT_OPTIONS} == {
+        name: forms.HOOK_SETPOINT_DEFAULTS[name] for name in forms.HOOK_SETPOINT_OPTIONS}
+
+
+@pytest.mark.parametrize('values, message', [
+    (dict(parameters_type='set setpoints', parameters=[('set_clo', '0.5, 0.7')]),
+     r'cooling_setpoint: enter a number \(the setpoints of the SET have no default\)'),
+    (dict(parameters_type='set setpoints', cooling_setpoint='27', parameters=[('set_clo', '0.5, 0.7')]),
+     r'heating_setpoint: enter a number \(the setpoints of the SET have no default\)'),
+    (dict(parameters_type='set setpoints', cooling_setpoint='27', heating_setpoint='21',
+          parameters=[('tsv_limit', '0.5, 1')]), "'tsv_limit' is not a parameter of the set setpoints"),
+    (dict(parameters_type='set setpoints', cooling_setpoint='27', heating_setpoint='21', ems_relaxation='0.4',
+          parameters=[('set_clo', '0.5, 0.7')]), 'ems_relaxation: it is of the fallback of the EMS'),
+    (dict(parameters_type='sun2026 setpoints', parameters=[('tsv_limit', '0.5, 0.8, 0.9')]),
+     r'tsv_limit takes the values 0\.5, 0\.7 and 1\.0 only, not 0\.8, 0\.9'),
+    (dict(parameters_type='sun2026 setpoints', sampling='lhs', parameters=[('tsv_limit', '0.5 to 1')]),
+     r'tsv_limit takes some values only \(0\.5, 0\.7 and 1\.0\), so it needs options \(the full set\)'),
+    (dict(parameters_type='sun2026 setpoints', sampling='lhs', parameters=[('set_offset', '1, 2')]), 'needs ranges'),
+    (dict(parameters_type='set setpoints', sampling='lhs', cooling_setpoint='27', heating_setpoint='21',
+          parameters=[('set_heating_setpoint', '18 to 23.5'), ('set_cooling_setpoint', '22 to 28')]),
+     r'the ranges of set_heating_setpoint \(18 to 23\.5\) and of set_cooling_setpoint \(22 to 28\) overlap, and '
+     r'the heating setpoint must be lower than the cooling one in each simulation: give ranges that do not overlap, '
+     r'or the parameters set_midpoint and set_band, which cannot cross each other\.$'),
+    (dict(parameters_type='athb setpoints', sampling='lhs',
+          parameters=[('athb_cooling_setpoint', '0 to 0.5'), ('athb_heating_setpoint', '-0.5 to 0')]),
+     r'the ranges of athb_heating_setpoint \(-0\.5 to 0\) and of athb_cooling_setpoint \(0 to 0\.5\) overlap, '
+     r'and the heating setpoint must be lower than the cooling one in each simulation: give ranges that do not '
+     r'overlap\.$'),
+    (dict(parameters_type='pmv hook setpoints', sampling='lhs',
+          parameters=[('pmv_hook_heating_setpoint', '-0.7 to 0.2'), ('pmv_hook_cooling_setpoint', '0.1 to 0.7')]),
+     r'the ranges of pmv_hook_heating_setpoint \(-0\.7 to 0\.2\) and of pmv_hook_cooling_setpoint'),
+    (dict(parameters_type='sun2026 setpoints', parameters=[('set_offset', '1 to 3')]), 'the full set needs options'),
+    (dict(parameters_type='sun2026 setpoints', parameters=[('set_offset', '1, 2')], comfort_mode='3'),
+     'comfort_mode: choose one of'),
+    (dict(parameters_type='athb setpoints', parameters=[('athb_met', '1.1, 1.3')], met='high'),
+     "met: 'high' is not a number"),
+    (dict(parameters_type='athb setpoints', parameters=[('clothing_insulation', '0.5, 0.7')]),
+     "'clothing_insulation' is not a parameter of the athb setpoints"),
+    (dict(parameters_type='pmv hook setpoints', parameters=[('pmv_hook_clo', '0.5')], clo='adaptive'),
+     "clo: 'adaptive' is not a number"),
+    (dict(parameters_type='pmv hook setpoints', parameters=[('pmv_hook_clo', '0.5')], temperature_range='30 10'),
+     'temperature_range: enter the lowest and the highest temperature'),
+    (dict(parameters_type='pmv hook setpoints', parameters=[('pmv_hook_clo', '0.5')], max_iterations='0'),
+     'max_iterations: enter a whole number greater than 0'),
+    (dict(parameters_type='pmv hook setpoints', parameters=[('set_clo', '0.5')]),
+     "'set_clo' is not a parameter of the pmv hook setpoints"),
+])
+def test_wrong_arguments_of_the_parametric_study_of_the_setpoints_of_the_hooks(tmp_path, values, message):
+    with pytest.raises(FormError, match=message):
+        forms.parametric_arguments(_parametric_form(tmp_path, **values))
+
+
 # Tasks ---------------------------------------------------------------------------------------------------------------
 
 def test_the_occupied_zones_of_an_idf(monkeypatch):
@@ -1028,6 +1340,99 @@ def test_the_task_of_rename_epw_files(tmp_path, monkeypatch):
     assert received == {'filelist': ['a.epw']}
 
 
+def test_the_task_of_the_setpoints_of_the_hooks(tmp_path, monkeypatch, capsys):
+    from accim.gui import tasks
+    from accim.sim import accis, comfort_hooks
+
+    calls, building = [], _Building()
+    monkeypatch.setattr(accis, 'load_idf', lambda idf, version: calls.append(('load', idf, version)) or building)
+    for name in (*forms.HOOK_SETPOINT_FUNCTIONS.values(), 'add_people_input_outputs'):
+        monkeypatch.setattr(comfort_hooks, name,
+                            lambda b, *args, _name=name, **kwargs: calls.append((_name, args, kwargs)))
+    (tmp_path / 'model[x.idf').write_text('')
+
+    for setpoints, function in forms.HOOK_SETPOINT_FUNCTIONS.items():
+        calls.clear()
+        values = dict(cooling_setpoint='28', heating_setpoint='20') if setpoints == 'set' else {}
+        arguments = forms.hook_setpoints_arguments(_hook_form(tmp_path, setpoints=setpoints, **values))
+        assert tasks.apply_hook_setpoints(arguments) == arguments['output_idf'] == building.saved
+        assert calls == [('load', 'model[x.idf', 'auto'), (function, (), arguments['hook'])]
+    assert "Simulate it with the backend 'api'" in capsys.readouterr().out
+    # The outputs of the inputs of the occupants too, at the frequencies of those of the hook
+    calls.clear()
+    tasks.apply_hook_setpoints(forms.hook_setpoints_arguments(_hook_form(
+        tmp_path, occupant_outputs=True, output_frequencies=['timestep'])))
+    assert calls[1:] == [('apply_athb_setpoints', (), {'output_frequencies': ['timestep']}),
+                         ('add_people_input_outputs', (['timestep'],), {})]
+
+
+@needs_energyplus
+def test_the_setpoints_of_the_hooks_of_the_form_on_the_sample_model(tmp_path, monkeypatch):
+    from accim.gui import tasks
+    from accim.sim.ems.hook_arguments import hook_arguments_of_file
+    from accim.sim.ems.hook_setpoints import hook_zones_of_file
+
+    from .test_comfort_hooks import _model
+
+    # An output IDF of the ACCIS (full air-conditioning, hourly outputs)
+    _model(tmp_path).saveas(str(tmp_path / 'model[x.idf'))
+    before = (tmp_path / 'model[x.idf').read_bytes()
+    monkeypatch.chdir(tmp_path)
+
+    arguments = forms.hook_setpoints_arguments(_hook_form(
+        tmp_path, cooling_setpoint='0.4', met='1.2', output_frequencies=['timestep'], occupant_outputs=True))
+    assert tasks.apply_hook_setpoints(arguments) == 'model[x_ATHB.idf'
+    # The model keeps the arguments of its hook, with which run_ep makes it again
+    kept = hook_arguments_of_file(tmp_path / 'model[x_ATHB.idf')
+    assert (kept['kind'], kept['athb_cooling_setpoint'], kept['athb_heating_setpoint'], kept['met']) == (
+        3, 0.4, -0.5, 1.2)
+    assert sorted(hook_zones_of_file(tmp_path / 'model[x_ATHB.idf')) == ['Block1_Zone1', 'Block1_Zone2']
+    text = (tmp_path / 'model[x_ATHB.idf').read_text(encoding='latin-1')
+    assert 'ATHB_PMV_Block1_Zone1' in text and 'Schedule Value' in text
+    # With the output of the relative humidity that the hook reads, for check 4 of verify_accim_simulation
+    assert 'HookRH_Block1_Zone1' in text
+    # The setpoints of the SET with the fallback of the EMS, whose hook reads the occupants from the People objects
+    arguments = forms.hook_setpoints_arguments(_hook_form(
+        tmp_path, setpoints='set', cooling_setpoint='27', heating_setpoint='21', method='bisection', tr_mode='zone',
+        ems_fallback=True, ems_slope='0.8'))
+    assert tasks.apply_hook_setpoints(arguments) == 'model[x_SET.idf'
+    kept = hook_arguments_of_file(tmp_path / 'model[x_SET.idf')
+    assert (kept['kind'], kept['ems_fallback'], kept['ems_relaxation'], kept['ems_slope']) == (1, 1, 0.5, 0.8)
+    assert 'SetSETFeedback_Block1_Zone1' in (tmp_path / 'model[x_SET.idf').read_text(encoding='latin-1')
+    # The function refuses the fallback with the hook of the table (the defaults of the form), and writes no model
+    arguments = forms.hook_setpoints_arguments(_hook_form(
+        tmp_path, setpoints='set', cooling_setpoint='27', heating_setpoint='21', met='1.1', clo='0.5', air_speed='0.1',
+        ems_fallback=True, output_idf='refused.idf'))
+    with pytest.raises(ValueError, match='it needs the hook that reads them'):
+        tasks.apply_hook_setpoints(arguments)
+    assert not (tmp_path / 'refused.idf').exists()
+    # Comfort standard 24 with the fallback of the EMS, and the PMV of the hook
+    arguments = forms.hook_setpoints_arguments(_hook_form(tmp_path, setpoints='sun2026', ems_fallback=True))
+    assert tasks.apply_hook_setpoints(arguments) == 'model[x_Sun2026.idf'
+    kept = hook_arguments_of_file(tmp_path / 'model[x_Sun2026.idf')
+    assert kept['kind'] == 2 and kept['ems_fallback'] == 1
+    assert 'SetSETFeedback_Block1_Zone1' in (tmp_path / 'model[x_Sun2026.idf').read_text(encoding='latin-1')
+    arguments = forms.hook_setpoints_arguments(_hook_form(tmp_path, setpoints='pmv', cooling_setpoint='0.7'))
+    assert tasks.apply_hook_setpoints(arguments) == 'model[x_PMVhook.idf'
+    kept = hook_arguments_of_file(tmp_path / 'model[x_PMVhook.idf')
+    assert kept['kind'] == 4 and kept['pmv_cooling_setpoint'] == 0.7
+    # The IDF with the ACCIS is not changed, and keeps no hook
+    assert (tmp_path / 'model[x.idf').read_bytes() == before
+    assert hook_arguments_of_file(tmp_path / 'model[x.idf') is None
+    # The tab of the simulations runs them all with the backend of the API and nothing else: run_ep, with the
+    # arguments of its form, gives each model the hook that it keeps (in the process of its simulation)
+    import accim.sim.energyplus_api as energyplus_api
+    from accim.run import run_ep
+
+    calls = []
+    monkeypatch.setattr(energyplus_api, 'run_simulations',
+                        lambda jobs, processes=2, **kwargs: calls.append(([job[0] for job in jobs], kwargs)) or [])
+    (tmp_path / 'Seville.epw').write_text('', encoding='utf-8')
+    run_ep(**forms.run_ep_arguments(dict(forms.RUN_DEFAULTS, folder=str(tmp_path), backend='api')))
+    assert calls == [(['model[x.idf', 'model[x_ATHB.idf', 'model[x_PMVhook.idf', 'model[x_SET.idf',
+                       'model[x_Sun2026.idf'], {'kept_hook': True})]
+
+
 def test_the_tasks_of_table(tmp_path, monkeypatch):
     import accim.data.postprocessing.main as postprocessing
     from accim.gui import tasks
@@ -1112,6 +1517,159 @@ def test_the_task_of_the_parametric_study(tmp_path, monkeypatch):
     assert calls[0][1] == dict(buildings=['BUILDING'], epws=['a.epw'], parameters_type='accim predefined model',
                                output_frequencies=['hourly'], script_type='ex_ac', **existing['existing_hvac'])
     assert calls[0][1]['existing_hvac_widen_outdoor_temperature_limits'] is True
+
+
+def test_the_task_of_the_parametric_study_of_the_setpoints_of_the_hooks(tmp_path, monkeypatch):
+    # The parametric module (it needs besos)
+    pytest.importorskip('besos')
+    import accim.parametric_and_optimisation.main as main_module
+    from accim.gui import tasks
+    from accim.parametric_and_optimisation import set_setpoints
+    from accim.sim import accis
+
+    calls = []
+
+    class FakeSimulation:
+        def __init__(self, **kwargs):
+            calls.append(('init', kwargs))
+            self.buildings = ['MODEL WITH THE SETPOINTS']
+            self.parameters_values_df = pd.DataFrame({'x': [1, 2]})
+
+        def __getattr__(self, name):
+            def method(**kwargs):
+                calls.append((name, kwargs))
+                return {'meters': 'METERS'} if name == 'select_outputs' else 'RESULTS'
+            return method
+
+    # The simulations take the arguments of the setpoints of a hook
+    assert 'setpoints_arguments' in inspect.signature(main_module.ParametricSimulation).parameters
+    monkeypatch.setattr(main_module, 'ParametricSimulation', FakeSimulation)
+    monkeypatch.setattr(accis, 'load_idf', lambda idf, version: 'BUILDING')
+    monkeypatch.setattr(set_setpoints, 'check_parameters',
+                        lambda buildings, parameters: calls.append(('check_parameters', (buildings, parameters))))
+
+    arguments = forms.parametric_arguments(_parametric_form(
+        tmp_path, epws=['a.epw'], parameters_type='sun2026 setpoints', script_type='vrf_ac', sampling='lhs',
+        samples='4', parameters=[('set_offset', '1 to 5')], comfort_mode='2', set_offset='2', ems_fallback=True))
+    assert tasks.parametric_study(arguments) == 'RESULTS'
+    # The steps of the other parameters types, with the arguments of the hook in the simulation; and the check of
+    # the parameters of the parametric module with the models that have the setpoints, before the test simulation
+    # that finds the outputs
+    assert [call[0] for call in calls] == ['init', 'check_parameters', 'discover_available_outputs', 'select_outputs',
+                                           'apply_outputs_preflight', 'set_output_readers', 'set_parameters',
+                                           'set_problem', 'sampling_lhs', 'run_parametric_simulation']
+    assert calls[0][1] == dict(buildings=['BUILDING'], epws=['a.epw'], parameters_type='sun2026 setpoints',
+                               output_frequencies=['hourly'], script_type='vrf_ac',
+                               setpoints_arguments={'comfort_mode': 2, 'set_offset': 2, 'ems_fallback': True})
+    assert calls[0][1]['setpoints_arguments'] is not arguments['setpoints_arguments']
+    assert calls[1][1] == (['MODEL WITH THE SETPOINTS'], {'set_offset': (1, 5)})
+    assert calls[6][1] == dict(accis_params_dict={'set_offset': (1, 5)}, use_default_values=True)
+    # The models of accim are not checked there: the steps of before
+    calls.clear()
+    tasks.parametric_study(forms.parametric_arguments(_parametric_form(tmp_path, epws=['a.epw'])))
+    assert [call[0] for call in calls][:2] == ['init', 'discover_available_outputs']
+    assert 'setpoints_arguments' not in calls[0][1]
+    # No arguments of the form: an empty dictionary, the defaults of the function
+    arguments = forms.parametric_arguments(_parametric_form(
+        tmp_path, epws=['a.epw'], parameters_type='athb setpoints', parameters=[('athb_cooling_setpoint', '0.3, 0.5')]))
+    calls.clear()
+    tasks.parametric_study(arguments)
+    assert calls[0][1]['setpoints_arguments'] == {} and calls[0][1]['parameters_type'] == 'athb setpoints'
+    assert ('sampling_full_set', {}) in calls
+
+
+def _study_form(folder, **values):
+    """The form of a parametric study of the sample model in a new folder, with a run period of a day of July and the
+    EPW of the repository; the test is skipped without the parametric module (it needs besos), EnergyPlus 25.1 or
+    that EPW."""
+    pytest.importorskip('besos')
+    from accim.energyplus import find_energyplus
+    from accim.sim.accis import load_idf
+
+    epw = REPO / 'Seville_Present.epw'
+    if find_energyplus('25.1', required=False) is None or not epw.exists():
+        pytest.skip('needs EnergyPlus 25.1 and the EPW of the repository')
+    folder.mkdir()
+    shutil.copy(SAMPLE_IDF, folder / 'model.idf')
+    shutil.copy(epw, folder / epw.name)
+    model = load_idf(folder / 'model.idf')
+    run_period = model.idfobjects['RunPeriod'][0]
+    run_period.Begin_Month, run_period.Begin_Day_of_Month = 7, 15
+    run_period.End_Month, run_period.End_Day_of_Month = 7, 15
+    model.save()
+    return dict(dict(forms.PARAMETRIC_DEFAULTS, folder=str(folder), idf='model.idf', epws=[epw.name],
+                     script_type='vrf_ac', meters='Cooling:Electricity, Heating:Electricity', processes='2'),
+                **values)
+
+
+def _study(form, monkeypatch):
+    """Run the parametric study of a form, as the tab does.
+
+    :return: Its results, and the arguments of the hook that the model of the study keeps (that of the copy of the
+        folder of the results, before the parameters of each simulation).
+    """
+    from accim.gui import tasks
+    from accim.sim.ems.hook_arguments import hook_arguments_of_file
+
+    monkeypatch.chdir(form['folder'])
+    arguments = forms.parametric_arguments(form)
+    results = tasks.parametric_study(arguments)
+    models = list((Path(form['folder']) / arguments['out_dir']).glob('accim_idf_backup_model_pre_parametric_*.idf'))
+    assert len(models) == 1 and len(results) == forms.parametric_simulation_count(arguments)
+    return results, hook_arguments_of_file(models[0])
+
+
+@needs_energyplus
+def test_the_parametric_study_of_comfort_standard_24_of_the_form_on_the_sample_model(tmp_path, monkeypatch):
+    # The half-width of the band of TSV as the parameter, with the fallback of the EMS (EnergyPlus alone runs it)
+    results, kept = _study(_study_form(tmp_path / 'parameter', parameters_type='sun2026 setpoints', ems_fallback=True,
+                                       tsv_limit='0.7', parameters=[('tsv_limit', '0.5, 1.0')]), monkeypatch)
+    assert list(results['tsv_limit']) == [0.5, 1.0] and list(results['epw']) == ['Seville_Present'] * 2
+    cooling = list(results['Cooling:Electricity'])
+    # The wider band needs less cooling; no heating in a day of July in Seville
+    assert cooling[0] > cooling[1] > 0 and list(results['Heating:Electricity']) == [0, 0]
+    # The model of the study has the setpoints of the hook with the arguments of the form
+    assert (kept['kind'], kept['comfort_mode'], kept['tsv_limit'], kept['ems_fallback']) == (2, 1, 0.7, 1)
+    # That half-width as an argument of the form gives the result of that of the parameter, digit by digit (the
+    # parameter of this study leaves the relaxation of the fallback as it is)
+    other, kept = _study(_study_form(tmp_path / 'argument', parameters_type='sun2026 setpoints', ems_fallback=True,
+                                     tsv_limit='1.0', parameters=[('ems_relaxation', '0.5')]), monkeypatch)
+    assert (kept['tsv_limit'], kept['ems_relaxation']) == (1.0, 0.5)
+    assert list(other['Cooling:Electricity']) == [cooling[1]] and list(other['ems_relaxation']) == [0.5]
+
+
+@needs_energyplus
+def test_the_parametric_study_of_the_setpoints_of_the_set_of_the_form_on_the_sample_model(tmp_path, monkeypatch):
+    # The hook of the SET needs pythermalcomfort (with numba) and the Python API of EnergyPlus, with which each
+    # simulation of the study runs in its own process
+    import importlib
+
+    from accim.energyplus import find_energyplus
+
+    try:
+        importlib.import_module('pythermalcomfort.models')
+    except ImportError as error:
+        pytest.skip(f'needs pythermalcomfort.models: {error}')
+    folder = find_energyplus('25.1', required=False)
+    if folder is None or not (folder / 'pyenergyplus').is_dir():
+        pytest.skip('needs EnergyPlus 25.1 with its Python API')
+    form = _study_form(tmp_path / 'set', parameters_type='set setpoints', cooling_setpoint='27', heating_setpoint='21',
+                       met='1.1', clo='0.5', air_speed='0.1', parameters=[('set_cooling_setpoint', '26, 28')])
+    results, kept = _study(form, monkeypatch)
+    assert list(results['set_cooling_setpoint']) == [26, 28]
+    cooling = list(results['Cooling:Electricity'])
+    # The higher cooling setpoint of the SET needs less cooling
+    assert cooling[0] > cooling[1] > 0 and list(results['Heating:Electricity']) == [0, 0]
+    # The model of the study has the setpoints of the form, which the parameter changes in each simulation
+    assert (kept['kind'], kept['set_cooling_setpoint'], kept['set_heating_setpoint'], kept['met'], kept['clo'],
+            kept['air_speed']) == (1, 27, 21, 1.1, 0.5, 0.1)
+    assert 'ems_fallback' not in kept
+    # A value of the parameter that crosses the heating setpoint of the form is found before any simulation
+    form['parameters'] = [('set_cooling_setpoint', '20, 28')]
+    form['out_dir'] = 'crossed'
+    with pytest.raises(ValueError, match='The parameter set_cooling_setpoint cannot take the value 20'):
+        _study(form, monkeypatch)
+    assert not (tmp_path / 'set' / 'crossed').exists()
 
 
 def test_the_parametric_simulation_accepts_the_arguments_of_the_existing_hvac_systems():
@@ -1257,6 +1815,39 @@ def test_the_fields_follow_the_script_type_and_the_comfort_standards(app):
     tab.vars['setpoint_type'].set('pmv')
     assert all(widget.instate(['disabled']) for widget in tab.existing_hvac_temperature_widgets)
     assert not tab.existing_hvac_widgets[-1].instate(['disabled'])
+
+
+def test_the_window_gives_the_arguments_of_int_sun_2026_set(app, tmp_path):
+    # Comfort standard 24 in AddAccis (since 2026-12-10): the list of the comfort standards has it, and the fields of
+    # its arguments are enabled with it
+    (tmp_path / 'model.idf').write_text('')
+    app.folder.set(str(tmp_path))
+    tab = app.add_accis
+    assert len(tab.sun2026_widgets) == len(forms.SUN2026_FIELDS) == 4
+    assert all(widget.instate(['disabled']) for widget in tab.sun2026_widgets)
+    assert not set(forms.SUN2026_FIELDS) & set(forms.add_accis_arguments(tab.form()))
+
+    tab.standard_list.selection_clear(0, 'end')
+    tab.standard_list.selection_set([number for number, _ in tab.standards].index(24))
+    tab.update_state()
+    assert tab.selected_standards() == [24]
+    assert not any(widget.instate(['disabled']) for widget in tab.sun2026_widgets)
+    assert '24 = INT Sun, Brager & Schiavon 2026 (causal SET band): 80, 90' in tab.categories.cget('text')
+    tab.vars['category'].set('80')
+    tab.vars['comfort_mode'].set('1 2')
+    for name, value in (('tsv_limit', '0.7'), ('set_offset', '2.5'), ('ems_slope', '0.9'),
+                        ('static_heating_setpoint', '19')):
+        tab.vars[name].set(value)
+    arguments = forms.add_accis_arguments(tab.form())
+    assert {name: arguments.get(name) for name in forms.SUN2026_FIELDS} == dict(
+        tsv_limit=0.7, set_offset=2.5, ems_relaxation=None, ems_slope=0.9)
+    assert arguments['comfort_standard'] == [24] and arguments['static_heating_setpoint'] == 19
+    assert forms.output_idf_count(arguments) == 2
+    # The table of the zones does not offer it (a zone cannot have it alone)
+    assert not any(str(choice).startswith('24 ') for choice in forms.zone_field_choices('comfort_standard'))
+    # The fields need the adaptive setpoint temperatures
+    tab.vars['setpoint_type'].set('pmv')
+    assert all(widget.instate(['disabled']) for widget in tab.sun2026_widgets)
 
 
 def test_the_window_gives_the_arguments_of_the_existing_hvac_systems(app, tmp_path):
@@ -1473,8 +2064,8 @@ def test_the_table_of_the_hours_within_the_setpoints(app, tmp_path):
 
 def test_the_tabs_of_the_window(app):
     assert [app.notebook.tab(tab, 'text') for tab in app.notebook.tabs()] == [
-        '1. Add the ACCIS', '2. PMV-based setpoints', '3. Rename the EPWs', '4. Run the simulations',
-        '5. Hours within the setpoints', '6. Table and figures', '7. Parametric study']
+        '1. Add the ACCIS', '2. PMV-based setpoints', '3. Setpoints of a hook', '4. Rename the EPWs',
+        '5. Run the simulations', '6. Hours within the setpoints', '7. Table and figures', '8. Parametric study']
 
 
 def test_the_table_of_the_arguments_of_each_zone(app, tmp_path):
@@ -1743,6 +2334,51 @@ def test_the_tab_enables_the_fields_of_the_index(app, tmp_path):
     assert tab.state()['index'] == 'pmv'
 
 
+def test_the_tab_of_the_setpoints_of_the_hooks(app, tmp_path):
+    for name in ('model.idf', 'model[x.idf'):
+        (tmp_path / name).write_text('')
+    app.folder.set(str(tmp_path))
+    tab = app.hook_setpoints
+
+    def enabled(name):
+        return not tab.fields[name].instate(['disabled'])
+
+    # The output IDFs of accim come first in the list
+    assert list(tab.idf_combo.cget('values')) == ['model[x.idf', 'model.idf'] and tab.vars['idf'].get() == 'model[x.idf'
+    assert forms.hook_setpoints_arguments(tab.form()) == forms.hook_setpoints_arguments(_hook_form(tmp_path))
+    # The fields of the function of the setpoints only, with what they are and their defaults
+    assert set(tab.fields) == set(forms.HOOK_SETPOINT_FIELDS) | set(forms.HOOK_SETPOINT_OPTIONS)
+    for setpoints, fields in forms.HOOK_SETPOINT_PARAMETERS.items():
+        tab.vars['setpoints'].set(setpoints)
+        tab.update_state()
+        assert {name for name in tab.fields if enabled(name)} == set(fields), setpoints
+        assert tab.note.cget('text').startswith(f'{forms.HOOK_SETPOINT_FUNCTIONS[setpoints]}: ')
+    assert 'tolerance_k 0.05' in tab.note.cget('text')
+    tab.vars['setpoints'].set('athb')
+    tab.update_state()
+    assert 'Defaults: cooling_setpoint 0.5, heating_setpoint -0.5, met 1.1, clo adaptive' in tab.note.cget('text')
+    # A wrong value is shown, and nothing runs
+    tab.vars['met'].set('x')
+    assert tab.apply() is False and app.errors[-1] == "met: 'x' is not a number."
+    tab.vars['met'].set('people')
+    tab.frequencies['timestep'].set(True)
+    tab.vars['occupant_outputs'].set(True)
+    arguments = forms.hook_setpoints_arguments(tab.form())
+    assert arguments['hook'] == {'met': None, 'output_frequencies': ['timestep']} and arguments['occupant_outputs']
+    # The question before writing; without a yes, nothing runs
+    assert tab.apply() is False and not app.busy
+    # The values of the form in the sessions
+    state = tab.state()
+    assert state['met'] == 'people' and state['output_frequencies'] == ['timestep'] and state['occupant_outputs']
+    tab.vars['met'].set('')
+    tab.vars['setpoints'].set('pmv')
+    tab.frequencies['timestep'].set(False)
+    assert tab.restore(state) == []
+    assert tab.state() == state and enabled('clo') and not enabled('method')
+    assert tab.restore(dict(state, idf='gone.idf')) == [
+        'IDF of "3. Setpoints of a hook": gone.idf not found in the working folder.']
+
+
 def test_the_tab_of_rename_epw_files(app, tmp_path, monkeypatch):
     from accim.gui import tasks
 
@@ -1859,6 +2495,83 @@ def test_the_tab_of_the_parametric_study(app, tmp_path):
     tab.show_results(pd.DataFrame({'custom_slope': [0.3, 0.4], 'Heating:Electricity': [1.0, 2.0]}))
     assert len(tab.tree.get_children()) == 2 and tab.count.get().startswith('2 simulations')
 
+
+def test_the_setpoints_of_the_hooks_in_the_tab_of_the_parametric_study(app, tmp_path, monkeypatch):
+    for name in ('model.idf', 'a.epw'):
+        (tmp_path / name).write_text('')
+    app.folder.set(str(tmp_path))
+    _synchronous(app)
+    tab = app.parametric
+
+    def enabled():
+        return {name for name, widget in tab.hook_fields.items() if not widget.instate(['disabled'])}
+
+    # The tab opens with the predefined models: the fields of the setpoints of a hook are disabled
+    assert set(tab.hook_fields) == set(forms.HOOK_SETPOINT_FIELDS) | set(forms.HOOK_SETPOINT_OPTIONS)
+    assert enabled() == set()
+    assert tab.hook_note.cget('text') == ('Only with the parameters types of the setpoints of a hook: set setpoints, '
+                                          'sun2026 setpoints, athb setpoints, pmv hook setpoints.')
+    # With each of their parameters types: its parameters, and the fields of its function with their defaults
+    for parameters_type, setpoints in forms.PARAMETRIC_HOOK_SETPOINTS.items():
+        tab.vars['parameters_type'].set(parameters_type)
+        assert enabled() == set(forms.HOOK_SETPOINT_PARAMETERS[setpoints]), parameters_type
+        assert list(tab.parameter_combo.cget('values')) == list(forms.PARAMETERS_TYPES[parameters_type])
+        assert tab.parameter_name.get() == forms.PARAMETERS_TYPES[parameters_type][0]
+        assert tab.hook_note.cget('text').startswith(f'{forms.HOOK_SETPOINT_FUNCTIONS[setpoints]}: ')
+    assert 'tolerance_k 0.05' in tab.hook_note.cget('text')
+    tab.vars['parameters_type'].set('accim custom model')
+    assert enabled() == set() and tab.parameter_name.get() == forms.CUSTOM_MODEL_PARAMETERS[0]
+    # Comfort standard 24 in comfort mode 2 with the fallback of the EMS, and its offset as the parameter
+    tab.vars['parameters_type'].set('sun2026 setpoints')
+    assert 'apply_sun2026_setpoints: the causal SET band' in tab.hook_note.cget('text')
+    assert 'comfort_mode 1, category 80, tr_mode zone' in tab.hook_note.cget('text')
+    tab.vars['script_type'].set('vrf_ac')
+    tab.vars['comfort_mode'].set('2')
+    tab.vars['set_offset'].set('2')
+    tab.vars['ems_fallback'].set(True)
+    # The fields of the other functions are disabled, and what they have is left out
+    tab.vars['cooling_setpoint'].set('27')
+    tab.parameter_name.set('set_offset')
+    tab.parameter_values.set('1, 2, 3')
+    assert tab.set_parameter()
+    arguments = forms.parametric_arguments(tab.form())
+    assert arguments['setpoints_arguments'] == dict(comfort_mode=2, set_offset=2, ems_fallback=True)
+    assert arguments['accis_params_dict'] == {'set_offset': [1, 2, 3]}
+    # A wrong value of a field is shown, and nothing runs
+    tab.vars['ems_slope'].set('steep')
+    assert tab.run() is False and app.errors[-1] == "ems_slope: 'steep' is not a number."
+    tab.vars['ems_slope'].set('')
+    # The question before the simulations, with those that the plan can have; without a yes, nothing runs
+    asked = []
+    app.ask_yes_no = lambda title, message: asked.append(message) or False
+    assert tab.run() is False and asked == ['Run up to 3 simulations, with the results in gui_parametric_results?']
+    assert tab.count.get().startswith('At most 3 simulations (the combinations whose heating setpoint is not lower '
+                                      'than the cooling one are left out)')
+    # With a yes, the task gets the arguments of the form
+    from accim.gui import tasks
+
+    studies = []
+    monkeypatch.setattr(tasks, 'parametric_study',
+                        lambda study: studies.append(study) or pd.DataFrame({'set_offset': [1.0, 2.0, 3.0]}))
+    app.ask_yes_no = lambda title, message: True
+    assert tab.run() is True
+    assert studies == [arguments] and len(tab.tree.get_children()) == 3
+    # The values of the fields in the sessions
+    state = tab.state()
+    assert (state['parameters_type'], state['comfort_mode'], state['set_offset'], state['ems_fallback']) == (
+        'sun2026 setpoints', '2', '2', True)
+    assert state['parameters'] == [('set_offset', '1, 2, 3')]
+    tab.vars['parameters_type'].set('accim predefined model')
+    tab.vars['set_offset'].set('')
+    tab.vars['ems_fallback'].set(False)
+    assert tab.restore(state) == []
+    assert tab.state() == state and enabled() == set(forms.HOOK_SETPOINT_PARAMETERS['sun2026'])
+    # A session of before, without these fields, leaves them as they are
+    old = {name: value for name, value in state.items()
+           if name not in forms.HOOK_SETPOINT_FIELDS and name not in forms.HOOK_SETPOINT_OPTIONS}
+    old['parameters_type'] = 'accim predefined model'
+    assert tab.restore(old) == [] and tab.vars['set_offset'].get() == '2' and enabled() == set()
+
 # Sessions ------------------------------------------------------------------------------------------------------------
 
 def _synchronous(app):
@@ -1917,6 +2630,9 @@ def test_a_session_of_the_window_is_saved_and_opened_again(app, tmp_path, monkey
     app.apmv.zone_table.zone.set('Block1:Zone1')
     app.apmv.zone_table.vars['pmv_cooling_setpoint'].set('0.7')
     assert app.apmv.zone_table.set_zone()
+    app.hook_setpoints.vars['setpoints'].set('sun2026')
+    app.hook_setpoints.vars['tsv_limit'].set('0.7')
+    app.hook_setpoints.frequencies['timestep'].set(True)
     rename.epw_list.selection_clear(0, 'end')
     rename.epw_list.selection_set(1)
     rename.cities.insert('1.0', 'b = Sevilla')
@@ -1957,6 +2673,8 @@ def test_a_session_of_the_window_is_saved_and_opened_again(app, tmp_path, monkey
     assert forms_json['folder'] == str(folder) and forms_json['run']['processes'] == '3'
     assert forms_json['add_accis']['zone_arguments'] == [['Block1:Zone2', 'comfort_standard=2, category=80']]
     assert forms_json['apmv']['zone_setpoints'] == [['Block1:Zone1', 'pmv_cooling_setpoint=0.7']]
+    assert forms_json['hook_setpoints']['setpoints'] == 'sun2026'
+    assert forms_json['hook_setpoints']['output_frequencies'] == ['timestep']
     assert readable['parametric_results']['value']['data'] == {'custom_slope': [0.3, 0.4],
                                                                'Heating:Electricity': [1.0, 2.0]}
 
@@ -1964,6 +2682,9 @@ def test_a_session_of_the_window_is_saved_and_opened_again(app, tmp_path, monkey
     add.vars['script_type'].set('vrf_ac')
     add.zone_tree.delete(*add.zone_tree.get_children())
     app.apmv.zone_table.set_rows([])
+    app.hook_setpoints.vars['setpoints'].set('athb')
+    app.hook_setpoints.vars['tsv_limit'].set('')
+    app.hook_setpoints.frequencies['timestep'].set(False)
     rename.cities.delete('1.0', 'end')
     app.run.vars['processes'].set('1')
     hours.clear()
@@ -1981,8 +2702,11 @@ def test_a_session_of_the_window_is_saved_and_opened_again(app, tmp_path, monkey
     expected['rename_epws']['epws'] = expected['parametric']['epws'] = []
     assert {key: tab.state() for key, tab in app.tabs().items()} == expected
     log = app.log.get('1.0', 'end')
-    assert 'EPWs of "3. Rename the EPWs": b.epw not found.' in log
-    assert 'EPWs of "7. Parametric study": b.epw not found.' in log
+    assert 'EPWs of "4. Rename the EPWs": b.epw not found.' in log
+    assert 'EPWs of "8. Parametric study": b.epw not found.' in log
+    # The fields of the function of the setpoints of the session are those enabled
+    assert not app.hook_setpoints.fields['tsv_limit'].instate(['disabled'])
+    assert app.hook_setpoints.fields['met'].instate(['disabled'])
     assert hours.result.get().startswith('1 of the 2 simulations reach 75') and not hours.export_button.instate(
         ['disabled'])
     assert table_tab.table is not None and len(table_tab.tree.get_children()) == 2

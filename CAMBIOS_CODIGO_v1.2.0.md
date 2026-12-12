@@ -3873,3 +3873,1150 @@ entradas dadas, y falla con el código anterior; `tests/core/test_indoor_adaptat
 **La documentación** se construye con los mismos 47 avisos que en `5032816`, ninguno del uso detallado; la sección
 4.9.4 y las referencias a `pmv-hook-setpoints`, `set-setpoints` y `setpoint-limits` se resuelven. Las secciones 4.1.2 y
 4.7.6 recogen lo anterior.
+
+## 84. Las consignas del SET en el módulo paramétrico: el modelo guarda los argumentos de su gancho
+
+El 9 de diciembre se llevaron al módulo paramétrico las consignas del SET (`apply_set_setpoints`) y las del estándar
+de confort 24 (`apply_sun2026_setpoints`), que hasta entonces no se podían variar en una simulación paramétrica ni en
+una optimización. El diseño se hizo como provisional, pendiente del autor, que lo dio por bueno ese mismo día al
+pedir que los ganchos del ATHB y del PMV, `run_ep`, la GUI y el check 4 lo sigan (`notes/decisions.md` y
+`notes/questions.md`).
+
+**El problema.** Esas consignas no salen del EMS del modelo: las calcula en cada paso un gancho del backend de la API
+de Python de EnergyPlus, un objeto de Python cuyos argumentos solo estaban en el objeto que devolvía la función que
+preparaba el modelo (la entrada «A4 and A6» de `TODO.md`). El módulo paramétrico simula cada modelo con besos, que lo
+escribe en un archivo temporal y lanza EnergyPlus sobre él, en procesos que leen el modelo de una copia y le aplican
+los parámetros de la fila; ahí no hay por dónde pasar un objeto de Python, y los parámetros tienen que cambiar los
+argumentos del gancho fila a fila.
+
+**El modelo guarda los argumentos** (`accim/sim/ems/hook_arguments.py`, nuevo). Las dos funciones escriben ahora en
+el modelo el programa EMS `HookArguments`, con una línea `set HookArg_<argumento> = <número>` por argumento. Ningún
+`ProgramCallingManager` ni otro programa lo ejecuta, así que EnergyPlus lo lee y no cambia ningún resultado (se
+comprobó con y sin el programa, con EnergyPlus solo y con el backend de la API). Solo se guardan números: el tipo de
+gancho (1, `SetSetpointHook`; 2, `Sun2026SetpointHook`), el método, el modo de la temperatura radiante media y la
+postura van por su código (`_KEPT_CODES` en `comfort_hooks.py`), y los argumentos que valen `None` no se guardan. Las
+zonas y los objetos People no se guardan, porque el modelo ya los tiene. `hook_arguments_of_file` los lee del texto
+del archivo, sin eppy.
+
+**Rehacer y cambiar el gancho** (`accim/sim/comfort_hooks.py`). `SetSetpointHook.kept_arguments()` da lo que se
+guarda y `from_model()` rehace el gancho; `hook_from_model` y `hook_from_file` son las funciones de uso, y devuelven
+`None` si el modelo no guarda argumentos (los ganchos del ATHB y del PMV, con `kept_kind = None`, todavía no los
+guardan). `modify_set_setpoints(building, check=True, **argumentos)` cambia los argumentos que no tocan ningún otro
+objeto del modelo: construye el gancho con los nuevos valores para validarlos y, si no son válidos, no cambia nada. En
+los modelos con el respaldo del EMS reescribe sus programas (`_kept_feedback`). No cambia `method`, `tr_mode`,
+`ems_fallback` ni si una entrada se lee de los objetos People, porque eso cambia sensores, salidas y programas.
+
+**Simular con el gancho del modelo** (`accim/sim/energyplus_api/model_hooks.py`, nuevo). `run_kept_hook_simulation`
+rehace el gancho desde el archivo y simula con el backend de la API en un proceso nuevo, lanzado con `subprocess` (el
+intérprete y el `sys.path` del proceso actual): un proceso solo carga la API de una versión de EnergyPlus,
+pythermalcomfort tiene que llamarse antes de cargarla, un fallo dentro de la biblioteca no debe tumbar el estudio, y
+los procesos de un pool no siempre pueden crear procesos con `multiprocessing`. El resultado y los avisos de la
+simulación vuelven como una línea de JSON por la salida estándar, y los avisos se emiten de nuevo en el proceso que
+espera.
+
+**El módulo paramétrico** (`accim/parametric_and_optimisation`). Dos tipos de parámetros nuevos, `'set setpoints'` y
+`'sun2026 setpoints'`, con el argumento `setpoints_arguments` (los argumentos de la función que prepara los modelos;
+las consignas del SET no tienen valores por defecto). El constructor añade el ACCIS como con los modelos de accim y
+después las consignas (`set_setpoints.py`, nuevo, tiene las comprobaciones: `check_setpoints_arguments`,
+`check_buildings`, `apply_setpoints`, `check_hook_backend`, `check_parameters` y `check_plan`). Los modificadores
+(`funcs_for_besos/param_set.py`, nuevo) llaman a `modify_set_setpoints(..., check=False)`: cambian un argumento cada
+vez, así que no pueden comprobar que la consigna de calefacción quede por debajo de la de refrigeración; eso lo
+comprueban `sampling_full_set` (descarta las combinaciones cruzadas), `run_parametric_simulation` (revisa el plan
+antes de simular) y el propio gancho al construirse. Los parámetros de los ocupantes se llaman `set_met`, `set_clo` y
+`set_air_speed`, y no `met`, `clo` y `air_speed`, porque los procesos de trabajo buscan el modificador de cada
+columna del plan por su nombre en `params_dicts.all_params`, sea cual sea el tipo de parámetros, y esos tres nombres
+son demasiado probables entre los parámetros adicionales de un estudio.
+
+**El parche de besos** (`patches.py`). `_ensure_run_energyplus_runs_setpoint_hooks` envuelve
+`besos.eplus_funcs.run_energyplus`: lee el texto de cada `in.idf` y, si tiene zonas que necesitan un gancho (las de
+`ApplyHookSetpoints_<zone>` sin el respaldo del EMS), lo simula con `run_kept_hook_simulation`; si el modelo no
+guarda argumentos (ATHB, PMV), lanza un error en lugar de simularlo sin sus consignas, que es lo que pasaba hasta
+ahora. Los demás modelos van por besos como antes. El parche de la copia de `in.idf` lo aplica primero, para que la
+copia envuelva también estas simulaciones; `_without_setpoint_hooks()` lo desactiva en las simulaciones de prueba que
+solo listan las salidas disponibles.
+
+**Lo que cuesta.** Con el gancho, los programas EMS se ejecutan en Python y el modelo se lee y se escribe otra vez en
+el proceso nuevo: cada simulación tarda unos 20 s más, dure lo que dure, y más tiempo por cada día simulado. Con el
+modelo de ejemplo de dos zonas (EnergyPlus 25.1, salidas horarias), un año tarda 62 s con `'set setpoints'` (la
+tabla de consignas) y 6 min 9 s con el estándar 24 (bisección en cada paso), frente a 25 s con EnergyPlus solo; dos
+días de julio, 22 y 51 s frente a 1.2 s (`DEVLOG.md`). Los modelos del estándar 24 con el respaldo del EMS
+(`setpoints_arguments={'ems_fallback': True}`) no necesitan gancho y van a la velocidad de siempre: es la vía para
+los estudios grandes y las optimizaciones de ese estándar. Buena parte de esos 20 s es eppy escribiendo el modelo
+(`TODO.md`, la entrada del 9 de diciembre sobre los objetos `Schedule:Compact`), y solo con eppy 0.6.1 a 0.6.7, la
+versión que instala pip hoy y con la que se midieron estos tiempos: con eppy 0.5.69, la del entorno del autor, guardar
+ese modelo tarda 0.07 s en lugar de 18 a 25 s, y dos días con el gancho de la tabla, 5.4 s en lugar de 22 s
+(`DEVLOG.md`). Los tiempos se vuelven a medir, por versión de eppy, con el cambio de cómo escribe accim los modelos.
+
+**Los tests**: `tests/core/test_hook_arguments.py` (los argumentos guardados, rehacer y cambiar el gancho, y la
+simulación con el gancho del modelo, con EnergyPlus) y
+`tests/parametric_and_optimisation/test_set_setpoints_parameters.py` (los tipos de parámetros, las comprobaciones, el
+parche de besos con EnergyPlus sustituido por funciones de prueba, y dos simulaciones paramétricas con EnergyPlus, una
+por cada vía). El test con EnergyPlus del primero compara los archivos ESO dígito a dígito: son idénticos con el gancho
+rehecho desde el archivo y con el objeto que preparó el modelo, con y sin el programa `HookArguments`, y con el modelo
+cambiado con `modify_set_setpoints` (la consigna de refrigeración del SET de 27 a 25 °C) y el modelo preparado
+directamente con ese valor. Para esas comparaciones los modelos que se leen y se vuelven a guardar se leen con
+`numbers_as_text(only_wide=True)`: sin él, eppy escribe con 7 cifras los coeficientes de las curvas del VRF y el modelo
+ya es otro (hasta 2.7e-10 K en las temperaturas de zona y 1.1e-3 J en las energías horarias del 15 de julio).
+
+**Queda pendiente** (la entrada «A4 and A6» de `TODO.md`): los argumentos de los ganchos del ATHB y del PMV, el
+check 4 de `verify_accim_simulation` con los argumentos guardados, y que `run_ep` y la GUI rehagan el gancho de cada
+modelo.
+
+## 85. Las consignas del SET por su punto medio y el ancho de su banda
+
+Primera de las ampliaciones que pidió el autor el 9 de diciembre (`TODO.md`): consignas del SET que no se puedan
+cruzar en los muestreos y en las optimizaciones del módulo paramétrico.
+
+**El problema.** Los parámetros `set_cooling_setpoint` y `set_heating_setpoint` de `'set setpoints'` se cambian de uno
+en uno, así que nada impedía que la consigna de calefacción quedase por encima de la de refrigeración. Con rangos que
+se solapan, los planes del hipercubo latino, de Sobol y de Morris tenían filas cruzadas (que `check_plan` rechaza), y
+en una optimización la evaluación de un par cruzado falla.
+
+**La solución: otras dos coordenadas para las mismas consignas** (`accim/sim/comfort_hooks.py`).
+`modify_set_setpoints` admite ahora `set_midpoint` (el punto medio de las dos consignas, en °C de SET) y `set_band`
+(el ancho de la banda, en K de SET, mayor que 0). La consigna de calefacción es `set_midpoint - set_band/2` y la de
+refrigeración `set_midpoint + set_band/2`, que no se pueden cruzar valgan lo que valgan los dos números. Además cada
+parámetro tiene un significado propio: dónde está la banda y cuánto mide.
+
+**Por qué el modelo guarda los dos números.** besos llama al modificador de cada parámetro por separado, solo con el
+modelo: el segundo necesita el valor que puso el primero. Por eso el modelo guarda el punto medio y la banda junto a
+las consignas (dos líneas más del programa `HookArguments`, que el gancho no lee), y el que no se da es el guardado o,
+si no hay ninguno, el de las consignas del modelo (su punto medio o su diferencia). Así el resultado es el mismo sea
+cual sea el orden de los dos cambios. Si después se cambia una consigna directamente, los dos números se borran, para
+que nunca contradigan a las consignas.
+
+**Lo que no se permite** (un `ValueError` en cada caso): dar en la misma llamada las consignas y su punto medio o su
+banda; una banda que no sea mayor que 0; y usarlos con el estándar de confort 24, que define su banda con `tsv_limit`
+y `set_offset`. En el módulo paramétrico, `check_parameters` (`set_setpoints.py`) rechaza un estudio que tenga a la
+vez las consignas y su punto medio o su banda, porque las consignas de cada simulación dependerían del orden de los
+parámetros.
+
+**El módulo paramétrico**: los modificadores `modify_set_midpoint` y `modify_set_band`
+(`funcs_for_besos/param_set.py`), los parámetros `set_midpoint` y `set_band` en `params_dicts.set_setpoints_params` y
+las clases `SetMidpoint` y `SetBand` (`parameters.py`).
+
+```python
+optim.set_parameters(accis_params_dict={'set_midpoint': (22.0, 26.0),   # °C de SET
+                                        'set_band': (2.0, 8.0)})        # K de SET
+```
+
+**Los tests**: en `tests/core/test_hook_arguments.py`, la banda sola, el punto medio solo, los dos en ambos órdenes
+(iguales al par de consignas y a un modelo preparado con él), una consigna cambiada después y los valores no válidos;
+en `tests/parametric_and_optimisation/test_set_setpoints_parameters.py`, un hipercubo latino de 12 muestras cuyo plan
+acepta `check_plan` y cuyos ganchos tienen todos la consigna de calefacción por debajo de la de refrigeración, y los
+errores anteriores.
+
+## 86. La tabla de las unidades de los campos: eppy 0.6 escribe los modelos en una fracción del tiempo
+
+Segunda de las ampliaciones del 9 de diciembre (`TODO.md`), y la primera hecha en Claude Code en el servidor del
+autor, donde corre la suite entera (Windows, las cinco versiones de EnergyPlus instaladas y eppy 0.5.69).
+
+**El problema.** eppy 0.6.1 a 0.6.7, las versiones que instala `pip` hoy, escriben las unidades de cada campo en su
+comentario (`!- Maximum Value {W}`; eppy 0.5.69 escribía los comentarios sin ellas). Para escribir un objeto,
+`EpBunch.__repr__` pide las unidades de todos los campos del objeto del IDD, no solo de los que tiene el objeto
+(`units = [self.getunits(comm) for comm in self.objls]`), y cada `getunits` busca su campo en la lista de nombres con
+`objls.index(fieldname)`: el tiempo de un objeto crece con el cuadrado del número de campos de su objeto del IDD, y el
+de `Schedule:Compact` tiene 10 001 en el IDD de EnergyPlus 25.1. Guardar el modelo de ejemplo de dos zonas con el ACCIS
+y las consignas del SET (561 objetos, 45 de ellos `Schedule:Compact`) tarda 34 s con eppy 0.6.7 en el servidor (Python
+3.14, Windows; 18 a 25 s en el contenedor de Linux de la sección 84), frente a 0,1 s con eppy 0.5.69. Y lo pagaba cada
+modelo que escribe accim: los IDF de salida de `AddAccis`, la copia que simula `run_ep` y cada modelo de una simulación
+paramétrica o de una optimización, que besos escribe con eppy.
+
+**La decisión del autor** (`notes/decisions.md`, 9 de diciembre): el código de accim sigue siendo el de eppy y besos,
+para poder leerlo; la tabla de las unidades se usa por defecto, porque es más rápida y el resultado es el mismo, con un
+argumento para volver a eppy tal cual.
+
+**El ayudante** (`accim/sim/accis.py`, junto a `numbers_with_all_digits()`): el contexto
+`units_from_table(idf_writer='eppy_units_table')`. Mientras está abierto, `eppy.bunch_subclass.getunits` (la función a
+la que pregunta `EpBunch.__repr__`) es un objeto `_UnitsTable`, que responde con una tabla `{campo: unidades}` de cada
+objeto del IDD. La tabla se hace la primera vez que eppy pregunta por un campo de ese objeto del IDD, con los datos que
+el propio eppy guarda en cada objeto (`objls`, los nombres de los campos, y `objidd`, su IDD), y da lo mismo que la
+función de eppy: las unidades del primer campo de cada nombre (el que encuentra `list.index`), o `None` si no tiene. Lo
+que no está en la tabla se le pregunta a la función de eppy, que vuelve a su sitio al cerrar el contexto. eppy sigue
+escribiendo cada modelo con su propio `__repr__`; solo cambia quién responde a «¿qué unidades tiene este campo?».
+
+```python
+with numbers_with_all_digits(), units_from_table(idf_writer):
+    idf.savecopy(path)
+```
+
+- `'eppy_units_table'` (por defecto) usa la tabla; `'eppy'` es eppy tal cual, también dentro de otro contexto de la
+  tabla (manda el contexto más interior).
+- Con una versión de eppy que no escribe unidades (sin `getunits`, como la 0.5.69 del entorno del autor) no se
+  sustituye nada.
+- Las tablas se buscan por la lista `objidd` del objeto, que es la misma para todos los objetos de un objeto del IDD;
+  cada tabla guarda su lista, de modo que el `id` de una lista nunca es el de otra. Si eppy amplía el IDD de un objeto
+  extensible, la lista es otra y tiene su propia tabla.
+
+**El argumento `idf_writer`** está en las funciones y clases que escriben modelos: `AddAccis`, `run_ep` (los dos
+backends), `run_simulation` (y, a través de ella, `run_simulations` y `run_kept_hook_simulation`), `SimulationBase`,
+`ParametricSimulation` y `OptimisationSimulation`, `print_available_outputs_mod`, `identify_variable_key_pattern`,
+`modify_timesteps_path`, `set_occupancy_to_always_path`, `set_operative_temp_control`, `relative_schedule_files`,
+`absolute_schedule_files` y `apply_heating_activation_time_sch`. La GUI escribe con el valor por defecto (su tarea de
+las consignas del PMV guarda dentro del contexto), y también las herramientas del repositorio que guardan modelos
+(`tools/indoor_adaptation_study.py` y `tools/compare_backends.py`).
+
+**Cómo llega a los procesos que lanza accim.** `check_idf_writer` valida el valor y `active_idf_writer()` da el del
+contexto abierto más interior (o el valor por defecto fuera de ellos). Con eso:
+
+- `run_ep` con el backend del EMS: eppy escribe las copias en el proceso principal (`prepare_run`, dentro de
+  `runIDFs`), así que basta envolver esa llamada en el contexto.
+- `run_ep` con el backend de la API: cada simulación corre en su proceso, que recibe `idf_writer` entre los argumentos
+  de `run_simulation`, solo cuando no es el valor por defecto.
+- El módulo paramétrico: el objeto guarda `idf_writer` y llama a besos dentro del contexto. El parche de
+  `besos.eplus_funcs.run_building` (el que ya escribía todas las cifras de los números) escribe la copia de cada
+  simulación en el contexto de `active_idf_writer()`. Los procesos de las simulaciones en paralelo lo reciben en sus
+  `worker_kwargs`; los de platypus, como el atributo `_accim_idf_writer` del evaluador (que pone `set_evaluator`); y el
+  proceso de una simulación con el gancho del modelo, en el JSON de `run_kept_hook_simulation`. En los tres casos, solo
+  cuando no es el valor por defecto: los argumentos de las tareas existentes, y los tests que los comparan, son los de
+  antes.
+
+**El resultado.** Con eppy 0.6.7, el archivo escrito con la tabla es idéntico, byte a byte, al que escribe eppy solo
+(671 034 bytes el modelo de ejemplo con el ACCIS y las consignas del SET), y tarda 0,4 s en lugar de 34 s. Medido el 9
+de diciembre en el servidor, con ese modelo, EnergyPlus 25.1 y salidas horarias:
+
+| | eppy 0.5.69 | eppy 0.6.7 con la tabla | eppy 0.6.7 tal cual (`'eppy'`) |
+| :--- | ---: | ---: | ---: |
+| `saveas` del modelo | 0,1 s | 0,4 s | 34 s |
+| Dos días con el gancho de la tabla del SET (`run_kept_hook_simulation`) | 10,9 s | 10,7 s | 44,4 s |
+| Un año con ese gancho | 56,4 s | 60,4 s | 89,0 s |
+| Dos días con el gancho del estándar 24 (bisección) | 49,5 s | 49,7 s | 80,0 s |
+| Un año con ese gancho | 7 min 32 s | 7 min 26 s | no medido |
+| Cada fila de una simulación paramétrica de dos días, `'set setpoints'` | 13,2 s | 14,0 s | 89,8 s |
+| Cada fila, estándar 24 con el respaldo del EMS (EnergyPlus solo) | 4,9 s | 5,3 s | 47,4 s |
+
+Es decir: con la tabla, eppy 0.6.7 da los tiempos de eppy 0.5.69, y sin ella cada modelo escrito cuesta 34 s más (dos
+veces en cada simulación con gancho del módulo paramétrico, porque el proceso del gancho lo escribe otra vez, más la
+copia de seguridad, una vez por estudio). EnergyPlus solo, con el mismo modelo, tarda 2,1 s en los dos días y
+33 s en el año. Los tiempos de la sección 84 eran los del contenedor de Linux con eppy 0.6.7 tal cual; la
+documentación (`docs/source/parametric_and_optimisation.rst`, «The time of the simulations», y los docstrings de
+`accim.sim.energyplus_api.model_hooks` y `accim.parametric_and_optimisation.set_setpoints`) tiene ahora los del
+servidor.
+
+**Los tests.** `tests/core/test_idf_writer.py` (16) y
+`tests/parametric_and_optimisation/test_parametric_idf_writer.py` (10). Los dos de los archivos corren en procesos
+nuevos, con una versión de eppy que escribe las unidades y con otra que no: la del entorno y la de la carpeta de la
+variable de entorno `ACCIM_OTHER_EPPY` (hecha con `pip install --target <carpeta> --no-deps eppy==0.6.7`); sin ella se
+saltan, como los de las otras versiones de EnergyPlus. Con eppy 0.6.7 se comparan byte a byte el modelo de ejemplo con
+el ACCIS y un IDF de salida de `AddAccis`, escritos con la tabla y por eppy solo, y se comprueba que la tabla responde
+por todos los campos (a la función de eppy no se le pregunta nada mientras se escribe el modelo) y que da las unidades
+de eppy. Con eppy 0.5.69 se comprueba que el contexto no toca nada de `eppy.bunch_subclass` y que los archivos son los
+de eppy. El resto comprueba, sin depender de la versión de eppy, la tabla, los contextos anidados y que cada sitio
+escribe en el contexto de su `idf_writer` (incluidos los procesos: los argumentos de los workers, el evaluador, el
+JSON del proceso del gancho y una simulación real con `run_simulation`).
+
+**Queda pendiente** (`TODO.md`): avisar a eppy del coste de `EpBunch.__repr__` (lo decide el autor). Las opciones de
+la implementación que no eligió el autor están en `notes/decisions.md` como provisionales.
+
+## 87. El análisis de sensibilidad con las consignas del SET
+
+Tercera de las ampliaciones del 9 de diciembre (`TODO.md`): comprobar y documentar que el análisis de sensibilidad
+del módulo paramétrico (Sobol y Morris, con SALib) funciona con los tipos de parámetros `'set setpoints'` y
+`'sun2026 setpoints'`. El análisis ya admitía cualquier parámetro dado como rango, así que no ha hecho falta tocarlo;
+faltaban los tests (del análisis de sensibilidad, la suite que recoge pytest solo tenía los dos casos de
+`test_sensitivity_analysis_by_epw.py`, con resultados fabricados en el propio test; los guiones
+`02_test_parametric_sampling.py` y `05_test_analysis_mixin.py` y los de la carpeta del flujo completo, que sí usan
+los muestreos, no se recogen) y saber qué parámetros del SET sirven para él.
+
+**Qué se ha comprobado** (`tests/parametric_and_optimisation/test_set_setpoints_sensitivity.py`, 8 tests):
+
+- **Los planes.** Con `set_midpoint` y `set_band` (sección 85), todas las filas de un plan de `sampling_sobol` o de
+  `sampling_morris` se pueden simular: la consigna de calefacción queda siempre por debajo de la de refrigeración. Con
+  los rangos de `set_cooling_setpoint` y `set_heating_setpoint`, el plan solo vale si los dos rangos no se solapan; si
+  se solapan, `run_parametric_simulation` se para antes de simular nada (`check_plan`).
+- **Los índices.** Con un proceso de trabajo que no simula y devuelve salidas que son una función lineal conocida de
+  los parámetros, los índices son los exactos: en Morris, el efecto de cada parámetro es su coeficiente por su rango
+  (y `sigma` es 0); en Sobol, el reparto de la varianza. Esto comprueba además que los resultados vuelven en el orden
+  del plan, que es lo que necesitan los dos métodos (las filas repetidas se simulan una vez y conservan su sitio).
+- **Por archivo meteorológico.** `run_sensitivity_analysis_by_epw` da un análisis, una tabla CSV y una figura por EPW.
+- **Con EnergyPlus.** Un plan de Morris de seis filas del 15 de julio del modelo de ejemplo en Sevilla, simulado en
+  dos procesos con el gancho que guarda cada modelo: la energía de refrigeración baja con el punto medio y con el
+  ancho de la banda en todos los pasos del plan. Y otro del estándar 24 con el respaldo del EMS (EnergyPlus solo), con
+  `set_offset` y `ems_relaxation`.
+
+**Lo que se ha cambiado en el código** (`accim/parametric_and_optimisation/set_setpoints.py`, `check_parameters`):
+`tsv_limit` solo admite tres valores (0,5, 0,7 y 1,0). Dado como rango pasaba `set_parameters`, porque solo se
+probaban sus dos extremos, que son válidos, y el estudio se paraba con el `ValueError` del modificador en la primera
+simulación cuya muestra cayese entre ellos (comprobado en `ec56925` con un plan de hipercubo latino de cuatro filas:
+se paró en la primera). Ahora `set_parameters` lo rechaza con un `ValueError` que dice que se dé como lista de
+opciones; como lista no es un parámetro de los planes de Sobol y Morris (que solo admiten rangos), pero sí de
+`sampling_full_set` y `sampling_custom`. Con el estándar 24 son rangos `set_offset` (modo de confort 2) y, con el
+respaldo del EMS, `ems_relaxation` y `ems_slope`.
+
+**Tres cosas que han salido al probar** y que quedan anotadas, sin cambiar nada (entrada nueva en `TODO.md`, P3, para
+que decida el autor):
+
+- `run_sensitivity_analysis` no comprueba que su método sea el del muestreo del plan, y SALib no siempre lo nota:
+  probado con SALib 1.5.2, los resultados de un plan de Morris con un número par de trayectorias se analizan como si
+  fueran de Sobol, sin error y con índices sin sentido (de primer orden negativos y totales mayores que 1), y los de
+  un plan de Sobol como si fueran de Morris. La documentación lo avisa.
+- `sampling_morris` no le da semilla a SALib, así que su plan es otro en cada ejecución; el de `sampling_sobol` es
+  siempre el mismo, pero usa `SALib.sample.saltelli`, que SALib anuncia que va a quitar.
+- Por eso los dos tests con EnergyPlus simulan un plan distinto cada vez. Para que eso no los haga inestables, se han
+  simulado una vez los 16 puntos de la rejilla de cada uno (los cuatro niveles de cada rango): lo que comprueban los
+  tests se cumple en las 32 trayectorias que SALib puede sortear y en sus 1024 parejas. De paso se ve que, en una
+  banda estrecha o alta, la consigna de calefacción del SET es alta: en el modelo de ejemplo (cuyas ventanas se abren
+  por encima de 24 °C), las filas con una consigna de calefacción de 23 °C de SET o más necesitaron calefacción el
+  15 de julio en Sevilla (116 MJ con consignas de 25 y 27 °C de SET, cuya refrigeración fue de 144 MJ), y las de 21 °C
+  o menos, no. La documentación lo avisa: en un estudio así hay que leer juntas la calefacción y la refrigeración.
+
+**La documentación**: un apartado «The sensitivity analysis» en la sección *The setpoints of the SET* de
+`docs/source/parametric_and_optimisation.rst`, con un ejemplo, y la sección *Sensitivity analysis* de la misma página.
+
+Las elecciones que no ha hecho el autor (rechazar el rango de `tsv_limit` en lugar de redondear las muestras, no
+tocar los muestreos y dejar los tests con los planes que sortea `sampling_morris`) están en `notes/decisions.md` como
+provisionales.
+
+## 88. Los ganchos del ATHB y del PMV guardan sus argumentos en el modelo, con sus tipos de parámetros
+
+Cuarta de las ampliaciones del 9 de diciembre (`TODO.md`; la parte 1 de lo que quedaba de la entrada «A4 and A6»).
+Desde la sección 84, los modelos preparados para los ganchos del SET y del estándar 24 guardan los argumentos de su
+gancho en el programa del EMS `HookArguments` (que nada ejecuta), y el módulo paramétrico los cambia en cada modelo y
+simula cada uno con el gancho hecho a partir de ellos. Los otros dos ganchos de accim, el del ATHB
+(`apply_athb_setpoints`) y el del PMV de Fanger como consignas de temperatura (`apply_pmv_hook_setpoints`), no
+guardaban nada: el gancho solo existía como el objeto de Python que devolvía la función, `hook_from_model` daba `None`
+para sus modelos y el módulo paramétrico se paraba con un error si se le daba uno.
+
+**Qué guarda ahora el modelo.** Las mismas líneas `set HookArg_<argumento> = <número>`, con dos tipos de gancho más
+(el argumento `kind`): 3, el ATHB; 4, el PMV (1 y 2 son el SET y el estándar 24).
+
+- **ATHB**: las dos consignas del ATHB_PMV; la tasa metabólica y la velocidad del aire, si se dieron como números
+  (no si el gancho las lee de los objetos People); el aislamiento de la ropa solo si se dio un número (con
+  `clo='adaptive'`, la ropa de la adaptación conductual, no hay línea: es el valor por defecto); y la tolerancia, las
+  iteraciones y el rango de la bisección.
+- **PMV**: las dos consignas del PMV; la tasa metabólica, la ropa y la velocidad del aire, si se dieron como números;
+  la tolerancia, las iteraciones y el rango; el modo de la temperatura radiante media (con su código, como en el SET);
+  y `relative_air_speed` como 1 o 0.
+
+**Qué se puede hacer con ello** (`accim/sim/comfort_hooks.py`):
+
+- `hook_from_model(building)` y `hook_from_file(path)` rehacen el gancho del tipo que guarde el modelo, sea cual sea
+  de los cuatro (`AthbSetpointHook.from_model` es nuevo; el del PMV usa el `from_model` que hereda del gancho del
+  SET, con el que comparte sensores). Con eso `run_kept_hook_simulation` simula también estos modelos, sin tocarlo.
+- `modify_athb_setpoints(building, **argumentos)` y `modify_pmv_hook_setpoints(building, **argumentos)` cambian los
+  argumentos guardados, como `modify_set_setpoints` con los del SET: las consignas; `met`, `clo` y `air_speed` si el
+  modelo guarda números de ellos (la ropa del ATHB, siempre: un número o `'adaptive'`); la tolerancia, las
+  iteraciones y el rango; y, con el PMV, `relative_air_speed`. Antes de cambiar nada hacen el gancho con los
+  argumentos nuevos para comprobarlos. Cada función cambia solo los modelos de su gancho: si se le da el de otro, el
+  error dice qué función usar.
+
+**En el módulo paramétrico**: dos tipos de parámetros nuevos, que funcionan como los del SET (`setpoints_arguments`
+con los argumentos de la función que prepara los modelos; `bypass_add_accis=True` para los modelos ya preparados;
+cada simulación en su proceso, con el gancho hecho a partir del modelo):
+
+| `parameters_type` | Parámetros propios |
+| :--- | :--- |
+| `'athb setpoints'` | `athb_cooling_setpoint`, `athb_heating_setpoint`, `athb_met`, `athb_air_speed`, `athb_clo` |
+| `'pmv hook setpoints'` | `pmv_hook_cooling_setpoint`, `pmv_hook_heating_setpoint`, `pmv_hook_met`, `pmv_hook_clo`, `pmv_hook_air_speed` |
+
+Los dos tienen además los argumentos del ACCIS que actúan sobre las consignas de un gancho (la tolerancia, el mínimo
+y el máximo, el modo mixto y el limitador de la deriva), como los tipos del SET. Los modificadores están en el módulo
+nuevo `funcs_for_besos/param_hooks.py`, y `accim.parametric_and_optimisation.parameters` tiene una clase por
+parámetro y las funciones `get_available_params_athb_setpoints()` y `get_available_params_pmv_hook_setpoints()`.
+
+Cosas que conviene saber:
+
+- **Los parámetros del PMV del gancho empiezan por `pmv_hook_`** porque `pmv_cooling_setpoint`,
+  `pmv_heating_setpoint` y `pmv_setpoint` ya son parámetros de `'apmv setpoints'` y `'epmv setpoints'` (los
+  termostatos de Fanger, que son otras consignas), y el módulo busca el modificador de cada parámetro por su nombre.
+  Por eso las dos consignas no se llaman como los argumentos de `apply_pmv_hook_setpoints`.
+- **Los ocupantes solo son parámetros en los modelos preparados con números.** El gancho del PMV, por defecto, los lee
+  de los objetos People: para variar `pmv_hook_met`, `pmv_hook_clo` o `pmv_hook_air_speed` hay que dar números en
+  `setpoints_arguments` (por ejemplo `{'met': 1.2, 'clo': 0.6, 'air_speed': 0.1}`); si no, `set_parameters` da un
+  `ValueError` que lo dice. Variar los horarios de los objetos People es la ampliación siguiente de `TODO.md`.
+- **`athb_clo` solo admite números en un estudio**, porque `set_parameters` convierte a número las opciones de todos
+  los parámetros: `'adaptive'` no puede ser una opción de la lista. Para comparar la ropa de la adaptación con una
+  fija se simula el modelo preparado con `'adaptive'` en un estudio sin ese parámetro.
+- **La consigna de calefacción debe quedar por debajo de la de refrigeración en cada simulación**, como con el SET:
+  `sampling_full_set` quita las combinaciones cruzadas, `run_parametric_simulation` se para antes de simular un plan
+  que las tenga y `set_parameters` avisa si los valores de las dos se solapan. No hay parámetros de punto medio y
+  banda para estas consignas (el autor los pidió para el SET): en los muestreos con rangos, el análisis de
+  sensibilidad y las optimizaciones hay que dar rangos que no se solapen, como `(-1.0, -0.2)` y `(0.2, 1.0)`.
+- **Un modelo preparado antes de este cambio** con una de las dos funciones no guarda argumentos:
+  `hook_from_model` da `None` y el módulo paramétrico lo rechaza con un mensaje que dice que se prepare de nuevo.
+
+**Lo medido** (EnergyPlus 25.1, pythermalcomfort 4.8.1; 15 de julio del modelo de ejemplo de dos zonas en Sevilla,
+climatización completa):
+
+- Consigna de refrigeración del ATHB de 0,5 y de 0,2 (1,1 met, 0,1 m/s, ropa de la adaptación): consignas horarias de
+  refrigeración de 27,07 a 28,03 °C y de 24,90 a 25,82 °C, y 141,7 y 171,7 MJ de electricidad de refrigeración, sin
+  calefacción.
+- PMV del gancho (−0,5 y 0,5; 1,2 met; 0,1 m/s) con 0,5 y con 1,0 clo: consignas de refrigeración de 26,42 a 26,98 °C
+  y de 23,98 a 24,41 °C, y 150,7 y 214,2 MJ. Con 0,5 clo las consignas de calefacción son de 23,7 a 24,2 °C y el
+  modelo gasta además 10,8 MJ en calefacción entre las 03:00 y las 09:00 (con el aire exterior a 19–24 °C), con las
+  ventanas abiertas 10 u 11 horas de ese día; con 1,0 clo (consignas de calefacción de 20,3 a 20,7 °C) no hay
+  calefacción y las ventanas no se abren. Es lo mismo que pasaba con las consignas altas de calefacción del SET
+  (sección 87): en un estudio así hay que leer juntas la calefacción y la refrigeración.
+- Ninguna consigna llegó a un extremo del rango de la bisección.
+- Tiempo de una simulación con el gancho guardado (un proceso nuevo, salidas horarias; medido con otras ejecuciones
+  en marcha en el servidor, así que es aproximado): un año, unos 2 min 35 s con el ATHB y de 3 min 35 s a 3 min 50 s
+  con el PMV (leyendo los ocupantes de los objetos People o con números), frente a 33 s con EnergyPlus solo; dos días
+  de julio, 19 s y 24–25 s, frente a 2,1 s. Una semana tarda casi lo mismo que dos días (20 s con el ATHB y 26 s
+  con el PMV): la mayor parte de esos tiempos cortos no depende de los días simulados.
+
+**Los tests.** `tests/core/test_hook_arguments.py` (24 casos; eran 14): lo que guardan los modelos del ATHB y del
+PMV, el gancho rehecho desde el modelo y desde el archivo (leyendo los ocupantes de los objetos People y con
+números), los tipos de gancho, los modelos sin el programa, y las dos funciones nuevas (lo que cambian, lo que
+rechazan y que entonces no cambian nada). Con EnergyPlus, la simulación de un modelo de cada gancho con el gancho
+hecho desde su archivo, en un proceso nuevo, da el mismo archivo ESO, línea a línea, que con el gancho que lo
+preparó; y, cambiando en el modelo la consigna de refrigeración de 0,5 a 0,2, el mismo que el modelo preparado
+directamente con 0,2. `tests/parametric_and_optimisation/test_hook_setpoints_parameters.py` (nuevo, 12 casos): los
+parámetros y sus modificadores, `setpoints_arguments`, los modelos que se aceptan y los que se rechazan,
+`set_parameters`, los conjuntos completos y los planes con consignas cruzadas, y una simulación paramétrica de dos
+filas de cada tipo con EnergyPlus, en dos procesos: el ESO de cada fila es, línea a línea, el de la simulación de su
+`in.idf` con el gancho que hace la función con el valor de la fila.
+
+**Tests cuya especificación cambia con esta tarea** (ninguno se ha saltado ni rebajado; cada uno comprueba el
+comportamiento nuevo):
+
+- `test_the_models_of_the_other_hooks_keep_no_arguments` (`tests/core/test_hook_arguments.py`) comprobaba que los
+  modelos del ATHB y del PMV no guardaban argumentos. Lo sustituye
+  `test_the_models_that_keep_no_arguments_of_their_hook`, que comprueba lo mismo (ningún gancho desde el modelo ni
+  desde el archivo, y los errores de `from_model` y de las tres funciones que cambian argumentos) en los modelos sin
+  el programa `HookArguments`, es decir, los preparados antes de que accim los guardase.
+- Tres aserciones de `tests/parametric_and_optimisation/test_set_setpoints_parameters.py` y una de
+  `test_epmv_parameters.py`: la lista de los tipos de parámetros de dos mensajes de error (ahora con los dos nuevos),
+  y un modelo del ATHB dado a `'set setpoints'`, que antes se rechazaba «porque no guarda sus argumentos» y ahora se
+  rechaza por ser de otro gancho (el primer mensaje se sigue comprobando con ese mismo modelo sin su programa).
+- La lista de `tests/parametric_and_optimisation/test_legacy_names.py` de los parámetros posteriores a accim 1.0.0,
+  que no tienen nombre de accim 0.x: incluye los diez parámetros nuevos. La primera ejecución de la suite completa
+  falló solo en la prueba de esa lista, y la suite se repitió entera con la lista corregida.
+
+**Queda pendiente** (la entrada «A4 and A6» de `TODO.md`): que `run_ep` y la GUI rehagan el gancho de cada modelo, y
+el check 4 de `verify_accim_simulation` con los argumentos guardados; es la tarea siguiente. Las elecciones que no ha
+hecho el autor (los tipos 3 y 4, una función por gancho, los nombres de los tipos de parámetros y de sus parámetros,
+lo que no es parámetro, `athb_clo` solo con números y el módulo nuevo) están en `notes/decisions.md` como
+provisionales.
+
+## 89. `run_ep`, la GUI y el check 4 con los ganchos que guardan los modelos
+
+Quinta de las ampliaciones del 9 de diciembre, y la que cierra la entrada «A4 and A6» de `TODO.md` (que desaparece).
+Desde la sección 88, los modelos preparados para las consignas de cualquiera de los cuatro ganchos de accim (el ATHB,
+el SET, el estándar 24 y el PMV de Fanger como consignas de temperatura) guardan los argumentos de su gancho, y
+`hook_from_file` lo rehace. Pero había tres sitios en los que el gancho seguía siendo un objeto de Python que había
+que conservar y pasar a mano: `run_ep`, la GUI y el check 4 de `verify_accim_simulation`.
+
+**`run_ep` rehace el gancho de cada modelo** (`accim/run/run.py`, `accim/sim/energyplus_api/runner.py`). Con
+`backend='api'` y sin ningún gancho de consignas en `hooks`, cada modelo de la carpeta se simula con el gancho hecho
+a partir de los argumentos que guarda, en el proceso de su simulación. Ya no hace falta `hooks=[hook]`, y una carpeta
+puede tener modelos de los cuatro ganchos mezclados con modelos sin gancho:
+
+```python
+run_ep(backend='api', only_accim_idfs=False, confirm=True)
+```
+
+- Si se da un gancho de consignas en `hooks`, se usa para todos los modelos, como antes (los guiones que ya lo hacían
+  dan los mismos resultados).
+- Los modelos que no guardan argumentos (los preparados antes de que accim los guardase) se simulan como antes: con
+  las consignas del estándar de confort de sus zonas y el aviso `MissingHookWarning`. El aviso, y el error del backend
+  del EMS, nombran ahora las cuatro funciones (faltaba `apply_pmv_hook_setpoints`) y dicen que se simule con
+  `run_ep(backend='api')`.
+- Un gancho que no se puede hacer (argumentos guardados que no valen, o falta pythermalcomfort) es el error de su
+  simulación, no el de las demás.
+- Para quien llame al backend de la API directamente: el argumento nuevo `kept_hook` de `run_simulation` y
+  `run_simulations` (`False` por defecto), y las funciones `kept_hooks(idf)` y `keeps_a_hook(idf)`.
+
+**La GUI tiene una pestaña nueva, «3. Setpoints of a hook»** (`accim/gui`). Aplica a un IDF con el ACCIS las
+consignas de un gancho (`athb`, `set`, `sun2026` o `pmv`) y lo guarda con otro nombre (por defecto `<IDF>_ATHB.idf`,
+`<IDF>_SET.idf`, `<IDF>_Sun2026.idf` o `<IDF>_PMVhook.idf`; nunca sobrescribe el IDF de partida). Los campos son los
+argumentos de cada función: los que no son de la función elegida se desactivan; un campo vacío deja el valor por
+defecto de la función (una nota los muestra); la palabra `people` en la tasa metabólica, la ropa o la velocidad del
+aire hace que el gancho las lea de los objetos People; y hay una casilla para pedir las salidas de esas entradas
+(`add_people_input_outputs`), que son las que necesita el check 4. Los modelos se simulan después en la pestaña de las
+simulaciones con el backend `api`. Las pestañas siguientes cambian de número (de «4. Rename the EPWs» a «8. Parametric
+study»); los archivos de sesión guardados antes se abren igual, porque nombran las pestañas por su clave.
+
+**El check 4 comprueba las zonas con consignas de un gancho**, que antes dejaba sin comprobar («not checked»)
+(`accim/utils/verification.py`). Rehace el gancho que guarda el modelo y lo ejecuta de nuevo en cada paso de tiempo
+del periodo de simulación, dándole los valores que leyeron sus sensores, tomados de las salidas con frecuencia de paso
+de tiempo. Con eso comprueba:
+
+- las consignas de la zona, como las de las demás zonas (`Check4_ACST`, `Check4_AHST`...), con la tolerancia y el
+  mínimo y el máximo de las consignas: `compute_setpoints` tiene el argumento nuevo `hook_setpoints`, con el que da
+  las consignas del gancho al ACCIS igual que el programa `ApplyHookSetpoints_<zona>`;
+- las demás salidas del gancho: la ropa y la tasa metabólica adaptadas del ATHB (`Check4_ATHB_clo`,
+  `Check4_ATHB_met`), `Check4_ATHB_PMV`, `Check4_SET`, `Check4_TSV_causal`, `Check4_HoursInCausalBand`,
+  `Check4_HookPMV` y las horas con una consigna en un límite de su rango;
+- que el gancho se ejecutó: una zona preparada para un gancho y simulada sin él es una discrepancia nueva,
+  `Check4_hook`, y sus consignas se comprueban entonces como las del estándar de confort de la zona.
+
+El resumen dice por qué no se comprueba una zona (solo hay salidas horarias, el modelo no guarda argumentos, el gancho
+no se puede hacer —por ejemplo, sin pythermalcomfort—, falta una salida, la zona tiene el limitador de la deriva, o
+tiene el respaldo del EMS y se simuló sin gancho) y cuántos pasos de tiempo se quedan sin comprobar.
+
+**Una salida nueva en los modelos: `HookRH_<zona>`.** Es lo único que se ha tenido que añadir a los modelos, y es
+la razón de que el check 4 salga exacto. Todos los valores que lee un gancho se pueden tomar de las salidas (de la
+fila del paso o de la anterior) menos la humedad relativa: el sensor lee la del último paso del sistema, y la salida
+de la zona es la media del paso de tiempo (es lo que ya recogía la entrada de `TODO.md` del 19 de noviembre). En dos
+días de julio del modelo de ejemplo, las dos difieren en más de 0,5 puntos en 50 a 74 de los 287 pasos de cada zona
+(hasta 8,3 puntos), y las consignas del ATHB calculadas con la salida de la zona se apartan de las de la simulación
+hasta 0,156 K: ninguna tolerancia distinguiría eso de una consigna mal calculada. Por eso el gancho anota en cada
+paso la humedad que ha leído, en una variable global del EMS que el modelo saca como salida (vale 0 si el gancho no
+tenía los valores de sus sensores, y en las simulaciones sin gancho, que es como el check 4 sabe que no se ejecutó).
+Los demás resultados de los modelos no cambian, dígito a dígito. Los modelos preparados antes de este cambio se
+simulan igual, pero el check 4 avisa de que no puede comprobar sus zonas sin esa salida.
+
+**Medido con EnergyPlus 25.1** (15 y 16 de julio del modelo de ejemplo en Sevilla, 288 pasos de tiempo por zona): el
+check 4 no da ninguna discrepancia a 0,001 K con el ATHB (con números y con las entradas de los objetos People), el
+SET (por su tabla, con mínimo y máximo de las consignas, y por bisección), el estándar 24 (con y sin el respaldo del
+EMS) y el PMV. Tarda lo que el gancho en la simulación: de 2 a 5 ms por zona y paso de tiempo, es decir, de 2 a 4,5
+minutos por zona en un año con seis pasos por hora.
+
+**La documentación** (`docs/source/4_detailed use.md`): `compute_setpoints(hook_setpoints=...)` en la sección 4.3.1,
+el check 4 con los ganchos en la 4.6.1, `run_ep` con el gancho de cada modelo en la 4.9 y en los ejemplos de las
+secciones 4.9.1 a 4.9.4 (ya sin `hooks=[hook]`), y las ocho pestañas de la GUI en la 4.10.
+
+**Tests** (ninguno saltado ni rebajado): los nuevos `tests/core/test_run_ep_kept_hooks.py` (6 casos) y
+`tests/core/test_verify_hook_setpoints.py` (12, con una simulación de dos días por cada gancho y variante), 19 casos
+nuevos en `tests/core/test_gui.py` y 4 en `tests/core/test_preview.py`. Han cambiado de especificación con esta tarea:
+
+- `tests/core/test_gui.py`: la lista de las pestañas (ocho) y dos mensajes de una sesión, con los números nuevos de
+  dos pestañas.
+- `tests/core/test_verification.py`: la línea del resumen de las zonas con gancho cuando solo hay salidas horarias,
+  que ahora termina con ese motivo.
+- `tests/core/test_comfort_hooks.py`, cuatro tests: el del gancho del ATHB comprueba además la humedad que anota (y
+  que sin los valores de sus sensores anota un 0, cuando antes no escribía nada); el de `apply_set_setpoints` cuenta
+  una salida más por zona; y los dos que dan las consignas del SET al modelo del ATHB de los otros tests (quitándole a
+  mano los sensores, porque accim rechaza un modelo que ya tiene los de otro gancho) le quitan también la variable y
+  las salidas de la humedad, que la función del SET vuelve a añadir.
+
+**Queda pendiente** (`TODO.md`, la entrada de las ampliaciones): los horarios de los objetos People como parámetros;
+el respaldo del EMS de `apply_set_setpoints`; el estándar 24 en `AddAccis`; el gancho más rápido del estándar 24; los
+objetivos y restricciones; la pestaña paramétrica de la GUI; y el cuaderno. Las elecciones que no ha hecho el autor
+(que `run_ep` rehaga los ganchos solo cuando no se le da ninguno, la salida `HookRH_<zona>`, que el check 4 ejecute
+el propio gancho y solo con salidas de paso de tiempo, `Check4_hook`, la pestaña en tercer lugar y los nombres de los
+IDF que escribe) están en `notes/decisions.md` como provisionales.
+
+## 90. Los horarios de los objetos People como parámetros de las consignas de los ganchos
+
+Sexta de las ampliaciones del 9 de diciembre. Los ganchos de accim leen de los objetos People las entradas de los
+ocupantes de las que no se les da un número (`met`, `clo` o `air_speed` a `None`): el del estándar 24 siempre, el
+del PMV por defecto, y los del SET y del ATHB cuando se les pide. Esos modelos no tenían ningún parámetro de sus
+ocupantes en el módulo paramétrico: `set_met`, `pmv_hook_clo` y similares son los de los modelos preparados con
+números, y `clothing_insulation`, `activity_level` y `air_velocity` solo existían en `'apmv setpoints'` y
+`'epmv setpoints'`.
+
+**Los parámetros** (`accim/parametric_and_optimisation/params_dicts.py`, `people_inputs_params`). Los cuatro tipos
+de parámetros de los ganchos (`'set setpoints'`, `'sun2026 setpoints'`, `'athb setpoints'` y
+`'pmv hook setpoints'`) tienen ahora los tres parámetros de todo el año y seis nuevos, uno por entrada y temporada:
+
+| Entrada del gancho | Todo el año | Una temporada |
+|---|---|---|
+| Tasa metabólica (`met`) | `activity_level` (W/persona) | `activity_level_heating_season`, `activity_level_cooling_season` |
+| Ropa (`clo`) | `clothing_insulation` (clo) | `clothing_insulation_heating_season`, `clothing_insulation_cooling_season` |
+| Velocidad del aire (`air_speed`) | `air_velocity` (m/s) | `air_velocity_heating_season`, `air_velocity_cooling_season` |
+
+`'athb setpoints'` no tiene los de la ropa, porque su gancho nunca la lee de los objetos People. Cada parámetro
+nuevo tiene su clase en `parameters.py` (`CloHeatingSeason`, `CloCoolingSeason`, `MetHeatingSeason`,
+`MetCoolingSeason`, `AirVelocityHeatingSeason` y `AirVelocityCoolingSeason`).
+
+```python
+from accim.sim.apmv import set_pmv_input_parameters
+
+# La ropa de las dos temporadas, en los horarios que leen los parámetros de una temporada
+set_pmv_input_parameters(building, clothing_insulation={'heating_season': 1.0, 'cooling_season': 0.5})
+sim = ParametricSimulation(buildings=[building], epws=['Seville.epw'], parameters_type='pmv hook setpoints',
+                           output_frequencies=['hourly'], script_type='vrf_ac')
+sim.set_parameters(accis_params_dict={'clothing_insulation_cooling_season': [0.4, 0.5, 0.6],
+                                      'clothing_insulation_heating_season': [0.9, 1.0, 1.1],
+                                      'air_velocity': [0.1, 0.3]})
+```
+
+Las reglas, que `set_parameters` comprueba al definir los parámetros (probándolos en una copia de cada modelo) y no
+en la primera simulación:
+
+- Los parámetros de una temporada usan la temporada de refrigeración del ACCIS de cada zona (por defecto, del 1 de
+  mayo al 30 de septiembre) y conservan el valor de la otra temporada, que leen del horario de cada objeto People.
+  Ese horario tiene que tener un único valor para todo el año, o ser uno de los que escribe
+  `set_pmv_input_parameters` con un valor por temporada y esos mismos días. Con cualquier otro (por ejemplo, el de la
+  ropa del modelo de ejemplo de dos zonas, que cambia el 2 de abril y el 1 de octubre) da un error que dice qué
+  hacer: fijar las dos temporadas en el modelo antes del estudio, como en el ejemplo.
+- Un estudio lleva el parámetro de todo el año de una entrada o los de sus temporadas, no ambos (el resultado
+  dependería del orden de los parámetros).
+- Un modelo solo admite el parámetro de una entrada si su gancho la lee de los objetos People. Si guarda un número,
+  el error nombra el parámetro de ese número (`set_met`, `athb_air_speed`, `pmv_hook_clo`...).
+- No se admiten los modelos con varios objetos People en una zona del gancho (cada objeto recibe su propio horario, y
+  el gancho lee uno por zona).
+- La actividad es también el calor que desprenden los ocupantes: sus parámetros cambian las ganancias internas además
+  de las consignas.
+
+**Por qué no bastaba con añadir los parámetros a esos tipos** (`accim/sim/comfort_hooks.py`). Los sensores de un
+gancho son los de los horarios que tenían los objetos People cuando se preparó el modelo, y
+`set_pmv_input_parameters` les da horarios nuevos (`Sch_Clo_<people>`...), que esos sensores no leen: las consignas
+no habrían seguido al parámetro. Hay dos funciones nuevas, que también sirven fuera del módulo paramétrico:
+
+- `kept_people_inputs(building)` dice qué entradas lee de los objetos People el gancho de un modelo (`'met'`,
+  `'clo'`, `'air_speed'`; `None` si el modelo no guarda argumentos de un gancho).
+- `update_people_sensors(building)` vuelve a añadir los sensores del gancho para los objetos People tal como están
+  ahora. Hay que llamarla después de cambiar los horarios de los objetos People (o su método de cálculo de la ropa)
+  en un modelo ya preparado para un gancho; los parámetros lo hacen solos en cada simulación.
+
+**`set_pmv_input_parameters`** (`accim/sim/apmv.py`) admite ahora la velocidad del aire por temporada y un
+diccionario con una sola temporada (`{'cooling_season': 0.6}`, que antes era un error), que conserva el valor de la
+otra. Además se ha corregido un fallo: ponía el modelo de Fanger en el primer campo de modelos de confort de los
+objetos People, y en los modelos con el ACCIS ese campo tiene `AdaptiveASH55`, cuya media móvil lee un sensor del
+ACCIS, así que EnergyPlus se paraba con un error fatal. Ahora lo pone en el primer campo vacío, junto a los demás.
+
+**Medido** el 15 de julio del modelo de ejemplo de dos zonas en Sevilla (EnergyPlus 25.1, salidas horarias):
+
+- Consignas del PMV del gancho (−0,5 y 0,5), con el parámetro `activity_level_cooling_season`: con 110,7 W/persona
+  (la actividad del modelo, 1,06 met), consignas de refrigeración de 27,1 a 27,7 °C y 140,9 MJ de electricidad de
+  refrigeración; con 140 W/persona (1,34 met), de 26,1 a 27,0 °C y 154,0 MJ (un 9 % más). La fila con la actividad
+  del modelo da, dígito a dígito, los resultados del modelo sin el parámetro.
+- Un modelo al que se le cambia la ropa a 0,7 clo después de aplicar las consignas, con `update_people_sensors`, da
+  dígito a dígito los resultados del modelo preparado con 0,7 clo antes de aplicarlas: consignas de refrigeración de
+  26,0 a 26,6 °C, entre 0,9 y 1,2 K por debajo de las del modelo (0,5 clo) en todas las horas. Con el respaldo del
+  EMS del estándar 24 y EnergyPlus solo, lo mismo (de 26,4 a 27,5 °C frente a 27,8 a 29,0 °C).
+
+**La documentación**: la subsección nueva *The occupants of the People objects as parameters* de
+`docs/source/parametric_and_optimisation.rst` (con la tabla de los parámetros, un ejemplo y las reglas), y las
+secciones 4.8 y 4.9.2 de `docs/source/4_detailed use.md`.
+
+**Tests** (ninguno saltado ni rebajado): los nuevos `tests/core/test_update_people_sensors.py` (17 casos, dos con
+EnergyPlus) y `tests/parametric_and_optimisation/test_people_inputs_parameters.py` (10, uno con una simulación
+paramétrica), y 10 casos nuevos en `tests/core/test_pmv_input_parameters.py`. Han cambiado de especificación con
+esta tarea:
+
+- `tests/core/test_pmv_input_parameters.py`: el caso del diccionario con una sola temporada, que antes se rechazaba
+  por sus claves y ahora solo porque el horario de la ropa del modelo de ejemplo no se puede leer.
+- `tests/parametric_and_optimisation/test_set_setpoints_parameters.py` y `test_hook_setpoints_parameters.py`: las
+  listas de los parámetros de los cuatro tipos, que tienen los nuevos entre los del gancho y los del ACCIS.
+- `tests/parametric_and_optimisation/test_legacy_names.py`: los seis nombres nuevos, entre los que no tienen nombre
+  de accim 0.x.
+- `tests/core/test_energyplus_versions.py` (`test_people_instances_simulate_as_people_with_apmv_setpoints_and_26_2`):
+  esperaba en los objetos People:Definition del modelo de ejemplo los modelos de confort que dejaba
+  `set_pmv_input_parameters` antes de la corrección (`Fanger`, `AdaptiveCEN15251` y `Fanger`: Fanger escrito sobre
+  `AdaptiveASH55`), y ahora espera los que tenían (`AdaptiveASH55`, `AdaptiveCEN15251` y `Fanger`); el resto del
+  test no cambia. Lo encontró la primera pasada de la suite completa, que se repitió entera después.
+
+**Queda pendiente** (`TODO.md`, la entrada de las ampliaciones): el respaldo del EMS de `apply_set_setpoints`; el
+estándar 24 en `AddAccis`; el gancho más rápido del estándar 24; los objetivos y restricciones; la pestaña
+paramétrica de la GUI; y el cuaderno. Las elecciones que no ha hecho el autor (los nombres de los parámetros de una
+temporada, que la temporada sea la del ACCIS, que solo los tengan los tipos de los ganchos, que se rechace el horario
+que no se puede leer en vez de suponer un valor, y las tres cosas que rechaza `set_parameters`) están en
+`notes/decisions.md` como provisionales, y hay dos entradas nuevas en `TODO.md` con las preguntas que dejan abiertas.
+
+## 91. El respaldo del EMS para las consignas del SET de `apply_set_setpoints`
+
+Séptima de las ampliaciones del 9 de diciembre. El estándar 24 tenía desde el 18 de noviembre un respaldo en el EMS
+(`apply_sun2026_setpoints(ems_fallback=True)`): un programa que ajusta las consignas de cada zona a partir del SET del
+modelo de Pierce que calcula EnergyPlus, con el que sus modelos se simulan con EnergyPlus solo. Las consignas del SET
+de `apply_set_setpoints` no lo tenían: sus modelos necesitaban siempre el gancho y la API de Python de EnergyPlus, es
+decir, un proceso nuevo por simulación en el módulo paramétrico, unos 13 s por día del modelo de ejemplo con la
+bisección, y ninguna forma de simularlos con las versiones de EnergyPlus anteriores a la 24.2.
+
+**Qué hace** (`accim/sim/comfort_hooks.py`, `accim/sim/ems/set_feedback.py`).
+
+```python
+from accim.sim import comfort_hooks as ch
+
+ch.apply_set_setpoints(building, set_cooling_setpoint=27, set_heating_setpoint=21,
+                       method='bisection', tr_mode='zone', ems_fallback=True)
+# ems_relaxation=0.5 y ems_slope=1.0 por defecto, como en el estándar 24
+```
+
+Con `ems_fallback=True`, cada zona recibe el programa `SetSETFeedback_<zona>` del estándar 24, sin sus líneas del TSV
+causal. En cada paso de tiempo lee el SET de Pierce de EnergyPlus del paso anterior y la temperatura operativa de la
+zona, estima cada consigna como la temperatura operativa cuyo SET sería la consigna del SET si el SET creciera
+`ems_slope` K por cada K de temperatura operativa, y mueve la consigna una fracción `ems_relaxation` del camino hasta
+esa estimación. Los objetos People reciben el modelo de Pierce y la salida de su SET. El modelo guarda `ems_fallback`,
+`ems_relaxation` y `ems_slope` junto a los argumentos de su gancho; `modify_set_setpoints` cambia los dos últimos,
+rechaza `air_speed_heating` en estos modelos y reescribe los programas con las consignas del SET que guarda el modelo
+(también con `set_midpoint` y `set_band`).
+
+- Con EnergyPlus solo (`run_ep(backend='ems')`, EP-Launch, las versiones anteriores a la 24.2), las consignas son las
+  del respaldo. Tres días del modelo de ejemplo tardan 3 s, frente a 40 s con el gancho por bisección.
+- Con la API y el gancho que guarda el modelo (`run_ep(backend='api')`), manda el gancho, y los resultados son, dígito
+  a dígito, los del modelo sin el respaldo.
+- accim sin pythermalcomfort prepara y modifica estos modelos: el gancho por bisección no calcula ningún SET hasta que
+  se ejecuta.
+
+**Qué necesita, y por qué es un error y no un cambio silencioso.** El SET de EnergyPlus usa la tasa metabólica, la
+ropa y la velocidad del aire de los horarios de los objetos People, y la temperatura radiante media de cada zona. Un
+respaldo basado en él solo puede seguir al gancho que lee lo mismo: `method='bisection'`, `tr_mode='zone'`, y `met`,
+`clo`, `air_speed` y `air_speed_heating` a `None`. Con cualquier otra combinación (los valores por defecto de la
+función son `method='table'` y `tr_mode='equal_air'`), la función da un `ValueError` que nombra los argumentos que no
+valen, antes de tocar el modelo. La alternativa, cambiar esos argumentos en silencio, habría dado un modelo distinto
+del pedido.
+
+**Cuánto se parece al gancho.** Medido el 10 de diciembre con el modelo de ejemplo de dos zonas en Sevilla (aire
+acondicionado completo, EnergyPlus 25.1, consignas del SET de 21 y 27 °C; 1,06 met, 0,5 clo en verano y 1,0 clo en
+invierno). Las cifras son las del respaldo respecto del gancho, con las consignas sin la tolerancia, en las dos zonas:
+
+| Medición | Consigna de refrigeración mientras la zona se enfría (media) | Electricidad de refrigeración |
+|---|---|---|
+| 15 a 17 de julio | 0,12 K por debajo | +1,0 % (486,7 frente a 481,8 MJ) |
+| Semana del 15 al 21 de julio | 0,15 y 0,17 K por debajo | +2,7 % (1012,7 frente a 986,4 MJ) |
+| La misma semana, con las ventanas cerradas | 0,10 y 0,12 K por debajo | +0,7 % (1241,4 frente a 1233,2 MJ) |
+| Semana del 8 al 14 de enero, con las ventanas cerradas | 0,18 y 0,17 K por debajo | +4,9 % (530,7 frente a 505,8 MJ) |
+| La misma, con `ems_slope=0.78` | 0,12 y 0,11 K por debajo | +4,2 % (526,8 frente a 505,8 MJ) |
+| Semana del 8 al 14 de enero, con las ventanas del modelo | 0,35 y 0,29 K por debajo | +74,5 % (423,3 frente a 242,5 MJ) |
+| La misma, con `ems_slope=0.78` | 0,18 y 0,20 K por debajo | +28,1 % (310,7 frente a 242,5 MJ) |
+
+Lo que dicen esas cifras:
+
+- Mientras una zona se enfría, la consigna del respaldo queda entre 0,10 y 0,35 K por debajo de la del gancho. La
+  mayor parte es la diferencia entre los dos SET: en esos pasos de tiempo, el de EnergyPlus queda entre 0,12 y 0,19 K
+  por encima del de pythermalcomfort.
+- La consigna que está lejos de la zona es una extrapolación con la pendiente. 1,0 K de SET por K encaja con los 0,5
+  clo del verano, y alrededor de 0,8 con los 1,0 clo del invierno: con la pendiente por defecto, en enero la consigna
+  de refrigeración queda 0,6 K por debajo de la del gancho de media y la de calefacción 1,0 K por encima. `ems_slope`
+  es un único número para toda la simulación.
+- Donde otro control conmuta cerca de una consigna, los resultados son sensibles a esas décimas. Las ventanas del
+  modelo de ejemplo tienen un control propio que las abre por encima de 24 °C de temperatura del aire, en torno a las
+  consignas de refrigeración del invierno, y las dos simulaciones las abren en pasos de tiempo distintos (en la semana
+  de enero, 131 con el gancho, 56 con el respaldo y 94 con `ems_slope=0.78`). De ahí las diferencias grandes de esa
+  semana; con las ventanas cerradas todo el tiempo, la diferencia baja al 4,9 %.
+- Con 1,2 met (126 W/persona), las consignas de refrigeración del respaldo quedan 0,9 K por debajo de las del gancho,
+  y la electricidad de refrigeración un 12,2 % por encima. Es el límite ya conocido del SET de EnergyPlus, que solo
+  coincide con el de pythermalcomfort hasta alrededor de 1,05 met.
+
+El gancho sigue siendo la referencia; el respaldo es una aproximación suya que EnergyPlus ejecuta solo.
+
+**El módulo paramétrico** (`accim/parametric_and_optimisation`). `setpoints_arguments` admite `ems_fallback`,
+`ems_relaxation` y `ems_slope` con `'set setpoints'`, y besos simula esos modelos con EnergyPlus solo, sin un proceso
+nuevo por simulación. `'set setpoints'` tiene dos parámetros más, `ems_relaxation` y `ems_slope` (37 en total), que
+solo admiten los modelos con el respaldo. Esos modelos, a cambio, no admiten `set_met`, `set_clo`, `set_air_speed` ni
+`set_air_speed_heating`: sus ocupantes son los de los objetos People, con los parámetros de la sección 90.
+
+```python
+parametric = ParametricSimulation(
+    buildings=[building], epws=['Seville.epw'], parameters_type='set setpoints',
+    output_frequencies=['hourly'], script_type='vrf_ac',
+    setpoints_arguments={'set_cooling_setpoint': 27, 'set_heating_setpoint': 21,
+                         'method': 'bisection', 'tr_mode': 'zone', 'ems_fallback': True},
+)
+parametric.set_parameters(accis_params_dict={'set_midpoint': (23.0, 25.0), 'set_band': (4.0, 8.0)})
+```
+
+Ningún gancho comprueba las consignas de un modelo que EnergyPlus simula solo, así que accim lo hace antes de cada
+simulación: lee del fichero las consignas del SET que guarda el modelo y da el `ValueError` del gancho si la de
+calefacción no es menor que la de refrigeración (`patches._check_feedback_setpoints`). Hace falta en las
+optimizaciones, cuyos valores no se conocen de antemano.
+
+**La interfaz gráfica** (`accim/gui`). En la pestaña «3. Setpoints of a hook», la casilla del respaldo y los campos de
+su relajación y de su pendiente valen también con las consignas `set`. La nota de la pestaña dice qué necesita el
+respaldo del SET; el formulario no lo comprueba, y se muestra el error de la función.
+
+**Otros cambios pequeños.** Los mensajes que hablaban del respaldo como algo exclusivo del estándar 24 nombran ahora
+las dos funciones (el error de `run_ep(backend='ems')`, el `MissingHookWarning` y los errores del módulo paramétrico).
+La comprobación 4 de `verify_accim_simulation` no comprueba las zonas simuladas con el respaldo, igual que con el
+estándar 24. Y se ha corregido una frase de la docstring de `run_ep`, que decía que los dos backends simulan estos
+modelos con las consignas del respaldo: con la API se usan las del gancho que guarda el modelo.
+
+**La documentación**: la parte nueva *The fallback of the EMS: `ems_fallback=True`* de la sección 4.9.2 de
+`docs/source/4_detailed use.md` (qué necesita, las mediciones y sus límites), las menciones del respaldo en las
+secciones 4.6.1, 4.9.1, 4.9.3 y 4.10, y un ejemplo nuevo con `'set setpoints'` y el respaldo en
+`docs/source/parametric_and_optimisation.rst`.
+
+**Tests** (ninguno saltado ni rebajado): los nuevos `tests/core/test_set_fallback.py` (9 casos, tres con EnergyPlus:
+los tres días de julio y de enero frente al gancho, y el modelo de ejemplo de EnergyPlus 9.6) y
+`tests/parametric_and_optimisation/test_set_fallback_parameters.py` (6, uno con una simulación paramétrica), un caso
+nuevo en `tests/core/test_gui.py` y dos modelos nuevos en `tests/core/test_verify_hook_setpoints.py`. Han cambiado de
+especificación con esta tarea:
+
+- `tests/core/test_hook_arguments.py`: `ems_slope` en un modelo de `apply_set_setpoints` sin el respaldo daba «cannot
+  change ems_slope» y ahora da el error del modelo sin el respaldo (y hay un caso nuevo: `ems_fallback` no se puede
+  cambiar).
+- `tests/parametric_and_optimisation/test_set_setpoints_parameters.py`: la lista de los parámetros de `'set
+  setpoints'`, con los dos nuevos (la usa también `test_people_inputs_parameters.py`, que no cambia), y
+  `ems_fallback`, que era el ejemplo de argumento que `apply_set_setpoints` no tenía (ahora lo es `comfort_mode`).
+- `tests/parametric_and_optimisation/test_hook_setpoints_parameters.py`: el mensaje para los modelos de una versión de
+  EnergyPlus anterior a la 24.2.
+- `tests/core/test_gui.py`: `ems_fallback` era un campo que el formulario descartaba con las consignas `set` (ahora lo
+  es `tsv_limit`), y el modelo del SET con el respaldo está entre los que simula `run_ep` en el test de la carpeta.
+- `tests/core/test_verify_hook_setpoints.py`: la comprobación 4 sin el gancho incluye el modelo del SET con el
+  respaldo (el módulo simula doce modelos en vez de diez).
+
+**Queda pendiente** (`TODO.md`): el estándar 24 en `AddAccis`; el gancho más rápido del estándar 24; los objetivos y
+restricciones; la pestaña paramétrica de la GUI; y el cuaderno. Las elecciones que no ha hecho el autor (que el
+respaldo exija, con un error, el gancho que lee lo mismo que EnergyPlus; los valores por defecto 0,5 y 1,0 y una sola
+pendiente para toda la simulación; que el modelo no tenga las salidas del TSV causal; que accim compruebe las
+consignas en el módulo paramétrico; y que la GUI no compruebe lo que necesita el respaldo) están en
+`notes/decisions.md` como provisionales, y hay una entrada nueva en `TODO.md` que pregunta por la pendiente.
+
+## 92. El estándar de confort 24 (INT Sun2026 SET) en `AddAccis`
+
+Octava de las ampliaciones del 9 de diciembre, y la entrada «`AddAccis` with comfort standard 24 and the fallback of
+the EMS» de `TODO.md`, que se cierra. Hasta ahora, el estándar 24 (la banda causal del SET de Sun, Brager y Schiavon,
+2026) no tenía código EMS y `AddAccis` daba un `ValueError` con él. Sus modelos se hacían en dos pasos: el IDF de
+salida de otro estándar y, después, `apply_sun2026_setpoints`. El resultado llevaba el nombre de ese otro estándar en
+el fichero, y su temperatura de confort y sus límites de aplicabilidad en los resultados.
+
+**Qué hace** (`accim/sim/accis.py`, `accim/sim/generation.py`).
+
+```python
+from accim.run import run_ep
+from accim.sim import accis
+
+accis.AddAccis(
+    script_type='vrf_ac', supply_air_temp_input_method='temperature difference', keep_existing_outputs=False,
+    output_type='standard', output_frequencies=['hourly'], setpoint_type='temperature',
+    comfort_standard=[1, 24], category=[1, 80], comfort_mode=[1, 2],
+    set_offset=2.5,                      # modo de confort 2 del 24: el SET neutro (23,6 °C) ∓ 2,5 K
+    heating_setpoint_minimum=18.0,
+    confirm=True)
+# 4 IDF de salida: INT EN16798 (CA_1, CM_1 y CM_2) e INT Sun2026 SET (CA_80, CM_1 y CM_2)
+run_ep(backend='api', only_accim_idfs=True, confirm=True, energyplus_version='auto')   # el 24, con su gancho
+```
+
+Cada IDF de salida del estándar 24 es el modelo con el ACCIS preparado por `apply_sun2026_setpoints(...,
+ems_fallback=True)`: el mismo código del gancho y del respaldo que en los dos pasos, en uno solo. Lleva `CS_INT
+Sun2026 SET` en el nombre y guarda los argumentos de su gancho, de modo que:
+
+- con `run_ep(backend='api')` se simula con el gancho, que invierte el SET de pythermalcomfort en cada paso de tiempo;
+- con EnergyPlus solo (el backend por defecto de `run_ep`, EP-Launch), las consignas son las del respaldo del EMS, que
+  sigue a las del gancho a partir del SET de Pierce de EnergyPlus.
+
+**Los argumentos nuevos.** Son cuatro, con un valor cada uno para todos los IDF de salida del estándar 24, y `None`
+por defecto:
+
+| Argumento | Qué es | Con `None` |
+|---|---|---|
+| `tsv_limit` | Semiancho de la banda de TSV | 0,5, la del artículo (0,7 y 1,0 son extrapolaciones, con aviso) |
+| `set_offset` | Modo de confort 2: separación de las consignas respecto del SET neutro de 23,6 °C (K de SET) | El modo 2 no da ningún IDF de salida, con un aviso |
+| `ems_relaxation` | Fracción del camino hasta su estimación que recorre cada consigna del respaldo en cada paso de tiempo | 0,5 |
+| `ems_slope` | Crecimiento del SET por K de temperatura operativa con el que el respaldo estima las consignas (K/K) | 1,0 |
+
+Las categorías son 80 y 90 (las dos dan la banda del artículo, ±0,5) y los modos de confort, 1 (`'SET band'`) y 2
+(`'SET neutral +/- offset'`), solo con `setpoint_type='temperature'`. Los cuatro argumentos no van en el nombre de los
+ficheros (para distinguir los de dos llamadas está `name_suffix`), y las preguntas de `AddAccis` no los piden, así que
+tampoco ofrecen el estándar 24. Se comprueban antes de leer ningún modelo, y cada IDF de entrada se comprueba antes de
+escribir ninguno de salida: el gancho y el modelo de Pierce necesitan los horarios de los objetos People, y el error
+nombra el IDF de entrada. Los argumentos que se dan sin que ningún IDF de salida los use producen un aviso.
+
+**Qué tienen sus zonas.**
+
+- *Las consignas del gancho o las del respaldo.* El código EMS del estándar 24 (el subprograma `SetAST_CS24_0`, que
+  solo tienen los modelos preparados para él) pone las de los pasos de tiempo en los que ninguno de los dos las da: el
+  primero de cada entorno con EnergyPlus solo, y los que tienen un nivel de actividad 0. Son las consignas estáticas
+  de la zona, `static_heating_setpoint` y `static_cooling_setpoint` (20 y 28 °C por defecto, las mismas entradas
+  `StaticAHST` y `StaticACST` de JPN Aqilah 2025).
+- *Ni temperatura de confort ni límites de aplicabilidad*, porque el modelo no los da. `Comfort Temperature_<zona>`
+  vale 0 y los límites valen 50, que es lo que ya recibía cualquier estándar sin rama propia en esos programas. En
+  consecuencia, los contadores con aplicabilidad cuentan todas las horas como `Discomfortable Non Applicable Cold
+  Hours_<zona>`. Las horas dentro de las consignas son las de los contadores sin aplicabilidad (`Comfortable Hours_No
+  Applicability_<zona>`, `Occupied Comfortable Hours_No Applicability_<zona>`) y las de `HoursInCausalBand_<zona>`.
+- *El estándar 24 en todas las zonas*, con una categoría y un modo de confort, porque el gancho pone las consignas de
+  todas las zonas del modelo con una sola banda. `zone_arguments` no puede darles otro estándar, categoría o modo, ni
+  dar el 24 a las zonas de los demás IDF de salida (un `ValueError` antes de escribir nada). El resto de los
+  argumentos por zona sí vale.
+
+Los IDF de salida de los demás estándares no cambian: son, byte a byte, los de una llamada sin el 24, y los 31
+ficheros anteriores del *golden master* siguen iguales.
+
+**Dónde no se comporta como los demás estándares, y cómo lo dice.**
+
+- `modify_accis` no da el estándar 24 a una zona, porque le faltarían los objetos del gancho, ni cambia la categoría o
+  el modo de confort de las zonas que lo tienen: son los del gancho, y los cambia `modify_set_setpoints`, que ahora
+  los escribe también en las entradas `CAT` y `ComfMod` de las zonas. El resto de los argumentos de esas zonas se
+  cambia como en cualquier otra, y una zona puede dejar el estándar 24 (queda como un modelo de los dos pasos).
+- En el módulo paramétrico, los parámetros `comfort_standard`, `category` y `comfort_mode` dan un `ValueError` en los
+  mismos casos. Antes, el parámetro del estándar ponía el 24 en un modelo sin su código EMS y EnergyPlus se paraba en
+  el primer paso de tiempo.
+- `get_setpoint_ems_code`, `print_setpoint_ems_code` y `get_setpoint_ems_programs` dan el código del estándar 24, con
+  una cabecera que explica qué es. `compute_setpoints` lo admite solo con las consignas del gancho (`hook_setpoints`),
+  porque sin ellas daría las estáticas como si fueran las del modelo.
+- El mensaje de `hook_comfort_standard_error(24)` ya no dice que el estándar «no tiene código EMS», sino que necesita
+  los objetos del gancho y del respaldo, y cómo conseguirlos.
+
+**La interfaz gráfica** (`accim/gui`). El estándar 24 está en la lista de estándares de la pestaña de `AddAccis`, con
+cuatro campos para sus argumentos que se activan con él. No está en la tabla de las zonas.
+
+**Cuánto se parece al modelo de los dos pasos, y el respaldo al gancho.** Medido el 10 de diciembre con el modelo de
+ejemplo en Sevilla (EnergyPlus 25.1, del 15 al 17 de julio, 6 pasos de tiempo por hora; categoría 80 y modo 1, con los
+valores por defecto):
+
+- El IDF de salida es, objeto a objeto, el modelo de los dos pasos sobre JPN Aqilah 2025 en modo 0 (cuyas consignas
+  son las mismas estáticas), salvo los programas EMS del estándar.
+- Sus resultados coinciden dígito a dígito con los dos backends, salvo 17 de las 118 columnas: la temperatura de
+  confort, los límites de aplicabilidad y las horas con aplicabilidad. Lo mismo ocurre en modo mixto, con EnergyPlus
+  solo, en tres días de mayo en los que las ventanas se abren.
+- Una simulación de esos tres días de julio tarda 2 s con EnergyPlus solo y 50 s con el gancho.
+- A partir del segundo día, las consignas de refrigeración del respaldo quedan 0,20 y 0,22 K por encima de las del
+  gancho de media (0,38 K en valor absoluto, 1,4 K como máximo), y las de calefacción, 0,06 y 0,08 K por encima (0,12
+  y 0,21 K en valor absoluto).
+- La comprobación 4 de `verify_accim_simulation`, sobre el IDF simulado con su gancho, no encuentra ninguna
+  discrepancia en los 432 pasos de tiempo. Necesita las salidas que leen los sensores del gancho, que `AddAccis` no
+  pide: las añade `add_people_input_outputs`.
+
+**La documentación**: la parte nueva *Comfort standard 24 in `AddAccis`* de la sección 4.9.3 de
+`docs/source/4_detailed use.md`, con dos ejemplos ejecutados tal como están escritos; las secciones 4.2 (los
+argumentos y la tabla de los estándares), 4.2.1, 4.3, 4.6.1, 4.9 y 4.10; y un párrafo en
+`docs/source/parametric_and_optimisation.rst`.
+
+**Tests** (ninguno saltado ni rebajado): el nuevo `tests/core/test_sun2026_add_accis.py` (14 casos, dos con
+EnergyPlus: los tres días de julio con los dos backends y la comprobación 4, y los tres de mayo en modo mixto, frente
+al modelo de los dos pasos), dos casos nuevos en `tests/core/test_gui.py` y dos configuraciones nuevas del *golden
+master* (`b23_vrf_ac_sun2026` y `b24_vrf_mm_sun2026_arguments`, 33 en total), que `runner.py write --legacy` se salta
+porque accim 0.x no puede ejecutarlas. Han cambiado de especificación con esta tarea:
+
+- `tests/core/test_sun2026_set.py`: `test_comfort_standard_24_has_no_ems_code`, que fijaba que `AddAccis`, los
+  argumentos por zona, el código EMS de las consignas y la lista de la GUI rechazaban el estándar 24, pasa a llamarse
+  `test_comfort_standard_24_needs_the_objects_of_its_hook`, y fija el mensaje nuevo y que los cuatro lo admiten.
+- `tests/core/test_ems_code.py` y `tests/core/test_zone_arguments.py`: el caso del estándar 24 de sus tablas esperaba
+  «has no EMS code». Ahora hay casos con lo que sigue sin valer (el modo de confort 3 y la categoría 85) y, en el
+  segundo, uno con sus argumentos válidos.
+
+**Queda pendiente** (`TODO.md`): el gancho más rápido del estándar 24 (los 50 s frente a 2 s de arriba); los objetivos
+y restricciones; la pestaña paramétrica de la GUI; y el cuaderno. Las elecciones que no ha hecho el autor están en
+`notes/decisions.md` como provisionales: las consignas estáticas como código EMS del estándar; que no tenga
+temperatura de confort ni límites de aplicabilidad; cuatro argumentos con un solo valor; que el modo 2 sin
+`set_offset` no dé IDF de salida; que el respaldo no sea opcional; y lo que rechazan `zone_arguments`, `modify_accis`
+y los parámetros. Una entrada nueva de `TODO.md` le pregunta dos de ellas: si las horas de sus zonas deben contarse
+como aplicables, y si `AddAccis` debe pedir las salidas que necesita la comprobación 4.
+
+## 93. Un gancho más rápido para el estándar de confort 24: el SET con la función del modelo de dos nodos de pythermalcomfort
+
+Novena de las ampliaciones del 9 de diciembre («A faster hook of comfort standard 24» de `TODO.md`). El gancho del
+estándar 24 calcula las consignas por bisección del SET en cada zona y en cada paso de tiempo, y un año del modelo de
+ejemplo tardaba 7 min 30 s con él, frente a 33 s con EnergyPlus solo. La entrada pedía medir primero dónde se iba el
+tiempo.
+
+**Dónde se iba** (medido el 10 de diciembre con pythermalcomfort 4.8.1). No era el modelo de dos nodos, ni la
+bisección, ni las primeras llamadas de numba. Nueve décimas partes del tiempo de cada SET eran lo que `set_tmp` hace
+alrededor del modelo en cada llamada: valida las entradas dos veces (en `set_tmp` y en `two_nodes_gagge`) y construye
+un `numpy.vectorize` de la función compilada del modelo. Una llamada con las dos temperaturas de un paso de la
+bisección tardaba 208 µs, de los que la función del modelo gastaba unos 15.
+
+Además, tres cuartas partes de las llamadas del gancho en una simulación de tres días son las de los días de diseño
+del dimensionado y sus días de calentamiento. Por eso la mayor parte del tiempo de una simulación corta no depende de
+su duración.
+
+**Qué cambia** (`accim/sim/comfort_hooks.py`).
+
+- `standard_effective_temperature` llama directamente a la función que `set_tmp` llama para cada conjunto de entradas
+  (`_gagge_two_nodes_optimized`, compilada por numba), con los mismos argumentos y con la presión de vapor calculada
+  igual que en `two_nodes_gagge`. El SET es el mismo número, bit a bit; por tanto, las consignas y los resultados de
+  las simulaciones no cambian.
+- Esa función no forma parte de la interfaz de pythermalcomfort. Por eso el primer SET de cada proceso la compara con
+  `set_tmp` en cinco conjuntos de entradas y solo la usa si coinciden. Si no está donde la tiene pythermalcomfort
+  4.8.1, si admite otros argumentos o si da otro SET, accim avisa (`UserWarning`) y calcula todos los SET con
+  `set_tmp`, como antes: los resultados son los mismos y las simulaciones, más lentas.
+- La variable de entorno `ACCIM_SET_TMP` (cualquier valor salvo vacío y `0`) pide `set_tmp` en todos los SET, por
+  ejemplo para comparar. La heredan los procesos de las simulaciones.
+- Las entradas que no dan los ganchos (listas, `None`, cadenas, posturas distintas de `'sitting'` y `'standing'`)
+  siguen yendo a `set_tmp`, con sus comprobaciones y sus errores.
+- La bisección de los cuatro ganchos (`_bisect`) hace su aritmética con números de Python en vez de con matrices de
+  numpy de dos valores: da las mismas temperaturas y tarda 0,1 ms menos.
+
+```python
+import os
+from accim.sim import comfort_hooks as ch
+
+ch.standard_effective_temperature(25.0, 25.0, 0.1, 50.0, 1.1, 0.5)   # 24.19710463905256, el SET de set_tmp
+os.environ['ACCIM_SET_TMP'] = '1'   # antes del primer SET del proceso: todos los SET con set_tmp
+```
+
+**Tiempos** (el servidor sin nada más en marcha; modelo de ejemplo de dos zonas en Sevilla, EnergyPlus 25.1).
+
+| Qué se mide | Con `set_tmp` | Ahora |
+|---|---|---|
+| Un SET de dos temperaturas | 208 µs | 30 µs |
+| Una bisección de las dos consignas de una zona | 2,81 ms (2,96 ms con la bisección anterior) | 0,43 ms |
+| La tabla de `SetSetpointHook(method='table')` | 0,25 s | 0,04 s |
+| Tres días de julio con el gancho del estándar 24 (salidas por paso de tiempo) | 43 s | 14 a 15 s |
+| Dos días con `'sun2026 setpoints'` (proceso propio, salidas horarias) | 44 s | 17 s |
+| Un año con `'sun2026 setpoints'` | 6 min 59 s | 1 min 57 s a 2 min 1 s |
+
+Con EnergyPlus solo, esos dos días y ese año tardan 2,2 y 34 s. Los ficheros de salida de EnergyPlus de los tres días
+son los mismos, dígito a dígito, con las dos formas de calcular el SET.
+
+**Qué no cambia y qué queda abierto.** Los días de diseño no se saltan, porque sus consignas forman parte del
+dimensionado. Una tabla como la de `SetSetpointHook(method='table')` no sirve para el estándar 24, cuyas consignas
+dependen de cinco entradas de cada zona en cada paso. Quedan para el autor, en una entrada nueva de `TODO.md`:
+
+- las bisecciones de los ganchos del ATHB y del PMV, que ahora son las lentas (0,57 y 0,99 ms cada una);
+- la importación de pythermalcomfort en cada proceso (de 3 a 4 s);
+- las dos lecturas del modelo con eppy en cada simulación con gancho.
+
+**Tests.** El nuevo `tests/core/test_set_function.py` (7 tests) comprueba: el SET de accim frente al de `set_tmp`, bit
+a bit, en 1700 casos; la elección de la función en el primer SET de cada proceso, con el aviso y la variable de
+entorno; las entradas que siguen yendo a `set_tmp`; la bisección frente a la anterior en 3000 casos; las consignas de
+seis ganchos; y una simulación con EnergyPlus con los mismos resultados, dígito a dígito.
+
+## 94. Objetivos y restricciones del confort del SET para las optimizaciones
+
+Décima de las ampliaciones del 9 de diciembre («Objectives and constraints of the comfort of the SET for the
+optimisations» de `TODO.md`). El autor pidió el 10 de diciembre dejar pendientes las tres ampliaciones no empezadas, y
+el 12 de diciembre pidió continuarlas de forma autónoma; esta es la primera de las tres.
+
+Los modelos con las consignas del SET dan tres salidas por zona, que el gancho (o su respaldo en el EMS) escribe en
+cada paso de tiempo: `HoursInCausalBand_<zone>` (horas ocupadas con el SET dentro de la banda causal del estándar 24),
+`TSV_causal_<zone>` (el TSV causal, 0,11·SET − 2,6) y `SETsaturated_<zone>` (horas con una consigna en un límite del
+rango de temperaturas del gancho). Hasta ahora un estudio solo podía leerlas con los reductores genéricos, zona a zona
+y sin ninguna comprobación.
+
+**Qué hay de nuevo** (`accim/parametric_and_optimisation/objectives.py`).
+
+- Tres reductores de una salida de una zona, para los dos tipos de simulación: `hours_in_causal_band` (suma de las
+  horas en banda), `mean_causal_tsv` (media del TSV causal de todo el tiempo simulado, con valores por paso de tiempo,
+  horarios o diarios) y `hours_at_setpoint_limit` (suma de las horas con una consigna en un límite; admite también las
+  salidas de los ganchos del ATHB y del PMV). Como los del malestar a largo plazo, dan un `ValueError` si la salida no
+  es la suya o si sus valores no son números finitos.
+- `SetComfort`, un lector de besos del mismo tipo que `WorstPeriodDeviation`, para un objetivo o una restricción de
+  una zona o del edificio en el periodo de simulación de cada evaluación. Lee también las horas ocupadas (`Occupied
+  Hours_<zone>`), así que no hace falta una primera simulación para fijar la cota de una restricción.
+- `RunPeriodReader`, la clase común de esos dos lectores (los que guardan el estado del modelo con el que se
+  preparan).
+- `set_output_readers(..., readers=[...])` (`accim/parametric_and_optimisation/main.py`): lectores de besos dados como
+  objetos, que van detrás de los de los dos data frames. Así un lector de varias salidas puede ser un objetivo; antes
+  solo podía ser una restricción o un `add_output`.
+
+| Métrica de `SetComfort` | Qué da |
+|---|---|
+| `'hours in causal band'` | Horas ocupadas con el SET dentro de la banda (h) |
+| `'hours outside causal band'` (por defecto) | Horas ocupadas con el SET fuera de la banda (h) |
+| `'percentage in causal band'` y `'percentage outside causal band'` | Esas horas sobre las horas ocupadas de la evaluación (%) |
+| `'mean causal TSV'` | Media del TSV causal de las horas ocupadas |
+| `'mean absolute causal TSV'` | Media de su valor absoluto en las horas ocupadas |
+| `'hours at setpoint limit'` | Horas, ocupadas o no, con una consigna del SET en un límite del rango (h) |
+
+Para el edificio, las horas son la suma de las de sus zonas, y los porcentajes y las medias son los de las horas
+ocupadas de todas ellas.
+
+```python
+from accim.parametric_and_optimisation.objectives import SetComfort
+
+optim = OptimisationSimulation(..., parameters_type='sun2026 setpoints',
+                               setpoints_arguments={'comfort_mode': 2, 'set_offset': 2})
+optim.set_parameters(accis_params_dict={'set_offset': (1.0, 5.0)})      # K de SET desde el SET neutro
+fuera = SetComfort(zone='Building', metric='hours outside causal band')
+optim.set_output_readers(df_output_meter=readers_meters, readers=[fuera])
+optim.set_problem(
+    minimize_outputs=[True, True],          # un contador de energía y las horas fuera de la banda
+    constraints=[SetComfort(metric='percentage in causal band'),
+                 SetComfort(metric='hours at setpoint limit')],
+    constraint_bounds=['>=90', '<=0'],
+)
+```
+
+**Cómo lee `SetComfort`.** Su `setup`, que llama el evaluador de besos con su modelo, busca las zonas que tienen las
+salidas, añade al modelo las que va a leer (horarias, o por paso de tiempo con `frequency='Timestep'`) y calcula
+cuántas filas son del periodo de simulación. Después toma solo esas filas, sin las de los días de diseño, que
+EnergyPlus simula antes. Da un `ValueError` si el modelo no tiene las salidas de la métrica (las de la banda causal
+necesitan el estándar 24), no tiene la zona o no simula un único periodo. Los porcentajes y las medias dan un
+`ValueError` si las zonas no tienen horas ocupadas, en vez de devolver 0 o NaN.
+
+**Qué se midió** (12 de diciembre; modelo de ejemplo de dos zonas en Sevilla, climatización completa, EnergyPlus
+25.1).
+
+- Una semana de julio con el respaldo del EMS y los cuatro días de diseño: 115,83 de las 120 horas ocupadas del
+  edificio dentro de la banda (96,53 %), un TSV causal medio de las horas ocupadas de 0,402 (el de todas las horas de
+  la semana es 0,358 y 0,351 en cada zona) y ninguna hora con una consigna en un límite. Coinciden con los valores
+  calculados con las salidas horarias de la evaluación, sin las 96 filas de los días de diseño. Con salidas por paso
+  de tiempo salen los mismos valores (15 cifras significativas).
+- Un día de julio con el gancho: 98,6 % de las horas ocupadas dentro de la banda de ±0,5 y 96,5 % dentro de la de
+  ±1,0.
+
+**Un hallazgo que afecta a las cotas.** En el modo de confort 1 las consignas son los propios límites de la banda.
+Cuando una zona llega a su consigna, rebasa el límite durante algunos pasos de tiempo, y la salida los cuenta como
+fuera de la banda: 20 minutos de las 24 horas ocupadas del edificio con la banda de ±0,5 y 50 minutos con la de ±1,0.
+Por eso puede que ninguna evaluación cumpla una restricción del 100 % de las horas en banda. La documentación lo
+explica; la salida no se ha tocado.
+
+**Qué no cambia y qué queda abierto.** `WorstPeriodDeviation` da los mismos valores y los mismos errores (sus tests
+pasan sin cambios); solo cambia la redacción de un mensaje, que ahora dice que también puede ser un objetivo. Las
+simulaciones de `run_parametric_simulation` siguen sin poder leer estos lectores: dan un `ValueError` antes de
+simular, que ahora dice qué hacer en su lugar (para `SetComfort`, los reductores por zona). Quedan para el autor, en
+una entrada nueva de `TODO.md`:
+
+- si `run_parametric_simulation` debe poder leer estos lectores;
+- si los pasos de tiempo en que una zona rebasa el límite de la banda al llegar a su consigna deben contar como fuera
+  de la banda.
+
+**Tests.** El nuevo `tests/parametric_and_optimisation/test_set_comfort_objectives.py` (16 tests, cuatro con
+EnergyPlus) comprueba: los tres reductores y sus errores; las siete métricas de `SetComfort` para una zona y para el
+edificio, con resultados hechos a mano; sus errores; su `setup` con modelos reales; una evaluación de besos de una
+semana con días de diseño, frente a las salidas horarias; una simulación paramétrica con los reductores, frente a los
+CSV de sus simulaciones; y dos optimizaciones, una con el respaldo del EMS y otra con el gancho.
+
+## 95. Las consignas de los ganchos en el estudio paramétrico de la interfaz gráfica
+
+Undécima de las ampliaciones del 9 de diciembre («The parameters types of the setpoints of the SET in the parametric
+tab of the GUI» de `TODO.md`), y segunda de las tres que el autor pidió continuar de forma autónoma el 12 de
+diciembre.
+
+La pestaña «8. Parametric study» de la interfaz gráfica solo hacía estudios de los modelos predefinidos y del modelo
+personalizado de accim. Ahora hace también estudios básicos de las consignas que un gancho de la API de Python de
+EnergyPlus da al ACCIS, con los cuatro tipos de parámetros del módulo paramétrico:
+
+| Tipo de parámetros | Consignas | Función que prepara el modelo |
+|---|---|---|
+| `set setpoints` | Las del SET (sección 4.9.2) | `apply_set_setpoints` |
+| `sun2026 setpoints` | Las del estándar de confort 24, la banda causal del SET (4.9.3) | `apply_sun2026_setpoints` |
+| `athb setpoints` | Las del ATHB (4.9.1) | `apply_athb_setpoints` |
+| `pmv hook setpoints` | El PMV de Fanger como consignas de temperatura (4.9.4) | `apply_pmv_hook_setpoints` |
+
+**Qué hay de nuevo en la pestaña.**
+
+- La lista de parámetros tiene los de cada tipo: las consignas y los ocupantes del gancho (`set_cooling_setpoint`,
+  `set_midpoint`, `set_band`, `tsv_limit`, `set_offset`, `athb_cooling_setpoint`, `pmv_hook_clo`...), los horarios de
+  los objetos People (`clothing_insulation`, `activity_level`, `air_velocity` y los de cada estación) y los argumentos
+  del ACCIS que actúan sobre las consignas de un gancho (`hvac_mode`, `ventilation_control`, `setpoint_tolerance`...).
+- Un marco nuevo, «Setpoints of a hook», tiene los campos de la pestaña «3. Setpoints of a hook» para los argumentos
+  de la función que prepara el modelo (`setpoints_arguments`): son los valores que los parámetros no cambian. Solo se
+  activan los campos de la función del tipo elegido; un campo vacío deja el valor por defecto de la función, y las
+  consignas del SET hay que escribirlas, porque no tienen valor por defecto. Una nota dice qué función es y cuáles son
+  sus valores por defecto.
+- El plan es el conjunto completo de las opciones o una muestra de hipercubo latino de los rangos, como con el modelo
+  personalizado.
+- Los resultados son las sumas de los contadores de energía, como con los otros tipos.
+
+**Qué comprueba el formulario y qué comprueba el módulo paramétrico.** El formulario (`accim/gui/forms.py`) comprueba
+lo que no necesita el modelo: que `tsv_limit` tenga sus tres valores (0,5, 0,7 y 1,0) como opciones y nunca como
+rango, y que, en una muestra de hipercubo latino, los rangos de una consigna de calefacción y de la de refrigeración
+de su pareja no se solapen. En ese caso el módulo paramétrico se detiene antes de simular un plan con una fila de
+consignas cruzadas y pide quitar esas filas del plan, cosa que la interfaz no permite; por eso el formulario rechaza
+esos rangos y, para las consignas del SET, propone `set_midpoint` y `set_band`, que no pueden cruzarse. Todo lo demás
+lo comprueba el propio módulo paramétrico (`set_setpoints.check_parameters`), sin repetir sus reglas en el formulario:
+la tarea lo llama en cuanto el modelo tiene sus consignas, así que un valor que el modelo no admite (una consigna que
+cruza la del formulario, `set_offset` en el modo de confort 1, un parámetro de los ocupantes que el gancho no lee de
+los objetos People...) se muestra antes de la simulación de prueba que busca las salidas, y no después.
+
+**Qué no cambia.** Los argumentos y los pasos de los estudios de los modelos predefinidos y del modelo personalizado
+son los de antes: `parametric_arguments` solo devuelve `setpoints_arguments` con los tipos de los ganchos, y no se ha
+cambiado ningún test. Las sesiones guardadas antes se abren igual; las nuevas guardan también los campos del gancho.
+
+**Qué se midió** (12 de diciembre; modelo de ejemplo de dos zonas en Sevilla, 15 y 16 de julio, EnergyPlus 25.1; cada
+estudio lanzado con la tarea de la interfaz y los argumentos de su formulario, con dos simulaciones a la vez; los
+tiempos son los de la tarea entera).
+
+| Estudio | Refrigeración (MJ) | Tiempo |
+|---|---|---|
+| Estándar 24 con el respaldo del EMS, `tsv_limit` 0,5 y 1,0 | 283,5 y 121,0 | 34 s |
+| Estándar 24 con el gancho, `tsv_limit` 0,5 y 1,0 | 270,8 y 109,2 | 49 s |
+| SET, `set_cooling_setpoint` 26 y 28 °C | 329,1 y 266,9 | 44 s |
+| SET, hipercubo latino de `set_midpoint` y `set_band` (3 filas) | (filas aleatorias) | 57 s |
+| ATHB, `athb_cooling_setpoint` 0,3 y 0,6 | 342,9 y 281,1 | 50 s |
+| PMV del gancho, `pmv_hook_cooling_setpoint` 0,3 y 0,6 | 310,2 y 282,4 | 55 s |
+| PMV del gancho, `clothing_insulation` 0,5 y 0,9 clo | 291,3 y 374,6 | 55 s |
+| Estándar 24 con el gancho en modo mixto (`vrf_mm`), `tsv_limit` 0,5 y 1,0 con `hvac_mode` 0 y 2 | 295,4 y 295,4; 205,0 y 97,3 | 69 s |
+| Estándar 24 con el gancho y un HVAC propio (`ex_ac`), `tsv_limit` 0,5 y 1,0 | 107,7 y 10,2 | 55 s |
+| SET con un HVAC propio (`ex_ac`), `set_cooling_setpoint` 26 y 28 °C | 158,3 y 109,2 | 47 s |
+
+Los dos valores del estudio con el respaldo del EMS son los del mismo estudio hecho con Python (el ejemplo del paso 3
+de la documentación del módulo paramétrico, sección 94). El modo mixto es el tipo de script por defecto del
+formulario, y `hvac_mode` es un argumento del ACCIS (0, climatización completa; 2, modo mixto). El modelo con HVAC
+propio es el de las unidades PTAC de los tests del *golden master*, sin sus propias salidas.
+
+**Un hallazgo ajeno a esta tarea.** Con ese modelo tal cual, el estudio se detiene en la simulación de prueba que
+busca las salidas, con un error que no dice la causa (`AttributeError: 'NoneType' object has no attribute 'keys'`).
+Ocho de sus 224 objetos `Output:Variable` tienen un horario propio (`On` en el campo Schedule Name); EnergyPlus
+escribe el nombre del horario al final de sus líneas del diccionario de datos del archivo ESO, y besos no sabe leer
+esas líneas. Pasa con todos los tipos de parámetros, también con los modelos predefinidos de accim, y el código de ese
+camino es el de antes de esta tarea: sin esas ocho salidas, los estudios funcionan. No se ha cambiado nada; queda en
+una entrada nueva de `TODO.md`.
+
+**Qué queda abierto**, para el autor, en dos entradas nuevas de `TODO.md`:
+
+- si la pestaña debe dar también los resultados del confort del SET de cada zona (horas ocupadas dentro de la banda
+  causal, TSV causal medio y horas con una consigna en un límite), que hoy requieren Python;
+- qué hacer con los modelos cuyas salidas tienen un horario propio (el hallazgo de arriba, en una entrada aparte).
+
+**Tests.** 24 tests nuevos en `tests/core/test_gui.py` (dos con EnergyPlus): los parámetros del formulario frente a
+los del módulo paramétrico; los argumentos de un estudio de cada tipo y 18 formularios que se rechazan, con sus
+mensajes; la tarea, con un sustituto de la simulación que anota sus llamadas; la pestaña (campos activos con cada
+tipo, notas, sesiones); un estudio del estándar 24 con el respaldo del EMS, cuyo resultado con `tsv_limit` como
+argumento del formulario coincide cifra a cifra con el de `tsv_limit` como parámetro; y un estudio de las consignas
+del SET con su gancho.

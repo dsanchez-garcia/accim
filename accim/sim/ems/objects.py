@@ -175,7 +175,8 @@ def add_global_variables(model: AccimModel) -> None:
             _new_global_variables(model, [f'{name}_{zone}' for name in _ZONE_GLOBAL_VARIABLES_MIXED_MODE], declared)
         for window in model.windows:
             _new_global_variables(model, [f'{window}_MyVOF'], declared)
-    # The static setpoints of JPN Aqilah 2025, if the model has its EMS code (accim.sim.ems.static_setpoints)
+    # The static setpoints of JPN Aqilah 2025 (and of INT Sun2026 SET), if the model has its EMS code
+    # (accim.sim.ems.static_setpoints)
     set_static_setpoint_variables(model.idf)
     model.log('Global variables objects have been added')
 

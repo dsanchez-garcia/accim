@@ -351,7 +351,7 @@ def load_session(pickle_path: PathType) -> Dict[str, Any]:
     content, path = _read_pickle(pickle_path)
     if not (isinstance(content, dict) and 'accim_session' in content and isinstance(content.get('objects'), dict)):
         hint = (' It is a table saved with Table.save: open it with Table.load (in the graphical user interface, with '
-                '"Open a table..." in the tab "6. Table and figures").' if type(content).__name__ == 'Table' else '')
+                '"Open a table..." in the tab "7. Table and figures").' if type(content).__name__ == 'Table' else '')
         raise ValueError(f'{path} is not a session saved with save_session.{hint}')
     objects = dict(content['objects'])
     print(f'The session saved on {content.get("saved")} with accim {content.get("accim_version")} in '

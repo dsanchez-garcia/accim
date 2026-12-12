@@ -7,6 +7,10 @@
 All the output IDFs of an input IDF are the same model, with the ACCIS, and only differ in the EMS programs
 SetInputData_<zone>, with the arguments of each zone (those of the combination, or those of ``zone_arguments`` for
 some zones). :func:`set_combination` sets them in the model, which eppy then saves as each output IDF.
+
+The output IDFs of comfort standard 24, INT Sun2026 SET (since 2026-12-10), also have the objects of its hook of the
+backend of the Python API of EnergyPlus and of the feedback of the EMS that follows it, which
+:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints` writes with the arguments of :func:`hook_setpoints_arguments`.
 """
 
 import math
@@ -21,16 +25,22 @@ from accim.sim.arguments import as_list, to_day_of_year
 from accim.sim.ems.inputs import input_lines, input_programs, input_values
 from accim.sim.ems.programs import set_program_lines
 from accim.sim.ems.setast import has_setpoints
-from accim.sim.standards import COMFORT_STANDARDS, hook_comfort_standard_error
+from accim.sim.standards import COMFORT_STANDARDS, HOOK_COMFORT_STANDARDS
 
-__all__ = ['Combination', 'GenerationArguments', 'OutputIdfs', 'combinations', 'output_name', 'set_combination',
-           'zone_arguments_errors', 'zone_input_arguments']
+__all__ = ['Combination', 'GenerationArguments', 'OutputIdfs', 'combinations', 'hook_setpoints_arguments',
+           'hook_zone_arguments_errors', 'output_name', 'set_combination', 'zone_arguments_errors',
+           'zone_input_arguments']
 
 Number = Union[int, float]
 _STATIC_MODES = (0.1, 0.2, 0.3, 0.4, 0.5, 1.1, 1.2, 1.3, 1.4, 1.5)
 #: The ventilation arguments of the zones with HVACmode 0 in the output IDFs, where ventilation is not used
 _NO_VENTILATION = {'ventilation_control': 0, 'ventilation_setpoint_offset': 0, 'min_outdoor_temp_offset': 7,
                    'max_wind_speed': 6}
+#: The comfort mode of comfort standard 24 whose setpoints need ``set_offset`` ('SET neutral +/- offset',
+#: :data:`accim.sim.comfort_hooks.SUN2026_COMFORT_MODES`); that of the band of TSV, 1, does not take it
+_SET_OFFSET_COMFORT_MODES = {24: 2}
+#: The arguments of a zone that the hook of a comfort standard sets for all the zones of the model
+_HOOK_ZONE_ARGUMENTS = ('comfort_standard', 'category', 'comfort_mode')
 
 
 @dataclass
@@ -74,7 +84,8 @@ class GenerationArguments:
     heating_setpoint_minimum: Optional[Number] = None
     cooling_setpoint_maximum: Optional[Number] = None
     #: The static setpoints of the comfort standards whose standard does not give them (JPN Aqilah 2025, see
-    #: :mod:`accim.sim.ems.static_setpoints`)
+    #: :mod:`accim.sim.ems.static_setpoints`), and those of the zones of INT Sun2026 SET in the timesteps without the
+    #: setpoints of its hook
     static_heating_setpoint: Number = 20.0
     static_cooling_setpoint: Number = 28.0
     #: The limiter of the drift of the setpoints (task F2 of block F, see :mod:`accim.sim.ems.drift_limiter`); None for
@@ -85,6 +96,14 @@ class GenerationArguments:
     delta_cool: Number = 1.0
     delta_heat: Number = 1.0
     initial_T_rm_in: Optional[Number] = None  # noqa: N815
+    #: The arguments of the output IDFs of comfort standard 24, INT Sun2026 SET (since 2026-12-10), which are those of
+    #: :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`: the half-width of its band of TSV, the offset of the
+    #: setpoints from the neutral SET (comfort mode 2 only), and the relaxation and the slope of the feedback of the
+    #: EMS; None for their defaults (``set_offset`` has none: without it, comfort mode 2 gives no output IDF)
+    tsv_limit: Optional[Number] = None
+    set_offset: Optional[Number] = None
+    ems_relaxation: Optional[Number] = None
+    ems_slope: Optional[Number] = None
 
     def __post_init__(self):
         self.comfort_standard = as_list(self.comfort_standard)
@@ -99,11 +118,6 @@ class GenerationArguments:
         self.cooling_season_end = to_day_of_year(self.cooling_season_end, 'cooling_season_end')
         if self.name_suffix is None:
             self.name_suffix = ''
-        # Comfort standard 24 (INT Sun2026 SET) is set by a hook of the API backend, without EMS code (task F1)
-        for comfort_standard in self.comfort_standard:
-            reason = hook_comfort_standard_error(comfort_standard)
-            if reason is not None:
-                raise ValueError(f'AddAccis cannot write {reason}.')
 
     @classmethod
     def air_conditioned(cls, **kwargs) -> 'GenerationArguments':
@@ -158,6 +172,10 @@ def _generates(comfort_standard: int, category: Number, comfort_mode: Number) ->
     definition = definition_of(comfort_standard)
     if definition is not None:
         return category in definition.standard.categories and comfort_mode in definition.standard.comfort_modes
+    if comfort_standard in HOOK_COMFORT_STANDARDS:
+        # INT Sun2026 SET (24), whose setpoints a hook sets: its categories and comfort modes (since 2026-12-10)
+        standard = COMFORT_STANDARDS[comfort_standard]
+        return category in standard.categories and comfort_mode in standard.comfort_modes
     if comfort_standard in (1, 4, 5, 22):
         if comfort_standard in (1, 22) and category not in range(0, 4):
             return False
@@ -200,12 +218,14 @@ def _ventilation(args: GenerationArguments, comfort_standard, category, comfort_
 def combinations(args: GenerationArguments, setpoint_type: str = 'temperature') -> Iterator[Combination]:
     """The combinations of the arguments, in the order of the output IDFs.
 
-    The combinations whose comfort standard has no setpoints for the comfort mode are skipped with a warning.
+    The combinations whose comfort standard has no setpoints for the comfort mode are skipped with a warning, and so
+    are those of comfort mode 2 of comfort standard 24 ('SET neutral +/- offset') without ``set_offset``.
     """
     if setpoint_type == 'pmv':
         yield Combination(None, None, None, 0, None, None, None, None, None)
         return
     skipped = []
+    without_offset = []
     for comfort_standard in args.comfort_standard:
         if comfort_standard == 0:
             yield from _ventilation(args, 0, None, None)
@@ -219,10 +239,17 @@ def combinations(args: GenerationArguments, setpoint_type: str = 'temperature') 
                 if not has_setpoints(comfort_standard, comfort_mode):
                     skipped.append((comfort_standard, comfort_mode))
                     continue
+                if comfort_mode == _SET_OFFSET_COMFORT_MODES.get(comfort_standard) and args.set_offset is None:
+                    without_offset.append((comfort_standard, comfort_mode))
+                    continue
                 yield from _ventilation(args, comfort_standard, category, comfort_mode)
     if skipped:
         warnings.warn(f'The combinations of (ComfStand, ComfMod) {sorted(set(skipped))} have no setpoints, so no '
                       f'output IDF has been generated for them.', UserWarning, stacklevel=3)
+    if without_offset:
+        warnings.warn(f'The combinations of (ComfStand, ComfMod) {sorted(set(without_offset))} need set_offset, the '
+                      f'offset of their setpoints from the neutral SET (K), so no output IDF has been generated for '
+                      f'them.', UserWarning, stacklevel=3)
 
 
 def _x(value) -> str:
@@ -295,14 +322,18 @@ def zone_arguments_errors(arguments: Mapping[str, Any], mixed_mode: bool) -> Lis
     if comfort_standard not in COMFORT_STANDARDS:
         errors.append(f'comfort_standard {comfort_standard!r} is not a comfort standard '
                       f'(valid: {list(COMFORT_STANDARDS)})')
-    elif hook_comfort_standard_error(comfort_standard) is not None:
-        errors.append(hook_comfort_standard_error(comfort_standard))
     elif comfort_standard != 0:
         categories = COMFORT_STANDARDS[comfort_standard].categories
         if categories and category not in categories:
             errors.append(f'category {category!r} is not a category of comfort_standard {comfort_standard} '
                           f'(valid: {list(categories)})')
-        if not has_setpoints(comfort_standard, comfort_mode):
+        if comfort_standard in HOOK_COMFORT_STANDARDS:
+            # INT Sun2026 SET (24): the comfort modes of its hook (its EMS code does not depend on them)
+            comfort_modes = COMFORT_STANDARDS[comfort_standard].comfort_modes
+            if comfort_mode not in comfort_modes:
+                errors.append(f'comfort_mode {comfort_mode!r} is not a comfort mode of comfort_standard '
+                              f'{comfort_standard} (valid: {list(comfort_modes)})')
+        elif not has_setpoints(comfort_standard, comfort_mode):
             errors.append(f'comfort_standard {comfort_standard} has no setpoints with comfort_mode {comfort_mode!r}')
     hvac_mode = arguments['hvac_mode']
     if hvac_mode not in (0, 1, 2) or (hvac_mode != 0 and not mixed_mode):
@@ -312,6 +343,57 @@ def zone_arguments_errors(arguments: Mapping[str, Any], mixed_mode: bool) -> Lis
         errors.append(f"ventilation_control {arguments['ventilation_control']!r} is not valid with "
                       f"hvac_mode {hvac_mode}")
     return errors
+
+
+def hook_zone_arguments_errors(combination: Combination, zone_arguments: Mapping[str, Any]) -> List[str]:
+    """The reasons why the arguments of a zone of ``zone_arguments`` cannot be those of the zone in the output IDF of a
+    combination because of a comfort standard whose setpoints a hook sets (24, INT Sun2026 SET:
+    :data:`accim.sim.standards.HOOK_COMFORT_STANDARDS`); empty if they can.
+
+    The hook sets the setpoints of all the zones of the model, with one category and one comfort mode: in the output
+    IDFs of such a comfort standard, a zone cannot have another comfort standard, category or comfort mode (the other
+    arguments of the zones can be given: the tolerance and the limits of the setpoints, the HVAC mode...), and in the
+    other output IDFs a zone cannot have that comfort standard.
+
+    :param combination: The combination of the output IDF.
+    :param zone_arguments: The arguments of the zone in ``zone_arguments`` (not those of the combination).
+    """
+    if combination.is_pmv:
+        return []
+    number = combination.comfort_standard
+    if number in HOOK_COMFORT_STANDARDS:
+        different = [name for name in _HOOK_ZONE_ARGUMENTS
+                     if name in zone_arguments and zone_arguments[name] != getattr(combination, name)]
+        if not different:
+            return []
+        return [f'the hook of comfort standard {number} ({COMFORT_STANDARDS[number].title}) sets the setpoints of all '
+                f'the zones of the model, with one category and one comfort mode: the zone cannot have another '
+                f'{", ".join(different)} in the output IDFs of that comfort standard']
+    own = zone_arguments.get('comfort_standard')
+    if own in HOOK_COMFORT_STANDARDS:
+        return [f'comfort standard {own} ({COMFORT_STANDARDS[own].title}) cannot be that of some zones only: its hook '
+                f'sets the setpoints of all the zones of the model (give it in comfort_standard)']
+    return []
+
+
+def hook_setpoints_arguments(args: GenerationArguments, combination: Combination) -> Optional[Dict[str, Any]]:
+    """The arguments of the function that prepares the model of the output IDF of a combination whose setpoints a hook
+    sets (:data:`accim.sim.standards.HOOK_COMFORT_STANDARDS`): those of
+    :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints` for comfort standard 24, INT Sun2026 SET, always with the
+    fallback of the EMS, with which the output IDF also runs with the EMS backend; None for the other combinations.
+
+    The comfort mode and the category are those of the combination; ``tsv_limit``, ``ems_relaxation`` and ``ems_slope``,
+    those of the output IDFs; and ``set_offset``, that of the output IDFs with comfort mode 2 ('SET neutral +/-
+    offset') only, since comfort mode 1 does not take it. The other arguments of the hook have their defaults (the
+    mean radiant temperature of each zone, the bisection to 0.05 K within 10 to 40 °C...).
+    """
+    number = combination.comfort_standard
+    if combination.is_pmv or number not in HOOK_COMFORT_STANDARDS:
+        return None
+    with_offset = combination.comfort_mode == _SET_OFFSET_COMFORT_MODES.get(number)
+    return dict(comfort_mode=combination.comfort_mode, category=combination.category, tsv_limit=args.tsv_limit,
+                set_offset=args.set_offset if with_offset else None, ems_fallback=True,
+                ems_relaxation=args.ems_relaxation, ems_slope=args.ems_slope)
 
 
 def set_combination(idf, args: GenerationArguments, combination: Combination,

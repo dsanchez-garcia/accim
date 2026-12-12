@@ -119,14 +119,24 @@ def test_the_hook_sets_the_setpoints_and_the_outputs():
         assert controller.get(f'ATHB_PMV_{zone}') == ch.athb_pmv(air, radiant, 0.15, humidity, 1.2, 21.0)
         assert controller.get(f'ATHB_clo_{zone}') == ch.athb_clo(1.2, 21.0)
         assert controller.get(f'ATHB_met_{zone}') == ch.athb_met(1.2, 21.0)
+        # The relative humidity that the hook read, with which verify_accim_simulation calculates it again
+        assert controller.get(f'HookRH_{zone}') == humidity
     # With a given clothing insulation, there is no behavioural adaptation
     fixed = ch.AthbSetpointHook(['Block1_Zone1'], clo=0.6)
     fixed(controller, CALLING_POINT)
     assert controller.get('ATHB_clo_Block1_Zone1') == 0.6
-    # Without the values of the sensors, nothing is set
+    # Without the values of the sensors, no setpoint and no output of the ATHB is set, and the relative humidity that
+    # the hook read is 0 (the hook did not have it; before the output HookRH_<zone>, nothing was set)
     empty = _Controller({'RMOT': 21.0})
     hook(empty, CALLING_POINT)
-    assert empty.values == {'RMOT': 21.0}
+    assert empty.values == {'RMOT': 21.0, 'HOOKRH_BLOCK1_ZONE1': 0.0, 'HOOKRH_BLOCK1_ZONE2': 0.0}
+    # So without the running mean outdoor temperature
+    empty = _Controller({name: value for name, value in controller.values.items()
+                         if name.split('_')[:2] in (['ATHB', 'MAT'], ['ATHB', 'MRT'], ['ATHB', 'RH'])})
+    before = dict(empty.values)
+    assert len(before) == 6
+    hook(empty, CALLING_POINT)
+    assert empty.values == {**before, 'HOOKRH_BLOCK1_ZONE1': 0.0, 'HOOKRH_BLOCK1_ZONE2': 0.0}
     # After the programs, the ACCIS would not take its setpoints in the timestep
     late = _Controller({'RMOT': 21.0}, after_programs=[hook])
     with pytest.raises(RuntimeError, match='must run before the EMS programs'):
@@ -910,6 +920,26 @@ def _copy_sensors(idf, prefix, names=('MAT', 'MRT', 'RH')):
             idf.newidfobject('Output:Variable', Key_Value='*', Variable_Name=copy, Reporting_Frequency='Timestep')
 
 
+def _remove_athb_hook(idf, zones):
+    """Remove from a model of :func:`_athb_model` what stops the function of another hook, or would be twice in the
+    model with it: the sensors of the hook of the ATHB (a model with them is refused: both hooks would set the same
+    thermostats), and the variable and the outputs of the relative humidity that a hook reads (``HookRH_<zone>``),
+    which the function of each hook adds."""
+    from accim.sim.ems.hook_setpoints import HUMIDITY_PREFIX
+
+    def is_humidity(name):
+        return str(name).upper().startswith(HUMIDITY_PREFIX.upper())
+
+    for prefix in ('ATHB_MAT', 'ATHB_MRT', 'ATHB_RH'):
+        for zone in zones:
+            idf.removeidfobject(idf.getobject('EnergyManagementSystem:Sensor', f'{prefix}_{zone}'))
+    for declaration in idf.idfobjects['EnergyManagementSystem:GlobalVariable']:
+        declaration.obj[1:] = [name for name in declaration.obj[1:] if not is_humidity(name)]
+    for kind, field in (('EnergyManagementSystem:OutputVariable', 'Name'), ('Output:Variable', 'Variable_Name')):
+        for output in [output for output in idf.idfobjects[kind] if is_humidity(output[field])]:
+            idf.removeidfobject(output)
+
+
 def _athb_model(folder, monkeypatch, end_day=21, copies=False, **arguments):
     """The output IDF of AddAccis of the sample model (INT EN16798, category II, comfort mode 3, full
     air-conditioning) for 15-21 July (or until ``end_day``), with the setpoints of the ATHB and the outputs of the zones
@@ -1413,10 +1443,11 @@ def test_apply_set_setpoints_prepares_the_model(tmp_path):
     assert isinstance(hook, ch.SetSetpointHook) and sorted(hook.zones) == ZONES and hook.method == 'table'
     assert hook.keys == {'Block1_Zone1': 'Block1:Zone1', 'Block1_Zone2': 'Block1:Zone2'}
     # The sensors and the variables of the setpoints of the hook (one global variable object for each zone,
-    # accim.sim.ems.hook_setpoints), and the hours of its setpoints at the limits of their range (task A6, another one
-    # for each zone, and its output): no output of the SET with the table
+    # accim.sim.ems.hook_setpoints), and the hours of its setpoints at the limits of their range (task A6) and the
+    # relative humidity that the hook reads (HookRH_<zone>, for check 4 of verify_accim_simulation), in another one
+    # for each zone, with their outputs: no output of the SET with the table
     counts['EnergyManagementSystem:GlobalVariable'] += 2 * len(ZONES)
-    counts['EnergyManagementSystem:OutputVariable'] += len(ZONES)
+    counts['EnergyManagementSystem:OutputVariable'] += 2 * len(ZONES)
     assert {kind: len(idf.idfobjects[kind]) for kind in counts} == counts
     sensors = {s.Name: s for s in idf.idfobjects['EnergyManagementSystem:Sensor']}
     ems_outputs = {o.Name for o in idf.idfobjects['EnergyManagementSystem:OutputVariable']}
@@ -1432,6 +1463,7 @@ def test_apply_set_setpoints_prepares_the_model(tmp_path):
             assert (key, variable, 'Hourly') in requested
         assert f'SET_{zone}' not in ems_outputs
         assert f'SETsaturated_{zone}' in ems_outputs and ('*', f'SETsaturated_{zone}', 'Hourly') in requested
+        assert f'HookRH_{zone}' in ems_outputs and ('*', f'HookRH_{zone}', 'Hourly') in requested
     assert ch.set_zone_outputs('Z') == ['SET_Z', 'SETsaturated_Z']
     # The ATHB and the SET would set the same thermostats
     with pytest.raises(ValueError, match='already has the setpoints of the ATHB or of the SET'):
@@ -1468,9 +1500,7 @@ def test_the_set_setpoints_in_energyplus(tmp_path, monkeypatch):
     model, athb = _athb_model(tmp_path / 'set', monkeypatch)
     # The same model with the setpoints of the SET instead of those of the ATHB
     idf = load_idf(model)
-    for prefix in ('ATHB_MAT', 'ATHB_MRT', 'ATHB_RH'):
-        for zone in athb.zones:
-            idf.removeidfobject(idf.getobject('EnergyManagementSystem:Sensor', f'{prefix}_{zone}'))
+    _remove_athb_hook(idf, athb.zones)
     hook = ch.apply_set_setpoints(idf, set_cooling_setpoint=27, set_heating_setpoint=21, met=1.1, clo=0.5,
                                   air_speed=0.1)
     # The relative humidity that the sensor of the hook reads, copied by a program
@@ -1516,9 +1546,7 @@ def test_the_set_setpoints_by_bisection_in_energyplus(tmp_path, monkeypatch):
     pythermalcomfort_models()
     model, athb = _athb_model(tmp_path / 'set', monkeypatch, end_day=16)
     idf = load_idf(model)
-    for prefix in ('ATHB_MAT', 'ATHB_MRT', 'ATHB_RH'):
-        for zone in athb.zones:
-            idf.removeidfobject(idf.getobject('EnergyManagementSystem:Sensor', f'{prefix}_{zone}'))
+    _remove_athb_hook(idf, athb.zones)
     hook = ch.apply_set_setpoints(idf, set_cooling_setpoint=27, set_heating_setpoint=21, met=1.1, clo=0.5,
                                   air_speed=0.1, method='bisection')
     # The values that the sensors of the hook read (those of the end of the previous timestep, while the outputs of

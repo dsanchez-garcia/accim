@@ -36,6 +36,7 @@ class print_available_outputs_mod:
             frequency=None,
             out_dir: str = 'available_outputs',
             keep_out_dir: bool = False,
+            idf_writer: str = 'eppy_units_table',
     ):
         """
         A modified version of besos' print_available_outputs function.
@@ -44,6 +45,10 @@ class print_available_outputs_mod:
         :param version: Deprecated.
         :param name:
         :param frequency:
+        :param idf_writer: How eppy writes the copy of the model that besos simulates (since accim 1.2.0):
+            'eppy_units_table' (the default), with the units of the fields read from a table, which with eppy 0.6
+            writes the same file in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy',
+            eppy as it is.
         """
         # backwards compatibility
         if version:
@@ -60,8 +65,12 @@ class print_available_outputs_mod:
         if frequency is not None:
             frequency = frequency.lower()
         from besos.eplus_funcs import run_building
+
+        from accim.sim.accis import units_from_table
         patch_besos_read_eso()
-        results = run_building(building, stdout_mode="Verbose", out_dir=out_dir)
+        # besos writes the model with eppy before simulating it
+        with units_from_table(idf_writer):
+            results = run_building(building, stdout_mode="Verbose", out_dir=out_dir)
         outputlist = []
         for key in results.keys():
             if name is not None:
@@ -418,7 +427,8 @@ def identify_variable_key_pattern(
         idf_path: str,
         variable_name: str,
         epw_path: str,
-        eplus_install_dir: Optional[str] = None
+        eplus_install_dir: Optional[str] = None,
+        idf_writer: str = 'eppy_units_table',
 ) -> str:
     """
     Identifies the naming pattern (Key Index) used by EnergyPlus for a specific Report Variable.
@@ -437,6 +447,9 @@ def identify_variable_key_pattern(
     :param variable_name: The name of the Output:Variable to analyze (e.g., 'VRF Heat Pump Cooling Electricity Energy').
     :param epw_path: Path to the weather file (.epw) required for simulation.
     :param eplus_install_dir: (Optional) Path to the EnergyPlus installation directory.
+    :param idf_writer: How eppy writes the copy of the model that besos simulates (since accim 1.2.0):
+        'eppy_units_table' (the default), with the units of the fields read from a table, which with eppy 0.6 writes
+        the same file in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is.
     :return: A string representing the pattern with placeholders (e.g., '[AirConditioner:VariableRefrigerantFlow Name]').
     """
 
@@ -445,6 +458,7 @@ def identify_variable_key_pattern(
     from besos.eplus_funcs import run_building
     from besos.eppy_funcs import get_building
 
+    from accim.sim.accis import units_from_table
     from accim.sim.schedule_files import absolute_schedule_files
     patch_besos_read_eso()
     building = get_building(idf_path)
@@ -492,7 +506,9 @@ def identify_variable_key_pattern(
         # BESOS run_building tries to parse the ESO file automatically and fails on some lines.
         # We wrap it in try/except to ignore BESOS parsing errors, as we use our own parser later.
         try:
-            run_building(building, out_dir=out_dir, epw=epw_path, stdout_mode='Verbose')
+            # besos writes the model with eppy before simulating it
+            with units_from_table(idf_writer):
+                run_building(building, out_dir=out_dir, epw=epw_path, stdout_mode='Verbose')
         except ValueError as e:
             # If BESOS complains about "could not match", it means E+ finished but BESOS parser failed.
             # We can safely ignore this if the .eso file exists.

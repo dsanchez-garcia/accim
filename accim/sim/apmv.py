@@ -20,7 +20,7 @@ import os
 import warnings
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -698,6 +698,67 @@ def _seasonal_schedule_fields(heating: Any, cooling: Any, start: int, end: int) 
     return fields
 
 
+def _schedule_tokens(fields: Sequence[Any]) -> List[str]:
+    """The fields of a Schedule:Compact object as EnergyPlus reads them: ``'Until: 24:00,0.5'`` is one field in the
+    objects that this module writes, and two fields in those that eppy reads from an IDF file."""
+    return [token.strip() for token in ','.join(str(field) for field in fields).split(',') if token.strip()]
+
+
+def _seasonal_schedule_values(building: IDF, name: str, start: int, end: int) -> Optional[Tuple[float, float]]:
+    """
+    The values of the heating season and of the cooling season of a schedule that :func:`set_pmv_input_parameters`
+    writes: a Schedule:Compact object with one value for the year, or with the fields of
+    :func:`_seasonal_schedule_fields` for these days of the cooling season. They are found by writing those fields
+    again with the values of the object, in both orders, so no date is read (the fields are compared without their
+    spaces and capitals). A Schedule:Constant object has its value in both seasons. None if the model has no
+    Schedule:Compact or Schedule:Constant object with this name, or it is another schedule (other days, other
+    periods of the day or of the week).
+    """
+    if not name:
+        return None
+    constant = building.getobject('Schedule:Constant', name)
+    if constant is not None:
+        try:
+            return float(constant.Hourly_Value), float(constant.Hourly_Value)
+        except (TypeError, ValueError):
+            return None
+    schedule = building.getobject('Schedule:Compact', name)
+    if schedule is None:
+        return None
+    tokens = _schedule_tokens(schedule.fieldvalues[3:])
+    try:
+        values = [float(token) for token in tokens[3::4]]
+    except ValueError:
+        return None
+    if not values or len(tokens) != 4 * len(values):
+        return None
+    pairs = [(values[0], values[0])] if len(values) == 1 else [(values[0], values[1]), (values[1], values[0])]
+    for heating, cooling in pairs:
+        written = [_seasonal_schedule_fields(heating, cooling, start, end)]
+        if len(values) == 1:
+            written.append(['Through: 12/31', 'For: AllDays', f'Until: 24:00,{heating}'])
+        for fields in written:
+            expected = _schedule_tokens(fields)
+            if (len(expected) == len(tokens) and [float(token) for token in expected[3::4]] == values
+                    and all(''.join(one.split()).upper() == ''.join(other.split()).upper()
+                            for number, (one, other) in enumerate(zip(expected, tokens)) if number % 4 != 3)):
+                return heating, cooling
+    return None
+
+
+def _give_fanger_model(target: Any) -> None:
+    """Give the Fanger model to a People object (or to the People:Definition object of a People:Instance object) that
+    has not it, in its first field Thermal Comfort Model n Type that is empty, keeping the models that it has: those of
+    the ACCIS (AdaptiveASH55 and AdaptiveCEN15251) give the running mean outdoor temperatures that its sensors read.
+    Without an empty field, the first one gets it (as all the objects did before accim 1.2.0)."""
+    fields = [field for field in (f'Thermal_Comfort_Model_{n}_Type' for n in range(1, 8)) if hasattr(target, field)]
+    models = [str(getattr(target, field) or '').strip() for field in fields]
+    if 'FANGER' in (model.upper() for model in models):
+        return
+    empty = [field for field, model in zip(fields, models) if not model]
+    setattr(target, (empty or ['Thermal_Comfort_Model_1_Type'])[0], 'Fanger')
+
+
 def _write_compact_schedule(building: IDF, name: str, fields: List[str]) -> None:
     """Adds a Schedule:Compact object with these fields (after its type limits), replacing the one with this name (or
     the Schedule:File object of a function of the clothing insulation, :func:`_write_clothing_schedule`)."""
@@ -808,16 +869,32 @@ def set_pmv_input_parameters(
     the People object. In models of EnergyPlus 26.2 with 'People:Instance' objects, the schedules are assigned to the
     People:Instance objects, and the Fanger model is set in the 'People:Definition' objects they reference.
 
+    The People objects that get a schedule also get the Fanger model, if they have not it, in their first field Thermal
+    Comfort Model n Type that is empty: the models that they have stay. (Before accim 1.2.0 the Fanger model replaced
+    their first model; in a model with the ACCIS that is AdaptiveASH55, whose running mean outdoor temperature a sensor
+    of the ACCIS reads, and EnergyPlus stopped with a fatal error.)
+
+    In a model prepared for the setpoints of a hook that reads the inputs of the occupants from the People objects
+    (:mod:`accim.sim.comfort_hooks`), the sensors of the hook are those of the schedules that the People objects had
+    then: set these inputs before the setpoints, or call :func:`accim.sim.comfort_hooks.update_people_sensors` after
+    this function.
+
     IMPORTANT: If a parameter is set to None (default), it will NOT be modified in the IDF.
     This allows you to update only specific parameters (e.g., just air velocity) without
     overwriting existing schedules for activity or clothing.
 
     Each parameter takes one value for all the targets, or a dictionary with a value for each target (the names of
-    :func:`get_available_target_names`). Since accim 1.2.0, a value of the activity level or of the clothing
-    insulation can also be a dictionary with a value for each season, such as
+    :func:`get_available_target_names`). Since accim 1.2.0, a value of the activity level, of the clothing insulation
+    or of the air velocity can also be a dictionary with a value for each season, such as
     ``{'heating_season': 1.0, 'cooling_season': 0.5}``: the schedule has the value of the cooling season from
     ``cooling_season_start`` to the day before ``cooling_season_end``, as the cooling season of the PMV-based setpoints
     (:func:`apply_apmv_setpoints`...), so give them the same days, and that of the heating season the rest of the year.
+    A dictionary with one season only, such as ``{'cooling_season': 0.5}``, changes the value of that season and keeps
+    that of the other one, which is read from the schedule that the People object has: it must have one value for
+    the year (a Schedule:Constant object, or a Schedule:Compact object with one value until the end of the year for
+    all the days, as those of this function), or be one that this function wrote with a value for each season and the
+    same days of the cooling season (the parameters by season of the parametric module, such as
+    ``clothing_insulation_cooling_season``, set their values so).
     The clothing insulation can also be ``'dynamic_ashrae55'``: the dynamic clothing model of ASHRAE 55 (the Clothing
     Insulation Calculation Method DynamicClothingModelASHRAE55 of EnergyPlus), with which EnergyPlus calculates the
     clothing insulation of each day from the outdoor air temperature at 6 a.m., instead of reading the clothing
@@ -837,7 +914,7 @@ def set_pmv_input_parameters(
     :param clothing_insulation: Clothing insulation in clo units, a dictionary by season, 'dynamic_ashrae55' or a
         function of an outdoor temperature of ``epw`` (see :func:`clothing_insulation_values`). If None, ignores this
         parameter.
-    :param air_velocity: Air velocity in m/s. If None, ignores this parameter.
+    :param air_velocity: Air velocity in m/s, or a dictionary by season. If None, ignores this parameter.
     :param work_efficiency: Work efficiency (0.0 - 1.0). If None, ignores this parameter.
     :param verbose: If True, prints created schedules to console.
     :param cooling_season_start: The first day of the cooling season of the dictionaries by season: the day of the year
@@ -850,10 +927,11 @@ def set_pmv_input_parameters(
     :raises ValueError: If an activity level is given for a People object whose activity level has the metabolic
         correction of :func:`apply_epmv_setpoints`, which reads it from its schedule: set it before applying them.
         Also, if a dictionary by season does not have the keys 'heating_season' and 'cooling_season' only, or has a
-        value that is not a number, if 'dynamic_ashrae55' or a function is given for another parameter, if the days of
-        the cooling season are not days of the year or are the same day, or if a function of the clothing insulation
-        has no weather file or does not give valid values (:func:`clothing_insulation_values`); the model does not
-        change.
+        value that is not a number, if a dictionary with one season is given for a People object whose schedule is not
+        one that this function writes with the same days, if 'dynamic_ashrae55' or a function is given for another
+        parameter, if the days of the cooling season are not days of the year or are the same day, or if a function of
+        the clothing insulation has no weather file or does not give valid values
+        (:func:`clothing_insulation_values`); the model does not change.
     """
     # 0. The cooling season of the values by season
     season_start = _day_of_year('cooling_season_start', cooling_season_start)
@@ -871,17 +949,19 @@ def set_pmv_input_parameters(
         return isinstance(arg_val, dict) and bool(arg_val) and set(arg_val) <= set(_SEASONS)
 
     def normalize(value, arg_name):
-        # A value of the activity level or the clothing insulation for a target: None, a number,
-        # 'dynamic_ashrae55' or ('season', heating, cooling)
+        # A value of the activity level, the clothing insulation or the air velocity for a target: None, a number,
+        # 'dynamic_ashrae55' or ('season', heating, cooling), with None for the season that the dictionary has not
+        # (that of the schedule of the People object is kept)
         if isinstance(value, dict):
-            if set(value) != set(_SEASONS):
+            if not value or not set(value) <= set(_SEASONS):
                 raise ValueError(f"A dictionary by season of {arg_name} must have the keys 'heating_season' and "
-                                 f"'cooling_season' only, not {list(value)}.")
-            wrong = {season: value[season] for season in _SEASONS
-                     if isinstance(value[season], bool) or not isinstance(value[season], numbers.Real)}
+                                 f"'cooling_season' only (or one of them, to keep the value of the other season), not "
+                                 f"{list(value)}.")
+            wrong = {season: number for season, number in value.items()
+                     if isinstance(number, bool) or not isinstance(number, numbers.Real)}
             if wrong:
                 raise ValueError(f'The values of the dictionary by season of {arg_name} must be numbers: {wrong}.')
-            return ('season', value['heating_season'], value['cooling_season'])
+            return ('season', value.get('heating_season'), value.get('cooling_season'))
         if isinstance(value, str) and value.strip().lower() == _DYNAMIC_CLOTHING:
             if arg_name != 'clothing_insulation':
                 raise ValueError(f"'{_DYNAMIC_CLOTHING}' (the dynamic clothing model of ASHRAE 55) is a value of "
@@ -923,7 +1003,7 @@ def set_pmv_input_parameters(
 
     val_map_activity = map_arg_to_lookup(activity_level, 'activity', 'activity_level')
     val_map_clo = map_arg_to_lookup(clothing_insulation, 'clo', 'clothing_insulation')
-    val_map_vel = map_arg_to_lookup(air_velocity, 'vel', name='air_velocity')
+    val_map_vel = map_arg_to_lookup(air_velocity, 'vel', 'air_velocity')
     val_map_eff = map_arg_to_lookup(work_efficiency, 'eff', name='work_efficiency')
     if clothing_outdoor_metric not in CLOTHING_OUTDOOR_METRICS:
         raise ValueError(f'clothing_outdoor_metric must be one of {list(CLOTHING_OUTDOOR_METRICS)} (the hourly columns '
@@ -950,6 +1030,29 @@ def set_pmv_input_parameters(
         raise ValueError(f'The activity level of the People objects {corrected} has the metabolic correction of the '
                          f'ePMV setpoints (apply_epmv_setpoints), which reads it from their schedules: set the '
                          f'activity level with set_pmv_input_parameters before applying the setpoints.')
+
+    # A dictionary with one season keeps the value of the other season of the schedule that each People object has,
+    # which must be one of this function with the same days: they are read before changing the model
+    kept_seasons: Dict[Tuple[str, str], Tuple[float, float]] = {}
+    for people in get_people_objects(building):
+        people_keys = people_to_keys.get(people.Name.strip().upper(), [])
+        for arg_name, val_map, field in (('activity_level', val_map_activity, 'Activity_Level_Schedule_Name'),
+                                         ('clothing_insulation', val_map_clo, 'Clothing_Insulation_Schedule_Name'),
+                                         ('air_velocity', val_map_vel, 'Air_Velocity_Schedule_Name')):
+            value = val_map.get(people_keys[0]) if people_keys else None
+            if not (isinstance(value, tuple) and None in value):
+                continue
+            schedule = str(getattr(people, field, '') or '').strip()
+            found = _seasonal_schedule_values(building, schedule, season_start, season_end)
+            if found is None:
+                given = 'heating_season' if value[2] is None else 'cooling_season'
+                raise ValueError(f"A dictionary of {arg_name} with {given!r} only keeps the value of the other season "
+                                 f"of the schedule of the People object: that of '{people.Name}' "
+                                 f"({schedule or 'none'}) is not one that this function writes, with one value for "
+                                 f"the year or with a value for each season and the cooling season from the day "
+                                 f"{season_start} to the day before the day {season_end}. Give the values of both "
+                                 f"seasons.")
+            kept_seasons[(people.Name.strip().upper(), field)] = found
 
     # 3. Iterate over People and People:Instance objects
     for people in get_people_objects(building):
@@ -1008,6 +1111,10 @@ def set_pmv_input_parameters(
             else:
                 if isinstance(value, tuple):
                     _, heating, cooling = value
+                    if heating is None or cooling is None:
+                        kept_heating, kept_cooling = kept_seasons[(p_name.strip().upper(), field)]
+                        heating = kept_heating if heating is None else heating
+                        cooling = kept_cooling if cooling is None else cooling
                     fields = _seasonal_schedule_fields(heating, cooling, season_start, season_end)
                     message = (f"Set {label} for '{p_name}': {heating}{unit} in the heating season and "
                                f"{cooling}{unit} in the cooling season")
@@ -1034,6 +1141,6 @@ def set_pmv_input_parameters(
                     warnings.warn(f"People:Definition '{people.People_Definition_Name}' of People:Instance "
                                   f"'{p_name}' not found: the Fanger model could not be set.")
                 else:
-                    definition.Thermal_Comfort_Model_1_Type = 'Fanger'
+                    _give_fanger_model(definition)
             else:
-                people.Thermal_Comfort_Model_1_Type = 'Fanger'
+                _give_fanger_model(people)

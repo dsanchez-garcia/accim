@@ -53,7 +53,7 @@ def modify_timesteps(idf_object: IDF, timesteps: int) -> IDF:
           f'{timestep_prev}, and it has been modified to {timesteps}.')
 
 
-def modify_timesteps_path(idfpath: str, timesteps: int):
+def modify_timesteps_path(idfpath: str, timesteps: int, idf_writer: str = 'eppy_units_table'):
     """
     Modifies the timesteps of the idf.
 
@@ -62,12 +62,16 @@ def modify_timesteps_path(idfpath: str, timesteps: int):
     :param timesteps: The number of timesteps.
         Allowable values include 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, and 60
     :type timesteps: int
+    :param idf_writer: How eppy saves the file (since accim 1.2.0): 'eppy_units_table' (the default), with the units of
+        the fields read from a table, which with eppy 0.6 writes the same file in a fraction of the time
+        (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is.
+    :type idf_writer: str
     """
-    from accim.sim.accis import load_idf, numbers_with_all_digits
+    from accim.sim.accis import load_idf, numbers_with_all_digits, units_from_table
     building = load_idf(idfpath)
     modify_timesteps(idf_object=building, timesteps=timesteps)
     # With all the digits of the numbers of the model (eppy writes those wider than 18 characters with 7)
-    with numbers_with_all_digits():
+    with numbers_with_all_digits(), units_from_table(idf_writer):
         building.save()
 
 
@@ -98,18 +102,22 @@ def set_occupancy_to_always(idf_object: IDF) -> IDF:
         print(f'{ppl.Name} Number of People Schedule Name has been set to always occupied.')
 
 
-def set_occupancy_to_always_path(idfpath: str):
+def set_occupancy_to_always_path(idfpath: str, idf_writer: str = 'eppy_units_table'):
     """
     Sets the occupancy to always occupied for all zones with people object.
 
     :param idfpath: the path to the idf
     :type idfpath: str
+    :param idf_writer: How eppy saves the file (since accim 1.2.0): 'eppy_units_table' (the default), with the units of
+        the fields read from a table, which with eppy 0.6 writes the same file in a fraction of the time
+        (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is.
+    :type idf_writer: str
     """
-    from accim.sim.accis import load_idf, numbers_with_all_digits
+    from accim.sim.accis import load_idf, numbers_with_all_digits, units_from_table
     building = load_idf(idfpath)
     set_occupancy_to_always(idf_object=building)
     # With all the digits of the numbers of the model (eppy writes those wider than 18 characters with 7)
-    with numbers_with_all_digits():
+    with numbers_with_all_digits(), units_from_table(idf_writer):
         building.save()
 
 
@@ -497,13 +505,16 @@ def inspect_thermostat_objects(idf: IDF) -> Dict[str, List[Dict[str, Any]]]:
     return inspection_results
 
 
-def set_operative_temp_control(idf_path: str = None, idf_object=None):
+def set_operative_temp_control(idf_path: str = None, idf_object=None, idf_writer: str = 'eppy_units_table'):
     """
     Sets the thermostat control to operative temperature for all ZoneControl:Thermostat objects.
     You can provide either the path to the IDF file or the eppy/besos IDF object.
 
     :param idf_path: Path to the IDF file.
     :param idf_object: eppy or besos IDF object.
+    :param idf_writer: With ``idf_path``, how eppy saves the file (since accim 1.2.0): 'eppy_units_table' (the
+        default), with the units of the fields read from a table, which with eppy 0.6 writes the same file in a
+        fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is.
     :return: The modified IDF object if idf_object was provided, otherwise None.
     """
     if idf_path is None and idf_object is None:
@@ -537,10 +548,10 @@ def set_operative_temp_control(idf_path: str = None, idf_object=None):
             print(f"ZoneControl:Thermostat:OperativeTemperature already exists for {t_name}")
 
     if idf_path is not None:
-        from accim.sim.accis import numbers_with_all_digits
+        from accim.sim.accis import numbers_with_all_digits, units_from_table
 
         # With all the digits of the numbers of the model (eppy writes those wider than 18 characters with 7)
-        with numbers_with_all_digits():
+        with numbers_with_all_digits(), units_from_table(idf_writer):
             building.save()
         return None
     else:

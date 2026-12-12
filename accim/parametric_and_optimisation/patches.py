@@ -2,7 +2,11 @@
 
 This module injects helper behavior used by optimisation workflows, including
 capturing per-run ``in.idf`` files, storing evaluation records, optional cleanup
-of simulation outputs, and JSONL logging.
+of simulation outputs, and JSONL logging. Since accim 1.2.0, it also makes BESOS
+simulate the models whose setpoints are those of a hook of the backend of the
+Python API of EnergyPlus (the setpoints of the SET of
+:mod:`accim.sim.comfort_hooks`) with that backend and the hook that each model
+keeps (``_ensure_run_energyplus_runs_setpoint_hooks``).
 
 Usage
 -----
@@ -15,10 +19,18 @@ _ensure_run_energyplus_copies_in_idf()
 problem = _patched_to_platypus(evaluator)
 """
 
+import contextlib
 import os
 import json
 import functools
+import shutil
 from accim.parametric_and_optimisation.file_cleanup import prune_simulation_output_files
+
+#: True while BESOS simulates the models with the setpoints of a hook as the others (``_without_setpoint_hooks``)
+_SETPOINT_HOOKS_BYPASSED = False
+#: The arguments of ``besos.eplus_funcs.run_energyplus`` after the path of the model, in their order
+_RUN_ENERGYPLUS_ARGUMENTS = ('out_dir', 'epw', 'err_dir', 'schema_file', 'error_mode', 'version', 'ep_path',
+                             'expand_objects')
 
 class GlobalAllCapsDict(dict):
     """Dictionary wrapper that resolves keys case-insensitively in uppercase.
@@ -59,6 +71,236 @@ class GlobalAllCapsDict(dict):
         return super().__getitem__(key.upper())
 
 
+@contextlib.contextmanager
+def _without_setpoint_hooks():
+    """A context in which BESOS simulates the models with the setpoints of a hook as the others, with the EMS of
+    EnergyPlus and without the hook (``_ensure_run_energyplus_runs_setpoint_hooks`` does nothing in it): for the
+    simulations whose results are not read, such as the test simulation of ``get_available_outputs``, which only needs
+    the files of the available outputs (RDD and MDD), the same with and without the hook.
+
+    Usage
+    -----
+    Wrap the call of ``besos.eplus_funcs.run_building`` of such a simulation.
+
+    Examples
+    --------
+    with _without_setpoint_hooks():
+        run_building(building, out_dir='available_outputs', epw='site.epw')
+    """
+    global _SETPOINT_HOOKS_BYPASSED
+    previous = _SETPOINT_HOOKS_BYPASSED
+    _SETPOINT_HOOKS_BYPASSED = True
+    try:
+        yield
+    finally:
+        _SETPOINT_HOOKS_BYPASSED = previous
+
+
+def _setpoint_hook_zones(building_path) -> list:
+    """The zones of the model of an IDF file whose setpoints only a hook of the backend of the Python API of EnergyPlus
+    can give: those prepared for a hook (the programs ``ApplyHookSetpoints_<zone>`` of
+    :mod:`accim.sim.comfort_hooks`) without the fallback of the EMS of the setpoints of the SET; read from the text of
+    the file (none for the models that are not IDF files).
+
+    Usage
+    -----
+    Used by the patched ``run_energyplus`` to choose how each model is simulated.
+
+    Examples
+    --------
+    zones = _setpoint_hook_zones('in.idf')
+    """
+    from accim.sim.ems.hook_setpoints import hook_zones_of_file
+    from accim.sim.ems.set_feedback import feedback_zones_of_file, zones_needing_a_hook
+
+    if not str(building_path).lower().endswith('.idf'):
+        return []
+    return zones_needing_a_hook(hook_zones_of_file(building_path), feedback_zones_of_file(building_path))
+
+
+def _check_feedback_setpoints(building_path) -> None:
+    """Check the setpoints of the SET that the model of an IDF file with the fallback of the EMS keeps (the models of
+    :func:`accim.sim.comfort_hooks.apply_set_setpoints` with ``ems_fallback=True``; read from the text of the file):
+    EnergyPlus alone simulates it, without the hook, which would refuse a heating setpoint that is not lower than the
+    cooling one. The modifiers of the parameters write the setpoints one at a time, without that check, and the
+    programs of the feedback with them (:func:`accim.sim.comfort_hooks.modify_set_setpoints`).
+
+    Raises
+    ------
+    ValueError
+        If the heating setpoint of the SET that the model keeps is not lower than the cooling one (as the hook of the
+        models without the fallback, when it is made for their simulations).
+
+    Usage
+    -----
+    Called by the patched ``run_energyplus`` for the models that it does not simulate with a hook.
+
+    Examples
+    --------
+    _check_feedback_setpoints('in.idf')
+    """
+    from accim.sim.ems.hook_arguments import hook_arguments_of_file
+    from accim.sim.ems.set_feedback import feedback_zones_of_file
+
+    if not str(building_path).lower().endswith('.idf') or not feedback_zones_of_file(building_path):
+        return
+    kept = hook_arguments_of_file(building_path) or {}
+    heating, cooling = kept.get('set_heating_setpoint'), kept.get('set_cooling_setpoint')
+    # Those of apply_set_setpoints (kind 1): comfort standard 24 keeps no setpoints of the SET, which are those of its
+    # band
+    if kept.get('kind') == 1 and heating is not None and cooling is not None and not heating < cooling:
+        raise ValueError(f'set_heating_setpoint ({heating}) must be lower than set_cooling_setpoint ({cooling}): the '
+                         f'model keeps them so, with the fallback of the EMS of the setpoints of the SET, with which '
+                         f'EnergyPlus alone would simulate it with setpoints that cross each other.')
+
+
+def _run_energyplus_with_kept_hook(building_path, out_dir=None, epw=None, err_dir=None, error_mode='Silent',
+                                   ep_path=None, expand_objects=False, stdout_mode='Silent', **_ignored):
+    """Simulate the model of an IDF file with the backend of the Python API of EnergyPlus and the hook of the setpoints
+    that the model keeps, in a new process (:func:`accim.sim.energyplus_api.run_kept_hook_simulation`), as
+    ``besos.eplus_funcs.run_energyplus`` simulates the others: the output files of EnergyPlus are written in
+    ``out_dir`` with their default names (``eplusout.eso``...), and when the simulation fails, the ``.err`` file is
+    printed (unless ``error_mode`` is 'Silent'), ``out_dir`` is copied to ``err_dir`` and an error is raised.
+
+    Parameters
+    ----------
+    building_path : Union[str, os.PathLike]
+        The IDF file that BESOS has written (``in.idf``).
+    out_dir, epw, err_dir, error_mode, ep_path, expand_objects, stdout_mode
+        The arguments of ``besos.eplus_funcs.run_energyplus`` (``ep_path`` is the folder of the EnergyPlus
+        installation; the IDD is that of the installation).
+
+    Returns
+    -------
+    None
+        As ``run_energyplus``.
+
+    Raises
+    ------
+    ValueError
+        If the model keeps no arguments of a hook (a model prepared for a hook without them: the functions of accim
+        1.2.0 or later that prepare the models for the hooks of the SET, of comfort standard 24, of the ATHB and of
+        the PMV keep them).
+    RuntimeError
+        If the simulation fails.
+
+    Usage
+    -----
+    Called by the patched ``run_energyplus`` of ``_ensure_run_energyplus_runs_setpoint_hooks``.
+
+    Examples
+    --------
+    _run_energyplus_with_kept_hook('in.idf', out_dir='sim', epw='site.epw')
+    """
+    from accim.sim.accis import IDF_WRITERS, active_idf_writer
+    from accim.sim.ems.hook_arguments import hook_arguments_of_file
+    from accim.sim.energyplus_api.model_hooks import run_kept_hook_simulation
+
+    building_path = os.fspath(building_path)
+    if hook_arguments_of_file(building_path) is None:
+        raise ValueError(
+            'The model is prepared for the setpoints of a hook of the backend of the Python API of EnergyPlus (the '
+            'programs ApplyHookSetpoints_<zone> of accim.sim.comfort_hooks), and it does not keep the arguments of the '
+            'hook, so the parametric module cannot make it: EnergyPlus alone would simulate the model with the '
+            'setpoints of the comfort standard of its zones and the outputs of the hook at 0. The models keep the '
+            'arguments of the hooks of the setpoints of the SET (apply_set_setpoints), of comfort standard 24 '
+            '(apply_sun2026_setpoints), of the ATHB (apply_athb_setpoints) and of the PMV (apply_pmv_hook_setpoints) '
+            "when those functions of accim 1.2.0 or later prepare them (the parameters types 'set setpoints', "
+            "'sun2026 setpoints', 'athb setpoints' and 'pmv hook setpoints'): prepare the model again with its "
+            'function; the setpoints of the SET and comfort standard 24 can also have the fallback of the EMS '
+            '(ems_fallback=True), which needs no hook.')
+    output_directory = os.fspath(out_dir) if out_dir else os.path.dirname(os.path.abspath(building_path))
+    verbose = stdout_mode == 'Verbose'
+    if not verbose:
+        print('Running EnergyPlus with its Python API and the setpoints hook of the model (stdout output '
+              'suppressed)...')
+    # The new process writes its copy of the model as this one writes the models (the default of
+    # run_kept_hook_simulation, unless the idf_writer of the study is another one)
+    writer = {} if active_idf_writer() == IDF_WRITERS[0] else {'idf_writer': active_idf_writer()}
+    result = run_kept_hook_simulation(
+        building_path, epw, raise_errors=False, energyplus_dir=ep_path, output_directory=output_directory,
+        output_prefix='eplus', output_suffix='L', readvars=False, expand_objects=bool(expand_objects),
+        verbose=verbose, **writer)
+    if result.success:
+        return None
+    # As besos.eplus_funcs.run_energyplus does when EnergyPlus fails
+    if error_mode != 'Silent':
+        err_file = os.path.join(output_directory, 'eplusout.err')
+        if os.path.exists(err_file):
+            with open(err_file, 'r', errors='replace') as file:
+                print(file.read())
+    if err_dir is not None and os.path.exists(output_directory) \
+            and os.path.abspath(os.fspath(err_dir)) != os.path.abspath(output_directory):
+        if os.path.exists(err_dir):
+            shutil.rmtree(err_dir)
+        shutil.copytree(output_directory, err_dir)
+    raise RuntimeError(f'The simulation with the Python API of EnergyPlus and the setpoints hook of the model failed: '
+                       f'{result.error}')
+
+
+def _ensure_run_energyplus_runs_setpoint_hooks():
+    """Patch BESOS so that it simulates the models whose setpoints are those of a hook with the hook.
+
+    BESOS writes each model to a temporary file and runs EnergyPlus on it (``run_energyplus``), whose EMS cannot run
+    the hooks of the backend of the Python API of EnergyPlus (:mod:`accim.sim.comfort_hooks`): without them, the models
+    prepared for their setpoints run with the setpoints of the comfort standard of their zones. The patched
+    ``run_energyplus`` reads the text of each file: the model with zones that need a hook (those with the programs
+    ``ApplyHookSetpoints_<zone>`` and without the fallback of the EMS of the setpoints of the SET) is simulated with
+    the backend of the API and the hook that the model keeps (``_run_energyplus_with_kept_hook``; since accim 1.2.0,
+    the models keep the arguments of the hooks of the setpoints of the SET, of comfort standard 24, of the ATHB and of
+    the PMV, as the modifiers of the parameters of the study have changed them), and an error is raised for the models
+    that keep none (those prepared for a hook without them), which until now were simulated without their setpoints.
+    The other models are simulated by BESOS as before; those with the fallback of the EMS, after the check of their
+    setpoints of the SET that the hook would have made (``_check_feedback_setpoints``).
+
+    Parameters
+    ----------
+    None
+
+    Returns
+    -------
+    None
+        The patch is applied in-place to ``besos.eplus_funcs.run_energyplus``.
+
+    Usage
+    -----
+    It must be applied in each process before BESOS simulates a model, and before the patch of
+    ``_ensure_run_energyplus_copies_in_idf``, so that the copy of ``in.idf`` is also made for these models: that
+    function calls it first (in the workers of ``run_parametric_simulation`` and in ``_patched_eval_func``), and
+    ``set_evaluator`` calls it for the evaluators of the main process.
+
+    Examples
+    --------
+    _ensure_run_energyplus_runs_setpoint_hooks()
+    """
+    import besos.eplus_funcs as eplus_funcs
+
+    if getattr(eplus_funcs, '_accim_setpoint_hooks_patched', False):
+        return
+
+    original_run_energyplus = eplus_funcs.run_energyplus
+
+    @functools.wraps(original_run_energyplus)
+    def _patched_run_energyplus(building_path, *args, **kwargs):
+        if _SETPOINT_HOOKS_BYPASSED:
+            return original_run_energyplus(building_path, *args, **kwargs)
+        if not _setpoint_hook_zones(building_path):
+            # EnergyPlus alone simulates the models with the fallback of the EMS, which no hook checks
+            _check_feedback_setpoints(building_path)
+            return original_run_energyplus(building_path, *args, **kwargs)
+        from besos import config as besos_config
+
+        # The arguments as run_energyplus takes them, with its defaults
+        arguments = {'out_dir': besos_config.out_dir, 'epw': besos_config.files['epw'],
+                     'err_dir': besos_config.err_dir}
+        arguments.update(zip(_RUN_ENERGYPLUS_ARGUMENTS, args))
+        arguments.update(kwargs)
+        return _run_energyplus_with_kept_hook(building_path, **arguments)
+
+    eplus_funcs.run_energyplus = _patched_run_energyplus
+    eplus_funcs._accim_setpoint_hooks_patched = True
+
+
 def _ensure_run_energyplus_copies_in_idf():
     """Patch BESOS so each simulation directory keeps the executed ``in.idf``.
 
@@ -84,9 +326,10 @@ def _ensure_run_energyplus_copies_in_idf():
     --------
     _ensure_run_energyplus_copies_in_idf()
     """
-    import shutil
     import besos.eplus_funcs as eplus_funcs
 
+    # First, so that this patch wraps it: the copy of in.idf is also made for the models that it simulates
+    _ensure_run_energyplus_runs_setpoint_hooks()
     if getattr(eplus_funcs, '_accim_copy_in_idf_patched', False):
         return
 
@@ -144,7 +387,12 @@ def _ensure_run_building_writes_all_digits():
     BESOS writes each model with eppy before simulating it (``run_building``), and eppy writes the numbers wider than
     18 characters with 7 significant digits, such as the coefficients of the curves of the VRF systems of accim:
     the patched ``run_building`` writes them with all their digits (``accim.sim.accis.numbers_with_all_digits``; since
-    accim 1.2.0, decided by the author on 2026-11-18).
+    accim 1.2.0, decided by the author on 2026-11-18). eppy 0.6 takes half a minute to write a model with some forty
+    Schedule:Compact objects, such as the sample model with the ACCIS: the patched ``run_building`` also writes the
+    copies with the units of their fields read from a table (``accim.sim.accis.units_from_table``, decided by the
+    author on 2026-12-09), the same files in a fraction of the time, unless the ``idf_writer`` of the simulation is
+    'eppy' (that of the context of ``units_from_table`` in which BESOS is called,
+    ``accim.sim.accis.active_idf_writer``).
 
     Parameters
     ----------
@@ -175,7 +423,7 @@ def _ensure_run_building_writes_all_digits():
     def _patched_run_building(*args, **kwargs):
         from accim.sim import accis
 
-        with accis.numbers_with_all_digits():
+        with accis.numbers_with_all_digits(), accis.units_from_table(accis.active_idf_writer()):
             return original_run_building(*args, **kwargs)
 
     eplus_funcs.run_building = _patched_run_building
@@ -235,6 +483,7 @@ def _patched_eval_func(evaluator, all_outputs):
         all_outputs = mn_filter_map.map_inputs(all_outputs)
     # The comfort standards defined by their data of the main process (in the processes of platypus)
     _register_comfort_standards(getattr(evaluator, '_accim_comfort_standards', None))
+    # It also makes BESOS simulate the models with the setpoints of a hook with it (since accim 1.2.0)
     _ensure_run_energyplus_copies_in_idf()
     _ensure_run_building_writes_all_digits()
     if getattr(evaluator, 'out_dir', None) is not None:
@@ -242,7 +491,12 @@ def _patched_eval_func(evaluator, all_outputs):
             evaluator.out_dir = f'{evaluator.out_dir}_{os.getpid()}'
             evaluator._out_dir_patched = True
     keep_dirs = getattr(evaluator, '_keep_dirs', False)
-    results = evaluator(all_outputs, keep_dirs=keep_dirs)
+    from accim.sim.accis import IDF_WRITERS, units_from_table
+
+    # eppy writes the model of the evaluation as the idf_writer of the simulation says (set_evaluator gives it to the
+    # evaluator, for the processes of platypus)
+    with units_from_table(getattr(evaluator, '_accim_idf_writer', IDF_WRITERS[0])):
+        results = evaluator(all_outputs, keep_dirs=keep_dirs)
     if not hasattr(evaluator, '_optimisation_eval_records'):
         evaluator._optimisation_eval_records = []
     store_records_in_memory = bool(getattr(evaluator, '_store_optimisation_records_in_memory', True))

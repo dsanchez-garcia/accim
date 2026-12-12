@@ -35,7 +35,7 @@ ComfStand().modify(idf, 1)
 """
 
 from accim._deprecation import deprecated_alias
-from accim.parametric_and_optimisation.funcs_for_besos import param_accis, param_apmv
+from accim.parametric_and_optimisation.funcs_for_besos import param_accis, param_apmv, param_hooks, param_set
 import accim.parametric_and_optimisation.params_dicts as params_dicts
 from accim.parametric_and_optimisation.utils import descriptor_has_options
 
@@ -208,6 +208,113 @@ def get_available_params_epmv_setpoints():
     True
     """
     param_dict = [k for k in params_dicts.epmv_setpoints_params.keys()]
+    return param_dict
+
+
+def get_available_params_set_setpoints():
+    """List available parameter names of the setpoints of the SET.
+
+    Returns
+    -------
+    list[str]
+        Parameter names of the setpoints of the standard effective temperature (the parameters type
+        ``'set setpoints'``, accim 1.2.0): the setpoints of the SET (by themselves, or by their midpoint and the
+        width of their band), the metabolic rate, clothing insulation and air speeds of their occupants (the
+        numbers that the models keep, or the schedules of the People objects, ``params_dicts.people_inputs_params``),
+        the relaxation and the slope of the fallback of the EMS,
+        and the parameters of the ACCIS that act on the setpoints of a hook (``params_dicts.hook_accis_params``).
+
+    Usage
+    -----
+    Use this helper before building parameter sweeps of the setpoints of the SET.
+
+    Examples
+    --------
+    >>> names = get_available_params_set_setpoints()
+    >>> 'set_cooling_setpoint' in names
+    True
+    """
+    param_dict = [k for k in params_dicts.set_setpoints_params.keys()]
+    return param_dict
+
+
+def get_available_params_sun2026_setpoints():
+    """List available parameter names of the setpoints of comfort standard 24, INT Sun2026 SET.
+
+    Returns
+    -------
+    list[str]
+        Parameter names of the setpoints of the causal SET model of Sun, Brager & Schiavon (2026) (the parameters type
+        ``'sun2026 setpoints'``, accim 1.2.0): the half-width of the band of TSV, the offset from the neutral SET, the
+        air speed of the heating setpoint, the relaxation and the slope of the fallback of the EMS, the schedules of
+        the People objects, from which its hook reads the occupants (``params_dicts.people_inputs_params``), and the
+        parameters of the ACCIS that act on the setpoints of a hook (``params_dicts.hook_accis_params``).
+
+    Usage
+    -----
+    Use this helper before building parameter sweeps of comfort standard 24.
+
+    Examples
+    --------
+    >>> names = get_available_params_sun2026_setpoints()
+    >>> 'tsv_limit' in names
+    True
+    """
+    param_dict = [k for k in params_dicts.sun2026_setpoints_params.keys()]
+    return param_dict
+
+
+def get_available_params_athb_setpoints():
+    """List available parameter names of the setpoints of the ATHB.
+
+    Returns
+    -------
+    list[str]
+        Parameter names of the setpoints of the adaptive thermal heat balance (the parameters type
+        ``'athb setpoints'``, accim 1.2.0): the setpoints of the ATHB_PMV, the metabolic rate, relative air speed and
+        clothing insulation of their occupants (the numbers that the models keep, or the activity level and air
+        velocity schedules of the People objects, those of ``params_dicts.people_inputs_params`` that are not of the
+        clothing insulation), and the parameters of the ACCIS that act on the setpoints of a hook
+        (``params_dicts.hook_accis_params``).
+
+    Usage
+    -----
+    Use this helper before building parameter sweeps of the setpoints of the ATHB.
+
+    Examples
+    --------
+    >>> names = get_available_params_athb_setpoints()
+    >>> 'athb_cooling_setpoint' in names
+    True
+    """
+    param_dict = [k for k in params_dicts.athb_setpoints_params.keys()]
+    return param_dict
+
+
+def get_available_params_pmv_hook_setpoints():
+    """List available parameter names of the setpoints of the PMV of the hook.
+
+    Returns
+    -------
+    list[str]
+        Parameter names of the PMV of Fanger as temperature setpoints (the parameters type ``'pmv hook setpoints'``,
+        accim 1.2.0): the setpoints of the PMV, the metabolic rate, clothing insulation and air speed of their
+        occupants (the numbers that the models keep, or the schedules of the People objects,
+        ``params_dicts.people_inputs_params``), and the parameters of the ACCIS that act on the setpoints of a hook
+        (``params_dicts.hook_accis_params``). Those of the Fanger thermostats are the parameters of
+        ``'apmv setpoints'`` and ``'epmv setpoints'``.
+
+    Usage
+    -----
+    Use this helper before building parameter sweeps of the setpoints of the PMV of the hook.
+
+    Examples
+    --------
+    >>> names = get_available_params_pmv_hook_setpoints()
+    >>> 'pmv_hook_cooling_setpoint' in names
+    True
+    """
+    param_dict = [k for k in params_dicts.pmv_hook_setpoints_params.keys()]
     return param_dict
 
 
@@ -1871,7 +1978,9 @@ class StaticHeatingSetpoint:
     """OO wrapper for the ACCIS parameter ``static_heating_setpoint`` (the input ``StaticAHST``, accim 1.2.0): the
     static heating setpoint (°C) of JPN Aqilah 2025 (comfort standard 23) in all the zones, in comfort mode 0 and out
     of the applicability limits in comfort mode 1 (its paper gives no static setpoints: decision D2 of the brief of
-    1.2.0, 20 °C by default). The other comfort standards ignore it (:mod:`accim.sim.ems.static_setpoints`).
+    1.2.0, 20 °C by default). It is also that of the zones of INT Sun2026 SET (24, in the output IDFs of AddAccis with
+    it) in the timesteps without the setpoints of its hook or of the feedback of the EMS. The other comfort standards
+    ignore it (:mod:`accim.sim.ems.static_setpoints`).
 
     Usage
     -----
@@ -2312,7 +2421,9 @@ class Clo:
     """OO wrapper for the parameter ``clothing_insulation``: the clothing insulation of all the People objects (clo),
     with :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Clo_<people>``); it warns outside 0 to 2
     clo (ISO 7730:2025, section 4) and above 1.5 clo (ASHRAE 55-2020). A parameter of the parameters types
-    ``'apmv setpoints'`` and ``'epmv setpoints'`` (accim 1.2.0).
+    ``'apmv setpoints'`` and ``'epmv setpoints'`` (accim 1.2.0), and of those of the setpoints of a hook whose models
+    read the clothing insulation from the People objects (``'set setpoints'``, ``'sun2026 setpoints'`` and
+    ``'pmv hook setpoints'``).
 
     Usage
     -----
@@ -2368,7 +2479,9 @@ class Met:
     """OO wrapper for the parameter ``activity_level``: the activity level of all the People objects (W/person, as in
     EnergyPlus), with :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Act_<people>``); it warns
     outside 82.8 to 417.6 W/person, the 0.8 to 4 met (46 to 232 W/m²) of ISO 7730:2025 (section 4) with a body surface
-    area of 1.8 m². A parameter of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'`` (accim 1.2.0).
+    area of 1.8 m². A parameter of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'`` (accim 1.2.0),
+    and of those of the setpoints of a hook whose models read the metabolic rate from the People objects
+    (``'set setpoints'``, ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``).
 
     Usage
     -----
@@ -2424,7 +2537,8 @@ class AirVelocity:
     """OO wrapper for the parameter ``air_velocity``: the air velocity of all the People objects (m/s), with
     :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Vel_<people>``); it warns outside 0 to 1 m/s
     (ISO 7730:2025, section 4). A parameter of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'`` (accim
-    1.2.0).
+    1.2.0), and of those of the setpoints of a hook whose models read the air speed from the People objects
+    (``'set setpoints'``, ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``).
 
     Usage
     -----
@@ -2475,6 +2589,360 @@ class AirVelocity:
         """
         param_apmv.change_air_velocity_all_zones(idf, value)
 
+
+class CloHeatingSeason:
+    """OO wrapper for the parameter ``clothing_insulation_heating_season``: the clothing insulation (clo) of the
+    heating season of all the People objects, which keeps that of the cooling season, with
+    :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Clo_<people>``) and the cooling season of the
+    ACCIS of each zone. A parameter of the parameters types of the setpoints of a hook (``'set setpoints'``,
+    ``'sun2026 setpoints'`` and ``'pmv hook setpoints'``), for the models whose hook reads the clothing insulation
+    from the People objects (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = CloHeatingSeason()
+    p.modify(idf, 0.5)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        CloHeatingSeason().name
+        'clothing_insulation_heating_season'
+        """
+        self.name = 'clothing_insulation_heating_season'
+
+    def modify(self, idf, value):
+        """Apply parameter ``clothing_insulation_heating_season`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS and clothing insulation schedules of
+            :func:`accim.sim.apmv.set_pmv_input_parameters` (one value for the year, or one for each season).
+        value : float
+            The clothing insulation of the heating season (clo). Written by
+            ``param_apmv.change_clothing_insulation_heating_season_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        CloHeatingSeason().modify(idf, 0.5)
+        """
+        param_apmv.change_clothing_insulation_heating_season_all_zones(idf, value)
+
+class CloCoolingSeason:
+    """OO wrapper for the parameter ``clothing_insulation_cooling_season``: the clothing insulation (clo) of the
+    cooling season of all the People objects, which keeps that of the heating season, with
+    :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Clo_<people>``) and the cooling season of the
+    ACCIS of each zone. A parameter of the parameters types of the setpoints of a hook (``'set setpoints'``,
+    ``'sun2026 setpoints'`` and ``'pmv hook setpoints'``), for the models whose hook reads the clothing insulation
+    from the People objects (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = CloCoolingSeason()
+    p.modify(idf, 0.5)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        CloCoolingSeason().name
+        'clothing_insulation_cooling_season'
+        """
+        self.name = 'clothing_insulation_cooling_season'
+
+    def modify(self, idf, value):
+        """Apply parameter ``clothing_insulation_cooling_season`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS and clothing insulation schedules of
+            :func:`accim.sim.apmv.set_pmv_input_parameters` (one value for the year, or one for each season).
+        value : float
+            The clothing insulation of the cooling season (clo). Written by
+            ``param_apmv.change_clothing_insulation_cooling_season_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        CloCoolingSeason().modify(idf, 0.5)
+        """
+        param_apmv.change_clothing_insulation_cooling_season_all_zones(idf, value)
+
+class MetHeatingSeason:
+    """OO wrapper for the parameter ``activity_level_heating_season``: the activity level (W/person) of the heating
+    season of all the People objects, which keeps that of the cooling season, with
+    :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Act_<people>``) and the cooling season of the
+    ACCIS of each zone. A parameter of the parameters types of the setpoints of a hook (``'set setpoints'``,
+    ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``), for the models whose hook reads the
+    metabolic rate from the People objects (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = MetHeatingSeason()
+    p.modify(idf, 126)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        MetHeatingSeason().name
+        'activity_level_heating_season'
+        """
+        self.name = 'activity_level_heating_season'
+
+    def modify(self, idf, value):
+        """Apply parameter ``activity_level_heating_season`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS and activity level schedules of
+            :func:`accim.sim.apmv.set_pmv_input_parameters` (one value for the year, or one for each season).
+        value : float
+            The activity level of the heating season (W/person). Written by
+            ``param_apmv.change_activity_level_heating_season_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        MetHeatingSeason().modify(idf, 126)
+        """
+        param_apmv.change_activity_level_heating_season_all_zones(idf, value)
+
+class MetCoolingSeason:
+    """OO wrapper for the parameter ``activity_level_cooling_season``: the activity level (W/person) of the cooling
+    season of all the People objects, which keeps that of the heating season, with
+    :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Act_<people>``) and the cooling season of the
+    ACCIS of each zone. A parameter of the parameters types of the setpoints of a hook (``'set setpoints'``,
+    ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``), for the models whose hook reads the
+    metabolic rate from the People objects (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = MetCoolingSeason()
+    p.modify(idf, 126)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        MetCoolingSeason().name
+        'activity_level_cooling_season'
+        """
+        self.name = 'activity_level_cooling_season'
+
+    def modify(self, idf, value):
+        """Apply parameter ``activity_level_cooling_season`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS and activity level schedules of
+            :func:`accim.sim.apmv.set_pmv_input_parameters` (one value for the year, or one for each season).
+        value : float
+            The activity level of the cooling season (W/person). Written by
+            ``param_apmv.change_activity_level_cooling_season_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        MetCoolingSeason().modify(idf, 126)
+        """
+        param_apmv.change_activity_level_cooling_season_all_zones(idf, value)
+
+class AirVelocityHeatingSeason:
+    """OO wrapper for the parameter ``air_velocity_heating_season``: the air velocity (m/s) of the heating season of
+    all the People objects, which keeps that of the cooling season, with
+    :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Vel_<people>``) and the cooling season of the
+    ACCIS of each zone. A parameter of the parameters types of the setpoints of a hook (``'set setpoints'``,
+    ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``), for the models whose hook reads the
+    air speed from the People objects (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = AirVelocityHeatingSeason()
+    p.modify(idf, 0.2)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        AirVelocityHeatingSeason().name
+        'air_velocity_heating_season'
+        """
+        self.name = 'air_velocity_heating_season'
+
+    def modify(self, idf, value):
+        """Apply parameter ``air_velocity_heating_season`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS and air velocity schedules of
+            :func:`accim.sim.apmv.set_pmv_input_parameters` (one value for the year, or one for each season).
+        value : float
+            The air velocity of the heating season (m/s). Written by
+            ``param_apmv.change_air_velocity_heating_season_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        AirVelocityHeatingSeason().modify(idf, 0.2)
+        """
+        param_apmv.change_air_velocity_heating_season_all_zones(idf, value)
+
+class AirVelocityCoolingSeason:
+    """OO wrapper for the parameter ``air_velocity_cooling_season``: the air velocity (m/s) of the cooling season of
+    all the People objects, which keeps that of the heating season, with
+    :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Vel_<people>``) and the cooling season of the
+    ACCIS of each zone. A parameter of the parameters types of the setpoints of a hook (``'set setpoints'``,
+    ``'sun2026 setpoints'``, ``'athb setpoints'`` and ``'pmv hook setpoints'``), for the models whose hook reads the
+    air speed from the People objects (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = AirVelocityCoolingSeason()
+    p.modify(idf, 0.2)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        AirVelocityCoolingSeason().name
+        'air_velocity_cooling_season'
+        """
+        self.name = 'air_velocity_cooling_season'
+
+    def modify(self, idf, value):
+        """Apply parameter ``air_velocity_cooling_season`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS and air velocity schedules of
+            :func:`accim.sim.apmv.set_pmv_input_parameters` (one value for the year, or one for each season).
+        value : float
+            The air velocity of the cooling season (m/s). Written by
+            ``param_apmv.change_air_velocity_cooling_season_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        AirVelocityCoolingSeason().modify(idf, 0.2)
+        """
+        param_apmv.change_air_velocity_cooling_season_all_zones(idf, value)
 
 class ExpectancyFactor:
     """OO wrapper for the parameter ``expectancy_factor``: the expectancy factor of the ePMV setpoints of all the zones
@@ -2943,3 +3411,1251 @@ def custom_regime_parameters(n_regimes):
                            f'regime {regime} of the custom model (see :class:`CustomRegimeParameter`).',
             })
     return classes
+
+# The setpoints of the SET and of comfort standard 24 (accim 1.2.0) ---------------------------------------------------
+
+class SetCoolingSetpoint:
+    """OO wrapper for the parameter ``set_cooling_setpoint``: the cooling setpoint of the SET (°C) of the hook of the
+    setpoints of the standard effective temperature, which the model keeps
+    (:func:`accim.sim.comfort_hooks.modify_set_setpoints`). A parameter of the parameters type ``'set setpoints'``
+    (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = SetCoolingSetpoint()
+    p.modify(idf, 27)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        SetCoolingSetpoint().name
+        'set_cooling_setpoint'
+        """
+        self.name = 'set_cooling_setpoint'
+
+    def modify(self, idf, value):
+        """Apply parameter ``set_cooling_setpoint`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the SET
+            (:func:`accim.sim.comfort_hooks.apply_set_setpoints`).
+        value : float
+            The cooling setpoint of the SET (°C), higher than the heating one when the model is simulated. Written by
+            ``param_set.modify_set_cooling_setpoint``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        SetCoolingSetpoint().modify(idf, 27)
+        """
+        param_set.modify_set_cooling_setpoint(idf, value)
+
+
+class SetHeatingSetpoint:
+    """OO wrapper for the parameter ``set_heating_setpoint``: the heating setpoint of the SET (°C) of the hook of the
+    setpoints of the standard effective temperature, which the model keeps
+    (:func:`accim.sim.comfort_hooks.modify_set_setpoints`). A parameter of the parameters type ``'set setpoints'``
+    (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = SetHeatingSetpoint()
+    p.modify(idf, 21)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        SetHeatingSetpoint().name
+        'set_heating_setpoint'
+        """
+        self.name = 'set_heating_setpoint'
+
+    def modify(self, idf, value):
+        """Apply parameter ``set_heating_setpoint`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the SET
+            (:func:`accim.sim.comfort_hooks.apply_set_setpoints`).
+        value : float
+            The heating setpoint of the SET (°C), lower than the cooling one when the model is simulated. Written by
+            ``param_set.modify_set_heating_setpoint``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        SetHeatingSetpoint().modify(idf, 21)
+        """
+        param_set.modify_set_heating_setpoint(idf, value)
+
+
+class SetMidpoint:
+    """OO wrapper for the parameter ``set_midpoint``: the midpoint (°C of SET) of the setpoints of the SET of the hook
+    of the setpoints of the standard effective temperature, which are then the midpoint minus and plus half the width
+    of their band (``set_band``, or that of the setpoints of the model) and cannot cross each other
+    (:func:`accim.sim.comfort_hooks.modify_set_setpoints`). A parameter of the parameters type ``'set setpoints'``
+    (accim 1.2.0), instead of ``set_cooling_setpoint`` and ``set_heating_setpoint``.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = SetMidpoint()
+    p.modify(idf, 24)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        SetMidpoint().name
+        'set_midpoint'
+        """
+        self.name = 'set_midpoint'
+
+    def modify(self, idf, value):
+        """Apply parameter ``set_midpoint`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the SET
+            (:func:`accim.sim.comfort_hooks.apply_set_setpoints`).
+        value : float
+            The midpoint of the setpoints of the SET (°C of SET). Written by
+            ``param_set.modify_set_midpoint``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        SetMidpoint().modify(idf, 24)
+        """
+        param_set.modify_set_midpoint(idf, value)
+
+
+class SetBand:
+    """OO wrapper for the parameter ``set_band``: the width (K of SET) of the band of the setpoints of the SET of the
+    hook of the setpoints of the standard effective temperature, which are then their midpoint (``set_midpoint``, or
+    that of the setpoints of the model) minus and plus half the width and cannot cross each other
+    (:func:`accim.sim.comfort_hooks.modify_set_setpoints`). A parameter of the parameters type ``'set setpoints'``
+    (accim 1.2.0), instead of ``set_cooling_setpoint`` and ``set_heating_setpoint``.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = SetBand()
+    p.modify(idf, 6)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        SetBand().name
+        'set_band'
+        """
+        self.name = 'set_band'
+
+    def modify(self, idf, value):
+        """Apply parameter ``set_band`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the SET
+            (:func:`accim.sim.comfort_hooks.apply_set_setpoints`).
+        value : float
+            The width of the band of the setpoints of the SET (K of SET, greater than 0). Written by
+            ``param_set.modify_set_band``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        SetBand().modify(idf, 6)
+        """
+        param_set.modify_set_band(idf, value)
+
+
+class SetMet:
+    """OO wrapper for the parameter ``set_met``: the metabolic rate (met) of the occupants of the setpoints of the SET
+    (the argument ``met``), in the models prepared with a number of it (not with that of the People objects). A
+    parameter of the parameters type ``'set setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = SetMet()
+    p.modify(idf, 1.2)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        SetMet().name
+        'set_met'
+        """
+        self.name = 'set_met'
+
+    def modify(self, idf, value):
+        """Apply parameter ``set_met`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the SET
+            (:func:`accim.sim.comfort_hooks.apply_set_setpoints`).
+        value : float
+            The metabolic rate (met). Written by ``param_set.modify_set_met``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        SetMet().modify(idf, 1.2)
+        """
+        param_set.modify_set_met(idf, value)
+
+
+class SetClo:
+    """OO wrapper for the parameter ``set_clo``: the clothing insulation (clo) of the occupants of the setpoints of the
+    SET (the argument ``clo``), in the models prepared with a number of it (not with that of the People objects). A
+    parameter of the parameters type ``'set setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = SetClo()
+    p.modify(idf, 0.7)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        SetClo().name
+        'set_clo'
+        """
+        self.name = 'set_clo'
+
+    def modify(self, idf, value):
+        """Apply parameter ``set_clo`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the SET
+            (:func:`accim.sim.comfort_hooks.apply_set_setpoints`).
+        value : float
+            The clothing insulation (clo). Written by ``param_set.modify_set_clo``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        SetClo().modify(idf, 0.7)
+        """
+        param_set.modify_set_clo(idf, value)
+
+
+class SetAirSpeed:
+    """OO wrapper for the parameter ``set_air_speed``: the air speed (m/s) of the setpoints of the SET (the argument
+    ``air_speed``), in the models prepared with a number of it (not with that of the People objects). A parameter of the
+    parameters type ``'set setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = SetAirSpeed()
+    p.modify(idf, 0.6)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        SetAirSpeed().name
+        'set_air_speed'
+        """
+        self.name = 'set_air_speed'
+
+    def modify(self, idf, value):
+        """Apply parameter ``set_air_speed`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the SET
+            (:func:`accim.sim.comfort_hooks.apply_set_setpoints`).
+        value : float
+            The air speed (m/s). Written by ``param_set.modify_set_air_speed``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        SetAirSpeed().modify(idf, 0.6)
+        """
+        param_set.modify_set_air_speed(idf, value)
+
+
+class SetAirSpeedHeating:
+    """OO wrapper for the parameter ``set_air_speed_heating``: the air speed of the heating setpoint (m/s) of the
+    setpoints of the SET and of comfort standard 24 (the argument ``air_speed_heating``), for the fans that the
+    occupants control (not with the fallback of the EMS). A parameter of the parameters types
+    ``'set setpoints'`` and ``'sun2026 setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = SetAirSpeedHeating()
+    p.modify(idf, 0.1)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        SetAirSpeedHeating().name
+        'set_air_speed_heating'
+        """
+        self.name = 'set_air_speed_heating'
+
+    def modify(self, idf, value):
+        """Apply parameter ``set_air_speed_heating`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the SET or of comfort standard 24
+            (:mod:`accim.sim.comfort_hooks`).
+        value : float
+            The air speed of the heating setpoint (m/s). Written by ``param_set.modify_set_air_speed_heating``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        SetAirSpeedHeating().modify(idf, 0.1)
+        """
+        param_set.modify_set_air_speed_heating(idf, value)
+
+
+class TsvLimit:
+    """OO wrapper for the parameter ``tsv_limit``: the half-width of the band of TSV of comfort standard 24, INT Sun2026
+    SET: 0.5 (that of Sun, Brager & Schiavon, 2026), or 0.7 or 1.0 (a linear extrapolation, with a warning). A parameter
+    of the parameters type ``'sun2026 setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = TsvLimit()
+    p.modify(idf, 0.7)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        TsvLimit().name
+        'tsv_limit'
+        """
+        self.name = 'tsv_limit'
+
+    def modify(self, idf, value):
+        """Apply parameter ``tsv_limit`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of comfort standard 24
+            (:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`).
+        value : float
+            The half-width of the band of TSV (0.5, 0.7 or 1.0). Written by ``param_set.modify_tsv_limit``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        TsvLimit().modify(idf, 0.7)
+        """
+        param_set.modify_tsv_limit(idf, value)
+
+
+class SetOffset:
+    """OO wrapper for the parameter ``set_offset``: the offset of the setpoints of the SET from the neutral SET of 23.6
+    °C (K of SET) of comfort standard 24 in comfort mode 2 ('SET neutral +/- offset'). A parameter of the parameters
+    type ``'sun2026 setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = SetOffset()
+    p.modify(idf, 3)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        SetOffset().name
+        'set_offset'
+        """
+        self.name = 'set_offset'
+
+    def modify(self, idf, value):
+        """Apply parameter ``set_offset`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of comfort standard 24
+            (:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`) in comfort mode 2.
+        value : float
+            The offset (K of SET, greater than 0). Written by ``param_set.modify_set_offset``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        SetOffset().modify(idf, 3)
+        """
+        param_set.modify_set_offset(idf, value)
+
+
+class EmsRelaxation:
+    """OO wrapper for the parameter ``ems_relaxation``: the fraction of the way to its estimate that each setpoint of
+    the fallback of the EMS of the setpoints of the SET goes in each timestep (:mod:`accim.sim.ems.set_feedback`). A
+    parameter of the parameters types ``'set setpoints'`` and ``'sun2026 setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = EmsRelaxation()
+    p.modify(idf, 0.5)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        EmsRelaxation().name
+        'ems_relaxation'
+        """
+        self.name = 'ems_relaxation'
+
+    def modify(self, idf, value):
+        """Apply parameter ``ems_relaxation`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the SET or of comfort standard 24
+            (:func:`accim.sim.comfort_hooks.apply_set_setpoints` or ``apply_sun2026_setpoints``) and the fallback of
+            the EMS (``ems_fallback=True``).
+        value : float
+            The relaxation (greater than 0, and 1 at most). Written by ``param_set.modify_ems_relaxation``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        EmsRelaxation().modify(idf, 0.5)
+        """
+        param_set.modify_ems_relaxation(idf, value)
+
+
+class EmsSlope:
+    """OO wrapper for the parameter ``ems_slope``: the growth of the SET per K of operative temperature (K/K) with which
+    the fallback of the EMS of the setpoints of the SET estimates its setpoints (:mod:`accim.sim.ems.set_feedback`). A
+    parameter of the parameters types ``'set setpoints'`` and ``'sun2026 setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = EmsSlope()
+    p.modify(idf, 1.0)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        EmsSlope().name
+        'ems_slope'
+        """
+        self.name = 'ems_slope'
+
+    def modify(self, idf, value):
+        """Apply parameter ``ems_slope`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the SET or of comfort standard 24
+            (:func:`accim.sim.comfort_hooks.apply_set_setpoints` or ``apply_sun2026_setpoints``) and the fallback of
+            the EMS (``ems_fallback=True``).
+        value : float
+            The slope (K/K, greater than 0). Written by ``param_set.modify_ems_slope``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        EmsSlope().modify(idf, 1.0)
+        """
+        param_set.modify_ems_slope(idf, value)
+
+
+class AthbCoolingSetpoint:
+    """OO wrapper for the parameter ``athb_cooling_setpoint``: the cooling setpoint of the ATHB_PMV of the hook of the
+    setpoints of the adaptive thermal heat balance. A parameter of the parameters type ``'athb setpoints'`` (accim
+    1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = AthbCoolingSetpoint()
+    p.modify(idf, 0.5)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        AthbCoolingSetpoint().name
+        'athb_cooling_setpoint'
+        """
+        self.name = 'athb_cooling_setpoint'
+
+    def modify(self, idf, value):
+        """Apply parameter ``athb_cooling_setpoint`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the ATHB
+            (:func:`accim.sim.comfort_hooks.apply_athb_setpoints`).
+        value : float
+            The cooling setpoint of the ATHB_PMV, higher than the heating one when the model is simulated. Written by
+            ``param_hooks.modify_athb_cooling_setpoint``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        AthbCoolingSetpoint().modify(idf, 0.5)
+        """
+        param_hooks.modify_athb_cooling_setpoint(idf, value)
+
+
+class AthbHeatingSetpoint:
+    """OO wrapper for the parameter ``athb_heating_setpoint``: the heating setpoint of the ATHB_PMV of the hook of the
+    setpoints of the adaptive thermal heat balance. A parameter of the parameters type ``'athb setpoints'`` (accim
+    1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = AthbHeatingSetpoint()
+    p.modify(idf, -0.5)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        AthbHeatingSetpoint().name
+        'athb_heating_setpoint'
+        """
+        self.name = 'athb_heating_setpoint'
+
+    def modify(self, idf, value):
+        """Apply parameter ``athb_heating_setpoint`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the ATHB
+            (:func:`accim.sim.comfort_hooks.apply_athb_setpoints`).
+        value : float
+            The heating setpoint of the ATHB_PMV, lower than the cooling one when the model is simulated. Written by
+            ``param_hooks.modify_athb_heating_setpoint``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        AthbHeatingSetpoint().modify(idf, -0.5)
+        """
+        param_hooks.modify_athb_heating_setpoint(idf, value)
+
+
+class AthbMet:
+    """OO wrapper for the parameter ``athb_met``: the metabolic rate (met), without the adaptation, of the occupants of
+    the setpoints of the ATHB. A parameter of the parameters type ``'athb setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = AthbMet()
+    p.modify(idf, 1.2)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        AthbMet().name
+        'athb_met'
+        """
+        self.name = 'athb_met'
+
+    def modify(self, idf, value):
+        """Apply parameter ``athb_met`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the ATHB
+            (:func:`accim.sim.comfort_hooks.apply_athb_setpoints`), prepared with a metabolic rate (not with that of the
+            People objects, ``met=None``).
+        value : float
+            The metabolic rate (met), greater than 0. Written by ``param_hooks.modify_athb_met``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        AthbMet().modify(idf, 1.2)
+        """
+        param_hooks.modify_athb_met(idf, value)
+
+
+class AthbAirSpeed:
+    """OO wrapper for the parameter ``athb_air_speed``: the relative air speed (m/s) of the setpoints of the ATHB. A
+    parameter of the parameters type ``'athb setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = AthbAirSpeed()
+    p.modify(idf, 0.3)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        AthbAirSpeed().name
+        'athb_air_speed'
+        """
+        self.name = 'athb_air_speed'
+
+    def modify(self, idf, value):
+        """Apply parameter ``athb_air_speed`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the ATHB
+            (:func:`accim.sim.comfort_hooks.apply_athb_setpoints`), prepared with an air speed (not with that of the
+            People objects, ``air_speed=None``).
+        value : float
+            The relative air speed (m/s). Written by ``param_hooks.modify_athb_air_speed``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        AthbAirSpeed().modify(idf, 0.3)
+        """
+        param_hooks.modify_athb_air_speed(idf, value)
+
+
+class AthbClo:
+    """OO wrapper for the parameter ``athb_clo``: the clothing insulation (clo) of the setpoints of the ATHB, without
+    its behavioural adaptation. A parameter of the parameters type ``'athb setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = AthbClo()
+    p.modify(idf, 0.7)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        AthbClo().name
+        'athb_clo'
+        """
+        self.name = 'athb_clo'
+
+    def modify(self, idf, value):
+        """Apply parameter ``athb_clo`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the ATHB
+            (:func:`accim.sim.comfort_hooks.apply_athb_setpoints`).
+        value : float
+            The clothing insulation (clo), or ``'adaptive'`` for that of the behavioural adaptation of the ATHB. Written
+            by ``param_hooks.modify_athb_clo``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        AthbClo().modify(idf, 0.7)
+        """
+        param_hooks.modify_athb_clo(idf, value)
+
+
+class PmvHookCoolingSetpoint:
+    """OO wrapper for the parameter ``pmv_hook_cooling_setpoint``: the cooling setpoint of the PMV of the hook of the
+    PMV of Fanger as temperature setpoints. A parameter of the parameters type ``'pmv hook setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvHookCoolingSetpoint()
+    p.modify(idf, 0.5)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvHookCoolingSetpoint().name
+        'pmv_hook_cooling_setpoint'
+        """
+        self.name = 'pmv_hook_cooling_setpoint'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_hook_cooling_setpoint`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the PMV of the hook
+            (:func:`accim.sim.comfort_hooks.apply_pmv_hook_setpoints`).
+        value : float
+            The cooling setpoint of the PMV, higher than the heating one when the model is simulated. Written by
+            ``param_hooks.modify_pmv_hook_cooling_setpoint``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvHookCoolingSetpoint().modify(idf, 0.5)
+        """
+        param_hooks.modify_pmv_hook_cooling_setpoint(idf, value)
+
+
+class PmvHookHeatingSetpoint:
+    """OO wrapper for the parameter ``pmv_hook_heating_setpoint``: the heating setpoint of the PMV of the hook of the
+    PMV of Fanger as temperature setpoints. A parameter of the parameters type ``'pmv hook setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvHookHeatingSetpoint()
+    p.modify(idf, -0.5)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvHookHeatingSetpoint().name
+        'pmv_hook_heating_setpoint'
+        """
+        self.name = 'pmv_hook_heating_setpoint'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_hook_heating_setpoint`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the PMV of the hook
+            (:func:`accim.sim.comfort_hooks.apply_pmv_hook_setpoints`).
+        value : float
+            The heating setpoint of the PMV, lower than the cooling one when the model is simulated. Written by
+            ``param_hooks.modify_pmv_hook_heating_setpoint``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvHookHeatingSetpoint().modify(idf, -0.5)
+        """
+        param_hooks.modify_pmv_hook_heating_setpoint(idf, value)
+
+
+class PmvHookMet:
+    """OO wrapper for the parameter ``pmv_hook_met``: the metabolic rate (met) of the occupants of the setpoints of the
+    PMV of the hook. A parameter of the parameters type ``'pmv hook setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvHookMet()
+    p.modify(idf, 1.2)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvHookMet().name
+        'pmv_hook_met'
+        """
+        self.name = 'pmv_hook_met'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_hook_met`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the PMV of the hook
+            (:func:`accim.sim.comfort_hooks.apply_pmv_hook_setpoints`), prepared with a metabolic rate (not with that of
+            the People objects, ``met=None``, the default).
+        value : float
+            The metabolic rate (met). Written by ``param_hooks.modify_pmv_hook_met``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvHookMet().modify(idf, 1.2)
+        """
+        param_hooks.modify_pmv_hook_met(idf, value)
+
+
+class PmvHookClo:
+    """OO wrapper for the parameter ``pmv_hook_clo``: the clothing insulation (clo) of the occupants of the setpoints of
+    the PMV of the hook. A parameter of the parameters type ``'pmv hook setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvHookClo()
+    p.modify(idf, 0.7)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvHookClo().name
+        'pmv_hook_clo'
+        """
+        self.name = 'pmv_hook_clo'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_hook_clo`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the PMV of the hook
+            (:func:`accim.sim.comfort_hooks.apply_pmv_hook_setpoints`), prepared with a clothing insulation (not with
+            that of the People objects, ``clo=None``, the default).
+        value : float
+            The clothing insulation (clo). Written by ``param_hooks.modify_pmv_hook_clo``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvHookClo().modify(idf, 0.7)
+        """
+        param_hooks.modify_pmv_hook_clo(idf, value)
+
+
+class PmvHookAirSpeed:
+    """OO wrapper for the parameter ``pmv_hook_air_speed``: the air speed (m/s) of the zones of the setpoints of the PMV
+    of the hook. A parameter of the parameters type ``'pmv hook setpoints'`` (accim 1.2.0).
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvHookAirSpeed()
+    p.modify(idf, 0.3)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvHookAirSpeed().name
+        'pmv_hook_air_speed'
+        """
+        self.name = 'pmv_hook_air_speed'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_hook_air_speed`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of the PMV of the hook
+            (:func:`accim.sim.comfort_hooks.apply_pmv_hook_setpoints`), prepared with an air speed (not with that of the
+            People objects, ``air_speed=None``, the default).
+        value : float
+            The air speed of the zone (m/s). Written by ``param_hooks.modify_pmv_hook_air_speed``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvHookAirSpeed().modify(idf, 0.3)
+        """
+        param_hooks.modify_pmv_hook_air_speed(idf, value)

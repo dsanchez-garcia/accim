@@ -13,9 +13,9 @@ import os
 from typing import Any, Dict, List, Mapping, Tuple
 
 __all__ = ['FIGURE_ANSWERS', 'RENAME_EPWS_ANSWERS', 'SESSION_FORMS', 'apmv_target_keys', 'apply_apmv',
-           'load_comfort_standards', 'make_figure', 'make_table', 'occupied_zones', 'open_session', 'open_table',
-           'parametric_study', 'rename_epws', 'results_size', 'save_session', 'save_table', 'setpoint_ems_code',
-           'table_format']
+           'apply_hook_setpoints', 'load_comfort_standards', 'make_figure', 'make_table', 'occupied_zones',
+           'open_session', 'open_table', 'parametric_study', 'rename_epws', 'results_size', 'save_session',
+           'save_table', 'setpoint_ems_code', 'table_format']
 
 #: The questions of rename_epw_files that the interface answers (the beginning of the question -> the answer): no
 #: amendments of the names of the cities and no exclusions. The others (a city or country that OpenStreetMap does not
@@ -139,7 +139,7 @@ def apply_apmv(arguments: Mapping[str, Any]) -> str:
     """
     from accim.gui.forms import PMV_INDEX_FUNCTIONS, PMV_INDEX_NAMES
     from accim.sim import apmv
-    from accim.sim.accis import load_idf, numbers_with_all_digits
+    from accim.sim.accis import load_idf, numbers_with_all_digits, units_from_table
 
     index = arguments.get('index', 'apmv')
     building = load_idf(arguments['idf'], arguments['energyplus_version'])
@@ -154,10 +154,38 @@ def apply_apmv(arguments: Mapping[str, Any]) -> str:
     if by_zone:
         setpoints.update(apmv_target_keys(building, by_zone, arguments['idf']))
     getattr(apmv, PMV_INDEX_FUNCTIONS[index])(building, **setpoints)
-    # With all the digits of the numbers of the model (eppy writes those wider than 18 characters with 7)
-    with numbers_with_all_digits():
+    # With all the digits of the numbers of the model (eppy writes those wider than 18 characters with 7), and with the
+    # units of the fields read from a table (eppy 0.6 writes the same file in a fraction of the time)
+    with numbers_with_all_digits(), units_from_table():
         building.saveas(arguments['output_idf'])
     print(f'\nThe IDF with the {PMV_INDEX_NAMES[index]} setpoints has been saved as {arguments["output_idf"]}')
+    return arguments['output_idf']
+
+
+def apply_hook_setpoints(arguments: Mapping[str, Any]) -> str:
+    """Prepare an IDF with the ACCIS for the setpoints of a hook of the backend of the Python API of EnergyPlus (the
+    ATHB, the SET, comfort standard 24 or the PMV of Fanger as temperature setpoints) and save it with another name
+    (the arguments of :func:`accim.gui.forms.hook_setpoints_arguments`). The model keeps the arguments of its hook,
+    with which :func:`accim.run.run_ep` makes it again in each simulation of the model with the backend of the API.
+
+    :return: The name of the IDF written.
+    """
+    from accim.gui.forms import HOOK_SETPOINT_FUNCTIONS
+    from accim.sim import comfort_hooks
+    from accim.sim.accis import load_idf, numbers_with_all_digits, units_from_table
+
+    function = HOOK_SETPOINT_FUNCTIONS[arguments['setpoints']]
+    building = load_idf(arguments['idf'], arguments['energyplus_version'])
+    getattr(comfort_hooks, function)(building, **arguments['hook'])
+    if arguments.get('occupant_outputs'):
+        # The outputs of the inputs of the occupants (the schedules of the People objects...), at the frequencies of
+        # those of the hook
+        comfort_hooks.add_people_input_outputs(building, arguments['hook'].get('output_frequencies'))
+    # As the IDFs of the other tasks: with all the digits of the numbers, and the units of the fields from a table
+    with numbers_with_all_digits(), units_from_table():
+        building.saveas(arguments['output_idf'])
+    print(f'\nThe IDF with the setpoints of the hook ({function}) has been saved as {arguments["output_idf"]}. '
+          f"Simulate it with the backend 'api', which makes its hook from the arguments that the model keeps.")
     return arguments['output_idf']
 
 
@@ -241,7 +269,7 @@ def open_session(path: str) -> Dict[str, Any]:
     session = load_session(path)
     if SESSION_FORMS not in session:
         raise ValueError(f'{path} is a session saved in Python, with {", ".join(session)}, not by the interface. The '
-                         f'tables saved with Table.save open with "Open a table..." in the tab "6. Table and '
+                         f'tables saved with Table.save open with "Open a table..." in the tab "7. Table and '
                          f'figures".')
     return session
 
@@ -274,7 +302,10 @@ def parametric_study(arguments: Mapping[str, Any]):
     """Run a basic parametric study with :class:`accim.parametric_and_optimisation.main.ParametricSimulation` (the
     arguments of :func:`accim.gui.forms.parametric_arguments`): the outputs are the meters of the form, the plan is
     the full set of the options or a Latin hypercube sample of the ranges, and the coefficients of the custom model
-    that are not parameters take the default values.
+    that are not parameters take the default values. With the parameters types of the setpoints of a hook (since
+    2026-12-12), the simulation prepares the model with the arguments of the form (``setpoints_arguments``), and each
+    simulation of the study runs with the hook that its model keeps, with the Python API of EnergyPlus in its own
+    process (or with EnergyPlus alone, with the fallback of the EMS).
 
     :return: The results (a pandas DataFrame, also saved in ``out_dir``).
     """
@@ -282,10 +313,20 @@ def parametric_study(arguments: Mapping[str, Any]):
     from accim.sim.accis import load_idf
 
     building = load_idf(arguments['idf'], 'auto')
+    # The arguments of the setpoints of a hook, only with their parameters types
+    setpoints = ({'setpoints_arguments': dict(arguments['setpoints_arguments'])}
+                 if arguments.get('setpoints_arguments') is not None else {})
     simulation = ParametricSimulation(buildings=[building], epws=list(arguments['epws']),
                                       parameters_type=arguments['parameters_type'],
                                       output_frequencies=['hourly'], script_type=arguments['script_type'],
-                                      **dict(arguments.get('existing_hvac') or {}))
+                                      **dict(arguments.get('existing_hvac') or {}), **setpoints)
+    if setpoints:
+        # The values of the parameters that the model cannot take (a setpoint that crosses the other one of its pair,
+        # a parameter of the occupants that the hook does not read...) are found here, with the check of
+        # set_parameters, and not after the test simulation of the outputs
+        from accim.parametric_and_optimisation import set_setpoints
+
+        set_setpoints.check_parameters(simulation.buildings, arguments['accis_params_dict'])
     simulation.discover_available_outputs(reduce_sim_time=True, prefer='testsimeplus')
     selection = simulation.select_outputs(meters=list(arguments['meters']), match='case_insensitive',
                                           on_missing='raise', suggest=True)

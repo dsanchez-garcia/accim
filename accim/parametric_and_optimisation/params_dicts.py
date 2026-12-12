@@ -17,14 +17,24 @@
 """Mappings between public parameter names and IDF modifier callables.
 
 Exports dictionaries for predefined ACCIM models, custom ACCIM models,
-APMV setpoints, and a merged `all_params` dictionary.
+APMV and ePMV setpoints, the setpoints of the SET and of comfort standard 24,
+those of the hooks of the ATHB and of the PMV, and a merged `all_params` dictionary.
 
 The names of the parameters are those of the arguments of :mod:`accim.sim` (``comfort_standard``, ``category``,
 ``comfort_mode``...). The names of accim 0.x (``ComfStand``, ``CAT``, ``ComfMod``...), and those of the development
 of accim 1.2.0 (``heating_setpoint_floor`` and ``cooling_setpoint_ceiling``, now ``heating_setpoint_minimum`` and
 ``cooling_setpoint_maximum``), in :data:`LEGACY_PARAMETER_NAMES`, keep working with a DeprecationWarning (see
 :func:`resolve_parameter_name`). The
-modifier functions keep the names of the EMS variables that they set (``modify_ComfStand``...).
+modifier functions keep the names of the EMS variables that they set (``modify_ComfStand``...). The parameters of the
+occupants of the setpoints of the SET are ``set_met``, ``set_clo``, ``set_air_speed`` and ``set_air_speed_heating``
+(the arguments ``met``, ``clo``, ``air_speed`` and ``air_speed_heating`` of
+:func:`accim.sim.comfort_hooks.apply_set_setpoints`): the simulations find the modifier of each parameter in
+:data:`all_params` by its name, whatever the parameters type is, so the names of the parameters of accim must not be
+those that the additional parameters of a study can have. For the same reason, those of the setpoints of the hooks of
+the ATHB and of the PMV have the prefixes ``athb_`` and ``pmv_hook_`` (``athb_met``, ``pmv_hook_clo``...;
+``pmv_cooling_setpoint`` and ``pmv_heating_setpoint`` are the parameters of the Fanger thermostats of ``'apmv
+setpoints'`` and ``'epmv setpoints'``, and ``pmv_hook_cooling_setpoint`` and ``pmv_hook_heating_setpoint`` those of
+:func:`accim.sim.comfort_hooks.apply_pmv_hook_setpoints`).
 
 Usage
 -----
@@ -40,7 +50,7 @@ import functools
 import re
 import warnings
 
-from accim.parametric_and_optimisation.funcs_for_besos import param_accis, param_apmv
+from accim.parametric_and_optimisation.funcs_for_besos import param_accis, param_apmv, param_hooks, param_set
 from accim.sim.arguments import DEPRECATED_ARGUMENT_NAMES
 from accim.sim.ems.custom_regimes import REGIME_INPUTS
 
@@ -66,7 +76,8 @@ accim_predef_model_params = {
     # The minimum heating setpoint and the maximum cooling setpoint (accim 1.2.0)
     'heating_setpoint_minimum': param_accis.modify_AHSTmin,
     'cooling_setpoint_maximum': param_accis.modify_ACSTmax,
-    # The static setpoints of JPN Aqilah 2025 (accim 1.2.0; the other comfort standards ignore them)
+    # The static setpoints of JPN Aqilah 2025, and of the zones of INT Sun2026 SET without the setpoints of its hook
+    # (accim 1.2.0; the other comfort standards ignore them)
     'static_heating_setpoint': param_accis.modify_StaticAHST,
     'static_cooling_setpoint': param_accis.modify_StaticACST,
     # The limiter of the drift of the setpoints (task F2 of block F, accim 1.2.0; drift_mode takes the codes 0, 1, 2)
@@ -129,12 +140,119 @@ epmv_setpoints_params = {
     'activity_level': param_apmv.change_activity_level_all_zones,
     'air_velocity': param_apmv.change_air_velocity_all_zones,
 }
+#: The parameters of the ACCIS that act on the setpoints that a hook gives to it (:mod:`accim.sim.ems.hook_setpoints`:
+#: the rounding and the tolerance of the setpoints, their minimum and maximum, the mode of the HVAC system and the
+#: windows of mixed mode, which follow them, and the limiter of their drift), with their modifiers of the accim
+#: predefined models; those of the comfort standard, its category and its comfort mode are not parameters of these
+#: setpoints, which replace those of the comfort standard
+hook_accis_params = {name: accim_predef_model_params[name] for name in (
+    'setpoint_accuracy',
+    'setpoint_tolerance',
+    'heating_setpoint_minimum',
+    'cooling_setpoint_maximum',
+    'hvac_mode',
+    'ventilation_control',
+    'opening_factor_max_temp_diff',
+    'opening_factor_min_temp_diff',
+    'min_opening_factor',
+    'ventilation_setpoint_offset',
+    'min_outdoor_temp_offset',
+    'max_wind_speed',
+    'drift_mode',
+    'max_drift_rate',
+    'alpha_indoor',
+    'delta_cool',
+    'delta_heat',
+    'initial_T_rm_in',
+)}
+#: The inputs of the occupants in the schedules of the People objects (accim 1.2.0): the clothing insulation (clo), the
+#: activity level (W/person) and the air velocity (m/s) of 'apmv setpoints', with their modifiers, and the value of
+#: each of them in the heating season and in the cooling season (that of the ACCIS of each zone), which keeps that of
+#: the other season. In the parameters types of the setpoints of a hook, they are the parameters of the occupants of
+#: the models whose hook reads them from the People objects (``met``, ``clo`` or ``air_speed`` None:
+#: :func:`accim.sim.comfort_hooks.kept_people_inputs`); in a model that keeps a number of one of them, the parameter
+#: is that of the number (``set_met``, ``pmv_hook_clo``...), and these raise a ValueError
+people_inputs_params = {
+    'clothing_insulation': param_apmv.change_clothing_insulation_all_zones,
+    'clothing_insulation_heating_season': param_apmv.change_clothing_insulation_heating_season_all_zones,
+    'clothing_insulation_cooling_season': param_apmv.change_clothing_insulation_cooling_season_all_zones,
+    'activity_level': param_apmv.change_activity_level_all_zones,
+    'activity_level_heating_season': param_apmv.change_activity_level_heating_season_all_zones,
+    'activity_level_cooling_season': param_apmv.change_activity_level_cooling_season_all_zones,
+    'air_velocity': param_apmv.change_air_velocity_all_zones,
+    'air_velocity_heating_season': param_apmv.change_air_velocity_heating_season_all_zones,
+    'air_velocity_cooling_season': param_apmv.change_air_velocity_cooling_season_all_zones,
+}
+set_setpoints_params = {
+    # The setpoints of the SET (accim 1.2.0; accim.sim.comfort_hooks.apply_set_setpoints)
+    'set_cooling_setpoint': param_set.modify_set_cooling_setpoint,
+    'set_heating_setpoint': param_set.modify_set_heating_setpoint,
+    # The same setpoints by their midpoint and the width of their band, which cannot cross each other
+    'set_midpoint': param_set.modify_set_midpoint,
+    'set_band': param_set.modify_set_band,
+    # The occupants of the SET, in the models prepared with numbers of them (not with those of the People objects)
+    'set_met': param_set.modify_set_met,
+    'set_clo': param_set.modify_set_clo,
+    'set_air_speed': param_set.modify_set_air_speed,
+    'set_air_speed_heating': param_set.modify_set_air_speed_heating,
+    # The fallback of the EMS (ems_fallback=True, with the hook that reads the occupants from the People objects)
+    'ems_relaxation': param_set.modify_ems_relaxation,
+    'ems_slope': param_set.modify_ems_slope,
+    # The occupants of the SET in the schedules of the People objects, in the models whose hook reads them from there
+    **people_inputs_params,
+    **hook_accis_params,
+}
+sun2026_setpoints_params = {
+    # Comfort standard 24, INT Sun2026 SET (accim 1.2.0; accim.sim.comfort_hooks.apply_sun2026_setpoints)
+    'tsv_limit': param_set.modify_tsv_limit,
+    'set_offset': param_set.modify_set_offset,
+    'set_air_speed_heating': param_set.modify_set_air_speed_heating,
+    # The fallback of the EMS (ems_fallback=True)
+    'ems_relaxation': param_set.modify_ems_relaxation,
+    'ems_slope': param_set.modify_ems_slope,
+    # Its occupants are always those of the schedules of the People objects
+    **people_inputs_params,
+    **hook_accis_params,
+}
+athb_setpoints_params = {
+    # The setpoints of the ATHB (accim 1.2.0; accim.sim.comfort_hooks.apply_athb_setpoints)
+    'athb_cooling_setpoint': param_hooks.modify_athb_cooling_setpoint,
+    'athb_heating_setpoint': param_hooks.modify_athb_heating_setpoint,
+    # The occupants of the ATHB: the metabolic rate and the air speed, in the models prepared with numbers of them (not
+    # with those of the People objects), and the clothing insulation (a number in a study, instead of that of the
+    # behavioural adaptation, 'adaptive', which the models have by default)
+    'athb_met': param_hooks.modify_athb_met,
+    'athb_air_speed': param_hooks.modify_athb_air_speed,
+    'athb_clo': param_hooks.modify_athb_clo,
+    # The metabolic rate and the air speed in the schedules of the People objects, in the models whose hook reads them
+    # from there (the hook of the ATHB never reads the clothing insulation of the People objects)
+    **{name: modifier for name, modifier in people_inputs_params.items()
+       if not name.startswith('clothing_insulation')},
+    **hook_accis_params,
+}
+pmv_hook_setpoints_params = {
+    # The PMV of Fanger as temperature setpoints (accim 1.2.0; accim.sim.comfort_hooks.apply_pmv_hook_setpoints).
+    # pmv_cooling_setpoint and pmv_heating_setpoint are the parameters of the Fanger thermostats ('apmv setpoints')
+    'pmv_hook_cooling_setpoint': param_hooks.modify_pmv_hook_cooling_setpoint,
+    'pmv_hook_heating_setpoint': param_hooks.modify_pmv_hook_heating_setpoint,
+    # The occupants of the PMV, in the models prepared with numbers of them (not with those of the People objects)
+    'pmv_hook_met': param_hooks.modify_pmv_hook_met,
+    'pmv_hook_clo': param_hooks.modify_pmv_hook_clo,
+    'pmv_hook_air_speed': param_hooks.modify_pmv_hook_air_speed,
+    # The occupants of the PMV in the schedules of the People objects, which the hook reads by default
+    **people_inputs_params,
+    **hook_accis_params,
+}
 
 all_params = {}
 all_params.update(accim_predef_model_params)
 all_params.update(accim_custom_model_params)
 all_params.update(apmv_setpoints_params)
 all_params.update(epmv_setpoints_params)
+all_params.update(set_setpoints_params)
+all_params.update(sun2026_setpoints_params)
+all_params.update(athb_setpoints_params)
+all_params.update(pmv_hook_setpoints_params)
 
 #: The coefficients of each regime of the custom model (``custom_regimes``, accim 1.2.0) that are parameters of the
 #: accim custom models: ``custom_regime_<regime>_<field>``, such as ``custom_regime_1_slope``, with these fields of
