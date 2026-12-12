@@ -5166,3 +5166,60 @@ con el nombre del horario (`Hourly,ON`). El lector de accim de los archivos ESO 
 lista bajo la frecuencia `Other`, con el final del nombre del horario como variable. La opción sería un parche de la
 expresión regular de besos, que no se ha tomado: cambia cómo se leen los resultados de los estudios y pide decidir qué
 hacer con dos salidas que solo se distinguen por el horario.
+
+
+## 98. El lector de accim de los archivos ESO con salidas con horario propio
+
+Arreglo de lo que la sección 97 dejaba abierto sobre el lector propio de accim de los archivos ESO
+(`read_eso_using_readvarseso`, que lee con `read_csv_outputs` el CSV que escribe ReadVarsESO). El autor decidió el 12
+de diciembre arreglarlo: que el lector reconozca las columnas de las salidas con horario y las liste con su variable y
+su frecuencia. Cómo distinguir dos salidas que solo se diferencian en el horario es una elección provisional, anotada
+para el autor en `notes/decisions.md`.
+
+**El fallo.** Una salida cuyo objeto `Output:Variable` tiene horario (su campo Schedule Name; un modelo generado por
+DesignBuilder puede tenerlas) aparecía en el lector bajo la frecuencia `Other`, con el final del nombre del horario
+como variable (`ON)`) y el resto de la columna como clave (`BLOCK1:ZONE1:Zone Mean Air Temperature(Hourly`).
+
+**La causa.** ReadVarsESO escribe el nombre del horario, en mayúsculas, detrás de la frecuencia de la columna de esa
+salida, con dos puntos: `BLOCK1:ZONE1:Zone Mean Air Temperature [C](Hourly:ON)`. El lector tomaba la frecuencia del
+final de la columna (`(Hourly)`) y partía el nombre por sus últimos dos puntos, que en esas columnas son los del
+horario.
+
+**Qué cambia.**
+
+- Una salida con horario se lee como la misma salida sin él: está en la tabla de su frecuencia (`Hourly`, `Daily`...),
+  con su clave, su variable y sus unidades.
+- EnergyPlus solo saca esa salida mientras su horario está activo. Sus filas del resto del tiempo quedan sin valor
+  (NaN).
+- EnergyPlus trata la misma salida con y sin horario como salidas distintas, y un archivo puede tener las dos: ocurre
+  con un modelo generado por DesignBuilder al que accim añade sus salidas. En ese caso la salida sin horario conserva
+  su nombre, y cada una de las que tienen horario lleva el nombre del horario detrás de la variable: `Zone Operative
+  Temperature (ON)`. Una salida con horario que el archivo solo tiene una vez lleva su nombre tal cual.
+- Los metadatos de un archivo con salidas con horario tienen una cuarta columna, `Schedule`, con el nombre del horario
+  de cada salida (vacío si no tiene).
+- Los resultados de un archivo sin salidas con horario son los de antes. Las salidas de frecuencia `Detailed` siguen
+  bajo `Other`, con `(Each Call)` detrás de la variable.
+
+**Comprobado** (EnergyPlus 25.1).
+
+| Caso | Antes | Ahora |
+|---|---|---|
+| Modelo de ejemplo con 11 salidas con horario, de todas las frecuencias | 19 columnas bajo `Other` | Cada una en la tabla de su frecuencia; las 17 que tienen valores, con los de antes. Solo la de frecuencia `Detailed` sigue bajo `Other`, ya con su clave y su variable |
+| Modelo PTAC generado por DesignBuilder, con las salidas de accim junto a las suyas (289 salidas, ocho con `On`) | 164 horarias, 67 diarias y 24 bajo `Other` | 176 horarias y 79 diarias, ninguna bajo `Other`; las 231 de antes, con los mismos valores |
+| La temperatura operativa horaria de ese modelo, que sacan accim (sin horario) y el modelo (con `On`) | La del modelo, bajo `Other` | `Zone Operative Temperature`, la de accim, y `Zone Operative Temperature (ON)`, con los mismos valores |
+| `verify_accim_simulation` sobre esa simulación | Sin discrepancias | El mismo resultado y el mismo texto |
+| Salidas horarias que el módulo paramétrico lee del ESO de esa simulación (`file_source='eso'`) | 164; pedida por su nombre, la temperatura media del aire de una zona no se encontraba | 176; la encuentra, con sus 48 valores |
+
+Además, los ReadVarsESO de las cinco versiones de EnergyPlus del servidor (9.4, 9.6, 25.1, 25.2 y 26.2) escriben las
+mismas columnas para el ESO del primer caso.
+
+**Tests.** Cinco casos nuevos. Cuatro en `tests/core/test_utils_outputs_schedules.py` (nuevo): el nombre de una
+columna sin el horario; un CSV con una salida de cada frecuencia con horario, que da las tablas del mismo archivo sin
+los horarios; un archivo con la misma salida con y sin horario; y, con EnergyPlus 25.1, el modelo de ejemplo con ocho
+salidas. Uno más en `tests/parametric_and_optimisation/test_outputs_with_schedule.py`: las salidas horarias que el
+módulo paramétrico lee de un ESO con salidas con horario. Sin el arreglo fallan los cinco.
+
+**Qué queda abierto**, para el autor, en la entrada de `TODO.md`, reescrita: si besos debe leer las salidas con
+horario, para que un estudio pueda conservarlas (hoy se detiene con un mensaje que dice qué cambiar); y las elecciones
+de este arreglo, que son provisionales: el nombre del horario detrás de la variable en las salidas repetidas, la
+columna `Schedule` solo en los archivos que tienen esas salidas, y las salidas de frecuencia `Detailed` bajo `Other`.

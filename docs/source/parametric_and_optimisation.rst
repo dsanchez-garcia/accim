@@ -726,7 +726,12 @@ Two different things are set here:
   ``clean_mode='all'`` or ``'meters_vars'`` removes those outputs with the others. If the model of a
   study keeps one, its first simulation stops with an error that has the line and the schedule (``The
   results of the simulation cannot be read``...): blank the field Schedule Name of those outputs, or
-  remove them.
+  remove them. The reader of accim of the ESO files (``read_eso_using_readvarseso`` of ``accim.utils``,
+  with which ``verify_accim_simulation`` and the hourly methods with ``file_source='eso'`` read them)
+  has each of those outputs in the table of its frequency, with its key and its variable (before, under
+  the frequency ``'Other'``). When the file has the same output without a schedule too, as that of a
+  model to which accim adds its outputs, the one with the schedule has the name of the schedule after
+  the variable (``'Zone Operative Temperature (ON)'``).
 
 **Hours within the setpoints.** The percentage of the occupied hours in which each zone is within
 its setpoints (without tolerance) shows whether the HVAC system or the natural ventilation keeps the

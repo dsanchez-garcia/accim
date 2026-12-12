@@ -16,6 +16,9 @@ simulate the sample model with EnergyPlus 25.1.
 
 ``accim.utils.identify_variable_key_pattern`` simulates its copy of the model without those schedules too: it reads the
 names of the outputs with ReadVarsESO, which has the name of the schedule in the column of an output with a schedule.
+The reader of accim of the ESO files (``read_eso_using_readvarseso``) lists such an output in the frame of its
+frequency, with its names (``tests/core/test_utils_outputs_schedules.py``): the hourly methods of the studies, which
+read the ESO files of the simulations with it, have the hourly outputs with a schedule too.
 """
 import shutil
 import warnings
@@ -32,6 +35,7 @@ from accim.utils.outputs import print_available_outputs_mod  # noqa: E402
 from .test_set_setpoints_parameters import (  # noqa: E402
     EPW,
     METERS,
+    _energyplus_with_api,
     _sample_model,
     _simulation,
     needs_energyplus,
@@ -306,6 +310,30 @@ def test_the_key_pattern_of_a_variable_that_the_model_reports_with_a_schedule(tm
         # besos reads the ESO file of that simulation, which is not used: it does not warn about it
         assert not [warning for warning in caught if 'BESOS failed' in str(warning.message)], name
         assert path.read_bytes() == saved
+
+
+@needs_energyplus
+def test_the_hourly_outputs_of_an_eso_file_with_outputs_with_a_schedule(tmp_path):
+    """The hourly methods of the studies read the ESO file of a simulation (``file_source='eso'``) with the reader of
+    accim (``read_eso_using_readvarseso``), which until 2026-12-12 listed an output with a schedule under the frequency
+    'Other': it was not among the hourly outputs, and asked for by its name, ``Some requested ESO columns were not
+    found``."""
+    from accim.parametric_and_optimisation.main import SimulationBase
+
+    # An ESO file of an hour (ReadVarsESO reads it: no simulation) with the mean air temperature of a zone with the
+    # schedule 'On' only, and its operative temperature without a schedule and with that one
+    operative = ('8,1,BLOCK1:ZONE1,Zone Operative Temperature [C] !Hourly',
+                 '9,1,BLOCK1:ZONE1,Zone Operative Temperature [C] !Hourly,ON')
+    row = pd.Series({'simulation_directory': _eso(tmp_path / 'simulation', f'{HOURLY},ON', *operative)})
+    arguments = {'row': row, 'file_source': 'eso', 'eplus_install_dir': str(_energyplus_with_api())}
+    study = object.__new__(SimulationBase)
+    mean = 'Zone Mean Air Temperature [C] | BLOCK1:ZONE1'
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert study._extract_hourly_outputs_from_file(**arguments) == {
+            mean: [20.5], 'Zone Operative Temperature [C] | BLOCK1:ZONE1': [20.5],
+            'Zone Operative Temperature (ON) [C] | BLOCK1:ZONE1': [20.5]}
+        assert study._extract_hourly_outputs_from_file(file_output_columns=[mean], **arguments) == {mean: [20.5]}
 
 
 def _study_with(tmp_path, name, scheduled):
