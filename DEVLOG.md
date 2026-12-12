@@ -35,6 +35,123 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 
 ## Entries
 
+### 2026-12-12
+#### [done] Objectives and constraints of the comfort of the SET for the optimisations (branch `claude/parametric-set-setpoints`, #12)
+- Context: the tenth of the extensions that the author asked for on 2026-12-09 (`TODO.md`, the entry of the
+  extensions, which loses its line "Objectives and constraints of the comfort of the SET for the optimisations"). The
+  author had asked on 2026-12-10 to leave pending the three extensions that were not begun, and asked on 2026-12-12 to
+  go on with them, autonomously. The models of the setpoints of the SET report, for each zone, the occupied hours with
+  the SET within the causal band of comfort standard 24 (`HoursInCausalBand_<zone>`), its causal TSV
+  (`TSV_causal_<zone>`) and the hours with a setpoint at a limit of the temperature range of the hook
+  (`SETsaturated_<zone>`), which the hook or the fallback of the EMS sets in each timestep. A study could read them
+  with the plain reducers (`sum_results`, `average_results`), but nothing checked that an output was the one meant,
+  and nothing gave them for the building, as a percentage of the occupied hours of each evaluation, or as the mean of
+  the occupied hours. The entry named `WorstPeriodDeviation`, a reader of besos, as the pattern.
+- Changes:
+  - `accim/parametric_and_optimisation/objectives.py`, the reducers. `hours_in_causal_band` (the sum of
+    `HoursInCausalBand_<zone>`), `mean_causal_tsv` (the mean of `TSV_causal_<zone>` of all the rows, with timestep,
+    hourly or daily values, whose rows last the same time: a `ValueError` with monthly or run period ones) and
+    `hours_at_setpoint_limit` (the sum of `SETsaturated_<zone>`, and of `ATHB_saturated_<zone>` and
+    `HookPMVsaturated_<zone>` of the hooks of the ATHB and of the PMV). As the reducers of the long-term discomfort,
+    they check the name of the output (a `ValueError` that says which models have it) and that its values are finite
+    numbers. `_check_name` and `_checked_values` are those checks, taken out of `_named_sum` and
+    `checked_sum_results`, which do what they did.
+  - `accim/parametric_and_optimisation/objectives.py`, the reader. `SetComfort(zone='Building', metric='hours outside
+    causal band', frequency='Hourly', name='')` reads, in each evaluation, the outputs of a zone (by its name in the
+    EMS outputs, whatever its case) or of all the zones with them (`'Building'`) and their occupied hours (`Occupied
+    Hours_<zone>`, the counter of the ACCIS), in the rows of the run period, and returns one of seven metrics: `'hours
+    in causal band'`, `'hours outside causal band'` (the occupied hours minus those within the band), `'percentage in
+    causal band'` and `'percentage outside causal band'` (over the occupied hours of the evaluation), `'mean causal
+    TSV'` and `'mean absolute causal TSV'` (each row weighted by its occupied hours) and `'hours at setpoint limit'`.
+    For the building, the hours are the sums of those of the zones, and the percentages and the means those of the
+    occupied hours of all of them. Its `setup`, which the evaluator of besos calls with its model, finds the zones in
+    the `EnergyManagementSystem:OutputVariable` objects, adds to the model the outputs that it reads at its frequency
+    (`'Hourly'`, or `'Timestep'`), and reads the rows of the sizing periods and of the run period
+    (`accim.sim.results_size`), with the days 29 February that EnergyPlus may skip: a `ValueError` if the model has
+    not the outputs of the metric or the zone (it lists the zones that have them), or does not simulate one run
+    period. The percentages and the means raise a `ValueError` when the zones have no occupied hours in the run
+    period.
+  - `accim/parametric_and_optimisation/objectives.py`, `RunPeriodReader`: the class of the readers that keep the state
+    of the model with which they are set up, `WorstPeriodDeviation` and `SetComfort`. It has what both share: the rows
+    of the run period of an output after those of the sizing periods (`_run_period_values`, as it was in
+    `WorstPeriodDeviation`), the check that `setup` has run, and the sentence that says what the simulations of
+    `run_parametric_simulation` can do instead (`PARAMETRIC_ALTERNATIVE`). `WorstPeriodDeviation` gives the same
+    values and raises the same errors (the 40 tests of `tests/parametric_and_optimisation/test_objectives.py` pass as
+    they were); the message of the one that was not set up now says that it can be an objective too.
+  - `accim/parametric_and_optimisation/main.py`. `set_output_readers` takes `readers`, a list of readers of besos
+    given as objects, which follow those of the data frames in the outputs of the problem (a `TypeError` otherwise):
+    the objectives of both kinds of simulations were the rows of the two data frames only, so a reader of several
+    outputs could be a constraint or an `add_output`, not an objective. The evaluators, which gave each model its own
+    copy of a `WorstPeriodDeviation` and set up those of the `add_outputs`, do so with every `RunPeriodReader`
+    (`_readers_with_model_state`); the signature of a checkpoint of an optimisation has the metric of the reader
+    (`_READER_SIGNATURE_FIELDS`); and the `ValueError` of `run_parametric_simulation`, whose workers make their
+    readers again from the output and the reducer of each one, names the class of the reader and what to do instead.
+  - `accim/sim/comfort_hooks.py`: the docstring of `Sun2026SetpointHook` points to the reducers and the reader.
+  - Documentation. `docs/source/parametric_and_optimisation.rst`: in step 3, the paragraph *The comfort of the
+    setpoints of the SET* (the three reducers, with the readers of the outputs of each zone and the percentage of the
+    occupied hours after the run) and the argument `readers`; in step 5, `SetComfort` with its metrics and an
+    optimisation with it as an objective, two constraints and two `add_outputs`; and the bullets of the outputs of the
+    hooks, which point to them. `docs/source/4_detailed use.md`: a paragraph in section 4.9.3. The two examples were
+    run as they are written (two days of July, with the fallback of the EMS).
+  - Tests. New: `tests/parametric_and_optimisation/test_set_comfort_objectives.py` (16; four of them with EnergyPlus):
+    the names of the outputs against those of the hooks; the three reducers and their checks; the arguments of
+    `SetComfort`; its seven metrics for a zone and for the building with hand-made results, at both frequencies, with
+    the rows of a design day before those of the run period, a skipped 29 February and a copy made with pickle; its
+    values as constraints of platypus; its errors (an output or a frequency that the results have not, a NaN, no
+    occupied hours); its place in the problems of the parametric module (the `ValueError` of
+    `run_parametric_simulation`, the copies of the evaluators, the signature of the checkpoints, the argument
+    `readers` and its `TypeError`); what its `setup` reads of a model and adds to it; an evaluation of besos of a week
+    with design days, against the hourly outputs of the evaluation; a parametric simulation with the three reducers
+    and with readers given as objects, against the CSV files of its simulations; an optimisation with `SetComfort` as
+    an objective, a constraint and three `add_outputs` (with the fallback of the EMS); and an optimisation with the
+    hook of comfort standard 24, in a process of its own, and the reducers of the zones. No test was changed.
+- Measurements (2026-12-12; the sample model of two zones in Seville in full air-conditioning, EnergyPlus 25.1, hourly
+  outputs):
+  - A week of July (12 to 18) with the fallback of the EMS and the four design days of the model, in an evaluation of
+    besos with the 21 readers of the seven metrics of the building and of the two zones: 115.83 of the 120 occupied
+    hours of the building within the band (96.53 %; 57.67 and 58.17 of the 60 of each zone), a mean causal TSV of the
+    occupied hours of 0.402 (0.407 and 0.396 in the zones; the means of all the hours of the week, 0.358 and 0.351),
+    and no hours at a setpoint limit: the values calculated from the hourly outputs of the evaluation, without the 96
+    rows of the design days (which have 36 occupied hours of each zone). With the outputs at timestep frequency (576
+    and 1008 rows), the same values to 15 significant figures.
+  - The same week with the outdoor units of the VRF systems at 1.5 kW of rated cooling capacity and a temperature
+    range of 22 to 40 °C (the evaluation of the tests): 38 of the 120 occupied hours within the band (31.7 %), a mean
+    causal TSV of 0.692, and 335.67 hours at a setpoint limit (the heating setpoint of both zones, in every timestep
+    but the first).
+  - A day of July (15) with the hook of comfort standard 24, in an optimisation whose parameter is `tsv_limit`: with
+    the band of ±0.5, 23.67 of the 24 occupied hours of the building within it (98.6 %), a mean causal TSV of 0.372
+    and 129.2 MJ of cooling; with that of ±1.0, 23.17 hours (96.5 %), 0.638 and 46.0 MJ. The hours out of the band are
+    those of the second zone when it arrives at its cooling setpoint, which is the limit of the band: 20 minutes of
+    the hour that ends at 12:00 with the band of ±0.5 (the hourly mean of its causal TSV, 0.499) and 50 minutes of the
+    two hours that end at 15:00 and 16:00 with that of ±1.0 (0.967 and 1.002).
+  - The example of step 3 of the documentation (two days, the fallback of the EMS, `tsv_limit` of 0.5, 0.7 and 1.0):
+    23.5 and 23.5, 24.0 and 21.83, and 23.83 and 20.5 of the 24 occupied hours of the two zones within each band, and
+    283.5, 234.4 and 121.0 MJ of cooling. The example of step 5 (six evaluations of NSGAII, comfort mode 2 with
+    `set_offset` from 1 to 5 K): every evaluation was within the band in all the occupied hours, with a mean causal
+    TSV of the occupied hours from 0.12 (an offset of 1.49 K) to 0.36 (4.45 K) and from 403 to 322 MJ of the HVAC
+    system.
+- Left for the author to decide, in a new entry of `TODO.md` ("The objectives of the comfort of the SET: what is
+  left"; the choices, in `notes/decisions.md`, 2026-12-12, provisional): whether the simulations of
+  `run_parametric_simulation` should read the readers that keep the state of a model (`SetComfort` and
+  `WorstPeriodDeviation`); and whether the occupied hours in which a zone passes a limit of the band when it arrives
+  at a setpoint that is that limit (comfort mode 1) should count as out of the band, as the output
+  `HoursInCausalBand_<zone>` counts them now.
+- Verification (the server of the author: Windows 11, Python 3.14.3, EnergyPlus 25.1, eppy 0.5.69, pythermalcomfort
+  4.8.1):
+  - The new test module, in the whole suite below: `tests/parametric_and_optimisation/test_set_comfort_objectives.py`
+    (16 passed in 1 min 5 s; its four tests with EnergyPlus, 1 min 2 s). The tests of the reducers and of
+    `WorstPeriodDeviation` of before (`tests/parametric_and_optimisation/test_objectives.py`, 40, none changed) passed
+    with the class that the two readers now share.
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): 2515 passed and 1 skipped (that of EnergyPlus
+    26.1), without a failure, in 1 h 18 min 38 s: the 2500 tests of the entry below, each with its name, and 16 more.
+    The copy had the code, the tests and the docs of this entry; its notes, which no test reads, were written while
+    the suite ran.
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`, on that copy, with the docs of this commit): exit
+    0 in 2 min 13 s, with the 59 lines of warnings that it had before this task.
+- Next step: the two extensions that are left, in their order (`TODO.md`, the entry of the extensions): the parameters
+  types of the setpoints of the SET in the parametric tab of the GUI, and the notebook.
+
 ### 2026-12-10
 #### [done] A faster hook of comfort standard 24: the SET with the function of the two-node model of pythermalcomfort (branch `claude/parametric-set-setpoints`, #12)
 - Context: the ninth of the extensions that the author asked for on 2026-12-09 (`TODO.md`, the entry of the

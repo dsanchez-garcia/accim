@@ -4834,3 +4834,99 @@ dependen de cinco entradas de cada zona en cada paso. Quedan para el autor, en u
 a bit, en 1700 casos; la elección de la función en el primer SET de cada proceso, con el aviso y la variable de
 entorno; las entradas que siguen yendo a `set_tmp`; la bisección frente a la anterior en 3000 casos; las consignas de
 seis ganchos; y una simulación con EnergyPlus con los mismos resultados, dígito a dígito.
+
+## 94. Objetivos y restricciones del confort del SET para las optimizaciones
+
+Décima de las ampliaciones del 9 de diciembre («Objectives and constraints of the comfort of the SET for the
+optimisations» de `TODO.md`). El autor pidió el 10 de diciembre dejar pendientes las tres ampliaciones no empezadas, y
+el 12 de diciembre pidió continuarlas de forma autónoma; esta es la primera de las tres.
+
+Los modelos con las consignas del SET dan tres salidas por zona, que el gancho (o su respaldo en el EMS) escribe en
+cada paso de tiempo: `HoursInCausalBand_<zone>` (horas ocupadas con el SET dentro de la banda causal del estándar 24),
+`TSV_causal_<zone>` (el TSV causal, 0,11·SET − 2,6) y `SETsaturated_<zone>` (horas con una consigna en un límite del
+rango de temperaturas del gancho). Hasta ahora un estudio solo podía leerlas con los reductores genéricos, zona a zona
+y sin ninguna comprobación.
+
+**Qué hay de nuevo** (`accim/parametric_and_optimisation/objectives.py`).
+
+- Tres reductores de una salida de una zona, para los dos tipos de simulación: `hours_in_causal_band` (suma de las
+  horas en banda), `mean_causal_tsv` (media del TSV causal de todo el tiempo simulado, con valores por paso de tiempo,
+  horarios o diarios) y `hours_at_setpoint_limit` (suma de las horas con una consigna en un límite; admite también las
+  salidas de los ganchos del ATHB y del PMV). Como los del malestar a largo plazo, dan un `ValueError` si la salida no
+  es la suya o si sus valores no son números finitos.
+- `SetComfort`, un lector de besos del mismo tipo que `WorstPeriodDeviation`, para un objetivo o una restricción de
+  una zona o del edificio en el periodo de simulación de cada evaluación. Lee también las horas ocupadas (`Occupied
+  Hours_<zone>`), así que no hace falta una primera simulación para fijar la cota de una restricción.
+- `RunPeriodReader`, la clase común de esos dos lectores (los que guardan el estado del modelo con el que se
+  preparan).
+- `set_output_readers(..., readers=[...])` (`accim/parametric_and_optimisation/main.py`): lectores de besos dados como
+  objetos, que van detrás de los de los dos data frames. Así un lector de varias salidas puede ser un objetivo; antes
+  solo podía ser una restricción o un `add_output`.
+
+| Métrica de `SetComfort` | Qué da |
+|---|---|
+| `'hours in causal band'` | Horas ocupadas con el SET dentro de la banda (h) |
+| `'hours outside causal band'` (por defecto) | Horas ocupadas con el SET fuera de la banda (h) |
+| `'percentage in causal band'` y `'percentage outside causal band'` | Esas horas sobre las horas ocupadas de la evaluación (%) |
+| `'mean causal TSV'` | Media del TSV causal de las horas ocupadas |
+| `'mean absolute causal TSV'` | Media de su valor absoluto en las horas ocupadas |
+| `'hours at setpoint limit'` | Horas, ocupadas o no, con una consigna del SET en un límite del rango (h) |
+
+Para el edificio, las horas son la suma de las de sus zonas, y los porcentajes y las medias son los de las horas
+ocupadas de todas ellas.
+
+```python
+from accim.parametric_and_optimisation.objectives import SetComfort
+
+optim = OptimisationSimulation(..., parameters_type='sun2026 setpoints',
+                               setpoints_arguments={'comfort_mode': 2, 'set_offset': 2})
+optim.set_parameters(accis_params_dict={'set_offset': (1.0, 5.0)})      # K de SET desde el SET neutro
+fuera = SetComfort(zone='Building', metric='hours outside causal band')
+optim.set_output_readers(df_output_meter=readers_meters, readers=[fuera])
+optim.set_problem(
+    minimize_outputs=[True, True],          # un contador de energía y las horas fuera de la banda
+    constraints=[SetComfort(metric='percentage in causal band'),
+                 SetComfort(metric='hours at setpoint limit')],
+    constraint_bounds=['>=90', '<=0'],
+)
+```
+
+**Cómo lee `SetComfort`.** Su `setup`, que llama el evaluador de besos con su modelo, busca las zonas que tienen las
+salidas, añade al modelo las que va a leer (horarias, o por paso de tiempo con `frequency='Timestep'`) y calcula
+cuántas filas son del periodo de simulación. Después toma solo esas filas, sin las de los días de diseño, que
+EnergyPlus simula antes. Da un `ValueError` si el modelo no tiene las salidas de la métrica (las de la banda causal
+necesitan el estándar 24), no tiene la zona o no simula un único periodo. Los porcentajes y las medias dan un
+`ValueError` si las zonas no tienen horas ocupadas, en vez de devolver 0 o NaN.
+
+**Qué se midió** (12 de diciembre; modelo de ejemplo de dos zonas en Sevilla, climatización completa, EnergyPlus
+25.1).
+
+- Una semana de julio con el respaldo del EMS y los cuatro días de diseño: 115,83 de las 120 horas ocupadas del
+  edificio dentro de la banda (96,53 %), un TSV causal medio de las horas ocupadas de 0,402 (el de todas las horas de
+  la semana es 0,358 y 0,351 en cada zona) y ninguna hora con una consigna en un límite. Coinciden con los valores
+  calculados con las salidas horarias de la evaluación, sin las 96 filas de los días de diseño. Con salidas por paso
+  de tiempo salen los mismos valores (15 cifras significativas).
+- Un día de julio con el gancho: 98,6 % de las horas ocupadas dentro de la banda de ±0,5 y 96,5 % dentro de la de
+  ±1,0.
+
+**Un hallazgo que afecta a las cotas.** En el modo de confort 1 las consignas son los propios límites de la banda.
+Cuando una zona llega a su consigna, rebasa el límite durante algunos pasos de tiempo, y la salida los cuenta como
+fuera de la banda: 20 minutos de las 24 horas ocupadas del edificio con la banda de ±0,5 y 50 minutos con la de ±1,0.
+Por eso puede que ninguna evaluación cumpla una restricción del 100 % de las horas en banda. La documentación lo
+explica; la salida no se ha tocado.
+
+**Qué no cambia y qué queda abierto.** `WorstPeriodDeviation` da los mismos valores y los mismos errores (sus tests
+pasan sin cambios); solo cambia la redacción de un mensaje, que ahora dice que también puede ser un objetivo. Las
+simulaciones de `run_parametric_simulation` siguen sin poder leer estos lectores: dan un `ValueError` antes de
+simular, que ahora dice qué hacer en su lugar (para `SetComfort`, los reductores por zona). Quedan para el autor, en
+una entrada nueva de `TODO.md`:
+
+- si `run_parametric_simulation` debe poder leer estos lectores;
+- si los pasos de tiempo en que una zona rebasa el límite de la banda al llegar a su consigna deben contar como fuera
+  de la banda.
+
+**Tests.** El nuevo `tests/parametric_and_optimisation/test_set_comfort_objectives.py` (16 tests, cuatro con
+EnergyPlus) comprueba: los tres reductores y sus errores; las siete métricas de `SetComfort` para una zona y para el
+edificio, con resultados hechos a mano; sus errores; su `setup` con modelos reales; una evaluación de besos de una
+semana con días de diseño, frente a las salidas horarias; una simulación paramétrica con los reductores, frente a los
+CSV de sus simulaciones; y dos optimizaciones, una con el respaldo del EMS y otra con el gancho.

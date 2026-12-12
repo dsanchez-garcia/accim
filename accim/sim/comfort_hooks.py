@@ -1848,6 +1848,10 @@ class Sun2026SetpointHook(SetSetpointHook):
     :data:`SET_HEATING_WARNING_TEMPERATURE`, it warns once (in the process of the simulation), and keeps the first such
     setpoint in :attr:`low_heating_setpoints`.
 
+    In the parametric module, the reducers and the reader ``SetComfort`` of
+    :mod:`accim.parametric_and_optimisation.objectives` make objectives and constraints of the optimisations of these
+    outputs and of the hours with a setpoint at a limit (since 2026-12-12).
+
     :param zones: The zones, by their names in the EMS objects.
     :param comfort_mode: 1 or 'SET band' (the default), or 2 or 'SET neutral +/- offset'
         (:data:`SUN2026_COMFORT_MODES`).

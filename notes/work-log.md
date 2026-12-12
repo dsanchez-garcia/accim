@@ -15,6 +15,42 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-12 — Objectives and constraints of the comfort of the SET for the optimisations (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the tenth of the extensions that the author asked for ([[../TODO.md]], the entry of the extensions,
+  which loses its line "Objectives and constraints of the comfort of the SET for the optimisations"; the author asked
+  on 2026-12-12 to go on with the three that were left, autonomously): objectives and constraints of an optimisation
+  with the hours within the causal band, the mean causal TSV and the hours with a setpoint at a limit, with
+  `WorstPeriodDeviation` as the pattern.
+- **Affected files**: `accim/parametric_and_optimisation/objectives.py`, `accim/parametric_and_optimisation/main.py`,
+  `accim/sim/comfort_hooks.py` (a docstring), `tests/parametric_and_optimisation/test_set_comfort_objectives.py`
+  (new), `docs/source/parametric_and_optimisation.rst`, `docs/source/4_detailed use.md`, `CHANGELOG.md`, `DEVLOG.md`,
+  `TODO.md`, `notes/decisions.md`, `notes/work-log.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 94).
+- **Finding or decision**: (1) Three reducers of the outputs of each zone (`hours_in_causal_band`, `mean_causal_tsv`,
+  `hours_at_setpoint_limit`), which check the name of the output and its values, for both kinds of simulations. (2)
+  `SetComfort`, a reader of besos with seven metrics for a zone or the building in the run period of each evaluation
+  (the occupied hours within the band and out of it, their percentages of the occupied hours of the evaluation, the
+  mean causal TSV of the occupied hours and that of its absolute value, and the hours at a setpoint limit), which the
+  evaluators of the optimisations set up with their models. (3) `RunPeriodReader`, the class that `SetComfort` and
+  `WorstPeriodDeviation` share, and the argument `readers` of `set_output_readers`, with which a reader given as an
+  object can be an objective. (4) Measured in a day of July of the sample model with the hook: a zone that arrives at
+  a setpoint that is the limit of the band passes it for some timesteps, which the output counts as out of the band
+  (1.4 % and 3.5 % of the occupied hours with the bands of ±0.5 and ±1.0); the documentation says so, and the output
+  is left as it is. The choices are in
+  [[decisions.md#2026-12-12 — The objectives and the constraints of the comfort of the SET: the choices of the implementation|the decision]],
+  provisional, pending author.
+- **Validation**: the new tests pass (`tests/parametric_and_optimisation/test_set_comfort_objectives.py`, 16: the
+  reducers and their checks; the metrics of `SetComfort` with hand-made results, its errors and its setup; an
+  evaluation of besos against the hourly outputs; a parametric simulation with the reducers against the CSV files; and
+  two optimisations, with the fallback of the EMS and with the hook), and those of `WorstPeriodDeviation` pass as they
+  were, none changed. The whole suite (`tests/core` and `tests/parametric_and_optimisation`, on a copy of the tree,
+  eppy 0.5.69): 2515 passed and 1 skipped, without a failure, in 1 h 18 min 38 s. The docs build: exit 0 in 2 min 13
+  s, with the 59 lines of warnings that it had before this task. The measurements are in [[../DEVLOG.md]].
+- **Next step**: the two extensions that are left, in their order ([[../TODO.md]], the entry of the extensions): the
+  parameters types of the setpoints of the SET in the parametric tab of the GUI, and the notebook. What this one left
+  for the author to decide is in a new entry of [[../TODO.md]] ("The objectives of the comfort of the SET: what is
+  left").
+
 ## 2026-12-10 — A faster hook of comfort standard 24: the SET with the function of the two-node model of pythermalcomfort (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the ninth of the extensions that the author asked for ([[../TODO.md]], the entry of the extensions,

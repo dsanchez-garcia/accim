@@ -11,6 +11,84 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-12 — The objectives and the constraints of the comfort of the SET: the choices of the implementation
+
+- **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for
+  objectives and constraints of the comfort of the SET for the optimisations, one of the extensions of `TODO.md`,
+  whose entry named the three outputs and `WorstPeriodDeviation` as the pattern, and asked on 2026-12-12 to go on with
+  the list autonomously; these are the choices that the author has not made; the branch
+  `claude/parametric-set-setpoints`, #12).
+- **Context**: the models of the setpoints of the SET report three outputs of each zone, which the hook or the
+  fallback of the EMS sets in each timestep: the occupied hours with the SET within the causal band of comfort
+  standard 24 (`HoursInCausalBand_<zone>`, summed), its causal TSV (`TSV_causal_<zone>`, averaged, set with or without
+  occupants) and the hours with a setpoint at a limit of the temperature range of the hook (`SETsaturated_<zone>`,
+  summed). The objectives of a study of the parametric module are readers of besos of one output with a reducer;
+  `WorstPeriodDeviation`, a reader of several outputs that the evaluators set up with their models, could be a
+  constraint or an `add_output` only, and the simulations of `run_parametric_simulation` cannot read it.
+- **Decision**:
+  1. **Two levels: three reducers of one output of a zone, and a reader of besos of several outputs.** The reducers
+     (`hours_in_causal_band`, `mean_causal_tsv`, `hours_at_setpoint_limit`) are for the readers of the data frames, in
+     both kinds of simulations, as those of the long-term discomfort: they check that the output is theirs. The reader
+     (`SetComfort`) is for what one output of a zone cannot give: the building, the percentages of the occupied hours
+     of each evaluation, the means of the occupied hours, and the run period alone.
+  2. **The seven metrics of `SetComfort` and their names**: `'hours in causal band'`, `'hours outside causal band'`
+     (the default: an objective to minimise, as the energy), `'percentage in causal band'`, `'percentage outside
+     causal band'`, `'mean causal TSV'`, `'mean absolute causal TSV'` and `'hours at setpoint limit'`. One class with
+     a `metric`, and not seven classes or functions, since they share the zones, the rows and the checks. The default
+     name of each one in the results is the metric and the zone (`'Hours outside causal band_Building'`), after the
+     names of the outputs of the ACCIS (`<output>_<zone>`).
+  3. **The means of the causal TSV of `SetComfort` are those of the occupied hours** (each row weighted by its
+     occupied hours), as the `Mean TSV_causal` of `Table(indoor_adaptation_indicators=True)`: the comfort is that of
+     the occupants, and the output has a value without them too (in a week of July of the sample model, 0.40 with the
+     occupants and 0.36 in all its hours). The reducer `mean_causal_tsv`, which has that output alone, gives the mean
+     of all the rows, and its docstring says so. The mean of the absolute value is there because a mean TSV of 0 can
+     hide cold and warm hours that cancel out.
+  4. **`SetComfort` takes the rows of the run period, without those of the sizing periods**, as `WorstPeriodDeviation`
+     (the hook and the fallback set the outputs in the design days too: 36 occupied hours of each zone in those of the
+     sample model); the reducers take all the rows, as the other reducers, and the documentation says so.
+  5. **Without occupied hours in the run period, the percentages and the means raise a `ValueError`**, and are not 0
+     or NaN: an evaluation whose objective is not defined must not pass as a valid one (the postprocessing gives NaN
+     there, which an algorithm of platypus cannot compare). The hours within the band and out of it are 0 then,
+     without an error, and the hours at a setpoint limit do not depend on the occupants.
+  6. **`SetComfort` reads the outputs of the setpoints of the SET only.** The hours with a setpoint at a limit of the
+     hooks of the ATHB and of the PMV (`ATHB_saturated_<zone>`, `HookPMVsaturated_<zone>`) have the reducer
+     `hours_at_setpoint_limit`, which takes the three outputs; those hooks have no band of their own, and nothing was
+     asked for them.
+  7. **The outputs are read hourly by default, or at each timestep** (`frequency`): the models ask for hourly outputs
+     by default, and both give the same hours (to 15 significant figures in the week measured). With hourly rows, the
+     mean causal TSV weights the hourly mean of each hour by its occupied hours, which is exact when the occupants
+     arrive and leave on the hour.
+  8. **`RunPeriodReader`, a class for the readers that keep the state of a model** (`WorstPeriodDeviation` and
+     `SetComfort`), so that the parametric module treats both alike by their class (a copy for each evaluator, the
+     setup of the `add_outputs`, the error of `run_parametric_simulation`) and each one says what those simulations
+     can do instead (`PARAMETRIC_ALTERNATIVE`).
+  9. **The readers given as objects are an argument of `set_output_readers` (`readers`), not of `set_problem`**: the
+     objectives of a problem are the outputs that `set_output_readers` keeps, and `minimize_outputs` follows their
+     order (the meters and the variables of the data frames, and then `readers`). `WorstPeriodDeviation` can so be an
+     objective too.
+  10. **The simulations of `run_parametric_simulation` still cannot read these readers** (a `ValueError` before
+      simulating, with the alternative): their workers make each reader again from its output and its reducer. Sending
+      the readers themselves to the workers, which would set them up with their models, was not done: it changes how
+      those simulations build their problems, and the reducers give the outputs of the zones to them.
+  11. **The band is that of each evaluation** (`tsv_limit`, the half-width of the band of the output): the hours of
+      the band of a study whose parameter is `tsv_limit` measure each evaluation against its own band, and the
+      documentation says so instead of the reader calculating another band from the causal TSV (with hourly values,
+      the hours of a band could not be counted as the hook counts them, timestep by timestep).
+  12. **What was considered and not done**: the reducers alone (no building, no percentages, and the design days in
+      the hours); a reader for each metric (seven classes for the same rows); the mean causal TSV of all the hours in
+      `SetComfort` (it mixes the nights, whose TSV the control does not hold); 0 without occupied hours (an objective
+      that looks valid); and a tolerance of the band in the reader (another definition of the hours than that of the
+      output).
+- **Consequences**: an optimisation of the setpoints of the SET can minimise the hours out of the causal band (or the
+  mean absolute causal TSV) with the energy, and take as constraints a minimum percentage of the occupied hours within
+  the band and no hours at a setpoint limit, without a first simulation for the occupied hours. A parametric study
+  reads the outputs of each zone with the reducers and calculates the percentages and the values of the building after
+  the run. In comfort mode 1 the setpoints are the limits of the band, so a zone that arrives at a setpoint can pass
+  the limit for some timesteps, which the output counts as out of the band (1.4 % and 3.5 % of the occupied hours of a
+  day of July of the sample model with the hook, with the bands of ±0.5 and ±1.0): a bound of 100 % of the occupied
+  hours within the band can leave no evaluation that meets it. Whether those timesteps should count is a matter of the
+  output, which is left as it is (`TODO.md`).
+
 ## 2026-12-10 — A faster hook of comfort standard 24: the choices of the implementation
 
 - **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for a

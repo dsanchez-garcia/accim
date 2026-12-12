@@ -364,11 +364,14 @@ pythermalcomfort and gives them to the ACCIS in each timestep, so these studies 
       optim.set_parameters(accis_params_dict={'set_midpoint': (22.0, 26.0),   # °C of SET
                                               'set_band': (2.0, 8.0)})        # K of SET
 - The outputs of the hook are EMS outputs, which the readers and the objectives can take as the other
-  variables: ``SETsaturated_<zone>`` (the hours with a setpoint at a limit of its range), ``SET_<zone>``
-  (comfort standard 24, and ``'set setpoints'`` with ``method='bisection'``) and, with comfort standard
-  24, ``TSV_causal_<zone>`` and ``HoursInCausalBand_<zone>`` (the occupied hours with the SET within the
-  band). The short test simulation that lists the available outputs (step 3) runs with EnergyPlus
-  alone, without the hook, since only the names of the outputs are read from it.
+  variables: ``SETsaturated_<zone>`` (the hours with a setpoint at a limit of its range),
+  ``SET_<zone>`` (comfort standard 24, and ``'set setpoints'`` with ``method='bisection'``) and, with
+  comfort standard 24, ``TSV_causal_<zone>`` and ``HoursInCausalBand_<zone>`` (the occupied hours with
+  the SET within the band). The reducers ``hours_in_causal_band``, ``mean_causal_tsv`` and
+  ``hours_at_setpoint_limit`` read them, and the reader ``SetComfort`` makes the objectives and the
+  constraints of an optimisation of them (*The comfort of the setpoints of the SET* in step 3, and step
+  5). The short test simulation that lists the available outputs (step 3) runs with EnergyPlus alone,
+  without the hook, since only the names of the outputs are read from it.
 
 **The sensitivity analysis.** The parameters of the setpoints of the SET are ranges of
 ``sampling_sobol`` and ``sampling_morris`` as those of the other parameters types, and
@@ -548,9 +551,11 @@ from the arguments that the model keeps. So they also need ``pip install "accim[
   those with the ACCIS alone get them. A model with the setpoints of another hook is refused, as one
   prepared before accim kept the arguments of the hooks (prepare it again).
 - The outputs of the hooks are EMS outputs, which the readers and the objectives can take as the other
-  variables: ``ATHB_PMV_<zone>``, ``ATHB_clo_<zone>``, ``ATHB_met_<zone>`` and ``ATHB_saturated_<zone>``
-  (the hours with a setpoint at a limit of its range), and ``HookPMV_<zone>`` and
-  ``HookPMVsaturated_<zone>``.
+  variables: ``ATHB_PMV_<zone>``, ``ATHB_clo_<zone>``, ``ATHB_met_<zone>`` and
+  ``ATHB_saturated_<zone>`` (the hours with a setpoint at a limit of its range), and ``HookPMV_<zone>``
+  and ``HookPMVsaturated_<zone>``. The reducer
+  :func:`~accim.parametric_and_optimisation.objectives.hours_at_setpoint_limit` reads the hours with a
+  setpoint at a limit of both hooks (step 3).
 
 These hooks calculate their setpoints by bisection in each timestep (about ten ATHB_PMV or PMV for each
 zone and timestep), so each simulation takes longer than with EnergyPlus alone. With the sample model
@@ -693,6 +698,10 @@ Two different things are set here:
   instead when a series is empty or has missing or infinite values, so that a failed simulation does
   not give a valid objective.
 - Meters are read in J; step 7 converts them to kWh/m².
+- ``set_output_readers`` also takes readers of besos given as objects, ``readers=[...]`` (since accim
+  1.2.0), which follow those of the data frames in the columns of the results: so the readers that read
+  several outputs in each evaluation, such as ``SetComfort`` (step 5), can be objectives of an
+  optimisation.
 - To analyse hourly values afterwards (comfort screening, hourly plots), the variables must be
   written hourly (``output_frequencies=['hourly']``) and the files of the simulations must be kept
   (step 6).
@@ -809,6 +818,56 @@ The percentages of Method A are calculated after the simulations (``Table(long_t
 and so can the deviations of Annex E of each week, month or year
 (:func:`~accim.data.postprocessing.long_term_discomfort.period_deviations`); in an optimisation, the
 deviation of the worst week, month or year can be a constraint (step 5).
+
+**The comfort of the setpoints of the SET.** With ``'sun2026 setpoints'`` (comfort standard 24, see
+`The setpoints of the SET`_), each zone reports its occupied hours with the SET within the causal band
+(``HoursInCausalBand_<zone>``: those with a causal TSV within ``tsv_limit`` of 0, ±0.5 by default) and
+its causal TSV (``TSV_causal_<zone>``, 0.11·SET − 2.6); and, with either parameters type of the SET,
+the hours with a setpoint at a limit of the temperature range of the hook (``SETsaturated_<zone>``), in
+which the zone is not controlled with the SET of the study. Three reducers (since accim 1.2.0) read
+them, and check that the output is one of theirs:
+:func:`~accim.parametric_and_optimisation.objectives.hours_in_causal_band` and
+:func:`~accim.parametric_and_optimisation.objectives.hours_at_setpoint_limit` sum the hours (the
+latter, also those of the hooks of the ATHB and of the PMV, ``ATHB_saturated_<zone>`` and
+``HookPMVsaturated_<zone>``), and :func:`~accim.parametric_and_optimisation.objectives.mean_causal_tsv`
+gives the mean of the causal TSV of the simulated time, with and without occupants:
+
+.. code-block:: python
+
+    from accim.parametric_and_optimisation.objectives import (hours_at_setpoint_limit, hours_in_causal_band,
+                                                              mean_causal_tsv, sum_results)
+
+    sim = ParametricSimulation(..., parameters_type='sun2026 setpoints')
+    comfort = sim.select_outputs(variables=['HoursInCausalBand_', 'TSV_causal_', 'SETsaturated_',
+                                            'Occupied Hours_'],
+                                 match='contains', on_missing='raise')['variables']
+    # with the other outputs:
+    # apply_outputs_preflight(..., df_vars_sel=pd.concat([selection['variables'], comfort]))
+    reducers = {'HoursInCausalBand': hours_in_causal_band, 'TSV_causal': mean_causal_tsv,
+                'SETsaturated': hours_at_setpoint_limit, 'Occupied Hours': sum_results}
+    readers_set = comfort.copy()
+    readers_set['func'] = [next(func for output, func in reducers.items() if name.startswith(output))
+                           for name in readers_set['variable_name']]
+    readers_set['name'] = readers_set['variable_name']      # HoursInCausalBand_<zone>...
+    sim.set_output_readers(df_output_meter=readers_meters, df_output_variable=readers_set)
+
+    # after run_parametric_simulation (step 6): the percentage of the occupied hours within the band
+    results = sim.outputs_param_simulation
+    for zone in ['Block1_Zone1', 'Block1_Zone2']:
+        results[f'Hours In Causal Band_{zone} [%]'] = (100 * results[f'HoursInCausalBand_{zone}']
+                                                      / results[f'Occupied Hours_{zone}'])
+
+Each row of the readers is an output of a zone, and, as with the other readers, the rows of the design
+days count too when the model simulates its sizing periods. The band is that of the ``tsv_limit`` of
+each simulation, so a study whose parameter is ``tsv_limit`` measures each simulation against its own
+band; the causal TSV does not depend on it. In comfort mode 1, the setpoints of the SET are the limits
+of the band themselves, so a zone can be out of the band in the timesteps in which it arrives at a
+setpoint and passes it: in a day of July of the sample model in Seville with the hook (EnergyPlus 25.1,
+measured on 2026-12-12), 98.6 % of the occupied hours of the building were within the band of ±0.5, and
+96.5 % within that of ±1.0. In an optimisation, the reader
+:class:`~accim.parametric_and_optimisation.objectives.SetComfort` gives these hours for the run period
+alone, for a zone or the building, with their percentages of the occupied hours of each evaluation and
+the mean causal TSV of the occupied hours (step 5).
 
 :doc:`jupyter_notebooks/parametric_and_optimisation_examples/04_outputs_preflight_and_output_control`
 shows the other methods for output objects, for example to find and remove duplicates.
@@ -981,6 +1040,55 @@ are measured against their occupied hours in it, and ``run_parametric_simulation
 After the simulations, :func:`~accim.data.postprocessing.long_term_discomfort.period_deviations` gives the
 deviations of each period of some rows (the daily sums of the outputs, with the weeks of
 :func:`~accim.data.postprocessing.long_term_discomfort.calendar_weeks`, for instance).
+
+The comfort of the setpoints of the SET (``'sun2026 setpoints'``, step 3) can be an objective or a
+constraint with :class:`~accim.parametric_and_optimisation.objectives.SetComfort` (since accim 1.2.0),
+a reader of besos of the same kind: in each evaluation, it reads the outputs of a zone, or of all the
+zones of the building, and their occupied hours (``Occupied Hours_<zone>``), takes the rows of the run
+period, and returns one of its metrics:
+
+- ``'hours in causal band'`` and ``'hours outside causal band'`` (the default): the occupied hours with
+  the SET within the causal band, and out of it, in hours.
+- ``'percentage in causal band'`` and ``'percentage outside causal band'``: those hours over the
+  occupied hours of the evaluation, in %, so the bound of a constraint needs no first simulation.
+- ``'mean causal TSV'`` and ``'mean absolute causal TSV'``: the mean of the causal TSV of the occupied
+  hours (negative on the cool side and positive on the warm side), and that of its absolute value (how
+  far from the neutral sensation the occupants are).
+- ``'hours at setpoint limit'``: the hours, occupied or not, with a setpoint of the SET at a limit of
+  the temperature range of the hook, also with ``'set setpoints'``; with the bound ``'<=0'``, it leaves
+  out the evaluations whose setpoints the hook could not give.
+
+For the building, the hours are the sums of those of its zones, and the percentages and the means are
+those of the occupied hours of all of them. The argument ``readers`` of ``set_output_readers`` (since
+accim 1.2.0) takes readers of besos given as objects, which follow those of the data frames in the
+objectives: so ``SetComfort`` can be an objective, as well as a constraint or an ``add_output``:
+
+.. code-block:: python
+
+    from accim.parametric_and_optimisation.objectives import SetComfort
+
+    optim = OptimisationSimulation(..., parameters_type='sun2026 setpoints',
+                                   setpoints_arguments={'comfort_mode': 2, 'set_offset': 2})
+    optim.set_parameters(accis_params_dict={'set_offset': (1.0, 5.0)})      # K of SET from the neutral SET
+    outside_band = SetComfort(zone='Building', metric='hours outside causal band')
+    optim.set_output_readers(df_output_meter=readers_meters, readers=[outside_band])
+    optim.set_problem(
+        minimize_outputs=[True, True],          # a meter (Electricity:HVAC) and the hours out of the band
+        constraints=[SetComfort(metric='percentage in causal band'),
+                     SetComfort(metric='hours at setpoint limit')],
+        constraint_bounds=['>=90', '<=0'],
+        add_outputs=[SetComfort(metric='mean causal TSV'), SetComfort('Block1_Zone1', 'mean causal TSV')],
+    )
+
+The band is that of the ``tsv_limit`` of each evaluation (±0.5 by default, also in comfort mode 2), so
+the hours of the band compare the evaluations with one band unless ``tsv_limit`` is a parameter of the
+study; the means of the causal TSV do not depend on it. The setup of the reader raises a ``ValueError``
+if the model has not the outputs of its metric (those of the causal band, with ``'set setpoints'``) or
+its zone, and the percentages and the means raise it if the zones have no occupied hours in the run
+period. As ``WorstPeriodDeviation``, it takes the rows of the run period after those of the sizing
+periods, of the hourly outputs that its setup adds to the model (or those of each timestep, with
+``frequency='Timestep'``), and ``run_parametric_simulation`` cannot read it (a ``ValueError``): the
+three reducers of step 3 are for its simulations.
 
 6. Run the simulations
 ----------------------

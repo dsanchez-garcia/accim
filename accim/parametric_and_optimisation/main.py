@@ -34,6 +34,7 @@ import besos.optimizer as optimizer
 from besos.parameters import RangeParameter, CategoryParameter
 from besos.problem import EPProblem
 from besos.objectives import VariableReader, MeterReader
+from besos.IO_Objects import Objective
 from besos import IDF_class
 from accim.utils import print_available_outputs_mod, modify_timesteps, set_occupancy_to_always, remove_accents_in_idf, reduce_runtime, read_eso_using_readvarseso
 from accim.parametric_and_optimisation.utils import (
@@ -318,12 +319,13 @@ def _resolve_output_func(func_spec: Any):
 
 
 def _readers_with_model_state(readers: Any) -> list:
-    """The readers of a list (of a besos problem) that keep the state of the model with which they are set up
-    (:class:`accim.parametric_and_optimisation.objectives.WorstPeriodDeviation`)."""
-    from accim.parametric_and_optimisation.objectives import WorstPeriodDeviation
+    """The readers of a list (of a besos problem) that keep the state of the model with which they are set up: those of
+    :class:`accim.parametric_and_optimisation.objectives.RunPeriodReader` (``WorstPeriodDeviation`` and, since
+    2026-12-12, ``SetComfort``)."""
+    from accim.parametric_and_optimisation.objectives import RunPeriodReader
 
     return [reader for reader in (readers if isinstance(readers, list) else [])
-            if isinstance(reader, WorstPeriodDeviation)]
+            if isinstance(reader, RunPeriodReader)]
 
 
 def _problem_for_evaluator(problem: Any) -> Any:
@@ -345,15 +347,17 @@ def _problem_for_evaluator(problem: Any) -> Any:
     return copied
 
 
-#: The attributes of a reader of besos (and of WorstPeriodDeviation) in the signature of a checkpoint of an optimisation
+#: The attributes of a reader of besos (and of WorstPeriodDeviation and SetComfort) in the signature of a checkpoint of
+#: an optimisation
 _READER_SIGNATURE_FIELDS = ('name', 'key_name', 'key_value', 'variable_name', 'frequency', 'zone', 'output', 'period',
-                            'level')
+                            'level', 'metric')
 
 
 def _reader_signature(reader: Any) -> Any:
     """What tells a reader of besos apart in the signature of a checkpoint of an optimisation: its name, what it reads,
-    its reducer (module and name) and, for WorstPeriodDeviation, its zone, output, period and level; a text for the
-    objects that are not readers. Only plain values, so that the signature is the same in every run."""
+    its reducer (module and name) and, for WorstPeriodDeviation, its zone, output, period and level (for SetComfort,
+    its zone and metric); a text for the objects that are not readers. Only plain values, so that the signature is the
+    same in every run."""
     if not hasattr(reader, 'name'):
         return str(reader)
     signature = {field: str(getattr(reader, field)) for field in _READER_SIGNATURE_FIELDS
@@ -6469,7 +6473,8 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
 
         return report
 
-    def set_output_readers(self, df_output_variable: pd.DataFrame=None, df_output_meter: pd.DataFrame=None):
+    def set_output_readers(self, df_output_variable: pd.DataFrame=None, df_output_meter: pd.DataFrame=None,
+                           readers: list = None):
         """Registers the besos output readers (VariableReader/MeterReader) used to collect
         results during parametric or optimisation runs. This method does NOT modify the
         IDFs; use ``set_output_variables_to_idf``/``set_output_meters_to_idf`` for that.
@@ -6485,6 +6490,12 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             returned in key ``variables`` from method discover_available_outputs()
         :param df_output_meter: a pandas DataFrame containing the Output:Meter objects, similar to that one
             returned in key ``meters`` from method discover_available_outputs()
+        :param readers: other readers of besos, as objects (since 2026-12-12), which follow those of the data frames
+            in the outputs of the problem, in their order: the objectives of an optimisation that read several
+            outputs in each evaluation, such as ``SetComfort`` and ``WorstPeriodDeviation`` of
+            :mod:`accim.parametric_and_optimisation.objectives`, which the simulations of
+            ``run_parametric_simulation`` cannot read (a ``ValueError``).
+        :raises TypeError: If ``readers`` is not a list of readers of besos.
 
         Usage
         -----
@@ -6494,6 +6505,11 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         --------
         result = self.set_output_readers(df_output_variable=..., df_output_meter=...)
         """
+        if readers is None:
+            readers = []
+        elif not isinstance(readers, (list, tuple)) or not all(isinstance(reader, Objective) for reader in readers):
+            raise TypeError('readers must be a list of readers of besos (MeterReader, VariableReader, or the readers '
+                            'of accim.parametric_and_optimisation.objectives), given as objects.')
         # Work on copies so the caller's DataFrames are never mutated.
         if df_output_variable is not None:
             df_output_variable = df_output_variable.copy()
@@ -6531,7 +6547,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
                     objs_variables.append(VariableReader(key_value=df_output_variable.loc[i, 'key_value'], variable_name=df_output_variable.loc[i, 'variable_name'], frequency=df_output_variable.loc[i, 'frequency'], name=df_output_variable.loc[i, 'output_name'], func=output_func))
                 else:
                     objs_variables.append(VariableReader(key_value=df_output_variable.loc[i, 'key_value'], variable_name=df_output_variable.loc[i, 'variable_name'], frequency=df_output_variable.loc[i, 'frequency'], name=df_output_variable.loc[i, 'output_name']))
-        self.sim_outputs = objs_meters + objs_variables
+        self.sim_outputs = objs_meters + objs_variables + list(readers)
 
     def set_outputs_for_simulation(self, df_output_variable: pd.DataFrame=None, df_output_meter: pd.DataFrame=None):
         """Deprecated alias. Use set_output_readers instead.
@@ -8314,7 +8330,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         # How eppy writes the models of its evaluations, also in the processes of platypus (_patched_eval_func)
         evaluator._accim_idf_writer = self.idf_writer
         # BESOS sets up the inputs, outputs and constraints of the problem with the model of the evaluator, not its
-        # add_outputs: the readers with a setup of their own (WorstPeriodDeviation) are set up here
+        # add_outputs: the readers with a setup of their own (WorstPeriodDeviation, SetComfort) are set up here
         for reader in _readers_with_model_state(getattr(problem, 'add_outputs', None)):
             reader.setup(b)
         return evaluator
@@ -8484,12 +8500,12 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
 
         for idx, obj in enumerate(readers):
             if _readers_with_model_state([obj]):
-                # Its worker would rebuild it as a plain VariableReader (the sum of the daily values) without its setup
+                # Its worker would rebuild it as a plain VariableReader (the sum of the values of its first output)
+                # without its setup
                 raise ValueError(
                     f"{getattr(obj, 'name', obj)}: the simulations of run_parametric_simulation cannot read a "
-                    f"WorstPeriodDeviation, a reader that the evaluators of run_optimisation set up with their models "
-                    f"(as a constraint or an add_output); after the simulations, period_deviations of "
-                    f"accim.data.postprocessing.long_term_discomfort gives the deviations of each period.")
+                    f"{type(obj).__name__}, a reader that the evaluators of run_optimisation set up with their models "
+                    f"(as an objective, a constraint or an add_output); {obj.PARAMETRIC_ALTERNATIVE}")
             output_name = output_names[idx] if idx < len(output_names) else getattr(obj, 'name', None)
             # BESOS EPReader stores the reducer in `_process` (not `func`).
             # Keep fallbacks for compatibility with any custom reader wrappers.
