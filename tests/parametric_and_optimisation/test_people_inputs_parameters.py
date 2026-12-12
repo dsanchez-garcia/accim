@@ -8,8 +8,16 @@ Their modifiers (``param_apmv``) write the schedules with :func:`accim.sim.apmv.
 season with the cooling season of the ACCIS of each zone, and make the sensors of the hook read them
 (:func:`accim.sim.comfort_hooks.update_people_sensors`, ``tests/core/test_update_people_sensors.py``). The last test
 simulates the sample model with EnergyPlus 25.1.
+
+In an optimisation with several processes, each evaluation writes its parameters in a process that has read no model:
+the last two tests are for the IDD of eppy there (2026-12-12), one of them with EnergyPlus.
 """
 import copy
+import json
+import os
+import pickle
+import subprocess
+import sys
 import warnings
 from datetime import date, timedelta
 from pathlib import Path
@@ -29,6 +37,7 @@ from accim.sim.ems.inputs import input_programs, set_inputs  # noqa: E402
 from .test_hook_setpoints_parameters import ATHB_NAMES, PMV_ARGUMENTS, PMV_HOOK_NAMES  # noqa: E402
 from .test_set_setpoints_parameters import (  # noqa: E402
     EPW,
+    REPO,
     METERS,
     SET_NAMES,
     SUN2026_NAMES,
@@ -476,3 +485,135 @@ def test_a_parametric_simulation_of_the_activity_level_of_the_cooling_season_in_
     columns = sorted(base.columns)
     pd.testing.assert_frame_equal(first[columns], base[columns], check_exact=True)
     assert not second[columns].equals(base[columns])
+
+
+# The processes of an optimisation -----------------------------------------------------------------------------------
+
+#: A process that has read no model: it loads the model of an evaluator as the processes of platypus do (pickled),
+#: makes eppy read its IDD as accim does there, and writes a parameter of the People objects
+OTHER_PROCESS = '''
+import json
+import pickle
+import sys
+
+from accim.parametric_and_optimisation import params_dicts
+from accim.parametric_and_optimisation.patches import _ensure_idd_of_model
+
+data = open(sys.argv[1], 'rb').read()
+building, iddname = pickle.loads(data)
+state = {'idd before': type(building).idd_info is not None}
+try:
+    params_dicts.all_params['air_velocity_cooling_season'](building, 0.4)
+    state['without the IDD'] = 'written'
+except Exception as error:
+    state['without the IDD'] = f'{type(error).__name__}: {error}'
+# The model again, as it came
+building, iddname = pickle.loads(data)
+_ensure_idd_of_model(building, iddname)
+state['idd after'] = type(building).idd_info is not None
+params_dicts.all_params['air_velocity_cooling_season'](building, 0.4)
+# Nothing to do the second time
+idd = type(building).idd_info
+_ensure_idd_of_model(building, iddname)
+state['read once'] = type(building).idd_info is idd
+open(sys.argv[2], 'w', encoding='utf-8', newline='').write(building.idfstr())
+print(json.dumps(state))
+'''
+
+
+@needs_idd
+def test_the_modifiers_of_the_people_objects_in_a_process_that_has_read_no_model(tmp_path):
+    _pythermalcomfort()
+    from accim.parametric_and_optimisation.patches import GlobalAllCapsDict, _ensure_idd_of_model
+
+    building = _hook_model(tmp_path / 'model')
+    iddname = type(building).iddname
+    assert iddname is not None and building.idd_info is not None
+    # In this process, which has read the model, there is nothing to do: neither with the model of an epJSON file (a
+    # dictionary), nor without the path of the IDD
+    before = type(building).idd_info
+    for model, path in ((building, iddname), ({}, iddname), (building, None)):
+        _ensure_idd_of_model(model, path)
+    assert type(building).idd_info is before
+    # The model as run_optimisation gives it to the processes of platypus
+    building.idfobjects = GlobalAllCapsDict(building.idfobjects)
+    (tmp_path / 'model.pickle').write_bytes(pickle.dumps((building, iddname)))
+    (tmp_path / 'other_process.py').write_text(OTHER_PROCESS, encoding='utf-8')
+    environment = dict(os.environ, PYTHONPATH=os.pathsep.join(
+        [str(REPO)] + [path for path in os.environ.get('PYTHONPATH', '').split(os.pathsep) if path]))
+
+    run = subprocess.run([sys.executable, 'other_process.py', 'model.pickle', 'written.idf'], cwd=tmp_path,
+                         env=environment, capture_output=True, text=True, encoding='utf-8', errors='replace')
+
+    assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-4000:]
+    state = json.loads(run.stdout.strip().split('\n')[-1])
+    # eppy had no IDD there, and could not add the schedules to the model (a TypeError of eppy 0.5.69 and 0.6.7);
+    # with the IDD, which it reads once, it writes them
+    assert state.pop('without the IDD') != 'written'
+    assert state == {'idd before': False, 'idd after': True, 'read once': True}
+    # The model written there is that of this process with the same parameter, character by character
+    param_apmv.change_air_velocity_cooling_season_all_zones(building, 0.4)
+    assert (tmp_path / 'written.idf').read_bytes().decode('utf-8') == building.idfstr()
+    for zone in ZONES:
+        assert [_value(building, f'Sch_Vel_{PEOPLE[zone]}', day) for day in (121, 273)] == [0.4, 0.4]
+
+
+@needs_energyplus
+def test_an_optimisation_of_the_air_velocity_of_the_cooling_season_in_two_processes(tmp_path, monkeypatch):
+    """An optimisation of comfort standard 24 with the fallback of the EMS (EnergyPlus alone runs its models), whose
+    parameters are the offset of the setpoints of the SET and the air velocity of the People objects in the cooling
+    season, with two processes: 15 July of the sample model in Seville.
+
+    Until 2026-12-12, every evaluation of such a study failed (``TypeError: 'NoneType' object is not subscriptable``):
+    the modifier of the air velocity adds the schedules of the People objects to the model, and eppy had no IDD in the
+    processes of platypus. The results of an evaluation are, digit by digit, those of a parametric simulation of its
+    values, whose process reads its model from a file.
+    """
+    _pythermalcomfort()
+    from accim.parametric_and_optimisation.main import OptimisationSimulation
+
+    monkeypatch.chdir(tmp_path)
+    arguments = {'comfort_mode': 2, 'set_offset': 2, 'ems_fallback': True}
+    ranges = {'set_offset': (1.0, 4.0), 'air_velocity_cooling_season': (0.1, 0.8)}
+    readers = pd.DataFrame({'key_name': METERS, 'frequency': ['Hourly'] * 2})
+    optimisation = _simulation([_sample_model(tmp_path / 'model', days=1)], 'sun2026 setpoints',
+                               cls=OptimisationSimulation, setpoints_arguments=dict(arguments))
+    optimisation.set_output_meters_to_idf(output_meters=METERS, validate=False)
+    optimisation.set_output_readers(df_output_meter=readers)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        optimisation.set_parameters(accis_params_dict=dict(ranges))
+    optimisation.set_problem(minimize_outputs=[True, True])
+
+    results = optimisation.run_optimisation(out_dir=str(tmp_path / 'optimisation'), algorithm='NSGAII',
+                                            evaluations=4, population_size=4, processes=2, keep_sim_files='none')
+
+    assert len(results) == 4
+    for name, (low, high) in ranges.items():
+        assert results[name].between(low, high).all() and results[name].nunique() == 4
+    assert results[METERS].notna().all().all() and (results['Cooling:Electricity'] > 0).all()
+    assert results['Cooling:Electricity'].nunique() == 4
+    # The evaluation with the widest band of the setpoints, in a parametric simulation of one row
+    row = results.loc[results['set_offset'].idxmax()]
+    parametric = _simulation([_sample_model(tmp_path / 'other', days=1)], 'sun2026 setpoints',
+                             setpoints_arguments=dict(arguments))
+    parametric.set_output_meters_to_idf(output_meters=METERS, validate=False)
+    parametric.set_output_readers(df_output_meter=readers)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        parametric.set_parameters(accis_params_dict=dict(ranges))
+    parametric.set_problem()
+    plan = pd.DataFrame({name: [float(row[name])] for name in ranges})
+    one = parametric.run_parametric_simulation(out_dir=str(tmp_path / 'parametric'), df=plan, processes=1,
+                                               keep_dirs=True, keep_input=True)
+    assert len(one) == 1 and [float(one[name][0]) for name in ranges] == [float(row[name]) for name in ranges]
+    assert [float(one[meter][0]) for meter in METERS] == [float(row[meter]) for meter in METERS]
+    # Its model has the air velocity of the evaluation in the cooling season of the ACCIS, and that of the model out
+    # of it
+    from accim.sim.accis import load_idf
+
+    model = load_idf(Path(one['output_dir'][0]) / 'in.idf')
+    for zone in ZONES:
+        values = [_value(model, f'Sch_Vel_{PEOPLE[zone]}', day) for day in (120, 121, 273, 274)]
+        assert values[1] == values[2] == float(row['air_velocity_cooling_season']) and values[0] == values[3]
+        assert values[0] != values[1]

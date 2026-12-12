@@ -15,6 +15,48 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-12 — A notebook of the setpoints of the SET: a parametric simulation and an optimisation (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the twelfth and last of the extensions that the author asked for ([[../TODO.md]], the entry of the
+  extensions, which leaves the file; the third of the three that the author asked on 2026-12-12 to go on with,
+  autonomously): a notebook with a parametric simulation and an optimisation of the setpoints of the SET, with those
+  of the parametric module, and its page of the documentation.
+- **Affected files**: `accim/sample_files/jupyter_notebooks/parametric_and_optimisation_examples`
+  (`11_set_setpoints_parametric_and_optimization.ipynb`, new, and `README.md`),
+  `docs/source/jupyter_notebooks/parametric_and_optimisation_examples` (the page of the notebook, new, and
+  `index.rst`), `docs/source/parametric_and_optimisation.rst`, `docs/source/2_installation.md`, `README.md`,
+  `docs/README.md`, `docs/prepare_parametric_notebooks.py` (its docstring),
+  `accim/parametric_and_optimisation/patches.py`, `accim/parametric_and_optimisation/main.py`,
+  `tests/parametric_and_optimisation/test_set_setpoints_notebook.py` (new),
+  `tests/parametric_and_optimisation/test_people_inputs_parameters.py`, `CHANGELOG.md`, `DEVLOG.md`, `TODO.md`,
+  `notes/decisions.md`, `notes/work-log.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 96).
+- **Finding or decision**: (1) A topic tutorial, number 11, in two parts: a parametric simulation of `'set setpoints'`
+  with the hook (the full set of `set_midpoint`, `set_band` and `set_clo`, with the energy meters and the hours with a
+  setpoint at a limit) and an optimisation of `'sun2026 setpoints'` in comfort mode 2 with the fallback of the EMS
+  (`set_offset` and `air_velocity_cooling_season`; the electricity of the HVAC system and the mean absolute causal TSV
+  as the objectives, and two constraints, with `SetComfort`), with a seed, on the high-performance sample model in
+  Seville in full air-conditioning. (2) Found with its optimisation: `run_optimisation` with several processes stopped
+  in every evaluation when a parameter adds objects to the model (those of the schedules of the People objects), since
+  eppy had no IDD in the processes of platypus, which receive the model pickled; each of them now reads the IDD of the
+  model once (`_ensure_idd_of_model`). (3) A test runs the code of the notebook with a run period of two days, which
+  no other notebook of the examples has. The choices of the notebook are the author's to confirm
+  ([[decisions.md#2026-12-12 — The notebook of the setpoints of the SET: the choices of the implementation|the decision]],
+  provisional).
+- **Validation**: the new tests pass: 4 in the new `tests/parametric_and_optimisation/test_set_setpoints_notebook.py`
+  (the format of the notebook; its imports, its parameters and its metrics; its page of the documentation; and its
+  code, run with a run period of two days and two processes), 2 more in
+  `tests/parametric_and_optimisation/test_people_inputs_parameters.py` (the modifier of a parameter of the People
+  objects in a process that has read no model, and an optimisation in two processes whose evaluation gives, digit by
+  digit, the results of a parametric simulation of its values; without the fix, it fails), and the case of the new
+  page in `tests/core/test_docs_notebook_pages.py`. The two of the fix pass also with eppy 0.6.7. The whole suite
+  (`tests/core` and `tests/parametric_and_optimisation`, on a copy of the tree, eppy 0.5.69): 2546 passed and 1
+  skipped, without a failure, in 1 h 19 min 21 s. The docs build: exit 0 in 2 min 0 s, with the 59 lines of warnings
+  that it had before this task: the new page adds none. The notebook, run as it is for its page (the whole year),
+  ended without an error in about 2 min; its results and the measurements of the fix are in [[../DEVLOG.md]].
+- **Next step**: none of the extensions is left. What this one left for the author to decide is in a new entry of
+  [[../TODO.md]] ("The notebook of the setpoints of the SET: the choices to confirm, and what it leaves out"), as what
+  the others left is in theirs.
+
 ## 2026-12-12 — The setpoints of the hooks in the parametric study of the GUI (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the eleventh of the extensions that the author asked for ([[../TODO.md]], the entry of the

@@ -63,7 +63,7 @@ The Jupyter notebooks mentioned in section 2.2 are part of the sample files, in 
 | `example_apmv_setpoints_paper` | aPMV setpoints (section 2.2.6) |
 | `example_epmv_setpoints` | ePMV setpoints (section 2.2.6) |
 | `research_paper_case_study_v0-7-3` | Case study of a research paper |
-| `parametric_and_optimisation_examples` | Parametric simulation and optimisation: tutorials `00`-`10` and complete workflows `wf1`-`wf5` |
+| `parametric_and_optimisation_examples` | Parametric simulation and optimisation: tutorials `00`-`11` and complete workflows `wf1`-`wf5` |
 
 To run them on your computer:
 

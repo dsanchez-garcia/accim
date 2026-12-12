@@ -36,6 +36,114 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-12
+#### [done] A notebook of the setpoints of the SET: a parametric simulation and an optimisation (branch `claude/parametric-set-setpoints`, #12)
+- Context: the twelfth and last of the extensions that the author asked for on 2026-12-09 (`TODO.md`, the entry of the
+  extensions, which leaves the file with this one), the third of the three that the author asked on 2026-12-12 to go
+  on with, autonomously: "a notebook with a parametric simulation and an optimisation of the setpoints of the SET",
+  with those of the parametric module and its page of the documentation. The examples of the module
+  (`accim/sample_files/jupyter_notebooks/parametric_and_optimisation_examples`: the topic tutorials `00` to `10` and
+  the workflows `wf1` to `wf5`, whose pages of the documentation are copies run beforehand) had none of the setpoints
+  of the SET, which the page of the module explains with fragments of code.
+- Changes:
+  - The notebook, `11_set_setpoints_parametric_and_optimization.ipynb`: a topic tutorial with the style of the series
+    (an explanation before each code cell, with its arguments, its variables and what to verify; the cleanup cells; no
+    outputs), 39 cells. A function of the notebook loads the sample model for each part (the high-performance one, in
+    Seville), with the run period of the variable `RUN_PERIOD` (the whole year), the occupants of its People object
+    (0.1 m/s, no work efficiency, and 1.0 clo from October to March and 0.5 clo from April to September: the model has
+    1 for the three) and its always-open ventilation objects closed, since both parts are in full air-conditioning
+    (`vrf_ac`).
+  - Part 1, a parametric simulation of `'set setpoints'` with the hook: `setpoints_arguments` with the two setpoints
+    of the SET and numbers for the occupants (so the hook takes its setpoints from a table); the heating and the
+    cooling meters and `SETsaturated_<zone>` with the reducer `hours_at_setpoint_limit`; the full set of
+    `set_midpoint` (23 and 25 °C), `set_band` (4 and 6 K) and `set_clo` (0.5 and 1.0), eight simulations; and a table
+    with the setpoints of each row, the energy in kWh and the hours at a limit.
+  - Part 2, an optimisation of `'sun2026 setpoints'` in comfort mode 2 with the fallback of the EMS: the electricity
+    of the HVAC system and `SetComfort(metric='mean absolute causal TSV')` as the objectives (the reader, with the
+    argument `readers` of `set_output_readers`), `SetComfort(metric='percentage in causal band')` and
+    `SetComfort(metric='hours at setpoint limit')` as the constraints (`'>=90'` and `'<=0'`), `set_offset` (1 to 5 K)
+    and `air_velocity_cooling_season` (0.1 to 0.8 m/s) as the parameters, NSGA-II with 12 evaluations and
+    `random.seed(SEED)`, as the workflows WF4 and WF5, and a table of the non-dominated solutions with their setpoints
+    of the SET.
+  - A fix that the optimisation of the notebook needed (`accim/parametric_and_optimisation/patches.py`, `main.py`).
+    With `processes` greater than 1, `run_optimisation` stopped in its first generation with `TypeError: 'NoneType'
+    object is not subscriptable` when a parameter of the study adds objects to the model: those of the schedules of
+    the People objects (`air_velocity_cooling_season` here; `clothing_insulation`, `activity_level` and
+    `air_velocity`, those of `'apmv setpoints'` of the whole year, failed alike), whose modifiers write
+    `Schedule:Compact` objects with `newidfobject`. eppy keeps the IDD in the class of the models (`IDF.iddname`,
+    `IDF.idd_info`), which a process sets when it reads its first model, and the processes of platypus read none: they
+    receive the model of the evaluator pickled. `set_evaluator` now gives the evaluator the path of the IDD of its
+    model (`_accim_iddname`, next to `_accim_idf_writer`), and `_patched_eval_func`, which runs in those processes,
+    calls `_ensure_idd_of_model` before each evaluation: if the model has no IDD there, it sets the path in the class
+    of the model and reads a blank model of that class, which makes eppy read the IDD, as any new model does. It does
+    nothing in a process that has the IDD (the main one, with one process), with a model of an epJSON file, or without
+    the path. The parametric simulations were not affected: their processes read their models from files.
+  - The page of the documentation: the notebook run with `docs/prepare_parametric_notebooks.py` (the whole year, six
+    simulations at a time) and exported by it, as the other pages.
+    `docs/source/jupyter_notebooks/parametric_and_optimisation_examples/index.rst` lists it (and says that it runs on
+    its own and what it needs); `docs/source/parametric_and_optimisation.rst` points to it from the section of the
+    setpoints of the SET and from step 5, and has it in the table of the topics; `docs/source/2_installation.md`,
+    `README.md`, the `README.md` of the folder of the examples and the docstring of the script count the tutorials
+    `00` to `11`; and the guide of the documentation (`docs/README.md`, section 7) has what the notebook needs, its
+    run time and its seed, with which its two tables of results are the same in each run.
+  - Tests. `tests/parametric_and_optimisation/test_set_setpoints_notebook.py` (new, 4): the notebook has the format of
+    the others of its folder, no outputs, its two parts and the sample files that it names; it imports names that
+    accim has, and its parameters and metrics are those of the parametric module; its page of the documentation has
+    the same cells, run without errors, with its results, without paths of the computer, and the index, the page of
+    the module and the script of the export take it; and its code runs, as it is but for a run period of two days and
+    two processes, in a process of its own (EnergyPlus 25.2 and pythermalcomfort): the eight rows of Part 1, with less
+    cooling the higher and the wider the band is and more with more clothing, and the twelve evaluations of Part 2
+    within their ranges, with the Pareto flags that their objectives and constraints give.
+    `tests/parametric_and_optimisation/test_people_inputs_parameters.py` (2 more): in a process that has read no
+    model, the modifier of a parameter of the People objects fails without the IDD and, with `_ensure_idd_of_model`,
+    writes the model that the main process writes, character by character; and an optimisation of comfort standard 24
+    with the fallback of the EMS and `air_velocity_cooling_season`, in two processes, whose evaluation gives, digit by
+    digit, the results of a parametric simulation of its values. `tests/core/test_docs_notebook_pages.py` has one case
+    more, that of the new page.
+- Measurements (2026-12-12; the server, 12 logical CPUs, EnergyPlus 25.2, pythermalcomfort 4.8.1, eppy 0.5.69):
+  - The notebook as it is (the whole year, six simulations at a time, run by `docs/prepare_parametric_notebooks.py`):
+    127 s with the server idle, and 128, 132 and 144 s in three runs while the whole suite of the entry below ran on
+    it. The eight simulations of Part 1, with the hook, took 51 or 52 s, and the twelve evaluations of Part 2, with
+    the fallback of the EMS, 34 to 45 s (in a run of 35 s, 19 s for the first generation, which has the start of the
+    processes, and 8 s for each of the other two).
+  - Part 1 (the sample model in Seville, a year): from 11,510 kWh of cooling and 40 kWh of heating (the setpoints of
+    the SET of 22 and 28 °C, 0.5 clo) to 19,984 kWh and none (21 and 25 °C, 1.0 clo). A band 2 K higher needed 13 to
+    18 % less cooling, and one 2 K wider, 7 to 10 % less; 1.0 clo instead of 0.5 clo, 31 to 38 % more. No hour with a
+    setpoint at a limit.
+  - Part 2 (the seed 20261212): ten of the twelve evaluations are non-dominated, two of them the same individual,
+    which the algorithm evaluated twice: from 18,151 kWh with a mean absolute causal TSV of 0.12 (`set_offset` of 1.40
+    K) to 15,528 kWh with 0.32 (3.75 K), with 98.85 to 99.99 % of the occupied hours within the causal band and no
+    hour with a setpoint at a limit. The three runs with the seed printed the same tables.
+  - The IDD in the processes of platypus. In a process that receives the model pickled, `type(building).idd_info` is
+    `None`, and the modifier of `air_velocity_cooling_season` raises that `TypeError` with eppy 0.5.69 and with eppy
+    0.6.7; reading the blank model takes 0.75 s (0.77 s with eppy 0.6.7), once in each process, and the modifier then
+    writes the model of the main process. Before the fix, the first trial of Part 2, with several processes, stopped
+    in its first generation, and it ran with one process (eight annual evaluations in 56 s). The new test of the
+    optimisation in two processes, run without the fix (a copy of the commit `251fc41` with only that test more),
+    fails with that `TypeError`; with the fix, the two new tests pass with eppy 0.5.69 and with eppy 0.6.7 first in
+    the path.
+- Left for the author to decide, in a new entry of `TODO.md` ("The notebook of the setpoints of the SET: the choices
+  to confirm, and what it leaves out"; the choices, in `notes/decisions.md`, 2026-12-12, provisional): the design of
+  the notebook (a topic tutorial, its two parts, full air-conditioning, the occupants, the parameters, the objectives
+  and the budget) and what it leaves out (the mixed mode, the hook in the optimisation, figures, a complete workflow
+  of the setpoints of the SET, and the setpoints of the ATHB and of the PMV of the hook, which have no notebook).
+- Verification (the server of the author: Windows 11, Python 3.14.3, EnergyPlus 25.1 and 25.2, eppy 0.5.69,
+  pythermalcomfort 4.8.1):
+  - The new tests, in the whole suite below: the 4 of
+    `tests/parametric_and_optimisation/test_set_setpoints_notebook.py` passed in 1 min 33 s (the one that runs the
+    code of the notebook, 1 min 32 s); the 2 more of
+    `tests/parametric_and_optimisation/test_people_inputs_parameters.py`, in 50 s, and the 10 of the module of before
+    passed, none changed (12 in 3 min 19 s); and `tests/core/test_docs_notebook_pages.py` has the case of the new page
+    (29 passed). Before the suite, the two of the fix passed also with eppy 0.6.7 first in the path.
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): 2546 passed and 1 skipped (that of EnergyPlus
+    26.1), without a failure, in 1 h 19 min 21 s: the 2540 tests of the entry below, each with its name, and 7 more.
+    The copy had the code, the tests, the docs and the notes of this entry; after the suite, only these totals were
+    written.
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`, on that copy, with the docs of this commit): exit
+    0 in 2 min 0 s, with the 59 lines of warnings that it had before this task: the new page adds none.
+- Next step: none of the extensions is left: the entry of the extensions of `TODO.md` is done, with this one. What
+  each one left for the author to decide is in its own entry of `TODO.md`.
+
 #### [done] The setpoints of the hooks in the parametric study of the GUI (branch `claude/parametric-set-setpoints`, #12)
 - Context: the eleventh of the extensions that the author asked for on 2026-12-09 (`TODO.md`, the entry of the
   extensions, which loses its line "The parameters types of the setpoints of the SET in the parametric tab of the

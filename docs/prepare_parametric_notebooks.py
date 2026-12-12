@@ -6,7 +6,7 @@ copies that were run beforehand, with their outputs, in
 
 Usage, from the root of the repository::
 
-    # 1. run the notebooks in a working folder (tutorials 00-10 in order, then wf1-wf5)
+    # 1. run the notebooks in a working folder (tutorials 00-11 in order, then wf1-wf5)
     python docs/prepare_parametric_notebooks.py run --run-dir <working folder>
 
     # 2. export the executed notebooks to the documentation

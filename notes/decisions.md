@@ -11,6 +11,70 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-12 — The notebook of the setpoints of the SET: the choices of the implementation
+
+- **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for "a
+  notebook with a parametric simulation and an optimisation of the setpoints of the SET", with those of the parametric
+  module and its page of the documentation, one of the extensions of `TODO.md`, and asked on 2026-12-12 to go on with
+  the list autonomously; these are the choices that the author has not made; the branch
+  `claude/parametric-set-setpoints`, #12).
+- **Context**: the examples of the parametric module are eleven topic tutorials (`00` to `10`) and five complete
+  workflows (`wf1` to `wf5`), with a common style (the `README.md` of their folder), whose pages of the documentation
+  are copies run beforehand (`docs/prepare_parametric_notebooks.py`). The setpoints of the SET have two parameters
+  types (`'set setpoints'` and `'sun2026 setpoints'`), two routes (a hook of the Python API of EnergyPlus with
+  pythermalcomfort, and a fallback of the EMS that EnergyPlus runs alone) and, since 2026-12-12, objectives and
+  constraints of their comfort (the reader `SetComfort` and three reducers). The entry of `TODO.md` asked for one
+  notebook, with a parametric simulation and an optimisation.
+- **Decision**:
+  1. **A topic tutorial, number 11, not a sixth workflow.** One topic in a notebook that runs on its own in about 2
+     min, as the tutorials. The workflows are complete studies, with tens of simulations and the decision support,
+     which notebooks 08 and 10 show and this one points to.
+  2. **Two parts, one for each parameters type and each route.** Part 1 is a parametric simulation of `'set
+     setpoints'` with the hook, the reference, which a study of a few rows can afford; Part 2 is an optimisation of
+     `'sun2026 setpoints'` with the fallback of the EMS, the route that the documentation names for the optimisations.
+     So one notebook shows both parameters types, both routes, a reducer and the reader. Each part has a model of its
+     own, which a function of the notebook loads and prepares.
+  3. **Full air-conditioning (`vrf_ac`)**, as the examples of the setpoints of the SET of the documentation; the
+     function closes the always-open ventilation objects of the sample model. The mixed mode, the default of the
+     parametric module, is left out.
+  4. **The occupants.** The People object of the sample model has 1 as the clothing insulation, the air velocity and
+     the work efficiency. The function gives it 0.1 m/s, no work efficiency, and a clothing insulation of 1.0 clo from
+     October to March and 0.5 clo from April to September (a `Schedule:Compact` object written with eppy). The hook of
+     Part 1 takes numbers (1.1 met, 0.5 clo and 0.1 m/s), so it takes its setpoints from a table, its fastest method,
+     and `set_clo` is a parameter of the study; the fallback of Part 2 reads the People object.
+  5. **The parameters.** Part 1: `set_midpoint` (23 and 25 °C) and `set_band` (4 and 6 K), the setpoints of the SET by
+     their midpoint and the width of their band, which cannot cross each other, and `set_clo` (0.5 and 1.0): the full
+     set, eight simulations. Part 2: `set_offset` (1 to 5 K, the half-width of the band in comfort mode 2) and
+     `air_velocity_cooling_season` (0.1 to 0.8 m/s), a parameter of the schedules of the People objects.
+  6. **The results.** Part 1: the heating and the cooling meters, and the hours with a setpoint at a limit
+     (`SETsaturated_<zone>` with the reducer `hours_at_setpoint_limit`), the output that says whether the setpoints of
+     the SET could be given. Part 2: the electricity of the HVAC system and the mean absolute causal TSV of the
+     occupied hours as the objectives, and the percentage of the occupied hours within the causal band (at least 90 %)
+     and the hours with a setpoint at a limit (none) as the constraints. The mean absolute TSV, not the hours out of
+     the band, is the objective of the comfort: in comfort mode 2 with offsets below 4.5 K, the setpoints are within
+     the band, the hours out of it are nearly none, and they do not tell the evaluations apart.
+  7. **The budget and the seed.** NSGA-II with 12 evaluations (three generations of four), which show the steps in
+     less than a minute; a real study needs many more, and the notebook says so. `random.seed(SEED)` before the run,
+     as the workflows WF4 and WF5, so the page and the text that reads its results are those of every run.
+  8. **`RUN_PERIOD`, a variable of the notebook** (the whole year by default) that every simulation takes: for a quick
+     trial with a few days, and for the test that runs the notebook with two.
+  9. **A test runs the code of the notebook** (two days of July and two processes, in a process of its own: about 2
+     min of the suite). No other notebook of the examples has one; a notebook that the suite does not run can stop
+     working without a failure of the suite, as the optimisation of this one would have.
+  10. **The fix of the IDD of eppy in the processes of an optimisation is in the same commit.** The optimisation of
+      the notebook runs in several processes with a parameter of the People objects, which stopped in every
+      evaluation; the notebook, its page and its test need the fix.
+  11. **What was considered and not done**: the hook in the optimisation (the same steps, in a longer time); a part
+      with figures (those of notebooks 08 to 10 are for other results); a second weather file or model (tutorial 06
+      shows them); a notebook for each parameters type; a notebook of the setpoints of the ATHB and of the PMV of the
+      hook, which have none; and a workflow with a budget of a real study.
+- **Consequences**: a user of the parametric module has a notebook to start a study of the setpoints of the SET from,
+  with both parameters types and both routes, and the documentation shows its results. It needs pythermalcomfort and
+  EnergyPlus 24.2 or later, unlike the other tutorials. The suite runs its code (one test of about 2 min more, with
+  EnergyPlus 25.2). The figures of the text that reads the results are those of its page: if the notebook is run again
+  after a change that moves its results, that text must be read again. Since the fix, the optimisations with several
+  processes take the parameters of the schedules of the People objects, with every parameters type that has them.
+
 ## 2026-12-12 — The setpoints of the hooks in the parametric tab of the GUI: the choices of the implementation
 
 - **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for the

@@ -454,6 +454,41 @@ def _register_comfort_standards(definitions) -> None:
             register_comfort_standard(definition, replace=True)
 
 
+def _ensure_idd_of_model(building, iddname) -> None:
+    """Make eppy read the IDD of a model in this process, if it has not.
+
+    eppy keeps the IDD of the models in their class (``IDF.iddname`` and ``IDF.idd_info``), which each Python process
+    sets when it reads its first model. The processes of platypus read none: they receive the model of the evaluator
+    pickled. So the modifiers that add objects to the model of an evaluation (``newidfobject``: those of the schedules
+    of the People objects, ``clothing_insulation``, ``air_velocity_cooling_season``...) failed in them with
+    ``TypeError: 'NoneType' object is not subscriptable`` (``run_optimisation`` with ``processes`` greater than 1,
+    until 2026-12-12). A blank model of the class of the model makes eppy read the IDD, as a new model does.
+
+    Parameters
+    ----------
+    building : Any
+        The model of the evaluator: an IDF of eppy (or the dictionary of an epJSON model, which needs no IDD).
+    iddname : str or None
+        The path of the IDD of the model in the main process (``set_evaluator`` gives it to the evaluator).
+
+    Usage
+    -----
+    Called by ``_patched_eval_func`` before the parameters of an evaluation are written into its model.
+
+    Examples
+    --------
+    _ensure_idd_of_model(evaluator._building, evaluator._accim_iddname)
+    """
+    if iddname is None or getattr(building, 'idd_info', True) is not None:
+        return
+    from io import StringIO
+
+    cls = type(building)
+    if cls.iddname is None:
+        cls.setiddname(iddname)
+    cls(StringIO(''))
+
+
 def _patched_eval_func(evaluator, all_outputs):
     """Evaluate one candidate while storing ACCIM optimisation metadata.
 
@@ -483,6 +518,8 @@ def _patched_eval_func(evaluator, all_outputs):
         all_outputs = mn_filter_map.map_inputs(all_outputs)
     # The comfort standards defined by their data of the main process (in the processes of platypus)
     _register_comfort_standards(getattr(evaluator, '_accim_comfort_standards', None))
+    # And the IDD of the model, which eppy needs to add objects to it (the schedules of the People objects)
+    _ensure_idd_of_model(getattr(evaluator, '_building', None), getattr(evaluator, '_accim_iddname', None))
     # It also makes BESOS simulate the models with the setpoints of a hook with it (since accim 1.2.0)
     _ensure_run_energyplus_copies_in_idf()
     _ensure_run_building_writes_all_digits()

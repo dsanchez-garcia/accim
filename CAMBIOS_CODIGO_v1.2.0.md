@@ -5020,3 +5020,73 @@ mensajes; la tarea, con un sustituto de la simulación que anota sus llamadas; l
 tipo, notas, sesiones); un estudio del estándar 24 con el respaldo del EMS, cuyo resultado con `tsv_limit` como
 argumento del formulario coincide cifra a cifra con el de `tsv_limit` como parámetro; y un estudio de las consignas
 del SET con su gancho.
+
+## 96. Un cuaderno de las consignas del SET: una simulación paramétrica y una optimización
+
+Duodécima y última de las ampliaciones del 9 de diciembre («A notebook with a parametric simulation and an
+optimisation of the setpoints of the SET» de `TODO.md`), y tercera de las tres que el autor pidió continuar de forma
+autónoma el 12 de diciembre. Con ella, la entrada de las ampliaciones sale de `TODO.md`.
+
+Los ejemplos del módulo paramétrico (`accim/sample_files/jupyter_notebooks/parametric_and_optimisation_examples`) no
+tenían ningún cuaderno de las consignas del SET. Ahora tienen el tutorial
+`11_set_setpoints_parametric_and_optimization.ipynb`, con su página en la documentación (una copia ejecutada de
+antemano, como las demás). Usa el modelo de ejemplo de altas prestaciones en Sevilla, en climatización completa
+(`vrf_ac`), y tiene dos partes:
+
+| Parte | Tipo de parámetros | Cómo se dan las consignas | Parámetros | Resultados |
+|---|---|---|---|---|
+| 1. Simulación paramétrica | `set setpoints` | El gancho de la API de Python de EnergyPlus | `set_midpoint` (23 y 25 °C), `set_band` (4 y 6 K) y `set_clo` (0,5 y 1,0): 8 simulaciones | Calefacción y refrigeración, y horas con una consigna en un límite (`hours_at_setpoint_limit`) |
+| 2. Optimización (NSGA-II, 12 evaluaciones, con semilla) | `sun2026 setpoints`, modo de confort 2 | El respaldo del EMS | `set_offset` (1 a 5 K) y `air_velocity_cooling_season` (0,1 a 0,8 m/s) | Objetivos: electricidad del HVAC y TSV causal absoluto medio (`SetComfort`). Restricciones: al menos el 90 % de las horas ocupadas dentro de la banda causal y ninguna hora con una consigna en un límite |
+
+**Cómo es el cuaderno.** Sigue el estilo de la serie: una explicación antes de cada celda de código (sus argumentos,
+las variables que crea y qué comprobar), las celdas de limpieza del final y ninguna salida guardada. Una función carga
+y prepara el modelo para cada parte: fija el periodo de simulación (`RUN_PERIOD`, el año entero por defecto), da a los
+ocupantes 0,1 m/s de velocidad del aire y un aislamiento de la ropa de 1,0 clo de octubre a marzo y de 0,5 clo de
+abril a septiembre (el modelo de ejemplo tiene un 1 en esos datos), y cierra los objetos de ventilación que el modelo
+tiene siempre abiertos. `RUN_PERIOD` sirve también para hacer una prueba rápida con unos pocos días.
+
+**Qué dan sus resultados** (año entero, 12 CPU lógicas, EnergyPlus 25.2).
+
+| Parte | Resultado |
+|---|---|
+| 1 | De 11510 kWh de refrigeración (consignas del SET de 22 y 28 °C, 0,5 clo) a 19984 kWh (21 y 25 °C, 1,0 clo). Una banda 2 K más alta necesita entre un 13 y un 18 % menos de refrigeración; una banda 2 K más ancha, entre un 7 y un 10 % menos; con 1,0 clo en lugar de 0,5 clo, entre un 31 y un 38 % más. Ninguna hora con una consigna en un límite |
+| 2 | Diez de las doce evaluaciones son no dominadas (dos de ellas son el mismo individuo, evaluado dos veces): de 18151 kWh con un TSV absoluto medio de 0,12 (`set_offset` de 1,40 K) a 15528 kWh con 0,32 (3,75 K). Entre el 98,85 y el 99,99 % de las horas ocupadas dentro de la banda causal |
+
+El cuaderno entero tarda unos 2 minutos (127 s con el servidor libre, y entre 128 y 144 s mientras la suite completa
+corría en él): unos 51 s las ocho simulaciones con el gancho y entre 34 y 45 s las doce evaluaciones con el respaldo
+del EMS. La semilla hace que la optimización dé lo mismo en cada ejecución, así que la página y el texto que explica
+sus resultados coinciden siempre.
+
+**Un arreglo que la optimización del cuaderno necesitaba.** Con más de un proceso (`processes` mayor que 1),
+`run_optimisation` se detenía en la primera generación con `TypeError: 'NoneType' object is not subscriptable` si un
+parámetro del estudio añade objetos al modelo. Es el caso de los parámetros de los horarios de los objetos People
+(`air_velocity_cooling_season` en el cuaderno; también `clothing_insulation`, `activity_level` y `air_velocity`),
+cuyos modificadores escriben objetos `Schedule:Compact`. La causa: eppy guarda el IDD en la clase de los modelos de
+cada proceso, y los procesos de platypus no leen ningún modelo, sino que reciben el del evaluador serializado, así que
+no tenían IDD. Ahora `set_evaluator` da al evaluador la ruta del IDD de su modelo, y cada proceso lo lee una vez antes
+de su primera evaluación (`_ensure_idd_of_model`, en `accim/parametric_and_optimisation/patches.py`; 0,8 s por
+proceso, con eppy 0.5.69 y con eppy 0.6.7). Con un solo proceso, y en las simulaciones paramétricas (cuyos procesos
+leen sus modelos de archivos), esos parámetros ya funcionaban. El fallo solo afectaba a parámetros de la versión
+1.2.0, aún sin publicar.
+
+**Dónde aparece el cuaderno en la documentación.** En el índice de los ejemplos (que dice que se ejecuta por separado
+y qué necesita: pythermalcomfort y EnergyPlus 24.2 o posterior), en la sección de las consignas del SET y en el paso 5
+de `docs/source/parametric_and_optimisation.rst`, y en su tabla de temas. La página de instalación, los dos
+`README.md`, la guía de la documentación (`docs/README.md`, que dice además qué necesita el cuaderno, cuánto tarda y
+que fija una semilla) y el guion de exportación cuentan ya los tutoriales `00` a `11`.
+
+**Tests.** Siete casos nuevos. Cuatro en `tests/parametric_and_optimisation/test_set_setpoints_notebook.py` (nuevo):
+el formato del cuaderno, igual al de los demás; que importa nombres que accim tiene y usa parámetros y métricas del
+módulo paramétrico; que su página de la documentación tiene las mismas celdas, sin errores, con sus resultados y sin
+rutas del ordenador; y que su código funciona, tal cual salvo por un periodo de simulación de dos días y dos procesos
+(unos 2 minutos de la suite, con EnergyPlus 25.2). Dos en
+`tests/parametric_and_optimisation/test_people_inputs_parameters.py`, para el arreglo: el modificador en un proceso
+que no ha leído ningún modelo, y una optimización en dos procesos cuyo resultado coincide cifra a cifra con el de una
+simulación paramétrica de los mismos valores; este último falla sin el arreglo. Y el caso de la página nueva en
+`tests/core/test_docs_notebook_pages.py`.
+
+**Qué queda abierto**, para el autor, en una entrada nueva de `TODO.md`: confirmar las elecciones del cuaderno (un
+tutorial y no un flujo completo, sus dos partes, la climatización completa, los ocupantes, los parámetros, los
+objetivos y el presupuesto de la optimización; están en `notes/decisions.md`, como provisionales) y decidir sobre lo
+que deja fuera: el modo mixto, el gancho en la optimización, las figuras, un flujo completo (`wf6`) de las consignas
+del SET y los cuadernos de las consignas del ATHB y del PMV del gancho.

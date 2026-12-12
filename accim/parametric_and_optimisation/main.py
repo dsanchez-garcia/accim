@@ -8329,6 +8329,9 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         evaluator = EvaluatorEP(problem=problem, building=b, epw=epw, out_dir=out_dir)
         # How eppy writes the models of its evaluations, also in the processes of platypus (_patched_eval_func)
         evaluator._accim_idf_writer = self.idf_writer
+        # The IDD of the model, which eppy keeps in the class of the model of each process: those of platypus read it
+        # (_patched_eval_func), for the modifiers that add objects to the model (the schedules of the People objects)
+        evaluator._accim_iddname = getattr(type(b), 'iddname', None)
         # BESOS sets up the inputs, outputs and constraints of the problem with the model of the evaluator, not its
         # add_outputs: the readers with a setup of their own (WorstPeriodDeviation, SetComfort) are set up here
         for reader in _readers_with_model_state(getattr(problem, 'add_outputs', None)):

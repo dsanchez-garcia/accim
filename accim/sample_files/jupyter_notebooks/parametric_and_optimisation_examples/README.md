@@ -4,7 +4,7 @@ This folder contains English notebooks for parametric simulation and optimizatio
 
 ## Structure
 
-- `00` to `10`: topic-oriented notebooks by functional block.
+- `00` to `11`: topic-oriented notebooks by functional block.
 - `wf1` to `wf5`: complete end-to-end workflows.
 
 ## Workflow naming convention

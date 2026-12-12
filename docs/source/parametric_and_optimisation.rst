@@ -481,6 +481,11 @@ have raised (in the optimisations, whose values are not known beforehand; the pl
 models of an EnergyPlus version before 24.2, whose Python API cannot run the hooks, the fallback of
 either parameters type is the route that the error of the simulation object names.
 
+:doc:`jupyter_notebooks/parametric_and_optimisation_examples/11_set_setpoints_parametric_and_optimization`
+runs two of these studies on a sample model: a parametric simulation of ``'set setpoints'`` with the
+hook, and an optimisation of ``'sun2026 setpoints'`` with the fallback of the EMS, whose objectives are
+the energy and the mean absolute causal TSV of the occupied hours (``SetComfort``, step 5).
+
 The setpoints of the ATHB and of the PMV of a hook
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -1094,7 +1099,8 @@ its zone, and the percentages and the means raise it if the zones have no occupi
 period. As ``WorstPeriodDeviation``, it takes the rows of the run period after those of the sizing
 periods, of the hourly outputs that its setup adds to the model (or those of each timestep, with
 ``frequency='Timestep'``), and ``run_parametric_simulation`` cannot read it (a ``ValueError``): the
-three reducers of step 3 are for its simulations.
+three reducers of step 3 are for its simulations. Notebook 11 has an optimisation with one of its metrics
+as an objective and two as constraints, and a parametric simulation with one of those reducers.
 
 6. Run the simulations
 ----------------------
@@ -1302,6 +1308,9 @@ Where each topic is in the notebooks
      - 09, WF2
    * - Compromise solutions, clustering, robustness and merging sessions
      - 10, WF4
+   * - Setpoints of the SET: a parametric simulation with their hook, and an optimisation of the causal
+       SET band with the fallback of the EMS and the objectives of the comfort of the SET
+     - 11
    * - Comfort screening with hourly indicators
      - WF1, WF4
 
