@@ -37,6 +37,7 @@ from besos.objectives import VariableReader, MeterReader
 from besos.IO_Objects import Objective
 from besos import IDF_class
 from accim.utils import print_available_outputs_mod, modify_timesteps, set_occupancy_to_always, remove_accents_in_idf, reduce_runtime, read_eso_using_readvarseso
+from accim.utils.outputs import _outputs_without_schedule
 from accim.parametric_and_optimisation.utils import (
     expand_to_hourly_dataframe,
     identify_hourly_columns,
@@ -5597,7 +5598,8 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         try:
             # Only the names of the outputs of this test simulation are read, which are the same without the hook of
             # the setpoints of the model (those of the SET): EnergyPlus alone runs it, several times faster. BESOS
-            # writes its model with eppy as idf_writer says
+            # writes its model with eppy as idf_writer says, without the schedules of the outputs of the model, whose
+            # lines of the ESO file it does not read (print_available_outputs_mod; the model keeps them)
             with _without_setpoint_hooks():
                 available_outputs = print_available_outputs_mod(
                     building_for_testsim,
@@ -5781,7 +5783,10 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         :param prefer: 'testsimeplus' (default) uses a lightweight EnergyPlus run via
             a lightweight EnergyPlus test simulation; 'rdd_mdd' reads `available_outputs/eplusout.rdd`
             and `available_outputs/eplusout.mdd` when available, otherwise generates
-            them with a reduced test simulation and parses them directly.
+            them with a reduced test simulation and parses them directly. Since accim 1.2.0, the copy of
+            the model of the test simulation has the ``Output:Variable`` objects without their schedule
+            (their field Schedule Name), whose lines of the ESO file besos does not read: the model keeps
+            its schedules.
         :param refresh: when False, reuse cached results in ``self.available_outputs_``.
         :param idf_scope: IDFs to discover. Defaults to 'all'. Use 'first', an index,
             an IDF name, or a list of selectors to run fewer test simulations.
@@ -5875,8 +5880,10 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
                     try:
                         # Only the RDD and MDD files of this test simulation are read, which are the same without
                         # the hook of the setpoints of the model (those of the SET). BESOS writes its model with
-                        # eppy as idf_writer says
-                        with _without_setpoint_hooks(), accis.units_from_table(self.idf_writer):
+                        # eppy as idf_writer says, without the schedules of the outputs of the model, whose lines
+                        # of the ESO file it does not read (it would warn about a file that is not used here)
+                        with _without_setpoint_hooks(), accis.units_from_table(self.idf_writer), \
+                                _outputs_without_schedule(building_for_testsim):
                             run_building(
                                 building_for_testsim,
                                 out_dir=out_dir,

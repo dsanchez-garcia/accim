@@ -5090,3 +5090,79 @@ tutorial y no un flujo completo, sus dos partes, la climatización completa, los
 objetivos y el presupuesto de la optimización; están en `notes/decisions.md`, como provisionales) y decidir sobre lo
 que deja fuera: el modo mixto, el gancho en la optimización, las figuras, un flujo completo (`wf6`) de las consignas
 del SET y los cuadernos de las consignas del ATHB y del PMV del gancho.
+
+
+## 97. La simulación de prueba de las salidas con un modelo cuyas salidas tienen horario propio
+
+Arreglo del fallo encontrado el 12 de diciembre con el estudio paramétrico de la GUI (sección 95), que tenía una
+entrada en `TODO.md` y sale de él. El autor decidió ese día cómo arreglarlo: que la simulación de prueba quite el
+horario de las salidas en su copia del modelo, y que el error diga la causa.
+
+**El fallo.** El estudio de la pestaña «8. Parametric study», y `discover_available_outputs()` en un script, se
+detenían con `AttributeError: 'NoneType' object has no attribute 'keys'` con un modelo cuyos objetos `Output:Variable`
+tienen horario (su campo Schedule Name). Un modelo generado por DesignBuilder puede tenerlos: el de las unidades PTAC
+de los tests del golden master tiene ocho, con el horario `On`.
+
+**La causa.** EnergyPlus escribe el nombre del horario de una salida al final de su línea en el archivo ESO, y besos,
+que lee los resultados de cada simulación, no entiende todas esas líneas:
+
+| Salida con horario | Qué hace besos con su línea del ESO |
+|---|---|
+| Horaria o de paso de tiempo, con un horario cuyo nombre solo tiene letras, cifras y guiones bajos | La lee, con el nombre del horario dentro de la frecuencia (`Hourly,ON`) |
+| Horaria o de paso de tiempo, con un horario cuyo nombre tiene espacios | No la lee (`could not match`) |
+| Diaria, mensual o del periodo de simulación, con cualquier horario | No la lee (`could not match`) |
+
+Cuando besos no puede leer un ESO, el parche de accim para esos archivos (`accim/_besos_compat.py`) avisa y devuelve
+`None` para que la simulación siga. La simulación de prueba tomaba ese `None` como resultados, y de ahí el error, que
+no decía la causa. Con solo salidas horarias con el horario `On` no se detenía, pero la tabla de salidas disponibles
+las daba con la frecuencia `Hourly,ON`.
+
+**Qué cambia.**
+
+- La simulación de prueba se hace sin el horario de las salidas. Un contexto nuevo (`_outputs_without_schedule`, en
+  `accim/utils/outputs.py`) deja en blanco el campo Schedule Name de los objetos `Output:Variable` mientras besos
+  escribe su copia del modelo, y lo repone al terminar, también si hay un error. El modelo conserva sus horarios; solo
+  la copia que se simula no los tiene. De esa simulación solo se leen los nombres de las salidas, que no dependen del
+  horario. Lo usan las dos vías de `discover_available_outputs`: la del ESO (`print_available_outputs_mod`) y la de
+  los archivos RDD y MDD, que no se detenía pero mostraba el aviso de besos.
+- Si besos no puede leer el ESO de la simulación de prueba por otro motivo (por ejemplo, una salida de frecuencia
+  `Detailed`), el error es un `RuntimeError` que dice el archivo y la línea que besos no pudo leer, y los archivos de
+  la simulación se quedan en su carpeta.
+- `accim.utils.identify_variable_key_pattern`, que simula un día del modelo para ver cómo nombra EnergyPlus las
+  salidas de una variable, hace también su simulación sin esos horarios. Encontrado al comprobar el arreglo: si el
+  modelo ya saca esa variable con un horario, la función no la encontraba (`Error: Variable '...' was not found in the
+  simulation output.`). ReadVarsESO, con el que accim lee los archivos ESO, escribe el nombre del horario en la
+  columna de esa salida (`BLOCK1:ZONE2:Zone Mean Air Temperature [C](Hourly:ON)`), y el lector de accim parte el
+  nombre de la columna por sus últimos dos puntos.
+- Los errores de un estudio también dicen la causa. Medido para este arreglo (la entrada de `TODO.md` lo tenía como no
+  medido): un estudio cuyo modelo conserva una salida diaria con horario se detenía en su primera simulación con
+  `TypeError: 'NoneType' object is not subscriptable`. Los estudios conservan por defecto las salidas de su modelo
+  (`keep_existing_outputs=True`); la pestaña de la GUI las quita. Ahora el estudio se detiene con un `RuntimeError`
+  que dice la línea del ESO, el nombre del horario y qué cambiar en el modelo: dejar en blanco el campo Schedule Name
+  de sus objetos `Output:Variable`, o quitarlos. El aviso de besos dice lo mismo. Las evaluaciones que no leen
+  resultados siguen como antes.
+
+**Comprobado** (EnergyPlus 25.1, besos 2.2.3).
+
+| Caso | Antes | Ahora |
+|---|---|---|
+| Simulación de prueba del modelo de ejemplo con cinco salidas con horario (horaria, diaria, mensual, del periodo y de paso de tiempo) | Se detenía (`AttributeError`) | 102 variables y 6 medidores, los mismos que sin esos horarios; el modelo conserva sus cinco horarios |
+| Estudio de la GUI con el modelo PTAC tal cual (224 salidas, ocho con `On`), con los modelos predefinidos, con el estándar de confort 24 y con las consignas del SET | Se detenía (`AttributeError`) | Funciona (34, 56 y 49 s) y da, cifra a cifra, los resultados del modelo sin esas ocho salidas |
+| `identify_variable_key_pattern` de una variable que el modelo saca con el horario `On`, horaria o diaria | `Error: Variable '...' was not found in the simulation output.` | `[Zone Name]`, como sin el horario |
+| Estudio en un script cuyo modelo conserva una salida diaria con horario | `TypeError`, sin la causa | `RuntimeError` con la línea, el horario y qué cambiar |
+| Estudio en un script cuyo modelo conserva una salida horaria con el horario `On` | Funciona | Funciona: 189,4 y 152,7 MJ de refrigeración, como antes |
+
+**Tests.** Ocho casos nuevos. Siete en `tests/parametric_and_optimisation/test_outputs_with_schedule.py` (nuevo): el
+contexto; los archivos ESO que besos lee y no lee, con su aviso y su mensaje; el error de la simulación de prueba; y,
+con EnergyPlus, las simulaciones de prueba de un modelo con cinco salidas con horario, el patrón de claves de una
+variable que el modelo saca con horario, un estudio cuyo modelo conserva una salida diaria con horario, y las
+evaluaciones de un evaluador de besos. Uno más en `tests/core/test_gui.py`: el estudio de la pestaña con un modelo con
+tres salidas con el horario `On`. Sin el arreglo fallan los ocho.
+
+**Qué queda abierto**, para el autor, en una entrada nueva de `TODO.md`: si accim debe leer las salidas con horario en
+los resultados de las simulaciones, para que un estudio pueda conservarlas. Hoy un estudio cuyo modelo conserva una
+que besos no lee se detiene, ahora con un mensaje claro, y los resultados de las que sí lee quedan bajo una frecuencia
+con el nombre del horario (`Hourly,ON`). El lector de accim de los archivos ESO (`read_eso_using_readvarseso`) las
+lista bajo la frecuencia `Other`, con el final del nombre del horario como variable. La opción sería un parche de la
+expresión regular de besos, que no se ha tomado: cambia cómo se leen los resultados de los estudios y pide decidir qué
+hacer con dos salidas que solo se distinguen por el horario.

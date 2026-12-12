@@ -8,14 +8,26 @@ They are applied by :mod:`accim.parametric_and_optimisation`, the module that us
 parametric simulations and optimisations. Each patch is applied once.
 """
 
+import functools
+import os
+import re
 import sys
 import types
 import warnings
 from typing import Any, Optional
 
-__all__ = ['apply_besos_patches', 'patch_besos_read_eso', 'provide_imp_module']
+__all__ = ['apply_besos_patches', 'patch_besos_read_eso', 'provide_imp_module', 'unread_eso_message']
 
 _applied = set()
+
+#: How many ESO files besos could not read in this process (:func:`patch_besos_read_eso`), and the path and the error
+#: of the last one
+_unread_eso = {'count': 0, 'path': None, 'error': None}
+
+#: The end of the line of an output with a schedule in the data dictionary of an ESO file: its frequency, the items
+#: of the daily, monthly and run period outputs ('[Value,Min,Hour,Minute,Max,Hour,Minute]'), and the name of the
+#: schedule
+_SCHEDULE_OF_ESO_LINE = re.compile(r'!\w+(?: +\[[^\]]*\])?,(?P<schedule>[^\[\]!]+)$')
 
 
 def _once(function):
@@ -94,10 +106,41 @@ def _patch_freeze() -> None:
     besos.evaluator._freeze = freeze
 
 
+def _schedule_hint(error: Optional[str]) -> str:
+    """What to change in the model when the line of the ESO file that besos could not read (that of its error,
+    ``could not match: <line>``) ends with the name of a schedule, or '' if it does not.
+
+    EnergyPlus writes the name of the schedule of an ``Output:Variable`` object (its field Schedule Name) at the end
+    of the line of the output in the data dictionary of the ESO file, and besos does not read the lines of the daily,
+    monthly and run period outputs with it, nor those of a schedule whose name has spaces."""
+    match = _SCHEDULE_OF_ESO_LINE.search(error or '')
+    if match is None:
+        return ''
+    return (f"That line of the data dictionary of the file ends with the name of a schedule "
+            f"('{match.group('schedule')}'): an Output:Variable object of the model has that schedule in its field "
+            f"Schedule Name, and besos does not read the line of such an output. Blank the field Schedule Name of "
+            f"the Output:Variable objects of the model, or remove those objects.")
+
+
+def unread_eso_message() -> str:
+    """Why besos could not read the last ESO file that it could not read in this process
+    (:func:`patch_besos_read_eso`): the path of the file, the error of besos and, when the line of the error ends with
+    the name of a schedule, what to change in the model.
+
+    For the errors of the simulations whose results are needed and are not there:
+    :class:`accim.utils.outputs.print_available_outputs_mod`, and the evaluations of the studies."""
+    if _unread_eso['path'] is None:
+        return 'besos could not read the ESO file of the simulation.'
+    message = f"besos could not read the ESO file of the simulation ('{_unread_eso['path']}'): {_unread_eso['error']}."
+    hint = _schedule_hint(_unread_eso['error'])
+    return f'{message} {hint}' if hint else message
+
+
 @_once
 def patch_besos_read_eso() -> None:
-    """besos cannot read some ESO files (empty units such as those of the PMV, repeated variables...).
-    With this patch, it warns and returns None instead of raising an error, so that the simulation goes on."""
+    """besos cannot read some ESO files (those of the outputs with a schedule of their own, repeated variables...).
+    With this patch, it warns and returns None instead of raising an error, so that the simulation goes on;
+    :func:`unread_eso_message` says why for the errors of the simulations whose results are needed."""
     try:
         import besos.objectives
     except ImportError:
@@ -108,12 +151,41 @@ def patch_besos_read_eso() -> None:
         try:
             return original(out_dir, file_name)
         except Exception as error:  # noqa: BLE001 (any error of the parser)
-            warnings.warn(f"BESOS failed to read the results file '{file_name}' due to error: {error}. The simulation "
+            # Only the text of the error is kept: the error itself holds the lines of the file
+            reason = str(error).strip()
+            _unread_eso.update(count=_unread_eso['count'] + 1, path=os.path.join(out_dir, file_name), error=reason)
+            hint = _schedule_hint(reason)
+            warnings.warn(f"BESOS failed to read the results file '{file_name}' due to error: {reason}. The simulation "
                           f"completed, but results could not be parsed by BESOS. Execution continues without output "
-                          f"data.")
+                          f"data.{' ' + hint if hint else ''}")
             return None
 
     besos.objectives.read_eso = read_eso
+
+
+@_once
+def _patch_eval_single() -> None:
+    """An evaluation of besos (``EvaluatorEP.eval_single``) that fails after besos could not read the ESO file of its
+    simulation raises an error that says so (:func:`unread_eso_message`), from the error of the reader that looked
+    for its results in None (``TypeError: 'NoneType' object is not subscriptable``). The evaluations that read no
+    results of such a simulation go on, as before."""
+    try:
+        from besos.evaluator import EvaluatorEP
+    except (ImportError, AttributeError):
+        return
+    original = EvaluatorEP.eval_single
+
+    @functools.wraps(original)
+    def eval_single(self, values, *args, **kwargs):
+        unread = _unread_eso['count']
+        try:
+            return original(self, values, *args, **kwargs)
+        except Exception as error:  # noqa: BLE001 (that of any reader of the results)
+            if _unread_eso['count'] == unread:
+                raise
+            raise RuntimeError(f'The results of the simulation cannot be read: {unread_eso_message()}') from error
+
+    EvaluatorEP.eval_single = eval_single
 
 
 def apply_besos_patches() -> None:
@@ -123,3 +195,4 @@ def apply_besos_patches() -> None:
     _patch_platypus_operators()
     _patch_freeze()
     patch_besos_read_eso()
+    _patch_eval_single()
