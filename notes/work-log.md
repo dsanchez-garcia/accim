@@ -15,6 +15,34 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-13 — The verdicts of the author on the provisional choices of pull request 12 and on the questions of TODO.md (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the author asked for help to take the decisions that waited for them ("necesito que me ayudes a tomar
+  las decisiones"): the 14 entries of [[decisions.md]] of 2026-12-09 to 2026-12-12 marked as provisional (115 numbered
+  points), the provisional parts of five entries of November, and the 18 entries of [[../TODO.md]].
+- **Affected files**: `notes/decisions.md`, `TODO.md`, `notes/BORRADOR_issue_eppy_EpBunch_repr_2026-12-13.md` (new),
+  `notes/questions.md`, `DEVLOG.md`, `notes/work-log.md`, `CHANGELOG.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 99),
+  `accim/sim/ems/static_setpoints.py` (a docstring) and `docs/source/4_detailed use.md` (a sentence of section 4.2.7).
+- **Finding or decision**: the whole list was given to the author as 22 points, by what each one weighs, with a
+  recommendation for each one: five that deserved their attention (the new names that the users see, the timesteps at
+  a limit of the causal band, the relative humidity that the hooks read, the slope of the fallback of the EMS, and the
+  sensitivity analysis), eleven to leave as they are, the other choices of the implementation to accept together, and
+  five that only the author can do. They answered "Sí, todas"
+  ([[decisions.md#2026-12-13 — The verdicts of the author on the provisional choices of pull request 12 and on the questions of TODO.md|the verdicts]]).
+  The only new work is that of the sensitivity analysis, the next task. Ten entries leave [[../TODO.md]], and four are
+  rewritten or have a new status.
+- **Validation**: no code and no test is changed. The whole suite (`tests/core` and
+  `tests/parametric_and_optimisation`, on a copy of the tree, eppy 0.5.69): 2559 passed and 1 skipped, without a
+  failure, in 1 h 25 min 38 s, the same tests as the commit before. The docs build: exit 0 in 1 min 59 s, `build
+  succeeded, 47 warnings.`; its log is that of the build of the entry below, line by line (391 lines, without the
+  folders of the copies). A first build, launched on the copy of the suite before it, had no pandoc on its `PATH` and
+  stopped at the first notebook (`PandocMissing`). What the verdicts say of the code, of the entries of the notes and
+  of the measurements was checked against them; the list is in [[../DEVLOG.md]].
+- **Next step**: the sensitivity analysis (its entry of [[../TODO.md]], now a task). For the author: to read the page
+  of notebook 11, to send the issue to eppy ([[BORRADOR_issue_eppy_EpBunch_repr_2026-12-13.md]]), the review of the
+  setpoints of the ATHB in mixed mode, the spreadsheet of the full table of the setpoints, and what `TODO.md` should
+  say of the validation study of block F and of the message to Ruiji Sun.
+
 ## 2026-12-12 — The outputs with a schedule of their own in the reader of accim of the ESO files (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: what the entry below left for the author about the reader of accim of the ESO files ([[../TODO.md]],

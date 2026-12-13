@@ -28,7 +28,7 @@ for it (since 2026-12-10): its setpoints are those of a hook of the backend of t
 feedback of the EMS that follows them (:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`), and its subprogram
 SetAST_CS24_0 sets those of the timesteps in which neither gives them (the first one of each environment, and those
 with an activity level of 0) with the same lines, so they are a choice of the user as well, with the same arguments and
-defaults (a provisional choice, pending the author: ``notes/decisions.md``, 2026-12-10).
+defaults (a choice of the implementation that the author accepted on 2026-12-13: ``notes/decisions.md``).
 """
 
 import numbers

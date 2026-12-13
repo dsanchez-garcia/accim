@@ -36,6 +36,15 @@ on 2026-11-13, and the six questions that were open after session 3 of the revie
 
 ## Answered
 
+The choices that the work of pull request 12 (2026-12-09 to 2026-12-12) marked as provisional in [[decisions.md]] and
+the questions for the author of the entries of `TODO.md`, which were not questions of this file, were answered by the
+author on 2026-12-13: given the whole list as 22 points with a recommendation for each one, they answered "Sí, todas":
+see
+[[decisions.md#2026-12-13 — The verdicts of the author on the provisional choices of pull request 12 and on the questions of TODO.md|the verdicts of 2026-12-13]].
+What only the author can do stays in `TODO.md`: the page of notebook 11, the issue for eppy, the review of the
+setpoints of the ATHB in mixed mode, the spreadsheet of the full table of the setpoints, and the entries of the
+validation study of block F and of the message to Ruiji Sun.
+
 The question of 2026-12-09 on how the models keep the arguments of the hooks of the SET (as the lines of an EMS
 program that nothing runs, `HookArguments`, with a line `set HookArg_<argument> = <number>` for each one: option (a),
 implemented provisionally for the parameters types `'set setpoints'` and `'sun2026 setpoints'` of the parametric

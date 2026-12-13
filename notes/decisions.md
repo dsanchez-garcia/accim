@@ -11,13 +11,123 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-13 — The verdicts of the author on the provisional choices of pull request 12 and on the questions of TODO.md
+
+- **Status**: accepted (the author, on 2026-12-13). Asked to help them take the decisions that waited for them
+  ("necesito que me ayudes a tomar las decisiones"), Claude Code (the model Claude Fable 5.2, on the server of the
+  author; the branch `claude/parametric-set-setpoints`, #12) gave them in one message the 18 entries of `TODO.md` and
+  the choices of this file marked as provisional, as 22 numbered points with a recommendation for each one, and asked
+  whether to apply all the recommendations as they were; the author answered "Sí, todas". The verdicts below are those
+  recommendations, with the numbers of that message. Points 18 to 22 are what only the author can do, and stay open.
+- **Context**: the work of pull request 12 (2026-12-09 to 2026-12-12), done autonomously at the request of the author,
+  left 14 entries of this file with 115 numbered points marked "provisional, pending author", and the questions that
+  those choices did not settle as entries of `TODO.md` whose definition of done was "the author decides". Five entries
+  of November still had provisional parts. None of it stopped the work, and all of it waited for the author. What was
+  checked on 2026-12-13 for the recommendations is in [[../DEVLOG.md]].
+- **Decision** (the numbers of the message: 1 to 5, those that deserved the attention of the author; 6 to 16, those
+  left as they are, whose entries leave `TODO.md`; 17, the choices accepted together; 18 to 22, what only the author
+  can do):
+  1. **The new names that the users see are accepted as they are**: the parameters types `'athb setpoints'` and `'pmv
+     hook setpoints'`; the parameters `set_midpoint` and `set_band`, those of the hooks of the ATHB and of the PMV
+     (`athb_...`, `pmv_hook_...`) and those of the seasons of the schedules of the People objects
+     (`clothing_insulation_cooling_season`...); `SetComfort` and its seven metrics; the four arguments of `AddAccis`
+     for comfort standard 24 (`tsv_limit`, `set_offset`, `ems_relaxation`, `ems_slope`); and the tab "3. Setpoints of
+     a hook" of the graphical user interface. They follow the patterns that accim already has, and changing them after
+     the release of 1.2.0 would break the scripts of the users.
+  2. **The timesteps in which a zone passes a limit of the causal band count as out of the band**, as now: no
+     tolerance in the output of the hook and of the fallback, and no setpoints inside the band. It is what happens in
+     the simulation: in comfort mode 1 the setpoints of the SET are the limits of the band, and a zone that arrives at
+     one passes it for some timesteps (20 and 50 of the 1440 occupied minutes of a day of July of the sample model
+     with the hook, with the bands of ±0.5 and ±1.0: 1.4 % and 3.5 %). A tolerance would be another definition of the
+     band. The documentation of the parametric module says it (step 3), and the bounds of the constraints leave room
+     for those timesteps (90 % in its example).
+  3. **The hooks of the ATHB and of the SET keep reading the relative humidity of their sensor in accim 1.2.0.** It is
+     not a defect, and reading the humidity ratio of the zone instead would change the results of the simulations with
+     those hooks. That alternative is feasible (checked that day: EnergyPlus 25.1 reports *Zone Mean Air Humidity
+     Ratio* as an average of the zone timestep, as *Zone Mean Air Temperature*); its effect on the setpoints was not
+     measured, and its entry of `TODO.md` stays, for after the release.
+  4. **The slope of the fallback of the EMS stays one number for the whole simulation.** With the slope that fits the
+     winter (0.78), the electricity for cooling of the week of January that was measured was still 28 % above that of
+     the hook (311 MJ against 243 MJ; 423 MJ with 1.0): a slope for each season would add arguments to the functions,
+     the kept arguments, the parameters and the graphical user interface without mending that. The fallback is an
+     estimate, and the hook is the reference.
+  5. **The sensitivity analysis is changed**, the only new work of the list: the object remembers the sampling of its
+     plan and `run_sensitivity_analysis` refuses the other method; `sampling_morris` takes a seed; and
+     `sampling_sobol` moves from `SALib.sample.saltelli`, which SALib announces that it will remove, to
+     `SALib.sample.sobol`, which changes the plans of Sobol of the studies. Its entry of `TODO.md` is now a task.
+  6. **besos is not made to read the outputs with a schedule of their own.** A study whose model keeps one that besos
+     cannot read stops with the message that says what to change in the model, and reading them would need the name of
+     the schedule in the keys of the results of besos, or one of two equal outputs left out.
+  7. **The three choices of the reader of accim of the ESO files are confirmed**: the name of the schedule after the
+     variable of the outputs that the file has more than once, the column `Schedule` only in the metadata of the files
+     with such outputs, and the outputs of the frequency `Detailed` under `Other`.
+  8. **The zones of comfort standard 24 stay without applicability limits.** It is what accim does with the other
+     comfort standards that have no branch in `SetAppLimits` (checked that day: ESP CTE, 0, and INT ISO 7730, 22):
+     their limits are those of the `else` of the chain, 50, as those of comfort standard 24.
+  9. **`AddAccis` does not request the outputs that check 4 needs** in the output IDFs of comfort standard 24, as
+     `apply_sun2026_setpoints` does not: they are outputs for one use, which `add_people_input_outputs` requests when
+     they are wanted (check 4 needs them at timestep frequency), and without them check 4 says which ones are missing.
+  10. **The simulations of `run_parametric_simulation` do not take the readers `SetComfort` and
+      `WorstPeriodDeviation`**: a parametric study has the outputs of each zone, with the reducers, and calculates the
+      percentages and the values of the building after the run.
+  11. **The tab of the parametric study of the graphical user interface has not the results of the comfort of the
+      SET**: its results are the sums of some meters, as with the other models, and the comfort of each simulation is
+      read with Python.
+  12. **`'apmv setpoints'` and `'epmv setpoints'` keep the parameters of the schedules of the People objects of the
+      whole year only**, until a study needs those of a season.
+  13. **Nothing is changed for the models with several People objects in a zone**: the errors say why, and none of the
+      32 sample models of the package has more than one People object in a zone (counted that day).
+  14. **The times of the simulations with the hooks are left as they are**: the bisections of the hooks of the ATHB
+      and of the PMV (a year of the sample model takes 2 min 15 s and some 3 min 10 s with them, and about 2 min with
+      the hook of comfort standard 24), the import of pythermalcomfort and the two reads of the model in each process,
+      and the bisections of the design days of the sizing. The function that numba compiles for the PMV can be called
+      as that of the SET is, when a large study with those hooks needs it.
+  15. **The limiter of the drift gets no mode for each time of the day**: case (v) of the validation study has been
+      aside since 2026-11-19.
+  16. **`morph_epws(engine='java')` is not checked with the versions 3 and 4 of the Future Weather Generator**: their
+      jars are not at hand, and `engine='pyfwg'`, which the error and the documentation name for them, runs them.
+  17. **The other choices of the implementation are accepted together**: those of the 14 entries of this file of
+      2026-12-09 to 2026-12-12 that were marked as provisional, and the provisional parts of five entries of November
+      (the copies of the models that the runners simulate, 2026-11-18; E4 with the jar of the Future Weather
+      Generator, 2026-11-17; the fans and the limiter of the validation study of F3, 2026-11-13, as the position of
+      the author, still to be agreed with the authors of the models; the implementation of checks 1 and 2, 2026-11-13;
+      and the choices of the implementation of the decisions of 2026-11-12). They are details of the implementation,
+      tested, and the whole suite passes with them. One was named to the author as a risk: for the SET, accim calls a
+      function of pythermalcomfort that is not part of its interface (`_gagge_two_nodes_optimized`); each process
+      compares it with `set_tmp` before using it and goes back to `set_tmp`, with a warning, if they differ, and a
+      year of the sample model with the hook of comfort standard 24 takes about 2 min instead of 7 min 30 s.
+  18. *For the author*: reading the page of the notebook of the setpoints of the SET (number 11), to say what to
+      change in it.
+  19. *For the author*: **the time that eppy 0.6 takes to write the objects with many fields is to be reported to
+      eppy.** The draft of the issue is [[BORRADOR_issue_eppy_EpBunch_repr_2026-12-13.md]], for the author to send: a
+      message to another project is theirs.
+  20. *For the author*: the review of the design of the setpoints of the ATHB in mixed mode (the entry A4 of
+      `TODO.md`), which the author decided on 2026-11-24 and has its test with EnergyPlus.
+  21. *For the author*: the rows of comfort standard 23 in the spreadsheet of the full table of the setpoints.
+  22. *For the author*: what `TODO.md` should say now of the simulations of the validation study of block F and of the
+      message to Ruiji Sun.
+- **Consequences**: the entries of this file of 2026-12-09 to 2026-12-12 and those five of November say in their
+  status that the author accepted them on 2026-12-13. `TODO.md` loses ten entries, whose questions are answered here
+  (the limiter of the drift of each time of the day; `morph_epws` with the versions 3 and 4 of the Future Weather
+  Generator; the parameters of the schedules of the People objects by season with `'apmv setpoints'` and `'epmv
+  setpoints'`; the zones with several People objects; the slope of the fallback of the EMS; comfort standard 24 in
+  `AddAccis`; the time of the simulations with the hooks; the objectives of the comfort of the SET; the results of the
+  comfort of the SET in the parametric study of the graphical user interface; and the outputs with a schedule of their
+  own in the results of a study). Three are rewritten: that of the sensitivity analysis, as a task; that of the
+  notebook, with what is left; and that of the report to eppy, with its draft. That of the relative humidity of the
+  hooks has its status. The author can change any of the verdicts: each entry of this file says where its choice is
+  made in the code. What would open again those left as they are: a study that needs them (12, 13 and 14), the jars
+  (16), case (v) back in the validation study (15), or a user who needs the outputs with a schedule in the results of
+  a study (6).
+
 ## 2026-12-12 — The outputs with a schedule of their own in the reader of accim of the ESO files
 
 - **Status**: point 1, decided by the author on 2026-12-12 (asked whether to fix the reader of accim too, so that it
   recognises the columns of those outputs and lists them with their variable and their frequency, with the way of
   telling apart two outputs that differ in the schedule only as a provisional choice noted for the author, the author
-  answered "Sí, arréglalo"). Points 2 to 6 are choices of the implementation, provisional, pending author (Claude
-  Code, on the server of the author; the branch `claude/parametric-set-setpoints`, #12).
+  answered "Sí, arréglalo"). Points 2 to 6, choices of the implementation, were accepted by the author on 2026-12-13
+  (the verdicts of that day, above); provisional until then (Claude Code, on the server of the author; the branch
+  `claude/parametric-set-setpoints`, #12).
 - **Context**: the entry of `TODO.md` of the outputs with a schedule of their own had the reader of accim of the ESO
   files (`read_eso_using_readvarseso`, with `read_csv_outputs`) as one of its options: it listed those outputs under
   the frequency `Other`, with the end of the name of the schedule as their variable ([[../DEVLOG.md]]).
@@ -67,8 +177,9 @@ template]] to add a new entry.
 
 - **Status**: points 1 and 2, decided by the author on 2026-12-12 (asked whether to fix the finding with the test
   simulation without the schedule of the outputs in its copy of the model and an error that says the cause, the author
-  answered "Sí, arréglalo"). Points 3 to 7 are choices of the implementation, provisional, pending author (Claude
-  Code, on the server of the author; the branch `claude/parametric-set-setpoints`, #12).
+  answered "Sí, arréglalo"). Points 3 to 7, choices of the implementation, were accepted by the author on 2026-12-13
+  (the verdicts of that day, above); provisional until then (Claude Code, on the server of the author; the branch
+  `claude/parametric-set-setpoints`, #12).
 - **Context**: the parametric study of the tab of the GUI stopped in the test simulation that finds the outputs of the
   model (`AttributeError: 'NoneType' object has no attribute 'keys'`) with a model generated by DesignBuilder, eight
   of whose `Output:Variable` objects have the schedule `On` in their field Schedule Name (found on 2026-12-12;
@@ -131,11 +242,11 @@ template]] to add a new entry.
 
 ## 2026-12-12 — The notebook of the setpoints of the SET: the choices of the implementation
 
-- **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for "a
-  notebook with a parametric simulation and an optimisation of the setpoints of the SET", with those of the parametric
-  module and its page of the documentation, one of the extensions of `TODO.md`, and asked on 2026-12-12 to go on with
-  the list autonomously; these are the choices that the author has not made; the branch
-  `claude/parametric-set-setpoints`, #12).
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author, who asked on 2026-12-09 for "a notebook with a parametric simulation and an
+  optimisation of the setpoints of the SET", with those of the parametric module and its page of the documentation,
+  one of the extensions of `TODO.md`, and asked on 2026-12-12 to go on with the list autonomously; these are the
+  choices that the author has not made; the branch `claude/parametric-set-setpoints`, #12).
 - **Context**: the examples of the parametric module are eleven topic tutorials (`00` to `10`) and five complete
   workflows (`wf1` to `wf5`), with a common style (the `README.md` of their folder), whose pages of the documentation
   are copies run beforehand (`docs/prepare_parametric_notebooks.py`). The setpoints of the SET have two parameters
@@ -195,12 +306,12 @@ template]] to add a new entry.
 
 ## 2026-12-12 — The setpoints of the hooks in the parametric tab of the GUI: the choices of the implementation
 
-- **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for the
-  parameters types of the setpoints of the SET in the parametric tab of the GUI, one of the extensions of `TODO.md`,
-  whose entry said that the tab could take those of the ATHB and of the PMV of the hook with them and that the fields
-  of `setpoints_arguments` could follow those of the tab "3. Setpoints of a hook", and asked on 2026-12-12 to go on
-  with the list autonomously; these are the choices that the author has not made; the branch
-  `claude/parametric-set-setpoints`, #12).
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author, who asked on 2026-12-09 for the parameters types of the setpoints of the SET in
+  the parametric tab of the GUI, one of the extensions of `TODO.md`, whose entry said that the tab could take those of
+  the ATHB and of the PMV of the hook with them and that the fields of `setpoints_arguments` could follow those of the
+  tab "3. Setpoints of a hook", and asked on 2026-12-12 to go on with the list autonomously; these are the choices
+  that the author has not made; the branch `claude/parametric-set-setpoints`, #12).
 - **Context**: the tab "8. Parametric study" of the GUI ran a basic `ParametricSimulation` of the predefined and the
   custom models: a list of the parameters of the type, their options or ranges, the full set or a Latin hypercube
   sample, and the sums of some meters as the results. The parametric module has four parameters types of the setpoints
@@ -265,11 +376,11 @@ template]] to add a new entry.
 
 ## 2026-12-12 — The objectives and the constraints of the comfort of the SET: the choices of the implementation
 
-- **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for
-  objectives and constraints of the comfort of the SET for the optimisations, one of the extensions of `TODO.md`,
-  whose entry named the three outputs and `WorstPeriodDeviation` as the pattern, and asked on 2026-12-12 to go on with
-  the list autonomously; these are the choices that the author has not made; the branch
-  `claude/parametric-set-setpoints`, #12).
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author, who asked on 2026-12-09 for objectives and constraints of the comfort of the SET
+  for the optimisations, one of the extensions of `TODO.md`, whose entry named the three outputs and
+  `WorstPeriodDeviation` as the pattern, and asked on 2026-12-12 to go on with the list autonomously; these are the
+  choices that the author has not made; the branch `claude/parametric-set-setpoints`, #12).
 - **Context**: the models of the setpoints of the SET report three outputs of each zone, which the hook or the
   fallback of the EMS sets in each timestep: the occupied hours with the SET within the causal band of comfort
   standard 24 (`HoursInCausalBand_<zone>`, summed), its causal TSV (`TSV_causal_<zone>`, averaged, set with or without
@@ -343,10 +454,11 @@ template]] to add a new entry.
 
 ## 2026-12-10 — A faster hook of comfort standard 24: the choices of the implementation
 
-- **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for a
-  faster hook of comfort standard 24, one of the extensions of `TODO.md`, whose entry said to measure first where its
-  time went and named the table of `SetSetpointHook(method='table')` as a pattern; these are the choices that the
-  author has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author, who asked on 2026-12-09 for a faster hook of comfort standard 24, one of the
+  extensions of `TODO.md`, whose entry said to measure first where its time went and named the table of
+  `SetSetpointHook(method='table')` as a pattern; these are the choices that the author has not made; the branch
+  `claude/parametric-set-setpoints`, #12).
 - **Context**: the hook of comfort standard 24 (as `SetSetpointHook(method='bisection')`) inverts the SET of
   pythermalcomfort by bisection for each zone in each timestep: with the mean radiant temperature of the zone and a
   tolerance of 0.05 K, 13 calls of `set_tmp` with two temperatures. Measured (`DEVLOG.md`, 2026-12-10), nine tenths of
@@ -414,11 +526,11 @@ template]] to add a new entry.
 
 ## 2026-12-10 — Comfort standard 24 in `AddAccis`: the choices of the implementation
 
-- **Status**: provisional, pending author (Claude Code, on the server of the author, who asked on 2026-12-09 for
-  comfort standard 24 in `AddAccis`, with the fallback of the EMS, one of the extensions of `TODO.md`, whose entry
-  left to the task the design of its arguments, of the comfort temperature and the applicability limits of its zones
-  and of the People objects; these are the choices that the author has not made; the branch
-  `claude/parametric-set-setpoints`, #12).
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author, who asked on 2026-12-09 for comfort standard 24 in `AddAccis`, with the fallback
+  of the EMS, one of the extensions of `TODO.md`, whose entry left to the task the design of its arguments, of the
+  comfort temperature and the applicability limits of its zones and of the People objects; these are the choices that
+  the author has not made; the branch `claude/parametric-set-setpoints`, #12).
 - **Context**: comfort standard 24 (INT Sun2026 SET, the decisions of 2026-11-10) is not a model of the outdoor
   temperature: its setpoints are those of a hook of the backend of the Python API of EnergyPlus, which inverts the SET
   in each timestep, or those of the feedback of the EMS that follows them (2026-11-18). It had no EMS code, and
@@ -510,10 +622,10 @@ template]] to add a new entry.
 
 ## 2026-12-10 — The fallback of the EMS for the setpoints of the SET of `apply_set_setpoints`: the choices of the implementation
 
-- **Status**: provisional, pending author (Claude Code, on the server of the author; on 2026-12-09 he asked for a
-  fallback of the EMS for the setpoints of `apply_set_setpoints`, as that of comfort standard 24, one of the
-  extensions of `TODO.md`; these are the choices that he has not made; the branch `claude/parametric-set-setpoints`,
-  #12).
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author; on 2026-12-09 he asked for a fallback of the EMS for the setpoints of
+  `apply_set_setpoints`, as that of comfort standard 24, one of the extensions of `TODO.md`; these are the choices
+  that he has not made; the branch `claude/parametric-set-setpoints`, #12).
 - **Context**: the feedback of `accim.sim.ems.set_feedback` (the decisions of 2026-11-18) gave the setpoints of
   comfort standard 24 without the hook, from the SET of the Pierce model of EnergyPlus; its function already took two
   setpoints of the SET. The setpoints of `apply_set_setpoints` are two setpoints of the SET, with more freedom in the
@@ -580,10 +692,10 @@ template]] to add a new entry.
 
 ## 2026-12-10 — The schedules of the People objects as parameters of the setpoints of the hooks: the choices of the implementation
 
-- **Status**: provisional, pending author (Claude Code, on the server of the author; on 2026-12-09 he asked for the
-  schedules of the People objects, by season, as parameters for the models whose hook reads the occupants from them,
-  one of the extensions of `TODO.md`; these are the choices that he has not made; the branch
-  `claude/parametric-set-setpoints`, #12).
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author; on 2026-12-09 he asked for the schedules of the People objects, by season, as
+  parameters for the models whose hook reads the occupants from them, one of the extensions of `TODO.md`; these are
+  the choices that he has not made; the branch `claude/parametric-set-setpoints`, #12).
 - **Context**: `clothing_insulation`, `activity_level` and `air_velocity` were parameters of `'apmv setpoints'` and
   `'epmv setpoints'`, which set the schedules of the People objects with `set_pmv_input_parameters`. The models of
   the hooks read those schedules through EMS sensors added when they were prepared, and had no parameter of the
@@ -646,10 +758,11 @@ template]] to add a new entry.
 
 ## 2026-12-10 — `run_ep`, the GUI and check 4 with the hooks that the models keep: the choices of the implementation
 
-- **Status**: provisional, pending author (Claude Code, on the server of the author; on 2026-12-09 he asked for
-  `run_ep`, the graphical user interface and check 4 of `verify_accim_simulation` with the arguments of the hooks
-  that the models keep, the definition of done of the entry "A4 and A6" of `TODO.md`; these are the choices that he
-  has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author; on 2026-12-09 he asked for `run_ep`, the graphical user interface and check 4 of
+  `verify_accim_simulation` with the arguments of the hooks that the models keep, the definition of done of the entry
+  "A4 and A6" of `TODO.md`; these are the choices that he has not made; the branch `claude/parametric-set-setpoints`,
+  #12).
 - **Context**: the models prepared for the setpoints of a hook keep its arguments (the entry below and those of
   2026-12-09), and `hook_from_file` makes the hook again. What was left of the entry was to use them where
   the hooks were still Python objects that the user had to keep and give: the simulations of a folder (`run_ep`),
@@ -728,10 +841,11 @@ template]] to add a new entry.
 
 ## 2026-12-10 — The arguments of the hooks of the ATHB and of the PMV in the model, and their parameters types: the choices of the implementation
 
-- **Status**: provisional, pending author (Claude Code, on the server of the author; on 2026-12-09 he asked for the
-  arguments of the hooks of the ATHB and of the PMV in the model, with their parameters types of the parametric
-  module, with the design of the EMS program `HookArguments` that he had accepted for the hooks of the SET; these are
-  the choices that he has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author; on 2026-12-09 he asked for the arguments of the hooks of the ATHB and of the PMV
+  in the model, with their parameters types of the parametric module, with the design of the EMS program
+  `HookArguments` that he had accepted for the hooks of the SET; these are the choices that he has not made; the
+  branch `claude/parametric-set-setpoints`, #12).
 - **Context**: the models of `apply_set_setpoints` and `apply_sun2026_setpoints` keep the arguments of their hooks
   since 2026-12-09 (the entries of that day, below), and the parametric module has their parameters types. Doing the
   same for the hooks of the ATHB (`AthbSetpointHook`) and of the PMV as temperature setpoints (`PmvSetpointHook`)
@@ -791,9 +905,10 @@ template]] to add a new entry.
 
 ## 2026-12-09 — The sensitivity analysis with the setpoints of the SET: a range of `tsv_limit` is refused, and the plans stay as they are
 
-- **Status**: provisional, pending author (Claude Code, on the server of the author; he asked for the sensitivity
-  analysis with the parameters types of the setpoints of the SET, with tests and documentation, on 2026-12-09; these
-  are the choices that he has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author; he asked for the sensitivity analysis with the parameters types of the setpoints
+  of the SET, with tests and documentation, on 2026-12-09; these are the choices that he has not made; the branch
+  `claude/parametric-set-setpoints`, #12).
 - **Context**: the samplings of SALib of the parametric module (`sampling_sobol`, `sampling_morris`) and its analysis
   (`run_sensitivity_analysis`, `run_sensitivity_analysis_by_epw`) take any parameter given as a range, so they work
   with `'set setpoints'` and `'sun2026 setpoints'` without changes. Testing them, three things came up that the
@@ -822,10 +937,12 @@ template]] to add a new entry.
 
 ## 2026-12-09 — The table of the units of the fields with eppy 0.6: the choices of its implementation
 
-- **Status**: provisional, pending author (Claude Code, on the server of the author; he decided the table by default
-  and the argument `idf_writer` on 2026-12-09, the entry
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author; he decided the table by default and the argument `idf_writer` on 2026-12-09, the
+  entry
   [[#2026-12-09 — accim writes the models with eppy, and with a table of the units of the fields by default with eppy 0.6|below]];
-  these are the choices of its implementation that he has not made; the branch `claude/parametric-set-setpoints`, #12).
+  these are the choices of its implementation that he has not made; the branch `claude/parametric-set-setpoints`,
+  #12).
 - **Context**: the decision of the author gives the table used by default while eppy 0.6 writes, a small helper apart
   from the code that uses eppy, an argument `idf_writer` (`'eppy_units_table'`, `'eppy'`) in the functions and classes
   that write models, the same way of writing in the processes that accim starts, and no side effects of importing
@@ -881,9 +998,9 @@ template]] to add a new entry.
 
 ## 2026-12-09 — The setpoints of the SET by their midpoint and the width of their band: the model keeps both numbers
 
-- **Status**: provisional, pending author (Claude Code, the model Claude Fable 5.2; the author asked for the
-  extension on 2026-12-09, from a list of suggestions, and its details are choices of the implementation; the branch
-  `claude/parametric-set-setpoints`, #12).
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, the model Claude Fable 5.2; the author asked for the extension on 2026-12-09, from a list of suggestions, and
+  its details are choices of the implementation; the branch `claude/parametric-set-setpoints`, #12).
 - **Context**: the parameters `set_cooling_setpoint` and `set_heating_setpoint` of `'set setpoints'` can cross each
   other in the plans of the samplings that take ranges and in the optimisations (decision 6 of the entry on the kept
   arguments, below: the modifiers change one argument at a time, and nothing repairs a crossed pair). Options
@@ -1425,9 +1542,9 @@ template]] to add a new entry.
 
 ## 2026-11-18 — The copies of the models that the runners simulate keep the text of the numbers of the IDF
 
-- **Status**: provisional (Claude Code, for the author, in the P2 entry of `TODO.md` of 2026-11-12 on the difference
-  between the EMS and API backends with the models of `add_accis_to_idf`, which the author asked to take on 2026-11-18:
-  "Continua con eso").
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, for the author, in the P2 entry of `TODO.md` of 2026-11-12 on the difference between the EMS and API backends
+  with the models of `add_accis_to_idf`, which the author asked to take on 2026-11-18: "Continua con eso").
 - **Context**: measured on 2026-11-18 with EnergyPlus 25.1, the model of the test of A24 (two days of July, the design
   days and the warm-up days reported, all the outputs in an SQLite file, with all their digits). The EMS outputs, the
   values of the four actuators at every reported timestep and the sizes of the components were identical, and the
@@ -1573,10 +1690,11 @@ template]] to add a new entry.
 
 ## 2026-11-17 — E4 with the jar of the Future Weather Generator: the Java engine of `morph_epws`, the Java of the tool and the How-to notebook
 
-- **Status**: provisional (Claude Code, the models Claude Fable 5.2 and Claude Opus 5.5, for the author, who
-  downloaded the jar of FWG CMIP6 Global 5.3.0 and said so on 2026-11-17, for the entries of E4 of `TODO.md` that
-  waited for it). Points 1 and 2 follow the decision of the author of 2026-11-10 (v04 §6.7): the command line of
-  pyfwg is the reference of that of the Java engine of accim
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, the models Claude Fable 5.2 and Claude Opus 5.5, for the author, who downloaded the jar of FWG CMIP6 Global
+  5.3.0 and said so on 2026-11-17, for the entries of E4 of `TODO.md` that waited for it). Points 1 and 2 follow the
+  decision of the author of 2026-11-10 (v04 §6.7): the command line of pyfwg is the reference of that of the Java
+  engine of accim
 - **Context**: measured on 2026-11-17 on the server. The jar is FWG CMIP6 Global 5.3.0, with the FWG Engine 1.2.0 (its
   manifest), 23 climate models, the scenarios SSP1-2.6 to SSP5-8.5 and the years 2050 and 2080; the class file version
   of its classes is 61, that of Java 17. The Java of the PATH of the server is 1.8.0_481, with which the tool stops
@@ -1622,10 +1740,11 @@ template]] to add a new entry.
 
 ## 2026-11-13 — The validation study of F3: the fans that the occupants control, and the limiter of the drift with the setpoints of a hook
 
-- **Status**: provisional (Claude Code, the model Claude Fable 5.2, for the author, who asked on 2026-11-13 for the
-  question of [[questions.md]] of 2026-11-12 to be resolved, and had delegated the open decisions of the review of
-  1.2.0). They are choices of the design of the validation study, to be agreed with the authors of the models (the
-  entry of the message to Ruiji Sun of `TODO.md`); the defaults of accim do not change
+- **Status**: accepted by the author on 2026-12-13 as their position (the verdicts of that day, above); provisional
+  until then (Claude Code, the model Claude Fable 5.2, for the author, who asked on 2026-11-13 for the question of
+  [[questions.md]] of 2026-11-12 to be resolved, and had delegated the open decisions of the review of 1.2.0). They
+  are choices of the design of the validation study, to be agreed with the authors of the models (the entry of the
+  message to Ruiji Sun of `TODO.md`); the defaults of accim do not change
 - **Context**: the try-runs of `tools/indoor_adaptation_study.py` (2026-11-12, the weeks of 8–14 January and 15–21
   July of the sample model in Seville) showed two things of cases (iv) and (v). (1) The hook of comfort standard 24
   converts both limits of the causal band with the air speed of the People objects (decision 5 of the author of
@@ -1695,9 +1814,9 @@ template]] to add a new entry.
 ## 2026-11-13 — Checks 1 and 2 of the verification: check 1 apart, an exact check 2, and one implementation
 
 - **Status**: accepted (the author, 2026-11-13: "Haz los checks 1 y 2", after the recommendation of Claude Code in the
-  question of [[questions.md]] of that day: option (b) for check 1 and option (c) for check 2, with one
-  implementation for the function and the class); the choices of the implementation (points 3 to 9) are provisional
-  (Claude Code, the model Claude Fable 5.2)
+  question of [[questions.md]] of that day: option (b) for check 1 and option (c) for check 2, with one implementation
+  for the function and the class); the choices of the implementation (points 3 to 9), provisional until then (Claude
+  Code, the model Claude Fable 5.2), were accepted by the author on 2026-12-13 (the verdicts of that day, above)
 - **Context**: with the outputs of the zones and the windows with ':' found (the entry below), check 1 of
   `verify_accim_simulation` reported the hours in which the HVAC system of the sample model, on, does not hold its
   setpoint (6 to 77 of the 168 hours of each zone in a week of July), and check 2 reported 213 mismatches in a week
@@ -1788,9 +1907,10 @@ template]] to add a new entry.
 
 ## 2026-11-12 — The implementation of the decisions of 2026-11-12: the choices that they do not cover
 
-- **Status**: accepted provisionally (taken on 2026-11-12 by Claude Code, the model Claude Fable 5.2, while it
-  implemented the decisions of that day for the author, who asked it to work autonomously; the author can change any of
-  them, and the review of Claude Science of sessions 2 and 3 can contrast them)
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); accepted provisionally until
+  then (taken on 2026-11-12 by Claude Code, the model Claude Fable 5.2, while it implemented the decisions of that day
+  for the author, who asked it to work autonomously; the author can change any of them, and the review of Claude
+  Science of sessions 2 and 3 can contrast them)
 - **Context**: on 2026-11-12 the author asked for the implementation of the P1 and P2 tasks of
   [[decisions.md#2026-11-12 — The decisions on the six questions left open after session 3 of the review of 1.2.0|the decisions of that day]]
   (the entry below). The decisions say what to do; these are the choices of how, with the most conservative option

@@ -5223,3 +5223,32 @@ módulo paramétrico lee de un ESO con salidas con horario. Sin el arreglo falla
 horario, para que un estudio pueda conservarlas (hoy se detiene con un mensaje que dice qué cambiar); y las elecciones
 de este arreglo, que son provisionales: el nombre del horario detrás de la variable en las salidas repetidas, la
 columna `Schedule` solo en los archivos que tienen esas salidas, y las salidas de frecuencia `Detailed` bajo `Other`.
+
+## 99. Los veredictos del autor sobre las elecciones provisionales del PR 12 y las preguntas de `TODO.md`
+
+Sin cambios de código: solo las notas, un docstring y una frase de la documentación. El autor pidió ayuda para tomar
+las decisiones que le esperaban ("necesito que me ayudes a tomar las decisiones"); le presenté la lista completa en 22
+puntos, cada uno con una recomendación, y contestó "Sí, todas". Los veredictos están en `notes/decisions.md` (13 de
+diciembre):
+
+- **Se aceptan como están** los nombres nuevos que ve quien usa accim (los tipos de parámetros `'athb setpoints'` y
+  `'pmv hook setpoints'`; los parámetros `set_midpoint`, `set_band`, `athb_...`, `pmv_hook_...` y los de temporada de
+  los horarios de los objetos People; `SetComfort` y sus métricas; los cuatro argumentos de `AddAccis` para el
+  estándar 24; y la pestaña 3 de la interfaz gráfica) y el resto de las elecciones de implementación de las 14
+  entradas del 9 al 12 de diciembre y de cinco de noviembre.
+- **Se dejan como están**, y sus entradas salen de `TODO.md`: besos con las salidas con horario propio y las tres
+  elecciones del lector de accim; las zonas del estándar 24 sin límites de aplicabilidad, y `AddAccis` sin las salidas
+  del check 4; la pendiente única del respaldo del EMS; los pasos de tiempo en el límite de la banda causal, que
+  cuentan como fuera; los lectores `SetComfort` y `WorstPeriodDeviation` en `run_parametric_simulation`; el confort
+  del SET en la pestaña de estudios de la interfaz gráfica; los parámetros por temporada de `'apmv setpoints'` y
+  `'epmv setpoints'`; las zonas con varios objetos People; los tiempos de las simulaciones con los ganchos; el
+  limitador de la deriva por hora del día; y `morph_epws` con las versiones 3 y 4 del Future Weather Generator.
+- **La humedad relativa que leen los ganchos** no se toca en la 1.2.0; su entrada sigue en `TODO.md` para después.
+  Comprobado: EnergyPlus 25.1 da la humedad específica media de la zona como media del paso de tiempo de zona.
+- **Se hace** el arreglo del análisis de sensibilidad (recordar el muestreo del plan, una semilla en `sampling_morris`
+  y `SALib.sample.sobol`): es la tarea siguiente.
+- **Quedan para el autor**: leer la página del cuaderno 11; enviar el aviso a eppy (el borrador está en
+  `notes/BORRADOR_issue_eppy_EpBunch_repr_2026-12-13.md`, con lo medido: 733 ms para escribir un objeto
+  `Schedule:Compact` con eppy 0.6.7 y 1,0 ms con eppy 0.5.69); la revisión de las consignas del ATHB en modo mixto; la
+  hoja de cálculo de la tabla completa de consignas; y qué debe decir `TODO.md` del estudio del bloque F y del mensaje
+  a Ruiji Sun.

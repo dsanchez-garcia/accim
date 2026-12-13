@@ -35,6 +35,76 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 
 ## Entries
 
+### 2026-12-13
+#### [done] The verdicts of the author on the provisional choices of #12 and on the questions of `TODO.md` (branch `claude/parametric-set-setpoints`, #12)
+- Context: the work of the pull request left 14 entries of `notes/decisions.md` (2026-12-09 to 2026-12-12) with 115
+  numbered points marked as provisional, five entries of November with provisional parts, and 18 entries of `TODO.md`,
+  13 of them with a question for the author. The author asked for help to take those decisions ("necesito que me
+  ayudes a tomar las decisiones"); Claude Code gave them the whole list as 22 points with a recommendation for each
+  one, and they answered "Sí, todas".
+- Changes (the notes, a docstring and a sentence of the documentation; no code):
+  - `notes/decisions.md`: the entry of the verdicts of 2026-12-13, and the status of the 14 entries of December and of
+    the five of November, which now say that the author accepted them.
+  - `TODO.md`: ten entries leave the file (below); those of the sensitivity analysis (now a task: the author decided
+    its three changes), of the notebook of the setpoints of the SET (what is left: the author reads its page) and of
+    the report to eppy (its draft) are rewritten; that of the relative humidity that the hooks read has the status of
+    that day.
+  - `notes/BORRADOR_issue_eppy_EpBunch_repr_2026-12-13.md` (new): the draft of the issue for eppy, for the author to
+    send.
+  - `notes/questions.md`: the paragraph of the answers of that day.
+  - `CHANGELOG.md`: eight entries of *Unreleased* no longer call their choices provisional.
+    `accim/sim/ems/static_setpoints.py`: its docstring, the same. `docs/source/4_detailed use.md` (4.2.7): the limiter
+    of each time of the day is no longer "an entry of `TODO.md`".
+- The entries that leave `TODO.md`, with their outcome (the verdicts of `notes/decisions.md`, by their numbers):
+  - *F2: a limiter of the drift of the setpoints of each time of the day*: not done (15); case (v) of the validation
+    study has been aside since 2026-11-19.
+  - *E4: `morph_epws(engine='java')` with the versions 3 and 4 of the Future Weather Generator*: not checked (16);
+    `engine='pyfwg'` runs them.
+  - *The parameters of the schedules of the People objects by season with `'apmv setpoints'` and `'epmv setpoints'`*:
+    not done (12), until a study needs them.
+  - *The schedules of the People objects in the zones with several People objects*: nothing changed (13).
+  - *The slope of the fallback of the EMS of the setpoints of the SET: one number for the whole simulation*: it stays
+    (4).
+  - *Comfort standard 24 in `AddAccis`*: its zones stay without applicability limits (8), and `AddAccis` does not
+    request the outputs that check 4 needs (9).
+  - *The time of the simulations with the hooks, after the faster SET: what is left*: left as it is (14).
+  - *The objectives of the comfort of the SET: what is left*: the simulations of `run_parametric_simulation` do not
+    take the readers (10), and the timesteps in which a zone passes a limit of the causal band count as out of it (2).
+  - *The parametric study of the GUI with the setpoints of the hooks: the results of the comfort of the SET*: not in
+    the tab (11).
+  - *The outputs with a schedule of their own in the results of a study*: besos is left as it is (6), and the three
+    choices of the reader of accim are confirmed (7).
+- Checked on that day, for the recommendations:
+  - `SetAppLimits` (`accim/sim/ems/program_lines.py`) has branches for the custom model (99), for comfort standards 1
+    to 21 and, from the comfort standards defined by their data, for 23: those without one (ESP CTE, 0; INT ISO 7730,
+    22; and comfort standard 24) get the limits of its `else`, 50.
+  - The RDD file of the sample model with EnergyPlus 25.1: `Zone Mean Air Humidity Ratio` and `Zone Mean Air
+    Temperature` are "Zone Average", and `Zone Air Relative Humidity` and `Zone Air Humidity Ratio`, "HVAC Average".
+  - The 32 IDF files of `accim/sample_files` have 56 People objects (45 name a zone and 11 a space list), and none of
+    those models has more than one People object in a zone (counted from the text of the files, with the space lists
+    expanded to the zones of their spaces).
+  - SALib 1.5.2 is the version of the environment; the suite shows its `DeprecationWarning` of
+    `SALib.sample.saltelli`.
+  - eppy, for the draft of the issue: with the IDD of EnergyPlus 25.1 (`Schedule:Compact` has 10,000 fields), `str()`
+    of a `Schedule:Compact` object of 6 fields takes 733 ms with eppy 0.6.7 and 1.0 ms with eppy 0.5.69 (the best of
+    3; Windows 11, Python 3.14.3); with the units of the fields that the object has only (`self.objls[:len(self.obj)]`
+    in `EpBunch.__repr__`), 1.0 ms with eppy 0.6.7 and the same text, also for a `Zone` object, which has units. eppy
+    0.6.7 is the latest version on PyPI, and the issues and pull requests of its repository have none about this
+    (searched by several words, and the latest ones, up to santoshphilip/eppy#475); the units of the comments came
+    with santoshphilip/eppy#463.
+- Verification (the server of the author: Windows 11, Python 3.14.3, EnergyPlus 25.1 and 25.2, besos 2.2.3, eppy
+  0.5.69):
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): 2559 passed and 1 skipped (that of EnergyPlus
+    26.1), without a failure, in 1 h 25 min 38 s: the 2560 tests of the entry below, each with its name (this entry
+    changes no code and no test). The copy had the notes of this entry; after the suite, only these totals were
+    written.
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`, on another copy of the same tree, with the pandoc
+    of `pypandoc_binary` on the `PATH`, while the suite ran): exit 0 in 1 min 59 s, `build succeeded, 47 warnings.`;
+    its log is that of the build of the entry below, line by line (391 lines, without the folders of the copies). A
+    first build, launched on the copy of the suite before it, had no pandoc on its `PATH` and stopped at the first
+    notebook (`PandocMissing`).
+
 ### 2026-12-12
 #### [done] The outputs with a schedule of their own in the reader of accim of the ESO files (branch `claude/parametric-set-setpoints`, #12)
 - Context: one of the two things that the entry below left for the author, in its entry of `TODO.md` ("The outputs
