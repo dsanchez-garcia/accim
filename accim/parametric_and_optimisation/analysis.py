@@ -1859,6 +1859,11 @@ class AnalysisMixin:
         made without those methods, of a CSV file or of accim before 1.2.0) are analysed with the arguments of the
         call, and so are some rows of the results of a plan that SALib can analyse on their own (the first
         trajectories of a plan of Morris, for instance) once ``attrs['sampling']`` is deleted from them.
+
+        The analysis takes the ranges of the parameters from the problem of the session (``set_parameters``,
+        ``set_output_readers`` and ``set_problem``). A session that only loaded the results
+        (``load_outputs_parametric``) lacks it, and a ``ValueError`` says so (since accim 1.2.0): call those three
+        methods in it, as before the simulations, before or after loading the results.
         
         :param method: 'sobol' or 'morris'. By default (None), that of the sampling of the plan; 'sobol' if the
             results do not say it. It must be that of the sampling of the plan.
@@ -2279,7 +2284,9 @@ class AnalysisMixin:
             of the plan, which the results say since accim 1.2.0 (see ``run_sensitivity_analysis``);
             ``'morris'`` if they do not say it. It must be that of the sampling of the plan, and
             the results (after ``data_filter``), those of all its rows for each building and
-            weather file: otherwise a ``ValueError`` is raised before any file is written.
+            weather file: otherwise a ``ValueError`` is raised before any file is written. So is
+            one if the session lacks the problem that holds the ranges of the parameters (a
+            session that only loaded results: see ``run_sensitivity_analysis``).
         :param out_dir: directory where CSV and PNG files will be saved.
         :param calc_second_order: Sobol only. Forwarded to ``run_sensitivity_analysis``.
         :param num_resamples: forwarded to ``run_sensitivity_analysis``.
@@ -2335,6 +2342,9 @@ class AnalysisMixin:
             calc_second_order=calc_second_order,
             default_method='morris',
         )
+        # The ranges of the parameters, which SALib needs: a session without the problem that holds them (one that
+        # only loaded results) is refused here, before a folder or a file is written
+        problem = self._get_salib_problem()
 
         (filtered_outputs, _) = apply_data_filter(
             df=self.outputs_param_simulation,
@@ -2345,8 +2355,7 @@ class AnalysisMixin:
             context='run_sensitivity_analysis_by_epw',
         )
         # ... and the rows of that plan, for each building and weather file, after the filter
-        sampling_plans.check_rows_of_results(
-            filtered_outputs, sampling_plans.number_of_parameters(self.problem.names('inputs')))
+        sampling_plans.check_rows_of_results(filtered_outputs, problem['num_vars'])
 
         os.makedirs(out_dir, exist_ok=True)
         epw_labels = filtered_outputs['epw'].unique()

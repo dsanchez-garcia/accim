@@ -5368,3 +5368,58 @@ entre ellas guardar el muestreo en el plan y en los resultados, rechazar los pla
 `None` por defecto, el arreglo del filtro m-n, contar las filas de las tablas que dicen su muestreo y que los
 comparadores no lo comparen; y si `setup.py` debe pedir una versión mínima de SALib (necesita una con
 `SALib.sample.sobol`; la del servidor, 1.5.2, la tiene).
+
+## 101. El análisis de sensibilidad de unos resultados cargados dice qué le falta a la sesión
+
+Arreglo de lo que la sección 100 dejó anotado en `TODO.md`, encontrado por su segunda revisión. El autor decidió el 13
+de diciembre cómo arreglarlo: que el error diga qué falta, con su test y una frase en la documentación. La otra
+opción, guardar los rangos de los parámetros junto a los resultados, no se hace. Las elecciones de la implementación
+son provisionales y están en `notes/decisions.md`.
+
+**El fallo.** Los dos análisis de sensibilidad toman los rangos de los parámetros del problema de besos de la sesión,
+el que crea `set_problem()`. Una sesión que solo ha cargado resultados no lo tiene: `load_outputs_parametric` le pone
+en su lugar un objeto con los nombres de los parámetros y de las salidas (con el archivo Pickle o el JSON), o nada
+(con el CSV). En esa sesión, que es como la documentación carga los resultados, los dos análisis se paraban con un
+error que no decía qué faltaba.
+
+**Comprobado** con los métodos del módulo, sin simular: el modelo de ejemplo con tres rangos de las consignas del SET,
+un plan de Morris de 4 trayectorias y dos climas (32 filas).
+
+| Sesión | Antes | Ahora |
+|---|---|---|
+| `ParametricSimulation()` y `load_outputs_parametric` con el Pickle o el JSON | `AttributeError: 'MockProblem' object has no attribute 'inputs'`; el análisis por clima dejaba creada su carpeta, vacía | Un `ValueError` que dice qué falta; no se crea nada |
+| La misma, con el CSV | `AttributeError: 'ParametricSimulation' object has no attribute 'problem'` | El mismo `ValueError` |
+| Una sesión con su modelo que carga los resultados antes de definir sus parámetros | El primer `AttributeError` | El mismo `ValueError` |
+| La primera (con el Pickle) y la tercera, después de llamar en ellas a `set_parameters`, `set_output_readers` y `set_problem` | Los índices de la sesión que simuló | Los mismos |
+| Una sesión hecha como la del estudio que carga después los resultados (del Pickle o del CSV) | Los índices de la sesión que simuló | Los mismos |
+
+**Qué cambia.**
+
+- El error es un `ValueError` que dice qué falta y cómo darlo: los muestreos y el análisis de Sobol y de Morris
+  necesitan los rangos de los parámetros, la sesión no tiene el problema que los contiene, y se le da con
+  `set_parameters()`, `set_output_readers()` y `set_problem()`, como antes de las simulaciones. Los resultados
+  cargados se conservan.
+- El análisis por clima (`run_sensitivity_analysis_by_epw`) se niega antes de escribir nada; antes creaba su carpeta.
+- `sampling_sobol` y `sampling_morris`, llamados con los parámetros definidos y antes de `set_problem()`, dan el mismo
+  error; daban un `AttributeError`.
+- Los análisis que funcionaban dan los mismos resultados.
+
+**Cómo analizar unos resultados cargados.** Hay dos maneras, y las dos tienen su test: ejecutar el guion del estudio
+hasta `set_problem()` y cargar los resultados en esa sesión, o cargar los resultados y llamar después a los tres
+métodos. La documentación lo explica en *Sensitivity analysis*, y los docstrings de los dos análisis y de
+`load_outputs_parametric` lo dicen también.
+
+**Tests.** Tres nuevos y uno cambiado. Dos nuevos sin EnergyPlus en
+`tests/parametric_and_optimisation/test_sampling_plans.py`: una sesión como la de la documentación con el Pickle, el
+JSON y el CSV de unos resultados (el error, que nombra los tres métodos; ninguna carpeta; y los índices de la sesión
+que simuló cuando se le da el problema del estudio), y los dos muestreos antes de `set_problem()`. Uno nuevo con los
+métodos del módulo y el modelo de ejemplo en `tests/parametric_and_optimisation/test_set_setpoints_sensitivity.py`: la
+sesión de la documentación (que conserva los resultados tal como los cargó), la hecha como la del estudio y la que
+carga primero. El cambiado es el test de la sección 100 de la sesión cargada de los resultados de dos edificios, que
+esperaba el error de antes. Sin el arreglo fallan los cuatro.
+
+**Qué queda abierto**, para el autor: las elecciones provisionales de este arreglo (que el error sea un `ValueError`,
+un solo texto para los muestreos y los análisis, y que el análisis por clima compruebe el problema antes que las
+filas), y si aun así conviene guardar los rangos junto a los resultados. El análisis en una sesión sin modelo solo se
+ha probado con los parámetros de las consignas del SET; con rangos del modelo personalizado y de las consignas de aPMV
+se ha comprobado que los tres métodos funcionan en ella y que la sesión tiene después sus rangos para SALib.

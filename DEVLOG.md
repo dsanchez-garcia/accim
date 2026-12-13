@@ -36,6 +36,105 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-13
+#### [done] The sensitivity analysis of the results loaded in another session says what the session lacks (branch `claude/parametric-set-setpoints`, #12)
+- Context: the entry of `TODO.md` "The sensitivity analyses of a session loaded from results: an error that says what
+  the session lacks", which the second review of the change of the sensitivity analysis left (the entry below). The
+  author decided it on 2026-12-13: of the two ways of its definition of done, the error that says what the session
+  lacks, with a test and a sentence in the documentation; the bounds of the parameters are not kept with the results.
+  How it is done is a set of choices of the implementation, provisional (`notes/decisions.md`). The entry leaves
+  `TODO.md`.
+- What was wrong, measured with the code of the commit before and the methods of the module (the sample model with
+  three ranges of the setpoints of the SET as its parameters, a plan of Morris of 4 trajectories for two weather
+  files, 32 rows, and a worker that simulates nothing):
+  - In a session as the documentation loads the results (`ParametricSimulation()` and `load_outputs_parametric`), with
+    their Pickle or JSON file, `run_sensitivity_analysis` and `run_sensitivity_analysis_by_epw` stopped with
+    `AttributeError: 'MockProblem' object has no attribute 'inputs'`, the second one after it had made its folder,
+    which stayed empty. With their CSV file, which keeps no names, both stopped with `AttributeError:
+    'ParametricSimulation' object has no attribute 'problem'`. A session with its model that loads the results (the
+    Pickle file) before its parameters are set stopped as the first one.
+  - What those sessions lack is the problem of besos, from whose ranges accim takes the bounds for SALib
+    (`_get_salib_problem`): `load_outputs_parametric` gives a session without a problem a stand-in with the names of
+    the parameters and of the outputs alone, and none with a CSV file. Neither error said it.
+  - With `set_parameters`, `set_output_readers` and `set_problem` called after the load in the session of the Pickle
+    file, which has no model, and in the one with its model, both analyses ran and gave the indices of the session
+    that simulated (mu* of 40, 30 and 0 for the heating energy); and so did a session made as that of the study that
+    loaded the results afterwards, from the Pickle file and from the CSV file. The three methods left the results of
+    the session without a model as they were loaded (the test of the module, below, checks it).
+- Changes:
+  - `accim/parametric_and_optimisation/main.py`: `_get_salib_problem`, which builds the problem of SALib for
+    `sampling_sobol`, `sampling_morris` and the two analyses, raises a `ValueError` when the session has no problem of
+    besos (none, or the stand-in). The error says that the samplings and the sensitivity analysis of Sobol and of
+    Morris need the ranges of the parameters and that the session lacks the problem that holds them; that
+    `set_problem()` makes it from the parameters of `set_parameters()` and the outputs of `set_output_readers()`, and
+    that a session that only loads results has, at most, the names of their parameters and outputs; and that those
+    three methods give it to the session, as before the simulations, with the loaded results left in place. The
+    `AttributeError` of before is not shown behind it. The problem is read once, as before: besos gives a
+    `DeprecationWarning` for each read of `Problem.inputs`.
+  - `sampling_sobol` and `sampling_morris` called with the parameters set and before `set_problem()` get that error
+    too (they stopped with the `AttributeError` of the problem that the session has not).
+  - `accim/parametric_and_optimisation/analysis.py`: `run_sensitivity_analysis_by_epw` builds the problem of SALib
+    before its filter, its count of the rows and its folder, so the refusal comes before anything is written. Its
+    count of the rows takes the number of the parameters from that problem, as that of `run_sensitivity_analysis`
+    does. It took it from the names of the inputs of the problem of the session without the building (the entry below,
+    the second review), for the stand-in of a session loaded from the results of several buildings, which is now
+    refused before the rows are counted; the plans still count so (`_drop_sampling_of_other_rows`, of
+    `sampling_custom`, the m-n filter and `run_parametric_simulation`).
+  - Docs: `docs/source/parametric_and_optimisation.rst` (a paragraph in *Sensitivity analysis*: what the analysis
+    takes from the session, the error of a session that only loaded the results, and the two ways to analyse loaded
+    results, which are the script of the study up to `set_problem()` with the results loaded in that session, or the
+    three methods called after the load; and the paragraph of the table of results, which said that the loaded results
+    can be analysed without simulating again, points to it). The docstrings of `run_sensitivity_analysis`,
+    `run_sensitivity_analysis_by_epw`, `load_outputs_parametric` and `_get_salib_problem` say it too.
+  - Tests. `tests/parametric_and_optimisation/test_sampling_plans.py` (two new ones, without EnergyPlus, and one
+    changed; 23 now). `test_a_session_that_only_loaded_results_is_told_what_its_analysis_lacks`: a session as the
+    documentation makes it loads the Pickle, the JSON and the CSV file of the results of a plan of Morris for two
+    weather files; both analyses raise the error, which names the three methods and `load_outputs_parametric()` and
+    has not the error of before behind it; that of each weather file makes no folder, and the session keeps its
+    results; and with the problem of the study in the session, the indices of both analyses are those of the session
+    that simulated. `test_the_samplings_of_a_session_without_its_problem_are_told_what_it_lacks`: the two samplings
+    before the problem is set, and a plan once it is.
+    `test_the_rows_of_a_session_loaded_from_the_results_of_two_buildings`, of the entry below, ended with the
+    `AttributeError` of before as what stops the analysis of each weather file in that session: it ends now with the
+    new error, no folder, and the analysis of the results of the two buildings once the session has the problem of the
+    study. `tests/parametric_and_optimisation/test_set_setpoints_sensitivity.py` (one new, with the methods of the
+    module and the sample model, which needs the IDD of EnergyPlus 25.1 and simulates nothing):
+    `test_the_sensitivity_analysis_of_the_results_loaded_in_another_session`, in which the session of the
+    documentation is refused by both analyses, writes nothing, and, once `set_parameters`, `set_output_readers` and
+    `set_problem` are called in it, keeps the results as it loaded them and gives the indices of the session that
+    simulated; so do a session made as that of the study that loads the results, and one with its model that loads
+    them first, is refused, and is given its parameters and its problem afterwards.
+- Not done, and not tried: the other way of the entry of `TODO.md`, the bounds of the parameters kept with the
+  results, so that a session that only loaded them could run the analysis. The analysis of loaded results in a session
+  without a model was tried with the parameters of the setpoints of the SET alone. With two ranges of the custom model
+  and two of the setpoints of the aPMV, only the three methods were tried in such a session, which then gives the
+  problem of SALib with those ranges (it has no parameters type, so `set_parameters` does not check the names against
+  one); the parameters of `additional_params` were not tried.
+- Verification (the server of the author: Windows 11, Python 3.14.3, EnergyPlus 25.1 and 25.2, besos 2.2.3, eppy
+  0.5.69, SALib 1.5.2):
+  - The three new tests and the changed one with the code of the commit before (a tree at that commit with the two
+    test files of this entry): 4 failed, three with `AttributeError: 'MockProblem' object has no attribute 'inputs'`
+    and that of the samplings with `AttributeError: 'ParametricSimulation' object has no attribute 'problem'`. With
+    the code of this entry: 4 passed. Eight pieces of the change taken out or changed, one at a time (the new error,
+    with the read of the problem alone; that of the session without a problem at all, with the stand-in alone refused;
+    the three methods, out of the text of the error; the error of before, shown behind the new one; the folder of the
+    analysis of each weather file, made before the refusal; its count of the rows as before, with the names of the
+    inputs of the session, with which the stand-in passes and the folder is made; that count with one parameter more;
+    and the results of the session, changed by the refusal): each one makes at least one of those four tests fail.
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): 2587 passed and 1 skipped (that of EnergyPlus
+    26.1), without a failure, in 1 h 22 min 52 s: the 2585 tests of the entry below, each with its name, and the 3 of
+    this entry. Its 368 warnings are 3 more than those of the suite of the entry below: the `DeprecationWarning` of
+    besos for `Problem.inputs`, which the analysis of each weather file now reads once more in each call, in two tests
+    of the entry below (2 in that of the rows of that analysis, which did not read the problem before it refused, and
+    1 in that of the analysis of each weather file of the setpoints of the SET; counted with each test alone, with the
+    code of the commit before and with this one). The copy had the code, the tests and the documentation of this
+    entry, and its notes; after the copy was made, only these totals and what the notes say of the three methods in a
+    session without a model with the parameters of other types, tried while the suite ran, were written.
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`, on that copy, with the pandoc of `pypandoc_binary`
+    on the `PATH`): exit 0 in 2 min 2 s, `build succeeded, 47 warnings.`; its log is that of the build of the entry
+    below, line by line (without the folders of the copies). The page of the module has the new paragraph of
+    *Sensitivity analysis* and the sentence of the paragraph of the table of results.
+
 #### [done] The sensitivity analysis is that of the sampling of the plan, with a seed for its plans and `SALib.sample.sobol` (branch `claude/parametric-set-setpoints`, #12)
 - Context: the entry of `TODO.md` "The sensitivity analysis: the sampling of each plan remembered, a seed for the
   plans of Morris, and `SALib.sample.sobol`", found on 2026-12-09 with the sensitivity analysis of the setpoints of

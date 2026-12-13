@@ -15,6 +15,40 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-13 — The sensitivity analysis of the results loaded in another session says what the session lacks (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the entry of [[../TODO.md]] that the second review of the change of the sensitivity analysis left
+  (the entry below), decided by the author that day: in a session that only loaded results, `run_sensitivity_analysis`
+  and `run_sensitivity_analysis_by_epw` stopped with an `AttributeError` that did not say what the session lacked, and
+  the error must say it, with a test and a sentence in the documentation.
+- **Affected files**: `accim/parametric_and_optimisation/main.py`, `accim/parametric_and_optimisation/analysis.py`,
+  `tests/parametric_and_optimisation/test_sampling_plans.py`,
+  `tests/parametric_and_optimisation/test_set_setpoints_sensitivity.py`,
+  `docs/source/parametric_and_optimisation.rst`, `CHANGELOG.md`, `DEVLOG.md`, `TODO.md`, `notes/decisions.md`,
+  `notes/work-log.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 101).
+- **Finding or decision**: (1) What the session lacks is the problem of besos, from whose ranges accim takes the
+  bounds for SALib: `load_outputs_parametric` gives a session without a problem a stand-in with the names alone (the
+  Pickle and JSON files), or nothing (the CSV file). Measured with the methods of the module: with `set_parameters`,
+  `set_output_readers` and `set_problem` called in the session, before or after the load, the loaded results are
+  analysed as in the session that simulated. (2) The function that builds the problem of SALib raises a `ValueError`
+  that says so and names those three methods, for the two analyses and for `sampling_sobol` and `sampling_morris`
+  before `set_problem()`. (3) The analysis of each weather file refuses before it writes anything (it made its folder
+  first), and counts the rows with the parameters of that problem. (4) The other way of the entry, the bounds of the
+  parameters kept with the results, is not done.
+  ([[decisions.md#2026-12-13 — The sensitivity analysis of loaded results: the error that says what the session lacks|the decision]]:
+  the way to fix it, by the author; the choices of the implementation, provisional.)
+- **Validation**: the three new tests and the changed one fail with the code of the commit before (4 failed, with the
+  two `AttributeError`s of before) and pass with that of this entry; and each of eight pieces of the change taken out
+  or changed, one at a time, makes one of them fail (the detail, in [[../DEVLOG.md]]). The whole suite (`tests/core`
+  and `tests/parametric_and_optimisation`, on a copy of the tree, eppy 0.5.69): 2587 passed and 1 skipped, without a
+  failure, in 1 h 22 min 52 s, the 2585 tests of the commit before and the 3 of this one. The docs build: exit 0 in 2
+  min 2 s, `build succeeded, 47 warnings.`; its log is that of the build of the entry below, line by line (without the
+  folders of the copies). The page of the module has the new paragraph of *Sensitivity analysis* and the sentence of
+  the paragraph of the table of results.
+- **Next step**: the choices of the implementation of this entry are for the author to accept or change
+  ([[decisions.md#2026-12-13 — The sensitivity analysis of loaded results: the error that says what the session lacks|their record]]).
+  What the entries below left for the author stays as they say.
+
 ## 2026-12-13 — The sensitivity analysis is that of the sampling of the plan, with a seed for its plans and `SALib.sample.sobol` (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the only new work of the verdicts of the entry below (their point 5; [[../TODO.md]], the entry "The

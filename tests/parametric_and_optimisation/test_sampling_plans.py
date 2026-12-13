@@ -13,6 +13,9 @@ sampling, and refuses the analysis of such results.
 
 The outputs are a known function of the parameters: the sessions of the first tests have their results made by hand,
 and those of the last ones, by ``run_parametric_simulation`` with a worker that simulates nothing.
+
+The samplings and the analyses of Sobol and of Morris take the ranges of the parameters from the problem of the
+session. A session that only loaded results lacks it, and is told so, with the way to give it to the session.
 """
 import json
 import os
@@ -39,6 +42,8 @@ from accim.parametric_and_optimisation.main import ParametricSimulation  # noqa:
 #: The ranges of the three parameters
 BOUNDS = {'x1': (0.0, 1.0), 'x2': (0.0, 2.0), 'x3': (-1.0, 1.0)}
 SALIB_PROBLEM = {'num_vars': 3, 'names': list(BOUNDS), 'bounds': [list(limits) for limits in BOUNDS.values()]}
+#: What a session without the problem that holds the ranges of its parameters is told
+LACKS_THE_PROBLEM = r'this session lacks the problem that holds them: set_problem\(\) makes it'
 
 
 def _output(plan):
@@ -690,10 +695,85 @@ def test_the_rows_of_a_session_loaded_from_the_results_of_two_buildings(tmp_path
         warnings.simplefilter('error', UserWarning)
         loaded.sampling_custom(plan)
     assert loaded.parameters_values_df.attrs['sampling'] == record
-    # The analysis of each weather file does not stop for the rows of those results: it stops, as before, for the
-    # problem of besos that a loaded session has not
-    with pytest.raises(AttributeError, match="'MockProblem' object has no attribute 'inputs'"):
+    # The analysis of each weather file does not stop for the rows of those results: it stops for the ranges of the
+    # parameters, which a session that only loaded results lacks, and with the problem of the study in the session
+    # it analyses the results of the two buildings
+    import matplotlib
+
+    matplotlib.use('Agg')
+    with pytest.raises(ValueError, match=LACKS_THE_PROBLEM):
         _quiet(loaded.run_sensitivity_analysis_by_epw, out_dir=str(tmp_path / 'by_epw'))
+    assert not (tmp_path / 'by_epw').exists()
+    loaded.problem = _problem()
+    by_epw = _quiet(loaded.run_sensitivity_analysis_by_epw, out_dir=str(tmp_path / 'by_epw'), seed=1)
+    assert list(by_epw) == ['Test'] and len(by_epw['Test']['out']['mu_star']) == 3
+    assert (tmp_path / 'by_epw' / 'results_sa_morris_Test.csv').exists()
+
+
+# The ranges of the parameters, which a session that only loaded results lacks -----------------------------------------
+
+@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
+def test_a_session_that_only_loaded_results_is_told_what_its_analysis_lacks(tmp_path, study):
+    import matplotlib
+
+    matplotlib.use('Agg')
+    study.epws = ['Seville.epw', 'Warmer.epw']
+    _quiet(study.sampling_morris, num_samples=4, num_levels=4, seed=1)
+    results = _run(study, tmp_path / 'results')
+    assert sampling_plans.rows_of_each_group(results) == [16, 16]
+    expected = _quiet(study.run_sensitivity_analysis, seed=1)['out']
+    expected_by_epw = _quiet(study.run_sensitivity_analysis_by_epw, out_dir=str(tmp_path / 'first'), seed=1)
+    assert sorted(expected_by_epw) == ['Seville', 'Warmer']
+    files = {os.path.splitext(name)[1]: tmp_path / 'results' / name for name in os.listdir(tmp_path / 'results')
+             if name.startswith('outputs_param_simulation_2')}
+    # A session as the documentation loads the results. With their Pickle and JSON files it has the names of the
+    # parameters and of the outputs, in a stand-in for its problem; with their CSV file, which keeps no names, it
+    # has no problem; and the results of that file, which do not say their sampling, need the arguments of the call
+    for argument, extension, names, arguments in (
+            ('pickle_path', '.pkl', list(BOUNDS), {}), ('json_path', '.json', list(BOUNDS), {}),
+            ('csv_path', '.csv', None, {'method': 'morris', 'num_levels': 4})):
+        loaded = ParametricSimulation()
+        _quiet(loaded.load_outputs_parametric, **{argument: str(files[extension])})
+        table = loaded.outputs_param_simulation
+        assert len(table) == 32 and loaded.last_run_type == 'parametric', extension
+        assert (list(loaded.problem.names('inputs')) if hasattr(loaded, 'problem') else None) == names, extension
+        # Neither analysis stops for an attribute that the session has not: the error says what the session lacks
+        # and the three methods that give it to the session
+        with pytest.raises(ValueError, match=LACKS_THE_PROBLEM) as refusal:
+            loaded.run_sensitivity_analysis(**arguments)
+        for method in ('set_parameters()', 'set_output_readers()', 'set_problem()', 'load_outputs_parametric()'):
+            assert method in str(refusal.value), method
+        assert refusal.value.__cause__ is None and refusal.value.__suppress_context__
+        # ... and that of each weather file, before it makes its folder; the session keeps its results
+        refused = tmp_path / f'refused{extension}'
+        with pytest.raises(ValueError, match=LACKS_THE_PROBLEM):
+            loaded.run_sensitivity_analysis_by_epw(out_dir=str(refused), **arguments)
+        assert not refused.exists() and loaded.outputs_param_simulation is table
+        # With the problem of the study in that session, its results are analysed as in the session that simulated
+        loaded.problem = _problem()
+        analysis = _quiet(loaded.run_sensitivity_analysis, seed=1, **arguments)['out']
+        for index in ('mu', 'mu_star', 'sigma'):
+            assert np.allclose(analysis[index], expected[index]), (extension, index)
+        by_epw = _quiet(loaded.run_sensitivity_analysis_by_epw, out_dir=str(tmp_path / f'analysed{extension}'),
+                        seed=1, **arguments)
+        assert sorted(by_epw) == ['Seville', 'Warmer']
+        for epw in by_epw:
+            assert np.allclose(by_epw[epw]['out']['mu_star'], expected_by_epw[epw]['out']['mu_star']), (extension, epw)
+            assert (tmp_path / f'analysed{extension}' / f'results_sa_morris_{epw}.csv').exists()
+
+
+def test_the_samplings_of_a_session_without_its_problem_are_told_what_it_lacks():
+    # A session with its parameters, as ranges, and without the problem that set_problem makes from them
+    session = ParametricSimulation.__new__(ParametricSimulation)
+    session.descriptors_has_range = True
+    for sampling in (session.sampling_sobol, session.sampling_morris):
+        with pytest.raises(ValueError, match=LACKS_THE_PROBLEM):
+            sampling(num_samples=4)
+    assert not hasattr(session, 'parameters_values_df')
+    # ... and with it, they draw their plans
+    session.problem = _problem()
+    _quiet(session.sampling_morris, num_samples=4, seed=1)
+    assert len(session.parameters_values_df) == 16
 
 
 @pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs

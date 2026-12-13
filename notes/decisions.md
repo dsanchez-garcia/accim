@@ -11,6 +11,51 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-13 — The sensitivity analysis of loaded results: the error that says what the session lacks
+
+- **Status**: point 1, decided by the author on 2026-12-13. Points 2 to 5 are choices of the implementation,
+  provisional, pending author (Claude Code, the model Claude Fable 5.2, on the server of the author; the branch
+  `claude/parametric-set-setpoints`, #12).
+- **Context**: the two sensitivity analyses take the bounds of the parameters for SALib from the problem of besos of
+  the session, and a session that only loaded results has not it: `load_outputs_parametric` gives it a stand-in with
+  the names of the parameters and of the outputs, or nothing with a CSV file. In such a session, which is how the
+  documentation loads the results, both analyses stopped with an `AttributeError` about an attribute of that stand-in
+  or of the session, which did not say what the session lacked ([[../DEVLOG.md]]; found by the second review of the
+  change of the entry below, and left in `TODO.md` with two ways to fix it).
+- **Decision**:
+  1. **The error says what the session lacks; the bounds of the parameters are not kept with the results.** By the
+     author, between the two ways of the entry of `TODO.md`: an error that says that the analysis needs the parameters
+     of the session with their ranges, with a sentence in the documentation and a test. The other way (the bounds in
+     the attrs of the results, so that a session that only loaded them could run the analysis) would change what the
+     files of the results keep, and is not done.
+  2. **A `ValueError`, in the place of the `AttributeError`.** It is the error of the other refusals of the two
+     analyses (another method, other rows, no results). A code that caught the `AttributeError` of before no longer
+     catches it; accim has none.
+  3. **One error for every session without the problem of besos.** It is raised where the problem of SALib is built
+     (`_get_salib_problem`), for the session with the stand-in (the Pickle and JSON files), for the session without a
+     problem (the CSV file), and for `sampling_sobol` and `sampling_morris` called before `set_problem()`, which build
+     that problem too. Its text is one for all of them: it names the samplings and the analysis, and what it says of
+     the loaded results does not apply to a sampling.
+  4. **The analysis of each weather file refuses before it writes.** It builds the problem of SALib before its filter,
+     its count of the rows and its folder (the folder was made, empty, before the error). Its count of the rows takes
+     the number of the parameters from that problem, as that of `run_sensitivity_analysis`, and no longer from the
+     names of the inputs of the session without the building (point 12 of the entry below), since the session with the
+     stand-in is refused before. A session that lacks the problem and whose results have not the rows of their plan is
+     told of the problem first.
+  5. **The error names the three methods and says that the loaded results stay.** `set_parameters()`,
+     `set_output_readers()` and `set_problem()`, as before the simulations. Measured with the sample model and the
+     parameters of the setpoints of the SET: a session made as that of the study that loads the results, a session
+     with its model that loads them first, and a session without a model, as the documentation makes it, in which the
+     three methods are called after the load, give the indices of the session that simulated. The documentation gives
+     the first way first (the script of the study up to `set_problem()`), since the analysis in a session without a
+     model was tried with those parameters alone (the three methods, with ranges of the custom model and of the
+     setpoints of the aPMV too: [[../DEVLOG.md]]).
+- **Consequences**: a script that loaded results and ran a sensitivity analysis stopped before and stops now, with
+  another error and, in the analysis of each weather file, without the empty folder. `sampling_sobol` and
+  `sampling_morris` before `set_problem()` raise a `ValueError` in the place of an `AttributeError`. The results of
+  every analysis that ran are those of before. For the author: whether to keep the bounds of the parameters with the
+  results after all (point 1), and the type and the text of the error (points 2, 3 and 5).
+
 ## 2026-12-13 — The sensitivity analysis: the sampling that the plans and the results say
 
 - **Status**: points 1 to 3, decided by the author on 2026-12-13 (point 5 of the verdicts of that day, below). Points

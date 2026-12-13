@@ -264,6 +264,75 @@ def test_the_sensitivity_analysis_of_each_weather_file(tmp_path, monkeypatch, li
         assert list((tmp_path / 'analysis').glob(f'*{epw}*.png'))
 
 
+@needs_idd
+@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
+def test_the_sensitivity_analysis_of_the_results_loaded_in_another_session(tmp_path, monkeypatch, linear_worker):
+    _pythermalcomfort()
+    import matplotlib
+
+    matplotlib.use('Agg')
+    monkeypatch.chdir(tmp_path)
+    for name in ('Seville.epw', 'Warmer.epw'):
+        (tmp_path / name).write_text('', encoding='utf-8')
+    simulation = _study(tmp_path, RANGES, epws=['Seville.epw', 'Warmer.epw'])
+    simulation.sampling_morris(num_samples=4, num_levels=4, seed=1)
+    simulation.run_parametric_simulation(out_dir=str(tmp_path / 'results'), processes=1, keep_dirs=False,
+                                         keep_input=True)
+    expected = simulation.run_sensitivity_analysis()
+    expected_by_epw = simulation.run_sensitivity_analysis_by_epw(out_dir=str(tmp_path / 'first'))
+    (pickle_file,) = (tmp_path / 'results').glob('outputs_param_simulation_2*.pkl')
+    readers = pd.DataFrame({'key_name': METERS, 'frequency': ['Hourly'] * 2})
+
+    def same(analysis, reference):
+        return all(np.allclose(analysis[meter][index], reference[meter][index])
+                   for meter in METERS for index in ('mu', 'mu_star', 'sigma'))
+
+    def same_by_epw(analysis):
+        return sorted(analysis) == ['Seville', 'Warmer'] and all(same(analysis[epw], expected_by_epw[epw])
+                                                                 for epw in analysis)
+
+    # A session as the documentation loads the results has the names of their parameters, and not their ranges: its
+    # analyses say what it lacks, and that of each weather file writes nothing
+    loaded = main_module.ParametricSimulation()
+    loaded.load_outputs_parametric(pickle_path=str(pickle_file))
+    as_loaded = loaded.outputs_param_simulation.copy()
+    lacks = r'this session lacks the problem that holds them: set_problem\(\) makes it'
+    with pytest.raises(ValueError, match=lacks):
+        loaded.run_sensitivity_analysis()
+    with pytest.raises(ValueError, match=lacks):
+        loaded.run_sensitivity_analysis_by_epw(out_dir=str(tmp_path / 'refused'))
+    assert not (tmp_path / 'refused').exists() and loaded.outputs_param_simulation.equals(as_loaded)
+    # ... and with the parameters, the outputs and the problem of the study, set in it with the three methods that
+    # the error names, the results that it loaded stay, and they are analysed as in the session that simulated
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        loaded.set_parameters(accis_params_dict=RANGES)
+    loaded.set_output_readers(df_output_meter=readers)
+    loaded.set_problem()
+    assert len(as_loaded) == 32 and loaded.outputs_param_simulation.equals(as_loaded)
+    assert same(loaded.run_sensitivity_analysis(), expected)
+    assert same_by_epw(loaded.run_sensitivity_analysis_by_epw(out_dir=str(tmp_path / 'loaded')))
+    # A session made as that of the study keeps its problem when it loads the results, and analyses them
+    again = _study(tmp_path / 'again', RANGES, epws=['Seville.epw', 'Warmer.epw'])
+    again.load_outputs_parametric(pickle_path=str(pickle_file))
+    assert same(again.run_sensitivity_analysis(), expected)
+    assert same_by_epw(again.run_sensitivity_analysis_by_epw(out_dir=str(tmp_path / 'again_analysis')))
+    # ... and so does one that loads them first and is given its parameters and its problem afterwards
+    later = _simulation([_sample_model(tmp_path / 'later' / 'model', days=1)], 'set setpoints',
+                        setpoints_arguments=dict(SET_ARGUMENTS))
+    later.epws = ['Seville.epw', 'Warmer.epw']
+    later.load_outputs_parametric(pickle_path=str(pickle_file))
+    with pytest.raises(ValueError, match=lacks):
+        later.run_sensitivity_analysis()
+    later.set_output_meters_to_idf(output_meters=METERS, validate=False)
+    later.set_output_readers(df_output_meter=readers)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        later.set_parameters(accis_params_dict=RANGES)
+    later.set_problem()
+    assert same(later.run_sensitivity_analysis(), expected)
+
+
 # The parameters that cannot be ranges -----------------------------------------------------------------------------------
 
 @needs_idd

@@ -1165,7 +1165,8 @@ columns of the readers and ``output_dir`` (the folder of the simulation). It is 
 ``sim.outputs_param_simulation`` or ``optim.outputs_optimisation``, and saved in ``out_dir`` as
 ``outputs_param_simulation_<date>_<time>`` or ``outputs_optimisation_<date>_<time>`` (CSV, pickle
 and JSON). ``load_outputs_parametric`` and ``load_outputs_optimisation`` load it again in a new
-session, so the results can be analysed without simulating again.
+session, so the results can be analysed without simulating again (their sensitivity analysis also
+needs the parameters of the study in that session: see *Sensitivity analysis* below).
 
 **Optimisation.** The algorithm runs separately for each weather file (and each model).
 ``evaluations`` stops it, but NSGA-II completes the current generation first, so it can simulate
@@ -1312,6 +1313,14 @@ and the analysis is that of the plan:
     # {'method': 'morris', 'num_samples': 10, 'num_levels': 6, 'seed': 1}
     indices = sim.run_sensitivity_analysis()         # Morris, with 6 levels
     sim.run_sensitivity_analysis(method='sobol')     # ValueError: the plan is one of sampling_morris()
+
+The analysis needs the ranges of the parameters, which the files of the results do not keep: it takes
+them from the problem of the session, that of ``set_problem``. A session that only loaded the results
+with ``load_outputs_parametric`` has, at most, the names of their parameters, and a ``ValueError``
+says so (since accim 1.2.0; before, an ``AttributeError`` that did not say what the session lacked).
+To analyse loaded results, run the script of the study up to ``set_problem()`` (its parameters with
+their ranges, and its outputs) and load the results in that session, or call ``set_parameters``,
+``set_output_readers`` and ``set_problem`` after loading them.
 
 Since accim 1.2.0, ``sampling_sobol`` draws its plan with ``SALib.sample.sobol``
 (``SALib.sample.saltelli``, which accim used before, is deprecated in SALib). The plan has the same

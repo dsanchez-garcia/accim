@@ -7366,6 +7366,11 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
 
     def _get_salib_problem(self) -> dict:
         """Internal method to build the SALib problem dictionary based on besos parameters.
+
+        Its bounds are the ranges of the parameters of the problem of the session, that of ``set_problem``. A session
+        without that problem (one that only loaded results has, at most, the stand-in of ``load_outputs_parametric``,
+        with the names of the parameters and of the outputs alone) gets a ``ValueError`` that says what it lacks
+        (since accim 1.2.0; before, an ``AttributeError`` that did not).
         
         Usage
         -----
@@ -7375,10 +7380,22 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         --------
         result = self._get_salib_problem()
         """
+        try:
+            inputs = self.problem.inputs
+        except AttributeError:
+            # No problem of besos in the session: at most, the stand-in of load_outputs_parametric, with the names alone
+            raise ValueError(
+                'The samplings and the sensitivity analysis of Sobol and of Morris need the ranges of the parameters, '
+                'and this session lacks the problem that holds them: set_problem() makes it from the parameters of '
+                'set_parameters() and the outputs of set_output_readers(), and a session that only loads results '
+                '(load_outputs_parametric()) has, at most, the names of their parameters and of their outputs. Set '
+                'the parameters of the study with their ranges, its outputs and its problem in this session with '
+                'those three methods, as before the simulations, and call the method again: the results that the '
+                'session loaded stay.') from None
         names = self.problem.names('inputs')
         bounds = []
         from besos.parameters import RangeParameter
-        for inp in self.problem.inputs:
+        for inp in inputs:
             desc = inp.value_descriptors[0]
             if not isinstance(desc, RangeParameter):
                 raise ValueError(f'Parameter {inp.name} must be a RangeParameter for Sensitivity Analysis.')
@@ -10546,6 +10563,12 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         """Loads outputs of a previous parametric simulation from a CSV, Pickle, or JSON file.
         This allows you to resume a parametric session without rerunning the simulations.
         It also refreshes ``self.simulation_summary`` for quick inspection.
+
+        The sensitivity analysis of the loaded results (``run_sensitivity_analysis`` and
+        ``run_sensitivity_analysis_by_epw``) also needs the ranges of the parameters, which the results do not keep:
+        give the session the parameters, the outputs and the problem of the study (``set_parameters``,
+        ``set_output_readers`` and ``set_problem``, as before the simulations), before or after this method. In a
+        session without them, the analysis raises a ``ValueError`` that says so.
         
         :param csv_path: path to the CSV file containing parametric simulation results.
         :param pickle_path: path to the Pickle file containing parametric simulation results (recommended).
