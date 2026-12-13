@@ -107,7 +107,8 @@ def test_the_plans_of_sobol_and_morris_with_the_two_setpoints_can_cross(tmp_path
     simulation = _study(tmp_path, crossing)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        simulation.sampling_sobol(num_samples=16)
+        # The plan of a seed: without it, another one in each run (the sequences of SALib.sample.sobol are scrambled)
+        simulation.sampling_sobol(num_samples=16, seed=1)
     plan = simulation.parameters_values_df
     crossed = int((plan['set_heating_setpoint'] >= plan['set_cooling_setpoint']).sum())
     assert 0 < crossed < len(plan) == 16 * (2 * 2 + 2)
@@ -207,7 +208,8 @@ def test_the_indices_of_sobol_of_the_setpoints_of_the_set(tmp_path, monkeypatch,
     simulation = _study(tmp_path, RANGES)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        simulation.sampling_sobol(num_samples=128)
+        # The plan of a seed, as above: the indices below are those of that plan in every run
+        simulation.sampling_sobol(num_samples=128, seed=1)
     plan = simulation.parameters_values_df
     results = simulation.run_parametric_simulation(out_dir=str(tmp_path / 'results'), processes=1, keep_dirs=False,
                                                    keep_input=True)
@@ -297,10 +299,11 @@ def test_a_sensitivity_analysis_of_the_setpoints_of_the_set_in_energyplus(tmp_pa
     monkeypatch.chdir(tmp_path)
     ranges = {'set_midpoint': (23.0, 26.0), 'set_band': (2.0, 6.0)}
     simulation = _study(tmp_path, ranges)
-    # The plan of Morris is another one in each run (sampling_morris gives SALib no seed). Its rows are points of a
-    # grid of 4 x 4, which was simulated whole on 2026-12-09: what is checked below held for the 32 trajectories that
-    # SALib can draw on it, and for every pair of them
-    simulation.sampling_morris(num_samples=2, num_levels=4)
+    # The plan of Morris is that of a seed, the same in every run (sampling_morris takes one since 2026-12-13; before,
+    # the plan was another one in each run). Its rows are points of a grid of 4 x 4, which was simulated whole on
+    # 2026-12-09: what is checked below held for the 32 trajectories that SALib can draw on it, and for every pair of
+    # them
+    simulation.sampling_morris(num_samples=2, num_levels=4, seed=1)
     plan = simulation.parameters_values_df.copy()
     # Each row with the backend of the API and the hook that its model keeps, two at a time
     results = simulation.run_parametric_simulation(out_dir=str(tmp_path / 'results'), processes=2, keep_dirs=True,
@@ -308,6 +311,8 @@ def test_a_sensitivity_analysis_of_the_setpoints_of_the_set_in_energyplus(tmp_pa
     assert len(results) == len(plan) == 2 * (2 + 1)
     assert np.allclose(results['set_midpoint'], plan['set_midpoint'])
     assert np.allclose(results['set_band'], plan['set_band'])
+    # The results of the simulations of the two processes say the sampling of their plan
+    assert results.attrs['sampling'] == {'method': 'morris', 'num_samples': 2, 'num_levels': 4, 'seed': 1}
     assert results[METERS].notna().all().all() and (results['Cooling:Electricity'] > 0).all()
     for _, row in results.iterrows():
         # The model of each simulation keeps the setpoints of the SET of its row
@@ -320,8 +325,13 @@ def test_a_sensitivity_analysis_of_the_setpoints_of_the_set_in_energyplus(tmp_pa
     for trajectory in (steps.iloc[:3], steps.iloc[3:]):
         ordered = trajectory.sort_values('cooling_setpoint')
         assert ordered['Cooling:Electricity'].is_monotonic_decreasing
-    analysis = simulation.run_sensitivity_analysis(method='morris', num_levels=4)
+    # The analysis of the plan: its method and its number of levels are those that the results say
+    analysis = simulation.run_sensitivity_analysis()
     cooling = analysis['Cooling:Electricity']
+    assert 'mu_star' in cooling and 'S1' not in cooling
+    with pytest.raises(ValueError, match=r"drawn with sampling_morris\(\): their sensitivity analysis is that of "
+                                         r"method='morris', not that of method='sobol'"):
+        simulation.run_sensitivity_analysis(method='sobol')
     effects = dict(zip(cooling['names'], zip(cooling['mu'], cooling['mu_star'])))
     for name in ranges:
         mu, mu_star = effects[name]
@@ -342,9 +352,9 @@ def test_a_sensitivity_analysis_of_comfort_standard_24_with_the_fallback_of_the_
     ranges = {'set_offset': (1.0, 4.0), 'ems_relaxation': (0.4, 0.8)}
     simulation = _study(tmp_path, ranges, 'sun2026 setpoints',
                         {'comfort_mode': 2, 'set_offset': 2.0, 'ems_fallback': True})
-    # Another plan in each run, as in the test above: with the 16 points of its grid simulated on 2026-12-09, what is
-    # checked below held for every pair of trajectories (the effect of the relaxation, below 1 % of that of the offset)
-    simulation.sampling_morris(num_samples=2, num_levels=4)
+    # The plan of a seed, as in the test above: with the 16 points of its grid simulated on 2026-12-09, what is checked
+    # below held for every pair of trajectories (the effect of the relaxation, below 1 % of that of the offset)
+    simulation.sampling_morris(num_samples=2, num_levels=4, seed=1)
     results = simulation.run_parametric_simulation(out_dir=str(tmp_path / 'results'), processes=1, keep_dirs=False,
                                                    keep_input=True)
     # EnergyPlus alone simulates the models of the fallback of the EMS

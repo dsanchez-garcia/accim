@@ -11,6 +11,124 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-13 — The sensitivity analysis: the sampling that the plans and the results say
+
+- **Status**: points 1 to 3, decided by the author on 2026-12-13 (point 5 of the verdicts of that day, below). Points
+  4 to 13 are choices of the implementation, provisional, pending author (Claude Code, the model Claude Fable 5.2, on
+  the server of the author; the branch `claude/parametric-set-setpoints`, #12). Points 10, 12 and 13 answer three of
+  the defects that an independent review of the change found before its commit; a second review, of the change with
+  them, found no defect in what the code calculates, and what it found is in points 11 and 12 and in the consequences
+  ([[../DEVLOG.md]]).
+- **Context**: `run_sensitivity_analysis` took the method and the number of levels of its analysis from its arguments,
+  and SALib cannot tell the plan of one sampling from that of another: measured with SALib 1.5.2, it analyses the
+  results of a plan of Morris as those of a plan of Sobol, and the other way round, when the number of rows fits, and
+  those of a plan of Morris with another number of levels, without an error, and the indices mean nothing
+  ([[../DEVLOG.md]]). `sampling_morris` gave SALib no seed, and `sampling_sobol` drew its plan with
+  `SALib.sample.saltelli`, which SALib announces that it will remove. The entry of `TODO.md` of 2026-12-09 had the
+  three changes as its definition of done, and the author decided them with the verdicts of 2026-12-13; how they are
+  done is decided here.
+- **Decision**:
+  1. **The analysis is that of the sampling of the plan** (the author's): `run_sensitivity_analysis` and
+     `run_sensitivity_analysis_by_epw` take the method and the number of levels from the sampling of the plan, and
+     raise an error for the other method.
+  2. **`sampling_morris` takes a `seed`** (the author's).
+  3. **`sampling_sobol` draws its plan with `SALib.sample.sobol`, with its seed** (the author's): the plans of Sobol
+     of the studies change, with the same number of rows.
+  4. **The sampling is written in the plan and in the results, not in the object**: each sampling method writes which
+     one drew the plan, and with which arguments, in the attrs of its DataFrame
+     (`parameters_values_df.attrs['sampling']`, such as `{'method': 'morris', 'num_samples': 10, 'num_levels': 4,
+     'seed': 1}`), and `run_parametric_simulation` copies it to the attrs of its results, where the analysis reads it.
+     The entry of `TODO.md` and the verdict said that the object remembers it. An attribute of the object would be the
+     sampling of the last plan drawn, which is not always the plan that is simulated
+     (`run_parametric_simulation(df=...)` takes any plan: notebook 05 draws a plan of Sobol and one of Morris, and
+     simulates one of them from a variable), and the results of another session would not have it. With the attrs, a
+     copy of the plan keeps its sampling, and so do the Pickle and JSON files of the results
+     (`load_outputs_parametric`) and the plan of the checkpoints. Measured with pandas 3.0.3: the attrs go through
+     `copy`, `loc`, `reset_index`, `rename`, boolean indexing and Pickle, and not through `merge`; a CSV file has no
+     place for them. That the rows chosen from a plan keep them too is what point 12 answers.
+  5. **The results that do not say their sampling are analysed as before**, with the arguments of the call and their
+     defaults of before (`'sobol'` in `run_sensitivity_analysis`, `'morris'` in `run_sensitivity_analysis_by_epw`, and
+     4 levels), and nothing is checked: the results of a plan made by the user or read from a CSV file, the results
+     that are read from a CSV file themselves, and those of accim before 1.2.0. accim cannot know their sampling, and
+     refusing them would stop the studies that work.
+  6. **The defaults of `method` and of `num_levels` are `None`**: those of the plan. A call with the method and the
+     number of levels of the plan gives what it gave.
+  7. **Another number of levels than that of the plan of Morris is refused**, as the other method is; and
+     **`calc_second_order=False` is refused for the results of a plan of `sampling_sobol`**, which always has the rows
+     of the second-order indices: measured with two parameters, SALib analyses such a plan without them without an
+     error, with total indices of 0.471 and 1.374 instead of 0.021 and 0.872.
+  8. **The results of a plan of another sampling method are refused** (`sampling_lhs`, `sampling_full_factorial`,
+     `sampling_full_set`): their rows are not a plan of Sobol or of Morris, and before they were analysed as one when
+     their number fitted.
+  9. **The default seed of both samplings is `None`, and the other arguments of `SALib.sample.sobol` are its
+     defaults** (scrambled sequences, no values skipped): without a seed, each call draws another plan. For
+     `sampling_sobol` that is new: its plan was always the same.
+  10. **A resumed run has the sampling of the plan that it simulates**: that of the plan of its checkpoint when the
+      run goes on with it (`resume_plan_source`), also when the same plan is given without its attrs. The merged
+      results of two sessions (`merge`) say what the analysis of both needs (the method, and the number of levels or
+      the rows of the second-order indices) when the two say it and it is the same, and no sampling otherwise: never
+      the number of samples or the seed of one of them, since two calls without a seed, or two sessions with other
+      ranges, draw two plans that say the same.
+  11. **The m-n filter leaves whole the plans that say that `sampling_sobol` or `sampling_morris` drew them**, in
+      `run_parametric_simulation` and in `set_mn_filter` called after the sampling, with a warning. It is a defect
+      found with this change: the documentation and the warning of those sampling methods said that their plans are
+      not filtered, and both filtered them ([[../DEVLOG.md]]). The same rows in a plan that does not say its sampling
+      are filtered, as before: also those of a plan of Sobol or of Morris read from a CSV file, which the
+      documentation says now.
+  12. **A table that says the sampling of a plan of Sobol or of Morris must have the rows of that plan.** pandas keeps
+      the attrs of a table in the tables made from it (a selection of its rows, `nsmallest`...), which then say the
+      sampling of a plan that they are not. The record tells how many rows the plan has for each building and weather
+      file (`num_samples` × (2 × parameters + 2), or `num_samples` × (parameters + 1)), and accim counts them where it
+      reads the record: a plan with other rows is taken as one that does not say its sampling, with a warning
+      (`sampling_custom`, `set_mn_filter`, `run_parametric_simulation`: it is simulated as any plan of the user, the
+      m-n filter is applied to it, and its results say no sampling), and the sensitivity analysis of results with
+      other rows is refused. Only the number of rows is checked: a table with the rows of the plan in another order,
+      or with other values in them, still says its sampling. The parameters are those of the problem of the session,
+      without its building and its weather file (the problem of a session loaded from the results of several buildings
+      has the building among its inputs). The rows that SALib can analyse on their own are refused too while they say
+      the sampling of the plan (the first trajectories of a plan of Morris, in a study of its convergence): the error
+      tells the way out, which is to delete the record from them (`del results.attrs['sampling']`), and they are then
+      analysed with the arguments of the call.
+  13. **The comparators of two runs do not compare the sampling by default** (`ignore_attr_keys` of
+      `compare_simulation_instances`, `compare_with` and the others, which was `['idf_backup_path']`): the results of
+      a plan and those of the same plan read from a CSV file, or saved before this change, are the same results, and
+      the comparators reported them as equal before this change. `ignore_attr_keys=['idf_backup_path']` compares the
+      sampling too.
+  - Not taken: an attribute of the object with the sampling of its last plan (point 4); telling the sampling of a plan
+    from its rows (those of a plan of Morris of an even number of trajectories are as many as those of a plan of
+    Sobol); an argument of `run_sensitivity_analysis` to analyse the results against what they say (the user can take
+    the record out of the attrs of the results, which are then analysed with the arguments of the call); a seed by
+    default, with which every study without one would draw the same plan; `SALib.sample.sobol` without scrambling,
+    whose first rows are the lower limits of the ranges; an argument `calc_second_order` in `sampling_sobol`, which
+    has always drawn the rows of the second-order indices; and an error for the m-n filter set with a plan of Sobol or
+    of Morris, which the documentation says is not filtered. For the rows (point 12): drawing the plan again from its
+    seed to compare its rows (a plan without a seed cannot be drawn again, and the record has not the ranges of the
+    parameters); an error instead of the warning for a plan with other rows, which is a plan that the user can want to
+    simulate; taking as a plan the rows that are a whole number of its trajectories (the 8 best results of a plan of
+    Morris of three parameters are two trajectories for SALib); and the whole record in the merged results of two
+    sessions that say the same seed (their rows are those of the plan twice, or those of two plans of other ranges).
+- **Consequences**: the analysis of the results of a plan of `sampling_sobol` or `sampling_morris` of accim 1.2.0
+  needs no `method` or `num_levels`, and cannot be another one. Changes for a study that worked:
+  `run_sensitivity_analysis_by_epw()` without a method after a plan of Sobol analysed it as one of Morris, without an
+  error (the rows of a plan of Sobol are always a whole number of trajectories), and analyses it now as one of Sobol;
+  `run_sensitivity_analysis()` without a method after a plan of Morris gave the indices of Sobol of its rows, or the
+  error of SALib, and gives now those of Morris; the plan of `sampling_sobol` is not that of accim 1.1.0 for the same
+  `num_samples`, and a study that needs the same plan in every run needs a seed. Measured with the linear outputs of a
+  test and 128 samples, the indices of the plan of before were at most 0.0062 from the exact ones, and those of the
+  plans of the seeds 0 to 299 of `SALib.sample.sobol`, at most 0.043 (0.006 on average). With the m-n filter set, the
+  plans of Sobol and of Morris are simulated whole, with their rows outside the band: before, a sensitivity analysis
+  with the filter set did not have the results of its plan. The analysis of some of the results of a plan of Sobol or
+  of Morris (the best ones, those of a filter) is refused while they say its sampling: before, SALib gave indices of
+  them when their number fitted, or its own error. That is so for the first trajectories of a plan of Morris too,
+  which SALib analyses rightly: a study of the convergence of a plan has to delete the record from those rows, as the
+  error says. In a resumed run with the m-n filter set and the plan read from a CSV file, the filter prints what it
+  leaves of that plan, and the run goes on with the whole plan of the checkpoint, with the warning that says so. The
+  results of two plans joined by hand say a sampling only if both said the same (`pandas.concat` keeps the attrs
+  then), and are refused for their rows: `merge` joins them with a record that their analysis takes. `setup.py`
+  requires SALib without a version: the code needs one with `SALib.sample.sobol` (that of the server, 1.5.2, has it;
+  its `SALib.sample.saltelli` says that it is deprecated since SALib 1.4.6, and which version added
+  `SALib.sample.sobol` was not found), and `sampling_sobol` says so in the error of its import.
+
 ## 2026-12-13 — The verdicts of the author on the provisional choices of pull request 12 and on the questions of TODO.md
 
 - **Status**: accepted (the author, on 2026-12-13). Asked to help them take the decisions that waited for them

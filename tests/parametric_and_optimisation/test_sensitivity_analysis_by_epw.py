@@ -11,7 +11,7 @@ pytest.importorskip('SALib')
 
 from besos.parameters import RangeParameter  # noqa: E402
 from SALib.sample import morris as morris_sampler  # noqa: E402
-from SALib.sample import saltelli  # noqa: E402
+from SALib.sample import sobol as sobol_sampler  # noqa: E402
 
 from accim.parametric_and_optimisation.main import ParametricSimulation  # noqa: E402
 
@@ -54,7 +54,7 @@ def _salib_problem():
 @pytest.mark.parametrize('method', ['sobol', 'morris'])
 def test_sensitivity_analysis_by_epw(tmp_path, method):
     if method == 'sobol':
-        samples = saltelli.sample(_salib_problem(), 64)
+        samples = sobol_sampler.sample(_salib_problem(), 64, seed=1)
     else:
         samples = morris_sampler.sample(_salib_problem(), N=20, num_levels=4, seed=1)
     sim = _simulation(samples, epws=['Seville', 'Madrid'])

@@ -391,9 +391,9 @@ takes three values only (0.5,
                                           'set_band': (2.0, 8.0),         # how wide it is, K of SET
                                           'set_clo': (0.4, 1.0)})
     sim.set_problem()
-    sim.sampling_morris(num_samples=10)          # 10 x (3 + 1) = 40 simulations
+    sim.sampling_morris(num_samples=10, seed=1)  # 10 x (3 + 1) = 40 simulations, the same in every run
     sim.run_parametric_simulation(out_dir='set_sensitivity', processes=4)
-    indices = sim.run_sensitivity_analysis(method='morris')
+    indices = sim.run_sensitivity_analysis()     # the method and the levels of the plan (Morris, 4)
     indices['Cooling:Electricity']['mu_star']    # the mean absolute effect of each parameter
 
 With a narrow band, or a high one, the heating setpoint of the SET is high too: with the sample model
@@ -936,7 +936,12 @@ band of the 56 linear adaptive models collected by Yao et al. (2022): the slope 
 regressed on their intercept, and two lines parallel to the regression line bound the band. With
 the filter set, ``sampling_lhs`` draws the pairs inside the band; the other plans drop the pairs
 outside it, and an optimisation moves the intercept proposed by the algorithm into the band. Sobol
-and Morris samples are not filtered, because the sensitivity analysis needs independent inputs.
+and Morris samples are not filtered, because the sensitivity analysis needs independent inputs and
+every row of its plan: ``run_parametric_simulation`` simulates those plans whole (since accim 1.2.0,
+in which each plan says its sampling; before, it dropped their rows outside the band, and so did
+``set_mn_filter`` when it was called after the sampling). A plan that does not say its sampling (one
+read from a CSV file, for instance) is filtered as any other, also when its rows are those of a plan
+of Sobol or of Morris.
 ``sim.plot_mn_filter()`` draws the band and the pairs of the plan.
 
 5. Draw the plan, or set the objectives
@@ -973,11 +978,11 @@ compared with the same parameter values.
      - ranges
      - ``num_samples``
      - explore a continuous space with few simulations (Latin hypercube)
-   * - ``sampling_sobol(num_samples)``
+   * - ``sampling_sobol(num_samples, seed)``
      - ranges
      - ``num_samples`` x (2 x parameters + 2)
      - Sobol sensitivity indices
-   * - ``sampling_morris(num_samples)``
+   * - ``sampling_morris(num_samples, num_levels, seed)``
      - ranges
      - ``num_samples`` x (parameters + 1)
      - Morris screening of the parameters
@@ -995,6 +1000,17 @@ compared with the same parameter values.
 
 Each row of the plan is one EnergyPlus simulation. Estimate the time before running: rows x time
 of one simulation / number of parallel processes.
+
+The plans of ``sampling_sobol`` and ``sampling_morris`` are random too, and take a ``seed`` (since
+accim 1.2.0), with which a plan is the same in every run: ``sim.sampling_morris(num_samples=10,
+seed=1)``. Since that version, each sampling method also writes in its plan which one drew it, and
+with which arguments (``plan.attrs['sampling']``, for example ``{'method': 'morris', 'num_samples':
+10, 'num_levels': 4, 'seed': 1}``), for the sensitivity analysis (see *Sensitivity analysis* in step
+7). A copy or a Pickle file of the plan keeps it; a CSV file does not. pandas keeps it too in the
+tables made from the plan, such as a selection of its rows, which are not that plan: a table that
+has not as many rows as the plan of ``sampling_sobol`` or of ``sampling_morris`` that it says, for
+each model and weather file, is taken as a plan that does not say its sampling, with a warning (so
+the m-n filter, if it is set, is applied to it).
 
 Optimisation: the objectives
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1253,12 +1269,55 @@ Sensitivity analysis
 ^^^^^^^^^^^^^^^^^^^^
 
 After a plan of ``sampling_sobol`` or ``sampling_morris`` has been simulated,
-``run_sensitivity_analysis(method='sobol')`` (or ``'morris'``) computes the sensitivity indices of
-each output with SALib, and ``run_sensitivity_analysis_by_epw`` does it separately for each weather
-file. The method must match the plan: accim does not check it, and SALib does not always notice (the
-results of a Morris plan whose number of rows is also that of a Sobol plan are analysed as such,
-without an error). The parameters of those plans are ranges, with every parameters type; for those of
-the setpoints of the SET, see *The setpoints of the SET* above.
+``run_sensitivity_analysis()`` computes the sensitivity indices of each output with SALib, and
+``run_sensitivity_analysis_by_epw`` does it separately for each weather file. The parameters of those
+plans are ranges, with every parameters type; for those of the setpoints of the SET, see *The setpoints
+of the SET* above.
+
+The analysis must be that of the sampling of the plan, and SALib cannot tell: it analyses the results
+of a Morris plan whose number of rows is also that of a Sobol plan as such, and those of a Morris plan
+with another number of levels, without an error, and those indices mean nothing. Since accim 1.2.0,
+the results say the sampling of their plan (``outputs_param_simulation.attrs['sampling']``, which
+``run_parametric_simulation`` copies from the plan; the Pickle and JSON files of the results keep it),
+and the analysis is that of the plan:
+
+- ``method`` and ``num_levels`` are not needed: they are those of the plan.
+- A ``ValueError`` is raised if another method or another number of levels is asked for, if
+  ``calc_second_order=False`` is asked for the results of a plan of ``sampling_sobol`` (which has the
+  rows of the second-order indices), or if the plan was drawn with another sampling method
+  (``sampling_lhs``, ``sampling_full_factorial`` or ``sampling_full_set``).
+- A ``ValueError`` is raised too if the results have not as many rows as that plan for each model and
+  weather file. The rows chosen from the results (the best ones, or those of a ``data_filter`` of
+  ``run_sensitivity_analysis_by_epw`` that does not keep whole models or weather files) still say the
+  sampling, and SALib would analyse them without an error. Neither the order of the rows nor their
+  values are checked. To analyse some rows that SALib can analyse on their own (the first trajectories
+  of a plan of Morris, in a study of its convergence), delete the record from them (``del
+  results.attrs['sampling']``, as the error says): they are then analysed with the arguments of the
+  call.
+- The results that do not say their sampling (those of a plan made without those methods or read from
+  a CSV file, the results read from a CSV file, and those of accim before 1.2.0) are analysed with the
+  arguments of the call, as before, and nothing is checked: ``method`` (by default, ``'sobol'`` in
+  ``run_sensitivity_analysis`` and ``'morris'`` in ``run_sensitivity_analysis_by_epw``) and
+  ``num_levels`` (4 by default) must be those of the plan.
+- The results of two sessions joined with ``merge`` say the method and the number of levels (or the
+  rows of the second-order indices) of their plans, when both say the same, and are analysed with
+  them; they do not say a number of samples, so their rows are not counted. If the two plans do not
+  share them, the merged results say no sampling.
+
+.. code-block:: python
+
+    sim.sampling_morris(num_samples=10, num_levels=6, seed=1)
+    sim.run_parametric_simulation(out_dir='sensitivity', processes=4)
+    sim.outputs_param_simulation.attrs['sampling']
+    # {'method': 'morris', 'num_samples': 10, 'num_levels': 6, 'seed': 1}
+    indices = sim.run_sensitivity_analysis()         # Morris, with 6 levels
+    sim.run_sensitivity_analysis(method='sobol')     # ValueError: the plan is one of sampling_morris()
+
+Since accim 1.2.0, ``sampling_sobol`` draws its plan with ``SALib.sample.sobol``
+(``SALib.sample.saltelli``, which accim used before, is deprecated in SALib). The plan has the same
+number of rows, but its Sobol sequence is scrambled: without a ``seed`` it is another plan in each
+call, and it is not the plan of accim 1.1.0 for the same ``num_samples`` (which should still be a
+power of 2).
 
 Decision support and sessions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1267,7 +1326,8 @@ Decision support and sessions
 - ``run_robustness_analysis`` simulates chosen solutions again with other weather files. It needs a
   session with the model, outputs and parameters of the study.
 - ``merge`` and ``merge_all`` join the results of several sessions, and ``compare_with`` checks
-  whether two runs give the same results.
+  whether two runs give the same results (the sampling that the results say is not compared, unless
+  its ``ignore_attr_keys`` leaves ``'sampling'`` out).
 - ``set_category_mapping`` adds columns derived from the names of the weather files and models (for
   example city and scenario) to group the results, and ``build_simulation_summary`` summarises what
   was simulated.

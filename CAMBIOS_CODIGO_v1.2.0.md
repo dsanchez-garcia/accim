@@ -5252,3 +5252,119 @@ diciembre):
   `Schedule:Compact` con eppy 0.6.7 y 1,0 ms con eppy 0.5.69); la revisión de las consignas del ATHB en modo mixto; la
   hoja de cálculo de la tabla completa de consignas; y qué debe decir `TODO.md` del estudio del bloque F y del mensaje
   a Ruiji Sun.
+
+
+## 100. El análisis de sensibilidad es el del muestreo del plan, con semilla y con `SALib.sample.sobol`
+
+El único trabajo nuevo de los veredictos de la sección 99 (su punto 5). El autor decidió los tres cambios; cómo se
+hacen son elecciones de la implementación, provisionales, anotadas en `notes/decisions.md`.
+
+**El fallo.** `run_sensitivity_analysis` tomaba el método y el número de niveles de sus argumentos, y SALib no
+distingue el plan de un muestreo del de otro. Medido con SALib 1.5.2, tres parámetros y una salida conocida (x1 + 4·x2
++ 0,5·x3²), ninguno de estos análisis da error:
+
+| Resultados de | Analizados como | Lo que sale |
+|---|---|---|
+| Un plan de Morris de 16 filas | Sobol | Índices de primer orden 0,01, −0,12 y 1,43 |
+| Un plan de Sobol de 64 filas | Morris | mu* de 5,72, 8,41 y 5,61 (con un plan de Morris: 1,0, 8,0 y 0,667) |
+| Un plan de Morris de 4 niveles | Morris con `num_levels=6` | mu* de 1,111, 8,889 y 0,741 |
+| Un plan de Sobol de dos parámetros, con las filas de segundo orden | Sobol con `calc_second_order=False` | Índices totales 0,471 y 1,374, en vez de 0,021 y 0,872 |
+
+**Qué cambia.**
+
+- Cada método de muestreo escribe en su plan con qué método se hizo y con qué argumentos:
+  `parameters_values_df.attrs['sampling']`, por ejemplo `{'method': 'morris', 'num_samples': 10, 'num_levels': 4,
+  'seed': 1}`.
+- `run_parametric_simulation` lo copia a sus resultados (`outputs_param_simulation.attrs['sampling']`). Lo conservan
+  los archivos Pickle y JSON de los resultados y los puntos de control de la ejecución; un CSV no tiene dónde
+  guardarlo.
+- `run_sensitivity_analysis` y `run_sensitivity_analysis_by_epw` toman de ahí el método y el número de niveles: ya no
+  hace falta pasar `method` ni `num_levels`.
+- Dan un `ValueError` si se pide otro método, otro número de niveles, `calc_second_order=False` con un plan de
+  `sampling_sobol`, o si el plan es de otro muestreo (`sampling_lhs`, `sampling_full_factorial`, `sampling_full_set`).
+- Los resultados que no dicen su muestreo (los de un plan propio o de un CSV, y los de accim anterior a 1.2.0) se
+  analizan como antes, con los argumentos de la llamada.
+- Una tabla que dice ser el plan de Sobol o de Morris tiene que tener sus filas. pandas conserva los `attrs` cuando se
+  eligen filas de una tabla, así que la mitad de un plan, o los mejores resultados, seguirían diciendo que son el plan
+  entero. accim cuenta las filas por edificio y archivo de clima: a un plan con otras filas lo trata como a uno que no
+  dice su muestreo, con un aviso, y rechaza el análisis de unos resultados con otras filas. Solo se cuenta el número
+  de filas, no su orden ni sus valores.
+- `merge` deja en los resultados unidos lo que necesita su análisis (el método y los niveles), nunca el número de
+  muestras ni la semilla de una de las dos sesiones.
+- Los comparadores de dos ejecuciones (`compare_with` y los demás) no comparan el muestreo por defecto: los resultados
+  de un plan y los del mismo plan leído de un CSV son los mismos resultados.
+- `sampling_morris` y `sampling_sobol` aceptan `seed`: con ella el plan es el mismo en cada ejecución. Por defecto es
+  `None`.
+- `sampling_sobol` hace su plan con `SALib.sample.sobol` en vez de con `SALib.sample.saltelli`, que SALib anuncia que
+  retirará. **Sus planes cambian**: tienen las mismas filas, pero no son los de accim 1.1.0 para el mismo
+  `num_samples`, y sin semilla el plan es otro en cada llamada (antes era siempre el mismo).
+
+**Por qué en el plan y no en el objeto.** La entrada de `TODO.md` decía que el objeto recordara el muestreo. Un
+atributo del objeto sería el muestreo del último plan hecho, que no siempre es el que se simula:
+`run_parametric_simulation(df=...)` acepta cualquier plan, y el cuaderno 05 hace uno de Sobol y otro de Morris y
+simula uno de ellos. Además, los resultados cargados en otra sesión no lo tendrían.
+
+**Otro fallo, encontrado de paso: el filtro m-n.** Con el filtro puesto, `sampling_sobol` y `sampling_morris` avisan
+de que no se aplica a sus planes, y la documentación dice que no se filtran. Pero `run_parametric_simulation` filtraba
+todos los planes, y `set_mn_filter` llamado después del muestreo también: de las 64 filas de un plan de Sobol quedaban
+24 para simular, y sus resultados ya no eran los de un plan que SALib pueda analizar. Ahora los planes que dicen ser
+de Sobol o de Morris se simulan enteros, con un aviso. Las mismas filas en un plan que no lo dice se filtran como
+antes.
+
+**Revisión independiente antes del commit.** Un subagente revisó el cambio leyendo el código y ejecutando sus propios
+scripts, sin modificar nada. Encontró cinco fallos, todos reproducidos y arreglados aquí, cada uno con un test que
+falla sin su arreglo:
+
+- Las filas elegidas de un plan seguían diciendo su muestreo: el filtro m-n no se les aplicaba y sus resultados se
+  analizaban sin error (los 8 mejores de los 16 resultados de un plan de Morris dan mu* de 4,208, 1,417 y 0,917; el
+  plan entero, 1,0, 8,0 y 0,667). Lo arregla contar las filas.
+- Los comparadores daban por distintos los resultados de un plan y los del mismo plan leído de su CSV, porque solo los
+  primeros dicen su muestreo.
+- `merge` dejaba el registro entero de un plan para las filas de dos planes distintos hechos con la misma llamada sin
+  semilla.
+- Las filas que el filtro m-n había excluido del plan anterior se quedaban guardadas con un plan de Sobol o de Morris,
+  del que no se excluye ninguna.
+- `sampling_morris` con una semilla que es un entero de numpy se paraba con el error de SALib.
+
+De paso, un fallo anterior a este cambio: `run_sensitivity_analysis_by_epw` dejaba la sesión con los resultados de un
+solo archivo de clima si el análisis de ese archivo se paraba.
+
+**Segunda revisión independiente, de los arreglos.** Otro subagente revisó el cambio ya corregido, también sin
+modificar nada. No encontró fallos en lo que el código calcula ni estudios que funcionaran y hayan dejado de hacerlo:
+28 estudios sin planes de Sobol ni de Morris dan los mismos planes, resultados y avisos que con el código anterior. Lo
+que encontró, todo reproducido:
+
+- Arreglado: en una sesión cargada desde los resultados de varios edificios, el recuento de filas contaba el edificio
+  como un parámetro más y decía que a unos resultados completos les faltaban filas.
+- Arreglado: el error de los resultados sin las filas de su plan no decía cómo analizar unas filas que SALib sí puede
+  analizar solas, como las primeras trayectorias de un plan de Morris en un estudio de convergencia. Ahora lo dice: se
+  borra `attrs['sampling']` de esas filas y se analizan con los argumentos de la llamada.
+- Arreglado, sin poder medirlo con otro pandas: el recuento de filas por edificio y archivo de clima dependía del
+  valor por defecto de pandas para las columnas categóricas. Ahora pide `observed=True`.
+- Documentado: un plan de Sobol o de Morris leído de un CSV no dice su muestreo, así que el filtro m-n lo filtra como
+  cualquier plan propio. La documentación decía que esos planes se simulan enteros, sin esa condición.
+- Sin cambiar: al reanudar una ejecución con el filtro m-n puesto y el plan leído de un CSV, el filtro anuncia las
+  filas que deja de ese plan y la ejecución sigue después con el plan entero del punto de control, con el aviso que lo
+  dice. Los resultados son los correctos; el mensaje del filtro habla del plan dado, no del que se simula.
+
+**Comprobado.**
+
+- Con las salidas lineales de un test y 128 muestras, los índices de Sobol del plan de antes quedaban como mucho a
+  0,0062 de los exactos; los de los planes de 300 semillas de `SALib.sample.sobol`, como mucho a 0,043 (0,006 de
+  media). La tolerancia del test, 0,08, se cumple con las 300.
+- pandas 3.0.3 conserva los `attrs` de una tabla al copiarla, filtrarla, renombrar columnas y guardarla en Pickle; no
+  al unirla con `merge`.
+- El cuaderno 05 se ha vuelto a ejecutar con el código nuevo: sus planes llevan semilla, el análisis toma el método
+  del plan y muestra el error del otro método.
+
+**Tests.** 21 nuevos en `tests/parametric_and_optimisation/test_sampling_plans.py`, sin EnergyPlus, y tres más en
+`test_mn_filter.py` (cuatro casos). Con el código del commit anterior fallan todos menos los tres que solo prueban el
+módulo nuevo, y 36 piezas del código nuevo, quitadas de una en una, hacen fallar cada una algún test. Los dos tests
+con EnergyPlus de `test_set_setpoints_sensitivity.py` simulaban un plan de Morris distinto en cada ejecución; ahora
+simulan el de una semilla.
+
+**Qué queda abierto**, para el autor: aceptar o cambiar las elecciones de la implementación (`notes/decisions.md`),
+entre ellas guardar el muestreo en el plan y en los resultados, rechazar los planes de otros muestreos, la semilla
+`None` por defecto, el arreglo del filtro m-n, contar las filas de las tablas que dicen su muestreo y que los
+comparadores no lo comparen; y si `setup.py` debe pedir una versión mínima de SALib (necesita una con
+`SALib.sample.sobol`; la del servidor, 1.5.2, la tiene).

@@ -63,6 +63,7 @@ from accim.parametric_and_optimisation.file_cleanup import normalize_sim_file_cl
 from accim.parametric_and_optimisation._pareto import non_dominated_mask
 import accim.parametric_and_optimisation.params_dicts as params_dicts
 import accim.parametric_and_optimisation.set_setpoints as set_setpoints
+import accim.parametric_and_optimisation.sampling_plans as sampling_plans
 allowed_output_freqs = Literal['timestep', 'hourly', 'daily', 'monthly', 'runperiod']
 
 # Default coefficients of the custom comfort model (comfort_standard 99), those of ASHRAE 55 with 80 % acceptability:
@@ -702,7 +703,9 @@ def compare_simulation_instances(
         are inferred from ``df.attrs['outputs_names']``.
     :param ignore_columns: columns to drop before comparing.
     :param compare_attrs: when ``True``, compare ``DataFrame.attrs`` metadata.
-    :param ignore_attr_keys: attr keys ignored when ``compare_attrs=True``.
+    :param ignore_attr_keys: attr keys ignored when ``compare_attrs=True``. By default, ``'idf_backup_path'`` and
+        ``'sampling'`` (the sampling of the plan, which the results say since accim 1.2.0 and those of a CSV file
+        do not keep).
     :param inputs_mismatch_strategy: fallback strategy when input batteries differ.
         - ``strict``: do not attempt fallback matching.
         - ``auto``: prefer nearest matching by reference columns; fallback to row order.
@@ -1537,7 +1540,9 @@ def compare_simulation_instances(
     }
     if compare_attrs:
         if ignore_attr_keys is None:
-            ignore_attr_keys = ['idf_backup_path']
+            # The sampling of the plan (since accim 1.2.0) is not a result: the results of a CSV file, or those of
+            # accim before 1.2.0, do not say it, and are the same results
+            ignore_attr_keys = ['idf_backup_path', sampling_plans.ATTR]
         ignore_attr_keys_set = {str(k) for k in ignore_attr_keys}
 
         left_attrs = {
@@ -2196,7 +2201,7 @@ class SimulationComparisonSession:
         compare_attrs : bool
             Whether to compare dataframe/object attrs in reports.
         ignore_attr_keys : Optional[list[str]]
-            Attr keys excluded when `compare_attrs` is enabled.
+            Attr keys excluded when `compare_attrs` is enabled (by default, `'idf_backup_path'` and `'sampling'`).
         inputs_mismatch_strategy : Literal['strict', 'auto', 'nearest', 'row_order']
             Strategy used when input rows are not aligned.
         reference_columns : Optional[list[str]]
@@ -6818,7 +6823,11 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
           ``sampling_full_factorial`` and ``sampling_custom`` drop the combinations outside the
           band from ``parameters_values_df`` (they are kept in ``mn_filter_excluded_df``), and
           ``run_parametric_simulation`` never simulates them. Sobol and Morris samples are not
-          filtered, because the sensitivity analysis needs the complete sample.
+          filtered, because the sensitivity analysis needs the complete sample:
+          ``run_parametric_simulation`` simulates their plans whole (since accim 1.2.0, in which
+          the plan says its sampling; before, their rows outside the band were dropped there).
+          A plan that does not say its sampling (one read from a CSV file, for instance) is
+          filtered as any other, also when its rows are those of a plan of Sobol or of Morris.
         - Optimisation: ``run_optimisation`` maps the custom_intercept proposed by the algorithm linearly
           from its range onto the interval of n inside the band for the proposed custom_slope, so
           every evaluated combination lies inside the band. The results show the simulated n.
@@ -6901,6 +6910,20 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         mn_filter = getattr(self, 'mn_filter', None)
         if mn_filter is None or not isinstance(df, pd.DataFrame) or df.empty:
             return df
+        df = self._drop_sampling_of_other_rows(df, context=context)
+        if sampling_plans.is_sensitivity_plan(df):
+            # A plan of sampling_sobol or of sampling_morris (it says so since accim 1.2.0) is simulated whole, as
+            # those methods warn: the sensitivity analysis needs every row of it
+            warnings.warn(
+                f'{context}: the m-n filter is not applied to the plan of '
+                f'sampling_{sampling_plans.sampling_of(df)["method"]}, because the sensitivity analysis needs the '
+                'complete sample.',
+                UserWarning,
+            )
+            if store_excluded:
+                # None of its rows is excluded: those of the plan before are not of this one
+                self.mn_filter_excluded_df = None
+            return df
         if 'custom_slope' not in df.columns or 'custom_intercept' not in df.columns:
             warnings.warn(
                 f'{context}: the m-n filter is set, but the plan has no custom_slope and custom_intercept columns; '
@@ -6926,6 +6949,56 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         if kept.empty:
             raise ValueError(f'{context}: all (custom_slope, custom_intercept) combinations are outside the m-n band.')
         return kept
+
+    def _drop_sampling_of_other_rows(self, df: pd.DataFrame, context: str) -> pd.DataFrame:
+        """Takes from a plan the sampling that it says, when its rows are not those of the plan of that sampling.
+
+        pandas keeps the attrs of a table in the tables made from it, so the rows chosen from a plan of
+        ``sampling_sobol`` or of ``sampling_morris`` still say that sampling: the m-n filter would not be applied to
+        them, and their results would be analysed as those of the plan. Such a plan is taken as one that does not
+        say its sampling, with a warning (since accim 1.2.0).
+
+        Parameters
+        ----------
+        df : pd.DataFrame
+            Simulation plan.
+        context : str
+            Label used in the warning.
+
+        Returns
+        -------
+        pd.DataFrame
+            df, or a copy of it without ``attrs['sampling']`` if it has not as many rows as the plan of that
+            sampling for each building and weather file (``sampling_plans.has_the_rows_of_its_plan``).
+
+        Usage
+        -----
+        Internal helper used by ``sampling_custom``, the m-n filter and ``run_parametric_simulation``.
+
+        Examples
+        --------
+        df = self._drop_sampling_of_other_rows(df, context='sampling_custom')
+        """
+        # The parameters of the plan: the inputs of the problem, but for the building (that of a session loaded from
+        # the results of several buildings has it among them)
+        num_vars = sampling_plans.number_of_parameters(self._get_problem_input_names())
+        if not isinstance(df, pd.DataFrame) or num_vars == 0:
+            return df
+        if sampling_plans.has_the_rows_of_its_plan(df, num_vars):
+            return df
+        sampling = sampling_plans.sampling_of(df)
+        found = ', '.join(str(rows) for rows in sorted(set(sampling_plans.rows_of_each_group(df))))
+        warnings.warn(
+            f'{context}: the plan says that sampling_{sampling["method"]}(num_samples={sampling["num_samples"]}) '
+            f'drew it, but it has {found} rows for each building and weather file, not the '
+            f'{sampling_plans.plan_rows(sampling, num_vars)} of that plan (rows were removed or added). It is taken '
+            'as a plan that does not say its sampling: the m-n filter, if one is set, is applied to it, and its '
+            'results do not say a sampling.',
+            UserWarning,
+        )
+        df = df.copy()
+        del df.attrs[sampling_plans.ATTR]
+        return df
 
     def _apply_mn_filter_to_samples(self, context: str) -> None:
         """Applies the m-n filter to ``parameters_values_df`` after sampling.
@@ -7033,6 +7106,8 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
                 'complete sample.',
                 UserWarning,
             )
+            # None of the rows of this plan is excluded: those of the plan before are not of this one
+            self.mn_filter_excluded_df = None
 
     def _build_mn_filter_mapping(self):
         """Builds the mapping of custom_intercept into the m-n band used by ``run_optimisation``.
@@ -7158,12 +7233,20 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
                 parameters_values_df = bf_accim.drop_invalid_param_combinations(parameters_values_df)
         self.parameters_values_df = parameters_values_df
         self._apply_mn_filter_to_samples('sampling_full_set')
+        sampling_plans.record_sampling(self.parameters_values_df, 'full_set')
 
     def sampling_custom(self, custom_plan: Union[List[dict], dict, pd.DataFrame]):
         """Sets a custom simulation plan.
         :param custom_plan: A pandas DataFrame, a list of dictionaries, or a dictionary mapping IDFs to EPWs.
             Example list: [{'idf': 'Building_A', 'epw': 'seville.epw'}, {'idf': 'Building_B', 'epw': 'madrid.epw'}]
             Example dict: {'Building_A': 'seville.epw', 'Building_B': ['madrid_2024.epw', 'madrid_2025.epw']}
+
+        A plan given as a DataFrame keeps its attrs, so one drawn by another sampling method (of this object or of
+        another one) still says its sampling (``custom_plan.attrs['sampling']``, since accim 1.2.0), which
+        ``run_sensitivity_analysis`` reads from the results; the sampling of the other plans is not known. The rows
+        chosen from a plan of ``sampling_sobol`` or of ``sampling_morris`` say its sampling too (pandas keeps the
+        attrs), and are not that plan: a table that has not as many rows as the plan that it says, for each building
+        and weather file, is taken as a plan that does not say its sampling, with a warning.
         
         Usage
         -----
@@ -7187,6 +7270,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         # A plan with the parameter names of accim 0.x keeps working, with a DeprecationWarning
         self.parameters_values_df = params_dicts.rename_legacy_parameter_columns(
             self.parameters_values_df, 'custom_plan')
+        self.parameters_values_df = self._drop_sampling_of_other_rows(self.parameters_values_df, 'sampling_custom')
         self._apply_mn_filter_to_samples('sampling_custom')
 
     def _expand_samples_with_buildings_and_epws(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -7246,6 +7330,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             raise KeyError('sampling_full_factorial method can only be used with range descriptors.')
         self.parameters_values_df = self._expand_samples_with_buildings_and_epws(parameters_values_df)
         self._apply_mn_filter_to_samples('sampling_full_factorial')
+        sampling_plans.record_sampling(self.parameters_values_df, 'full_factorial', level=level)
 
     def sampling_lhs(self, num_samples: int, mn_filter_mode: str = 'inside'):
         """Uses Latin Hypercube Sampling to make samples, where the total number is specified in the num_samples argument,
@@ -7277,6 +7362,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             parameters_values_df = self._sample_mn_inside_band(parameters_values_df, context='sampling_lhs')
         self.parameters_values_df = self._expand_samples_with_buildings_and_epws(parameters_values_df)
         self._apply_mn_filter_to_samples('sampling_lhs')
+        sampling_plans.record_sampling(self.parameters_values_df, 'lhs', num_samples=num_samples)
 
     def _get_salib_problem(self) -> dict:
         """Internal method to build the SALib problem dictionary based on besos parameters.
@@ -7300,14 +7386,22 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         problem = {'num_vars': len(names), 'names': names, 'bounds': bounds}
         return problem
 
-    def sampling_sobol(self, num_samples: int=128):
+    def sampling_sobol(self, num_samples: int=128, seed: Optional[int]=None):
         """Uses Saltelli's extension of the Sobol sequence to generate samples for Sensitivity Analysis.
         The samples are saved into a pandas DataFrame, stored in an internal variable named parameters_values_df.
         Requires SALib to be installed.
+
+        Since accim 1.2.0, the plan is drawn with ``SALib.sample.sobol`` (``SALib.sample.saltelli``, which accim used
+        before, is deprecated in SALib): its Sobol sequence is scrambled, so the plan is another one in each call
+        unless a ``seed`` is given, and it is not that of accim 1.1.0 for the same ``num_samples``. The plan says its
+        sampling (``parameters_values_df.attrs['sampling']``), which ``run_parametric_simulation`` copies to its
+        results and ``run_sensitivity_analysis`` reads there.
         
         :param num_samples: an integer; represents the number of samples to generate.
             The total number of samples generated will be num_samples * (2 * num_vars + 2).
             For Sobol, num_samples should preferably be a power of 2 (e.g. 64, 128, 256, 512, 1024).
+        :param seed: an integer, with which the plan is the same in every call; None (default) for another plan in
+            each call.
         
         Usage
         -----
@@ -7315,28 +7409,37 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         
         Examples
         --------
-        result = self.sampling_sobol(num_samples=...)
+        result = self.sampling_sobol(num_samples=..., seed=...)
         """
         if not self.descriptors_has_range:
             raise KeyError('sampling_sobol method can only be used with range descriptors.')
         try:
-            from SALib.sample import saltelli
+            from SALib.sample import sobol as sobol_sampler
         except ImportError:
-            raise ImportError('SALib is required for Sensitivity Analysis. Install it with: pip install SALib')
+            raise ImportError('SALib (with its module SALib.sample.sobol) is required for Sensitivity Analysis. '
+                              'Install or update it with: pip install --upgrade SALib')
         problem = self._get_salib_problem()
-        samples = saltelli.sample(problem, num_samples)
+        samples = sobol_sampler.sample(problem, num_samples, calc_second_order=True, seed=seed)
         parameters_values_df = pd.DataFrame(samples, columns=problem['names'])
         self.parameters_values_df = self._expand_samples_with_buildings_and_epws(parameters_values_df)
+        sampling_plans.record_sampling(self.parameters_values_df, 'sobol', num_samples=num_samples,
+                                       calc_second_order=True, seed=sampling_plans.seed_of_record(seed))
         self._warn_mn_filter_not_applied('sampling_sobol')
 
-    def sampling_morris(self, num_samples: int=100, num_levels: int=4):
+    def sampling_morris(self, num_samples: int=100, num_levels: int=4, seed: Optional[int]=None):
         """Uses Morris' method to generate samples for Sensitivity Analysis.
         The samples are saved into a pandas DataFrame, stored in an internal variable named parameters_values_df.
         Requires SALib to be installed.
+
+        The trajectories are random: the plan is another one in each call unless a ``seed`` is given (since accim
+        1.2.0). The plan says its sampling and its number of levels (``parameters_values_df.attrs['sampling']``), which
+        ``run_parametric_simulation`` copies to its results and ``run_sensitivity_analysis`` reads there.
         
         :param num_samples: an integer; represents the number of trajectories (N).
             The total number of samples generated will be num_samples * (num_vars + 1).
         :param num_levels: number of grid levels.
+        :param seed: an integer, with which the plan is the same in every call; None (default) for another plan in
+            each call.
         
         Usage
         -----
@@ -7344,7 +7447,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         
         Examples
         --------
-        result = self.sampling_morris(num_samples=..., num_levels=...)
+        result = self.sampling_morris(num_samples=..., num_levels=..., seed=...)
         """
         if not self.descriptors_has_range:
             raise KeyError('sampling_morris method can only be used with range descriptors.')
@@ -7353,9 +7456,12 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         except ImportError:
             raise ImportError('SALib is required for Sensitivity Analysis. Install it with: pip install SALib')
         problem = self._get_salib_problem()
-        samples = morris_sampler.sample(problem, N=num_samples, num_levels=num_levels)
+        seed = sampling_plans.seed_of_call(seed)
+        samples = morris_sampler.sample(problem, N=num_samples, num_levels=num_levels, seed=seed)
         parameters_values_df = pd.DataFrame(samples, columns=problem['names'])
         self.parameters_values_df = self._expand_samples_with_buildings_and_epws(parameters_values_df)
+        sampling_plans.record_sampling(self.parameters_values_df, 'morris', num_samples=num_samples,
+                                       num_levels=num_levels, seed=sampling_plans.seed_of_record(seed))
         self._warn_mn_filter_not_applied('sampling_morris')
 
     # ------------------------------------------------------------------
@@ -9918,6 +10024,11 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             # A plan with the parameter names of accim 0.x keeps working, with a DeprecationWarning
             df = params_dicts.rename_legacy_parameter_columns(df, "The plan 'df'")
 
+        # The sampling of the plan, if it says it (since accim 1.2.0): the results keep it for the sensitivity analysis.
+        # The rows chosen from a plan of Sobol or of Morris say its sampling too (pandas keeps the attrs) and are not
+        # that plan: theirs is taken as one that does not say it
+        df = self._drop_sampling_of_other_rows(df, context='run_parametric_simulation')
+        plan_sampling = sampling_plans.sampling_of(df)
         df = self._filter_plan_by_mn_filter(df, context='run_parametric_simulation')
         if getattr(self, 'is_hook_setpoints', False):
             # The hook of the rows whose setpoints (those of the SET, of the ATHB or of the PMV) cross each other
@@ -10030,6 +10141,15 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
                         UserWarning,
                     )
                     df = checkpoint_input_plan
+                    plan_sampling = sampling_plans.sampling_of(df)
+            elif plan_sampling is None:
+                # The same plan, read from a file that has not its attrs: its sampling is that of the checkpoint
+                plan_sampling = sampling_plans.sampling_of(checkpoint_input_plan)
+
+        if plan_sampling is not None and sampling_plans.sampling_of(df) != plan_sampling:
+            # The plan of the checkpoints says its sampling too
+            df = df.copy()
+            df.attrs[sampling_plans.ATTR] = dict(plan_sampling)
 
         grouped_dfs = self._prepare_dataframe_for_buildings(df=df, epws=epws)
         
@@ -10364,6 +10484,9 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         elif hasattr(self, 'parameters_names') and hasattr(self, 'outputs_names'):
             outputs_param_simulation.attrs['parameters_names'] = self.parameters_names + self._get_external_input_names()
             outputs_param_simulation.attrs['outputs_names'] = self.outputs_names
+        if plan_sampling is not None:
+            # The sampling of the plan (since accim 1.2.0), which run_sensitivity_analysis reads from the results
+            outputs_param_simulation.attrs[sampling_plans.ATTR] = dict(plan_sampling)
             
         self.outputs_param_simulation = outputs_param_simulation
         # The new results are in J, even if the previous ones were normalised.
@@ -11671,6 +11794,12 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             else:
                 merged_df = pd.concat([self_df, other_df], ignore_index=True)
                 merged_df.attrs.update(self_df.attrs)   # self attrs win
+                # ... but for the sampling of the plan (since accim 1.2.0): the rows of two plans are those of plans
+                # of a sampling only if both were drawn with it, and are not those of the plan of either
+                merged_df.attrs.pop(sampling_plans.ATTR, None)
+                merged_sampling = sampling_plans.merged_sampling(self_df, other_df)
+                if merged_sampling is not None:
+                    merged_df.attrs[sampling_plans.ATTR] = merged_sampling
                 setattr(self, attr, merged_df)
 
         # ── Merge scalar / dict metadata ───────────────────────────────────────

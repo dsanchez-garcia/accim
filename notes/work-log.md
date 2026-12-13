@@ -15,6 +15,76 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-13 — The sensitivity analysis is that of the sampling of the plan, with a seed for its plans and `SALib.sample.sobol` (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the only new work of the verdicts of the entry below (their point 5; [[../TODO.md]], the entry "The
+  sensitivity analysis: the sampling of each plan remembered, a seed for the plans of Morris, and
+  `SALib.sample.sobol`"): `run_sensitivity_analysis` took its method and its number of levels from its arguments, and
+  SALib analyses the results of the plan of another sampling without an error when the number of rows fits;
+  `sampling_morris` had no seed; and `sampling_sobol` drew its plan with `SALib.sample.saltelli`, which SALib
+  announces that it will remove.
+- **Affected files**: `accim/parametric_and_optimisation/sampling_plans.py` (new),
+  `accim/parametric_and_optimisation/main.py`, `accim/parametric_and_optimisation/analysis.py`,
+  `tests/parametric_and_optimisation/test_sampling_plans.py` (new),
+  `tests/parametric_and_optimisation/test_mn_filter.py`,
+  `tests/parametric_and_optimisation/test_set_setpoints_sensitivity.py`,
+  `tests/parametric_and_optimisation/test_sensitivity_analysis_by_epw.py`,
+  `docs/source/parametric_and_optimisation.rst`, `docs/source/api/accim.parametric_and_optimisation.rst`, notebook 05
+  of the examples of the parametric module (the notebook and its page of the documentation), `CHANGELOG.md`,
+  `DEVLOG.md`, `TODO.md`, `notes/decisions.md`, `notes/work-log.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 100).
+- **Finding or decision**: (1) The sampling is written in the plan and in the results, not in the object: each
+  sampling method writes which one drew the plan, and with which arguments, in the attrs of its DataFrame
+  (`attrs['sampling']`), and `run_parametric_simulation` copies it to its results, which their Pickle and JSON files
+  and the plan of the checkpoints keep. An attribute of the object would be the sampling of the last plan drawn, which
+  is not always the plan that is simulated. (2) `run_sensitivity_analysis` and `run_sensitivity_analysis_by_epw` take
+  the method and the number of levels from there, and raise a `ValueError` for another method, for another number of
+  levels, for `calc_second_order=False` with a plan of `sampling_sobol`, and for the plans of the other sampling
+  methods; the results that do not say their sampling are analysed with the arguments of the call, as before. (3)
+  `sampling_morris` and `sampling_sobol` take a seed (`None` by default), and the second one draws its plan with
+  `SALib.sample.sobol`: its plans are not those of accim 1.1.0, and without a seed they are others in each call. (4) A
+  defect found with it and fixed: with the m-n filter set, `run_parametric_simulation` filtered the plans of Sobol and
+  of Morris too (24 of the 64 rows of one of Sobol were left), against what the documentation and the warnings of
+  their sampling methods said; the plans that say their sampling are now simulated whole. (5) An independent review of
+  the change before its commit (a subagent, which changed nothing) found five defects of it, reproduced and fixed
+  here: the rows chosen from a plan said its sampling, since pandas keeps the attrs in them (the record of a plan of
+  Sobol or of Morris tells its number of rows, and accim counts them: a plan with other rows is taken as one that does
+  not say its sampling, with a warning, and the analysis of such results is refused); the comparators of two runs told
+  the results that say their sampling from the same results without it (they do not compare it by default); `merge`
+  kept the record of one plan for the rows of two (it keeps what their analysis needs); the rows that the m-n filter
+  had excluded from the plan before were left with a plan of Sobol or of Morris; and `sampling_morris` stopped with a
+  seed that is an integer of numpy. With them, `run_sensitivity_analysis_by_epw` puts the results of the session back
+  when the analysis of a weather file stops. (6) A second independent review, of the change with those fixes, found no
+  defect in what the code calculates and no study that worked and does not now. Of what it found, three things are
+  fixed here (the building, counted as a parameter of the plan in a session loaded from the results of several
+  buildings; the error of the rows, which did not tell how to analyse the first trajectories of a plan; and the
+  grouping of a categorical column, which depended on the default of pandas), one is documented (a plan of Sobol or of
+  Morris read from a CSV file is filtered as any other) and one is left as it is (the message of the m-n filter in a
+  resumed run with such a plan).
+  ([[decisions.md#2026-12-13 — The sensitivity analysis: the sampling that the plans and the results say|the decision]]:
+  the three changes, by the author; the choices of the implementation, provisional.)
+- **Validation**: the new tests fail with the code of the commit before: with the new module alone next to the
+  `main.py` and the `analysis.py` of before, 26 of the 49 tests of the four files (18 of the 21 of the new file, whose
+  other 3 test the module alone, the 4 new ones of the m-n filter and the 4 that now give a seed); and each of 36
+  pieces of the new code taken out, one at a time, makes a new test fail (the detail, in [[../DEVLOG.md]]). The whole
+  suite (`tests/core` and `tests/parametric_and_optimisation`, on a copy of the tree, eppy 0.5.69): 2584 passed and 1
+  skipped, without a failure, in 1 h 20 min 44 s, the 2560 tests of the commit before and the 25 of this one. The docs
+  build: exit 0 in 2 min 8 s, `build succeeded, 47 warnings.`; its log is that of the build of the entry below, line
+  by line (without the folders of the copies), but for the numbers of the lines of four warnings of before (the
+  `Unexpected indentation` of the docstrings of `set_mn_filter`, which has four more lines above it, and of
+  `compare_simulation_instances`, which has two more) and for the lines of the highlighting of the code (one more,
+  that of the new module, and the percentages of 30 others). Notebook 05: It was run again with the code of this entry
+  (`docs/prepare_parametric_notebooks.py run`: 59 s, without errors, with the 12 simulations of its plan of Morris of
+  seed 1) and exported to its page of the documentation (`export`), whose other outputs are those of this run too (the
+  page was that of a run of 2026-11-02, with accim 1.0.0 in its messages). The run had
+  `PYTHONWARNINGS=ignore:IProgress not found` in its environment: the Python of the server has no ipywidgets, and a
+  first run had the warning of tqdm about it in the output of its first cell, which the page did not have (that of
+  notebook 11, of this pull request, has it).
+- **Next step**: the choices of the implementation of this entry are for the author to accept or change
+  ([[decisions.md#2026-12-13 — The sensitivity analysis: the sampling that the plans and the results say|their record]]),
+  with whether `setup.py` should ask for a minimum version of SALib, and with the new entry of [[../TODO.md]] (the
+  error of the sensitivity analyses of a session loaded from results without its parameters, which does not say what
+  the session lacks; it was so before this change). What the verdicts left for the author is in the entry below.
+
 ## 2026-12-13 — The verdicts of the author on the provisional choices of pull request 12 and on the questions of TODO.md (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the author asked for help to take the decisions that waited for them ("necesito que me ayudes a tomar

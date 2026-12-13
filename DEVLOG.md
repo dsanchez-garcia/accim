@@ -36,6 +36,256 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-13
+#### [done] The sensitivity analysis is that of the sampling of the plan, with a seed for its plans and `SALib.sample.sobol` (branch `claude/parametric-set-setpoints`, #12)
+- Context: the entry of `TODO.md` "The sensitivity analysis: the sampling of each plan remembered, a seed for the
+  plans of Morris, and `SALib.sample.sobol`", found on 2026-12-09 with the sensitivity analysis of the setpoints of
+  the SET and decided by the author on 2026-12-13 (point 5 of the verdicts of the entry below): the sampling of the
+  plan is remembered and `run_sensitivity_analysis` refuses the other method, `sampling_morris` takes a seed, and
+  `sampling_sobol` moves from `SALib.sample.saltelli` to `SALib.sample.sobol`. How it is done is a set of choices of
+  the implementation, provisional (`notes/decisions.md`). The entry leaves `TODO.md`, and a new one enters it, of the
+  second review (below): the error of the sensitivity analyses of a session loaded from results without its
+  parameters.
+- What was wrong, measured (SALib 1.5.2; three parameters and the output x1 + 4·x2 + 0.5·x3², whose second parameter
+  matters most; none of these analyses raises an error):
+  - The results of a plan of Morris of 16 rows (4 trajectories) analysed as those of a plan of Sobol: first-order
+    indices of 0.01, −0.12 and 1.43, and total ones of 0.01, 0.02 and 0.76.
+  - Those of a plan of Sobol of 64 rows analysed as those of a plan of Morris: mu* of 5.72, 8.41 and 5.61 (1.0, 8.0
+    and 0.667 with a plan of Morris).
+  - Those of a plan of Morris of 4 levels analysed with `num_levels=6`: mu* of 1.111, 8.889 and 0.741.
+  - Those of a plan of Sobol of two parameters with the rows of the second-order indices (48 rows) analysed with
+    `calc_second_order=False`: total indices of 0.471 and 1.374, instead of 0.021 and 0.872.
+- Changes:
+  - `accim/parametric_and_optimisation/sampling_plans.py` (new): what a plan says of its sampling. `record_sampling`
+    writes in the attrs of the DataFrame of a plan which sampling method drew it, and with which arguments
+    (`plan.attrs['sampling']`, such as `{'method': 'morris', 'num_samples': 10, 'num_levels': 4, 'seed': 1}`; the
+    numbers of numpy, as those of Python, which the JSON file of the results keeps as numbers); `sampling_of` reads it
+    from a plan or from some results; `is_sensitivity_plan`; `sensitivity_arguments` gives the method, the number of
+    levels and the second-order indices of the analysis of some results (those of their plan when they say it; those
+    of the call otherwise) and raises the `ValueError` of the analyses that are refused; `merged_sampling`, for the
+    results of two sessions put together; `plan_rows`, `rows_of_each_group`, `has_the_rows_of_its_plan` and
+    `check_rows_of_results`, which count the rows of a table that says the sampling of a plan of Sobol or of Morris
+    against those of that plan, for each building and weather file (`num_samples` × (2 × parameters + 2) for a plan of
+    Sobol, and `num_samples` × (parameters + 1) for one of Morris; `number_of_parameters` counts those of a session,
+    without its building and its weather file); and `seed_of_call`.
+  - `accim/parametric_and_optimisation/main.py`. The sampling methods write the sampling of their plan in
+    `parameters_values_df` (`sampling_custom` keeps what the DataFrame that it is given says).
+    `sampling_sobol(num_samples, seed=None)` draws its plan with `SALib.sample.sobol.sample(problem, num_samples,
+    calc_second_order=True, seed=seed)`, and `sampling_morris(num_samples, num_levels, seed=None)` gives its seed to
+    SALib. `run_parametric_simulation` copies the sampling of the plan that it simulates to the attrs of its results
+    (`outputs_param_simulation.attrs['sampling']`), which their Pickle and JSON files keep (`load_outputs_parametric`
+    reads it with them; the CSV file has no place for it). The plan of the checkpoints keeps it: a resumed run that
+    goes on with the plan of its checkpoint has the sampling of that plan, also when the same plan is given from a CSV
+    file. `merge` gives the merged results what the analysis of both sessions needs (the method, and the number of
+    levels or the rows of the second-order indices) when the two say it and it is the same, and no sampling otherwise.
+    A plan that says the sampling of a plan of Sobol or of Morris and has not its rows is taken as one that does not
+    say its sampling, with a warning (`_drop_sampling_of_other_rows`, in `sampling_custom`, in the m-n filter and in
+    `run_parametric_simulation`). `sampling_morris` gives SALib a seed that is an integer of numpy as that of Python.
+    The comparators of two runs (`compare_simulation_instances`, `compare_with` and the others) do not compare the
+    sampling by default: their `ignore_attr_keys` is `['idf_backup_path', 'sampling']`.
+  - `accim/parametric_and_optimisation/analysis.py`. `run_sensitivity_analysis(method=None, ..., num_levels=None)` and
+    `run_sensitivity_analysis_by_epw(method=None, ..., num_levels=None)` take the method and the number of levels from
+    the sampling of the plan of the results, and raise a `ValueError`, before any analysis (and before any file of the
+    second one), for another method, for another number of levels, for `calc_second_order=False` with the results of a
+    plan of `sampling_sobol`, for the results of a plan of `sampling_lhs`, `sampling_full_factorial` or
+    `sampling_full_set`, and for the results that say the sampling of a plan of Sobol or of Morris and have not as
+    many rows as that plan for each building and weather file (in the second method, after its `data_filter`). The
+    results that do not say their sampling are analysed with the arguments of the call, with the defaults of before
+    (`'sobol'` in the first method and `'morris'` in the second one; 4 levels). `run_sensitivity_analysis_by_epw` puts
+    the results of all the weather files back in the session when the analysis of one of them stops.
+  - What changes for a study: a call with the method and the number of levels of the plan gives what it gave.
+    `run_sensitivity_analysis()` without a method after a plan of Morris gave the indices of Sobol of its rows (or the
+    error of SALib, when their number did not fit), and gives now those of Morris; `run_sensitivity_analysis_by_epw()`
+    without a method after a plan of Sobol analysed it as one of Morris, without an error (the rows of a plan of Sobol
+    are always a whole number of trajectories), and analyses it now as one of Sobol. The plan of `sampling_sobol` has
+    the same number of rows, but it is not that of accim 1.1.0 for the same `num_samples`, and without a seed it is
+    another one in each call (it was always the same).
+  - Docs: `docs/source/parametric_and_optimisation.rst` (*Sensitivity analysis*, rewritten, with an example; the table
+    of the samplings, and a paragraph on the seeds, on what a plan says of its sampling and on the rows chosen from
+    it; the example of the sensitivity analysis of the setpoints of the SET; the m-n filter; `compare_with`) and the
+    new module in the page of the API (`docs/source/api/accim.parametric_and_optimisation.rst`). Notebook 05
+    (*Sampling strategies and sensitivity analysis*): its plans have seeds, its analysis takes the method from the
+    plan and shows the error of the other one, and its text no longer says that the analysis uses the settings of the
+    last sampling method (it used the arguments of the call). It was run again with the code of this entry
+    (`docs/prepare_parametric_notebooks.py run`: 59 s, without errors, with the 12 simulations of its plan of Morris
+    of seed 1) and exported to its page of the documentation (`export`), whose other outputs are those of this run too
+    (the page was that of a run of 2026-11-02, with accim 1.0.0 in its messages). The run had
+    `PYTHONWARNINGS=ignore:IProgress not found` in its environment: the Python of the server has no ipywidgets, and a
+    first run had the warning of tqdm about it in the output of its first cell, which the page did not have (that of
+    notebook 11, of this pull request, has it).
+  - Tests. `tests/parametric_and_optimisation/test_sampling_plans.py` (new, 21, without EnergyPlus; the outputs are a
+    known function of the parameters): what each sampling method writes in its plan; the plans of a seed (those of
+    SALib with that seed; another plan without one), and the plan of Sobol without the warning of
+    `SALib.sample.saltelli`; the results of a plan of Morris of 16 rows and 6 levels, analysed as such without
+    arguments (the indices of SALib with those arguments, digit by digit), and the errors of `method='sobol'` and of
+    `num_levels=4`; those of a plan of Sobol, and the errors of `method='morris'` and of `calc_second_order=False`;
+    the errors with the plans of the other samplings; the results that do not say their sampling, analysed with the
+    arguments of the call and the defaults of before; the analysis of each weather file, with the method of the plan
+    and its files; the arguments of the analysis of each sampling, and the sampling of two tables put together; the
+    merged results of two sessions (`merge`, which had no test), and their analysis; and, with a worker that simulates
+    nothing, `run_parametric_simulation`: its results say the sampling of the plan of the session or of the plan that
+    it is given, their Pickle and JSON files keep it and the CSV file does not, and a resumed run has the sampling of
+    the plan of its checkpoint, which the checkpoint of each run keeps for the next one. And, for the fixes of the
+    review: a seed that is an integer of numpy; the rows of the plan of each sampling (those of the plans of SALib),
+    counted for each building and weather file; the results without the rows of their plan (the 8 best ones, those
+    without a row, and the results twice), refused, and analysed as before without their record; the analysis of each
+    weather file, refused before any file for the results of a filter that removes rows of the plan, and the results
+    of the session after the error of SALib for one file; the rows chosen from a plan, as a custom plan and in
+    `run_parametric_simulation`, with their warning and without a sampling in their results; and the comparison of the
+    results of a plan with those of the same plan read from its CSV file. And, for those of the second review: the
+    first trajectories of a plan, refused with the way out that the error tells, and analysed without their record
+    (the indices of SALib for those rows); the parameters of a session, counted without its building, and the rows of
+    a categorical column; and a session of two buildings, whose plan and results have the rows of their sampling for
+    each of them, also in the session that is loaded from its results. `test_mn_filter.py` (3 more: the plans of Sobol
+    and of Morris, simulated whole, with 2 cases; the rows chosen from a plan of Morris, which are filtered; and the
+    excluded rows of the plan before). `test_set_setpoints_sensitivity.py`: the plans of four of its tests have a seed
+    (its two tests with EnergyPlus simulated another plan of Morris in each run, and simulate now that of a seed); the
+    first of those two checks that the results of the simulations of the two processes say the sampling of their plan,
+    analyses them without a method, and checks the error of the other one. `test_sensitivity_analysis_by_epw.py` makes
+    its samples of Sobol with `SALib.sample.sobol`: the `DeprecationWarning` of `SALib.sample.saltelli` was among the
+    warnings of the suite.
+- A defect found and fixed with it: the m-n filter and the plans of the sensitivity analysis. With the filter set,
+  `sampling_sobol` and `sampling_morris` warn that the filter is not applied, "because the sensitivity analysis needs
+  the complete sample", and the documentation and the docstring of `set_mn_filter` say that those plans are not
+  filtered. But `run_parametric_simulation` filtered every plan that it simulated, and `set_mn_filter` called after a
+  sampling filtered the plan of the object: measured with three ranges (a slope from 0 to 0.7, an intercept from 5 to
+  22.5 °C and an offset from 1 to 5 K) and the code of the commit before, 24 of the 64 rows of a plan of Sobol were
+  left for the simulations, and 3 and 5 of the 16 of two plans of Morris. Their results were not those of a plan that
+  SALib can analyse. No test covered it. Now the plans that say that `sampling_sobol` or `sampling_morris` drew them
+  are left whole by both, with a warning (`_filter_plan_by_mn_filter`): with the plans of seed 1 of the new test, the
+  64 rows of the plan of Sobol (40 of them outside the band) and the 16 of the plan of Morris (10 outside) are
+  simulated. The same rows in a plan that does not say its sampling are filtered, as before (24 and 6 rows are left).
+- An independent review of the change before its commit (a subagent of Claude Code that read the code and ran its own
+  scripts, without changing anything) found five defects of it. All were reproduced, and they are fixed in this
+  commit, each with a test that fails without its fix:
+  - The rows chosen from a plan said its sampling. pandas keeps the attrs of a table in the tables made from it
+    (measured with pandas 3.0.3: `iloc`, boolean indexing, `query`, `nsmallest`, `head`, `sort_values`, `sample`,
+    `drop` and `groupby(...).head`), so every other row of a plan of Morris, or the best results of its simulations,
+    said the sampling of the whole plan: the m-n filter left them whole ("the sensitivity analysis needs the complete
+    sample"), their results said it too, and `run_sensitivity_analysis` analysed them without an error (the 8 best of
+    the 16 results of a plan of Morris of seed 1 give mu* of 4.208, 1.417 and 0.917; the plan, 1.0, 8.0 and 0.667).
+    Now the record of a plan of Sobol or of Morris tells how many rows the plan has for each building and weather
+    file, and accim counts them where it reads the record: a plan with other rows is taken as one that does not say
+    its sampling, with a warning (so the m-n filter is applied to it, and its results say no sampling), and the
+    analysis of results with other rows raises a `ValueError`. Neither the order of the rows nor their values are
+    checked.
+  - The comparators of two runs compare the attrs of the two tables, but for the paths of the backups: the results of
+    a plan and those of the same plan read from its CSV file (which the documentation advises to keep for the Latin
+    hypercube), or those saved before this change, were reported as not equal, in both modes of the comparison. The
+    sampling is now among the attrs that they do not compare by default, so they report what they reported before this
+    change; `ignore_attr_keys=['idf_backup_path']` compares it.
+  - `merge` gave the merged results the whole record when both sessions said the same, and two calls of a sampling
+    without a seed draw two plans that say the same: the 32 rows of two plans of Morris said `num_samples: 4`. The
+    merged results say now what their analysis needs, and nothing of the plan of either session.
+  - A plan of Sobol or of Morris given as a custom plan left in `mn_filter_excluded_df` the rows that the filter had
+    excluded from the plan before, which `plot_mn_filter` draws; `sampling_sobol` and `sampling_morris` left them too,
+    before this change. Both reset them now.
+  - `sampling_morris` with a seed that is an integer of numpy stopped with the error of SALib ("Unsupported seed type:
+    <class 'numpy.int64'>"; its sampler of Sobol takes it): accim gives it that of Python.
+  - One more, of before this change, fixed with them: `run_sensitivity_analysis_by_epw` left the session with the
+    results of one weather file when the analysis of that file stopped. The refusals of this change are raised before
+    its loop, and after an error of SALib for one file the session has the results of all of them again.
+- A second independent review, of the change with those fixes (another subagent, which read the code and ran its own
+  scripts without EnergyPlus, and changed nothing), found no defect in what the code calculates and no study that
+  worked and does not now. Two of its comparisons were run again with the code of this commit: 54 calls of the two
+  analyses with results that do not say their sampling (9 calls, three plans, one and two buildings) give the results,
+  the errors and the files of the code of the commit before, but for the results of the session, put back now after an
+  error (4 of them); and 28 studies without the samplings of Sobol and of Morris (the Latin hypercube, all the
+  combinations, the m-n filter, custom plans, plans given to the simulation and resumed runs) have the same plans,
+  results, warnings and excluded rows. What it found, all reproduced:
+  - Fixed: the count of the rows took the building for a parameter in a session loaded from the results of several
+    buildings (`load_outputs_parametric` gives it a problem that has `idf` among its inputs). With the results of a
+    plan of Morris of 4 trajectories and three parameters, of two buildings, `run_sensitivity_analysis_by_epw` said
+    that their plan has 20 rows for each building and weather file and that they have 16, "rows were removed or
+    added", and the whole plan given to `sampling_custom` lost its record with the warning of the rows. The parameters
+    are now counted without the building and the weather file (`sampling_plans.number_of_parameters`), and that
+    analysis stops for what stopped it before this change: the problem of besos that such a session has not
+    (`'MockProblem' object has no attribute 'inputs'`).
+  - Fixed: the refusal of the results without the rows of their plan did not tell how to analyse the rows that SALib
+    can analyse on their own. The first 10 trajectories of a plan of Morris of 20 (a study of its convergence) are
+    refused as the 8 best results are, since only the number of the rows is counted; without the record, they are
+    analysed with the arguments of the call. The error tells it now ("delete attrs['sampling'] from them"), and so do
+    the documentation and the docstring of `run_sensitivity_analysis`.
+  - Fixed, and not measured with another pandas: `rows_of_each_group` grouped the rows with the default of pandas for
+    the categorical columns. Measured with pandas 3.0.3 and the rows of one of the two weather files of a table whose
+    `epw` column is categorical: 16 rows with the default and with `observed=True`, and 16 and 0 with
+    `observed=False`, which the review gives as the default of pandas before 3 (the server has no other pandas to
+    measure it). The function asks for `observed=True`.
+  - Documented: a plan of Sobol or of Morris that does not say its sampling (one read from a CSV file) is filtered by
+    the m-n filter as any other plan of the user (12 of the 32 rows of one were simulated, and their results say no
+    sampling), and the documentation and the docstring of `set_mn_filter` said that those plans are simulated whole,
+    without that condition. They say it now.
+  - Left as it is: a resumed run with the m-n filter set and the plan of the first run read from its CSV file. The
+    filter prints what it leaves of the plan given ("12 of 13 (custom_slope, custom_intercept) combinations are
+    outside the band and are not simulated; 6 rows remain"), and the run then goes on with the whole plan of the
+    checkpoint, with the warning that says so ("accim is reusing the ORIGINAL sampling plan stored in the
+    checkpoint"): its results are the 48 rows of the plan, with its sampling, without a new simulation. The message of
+    the filter is about the plan given, not about the one that is simulated: the filter is applied before the
+    checkpoint is read, and that order is not changed here.
+  - `setup.py` asks for SALib without a minimum version, which was among the questions for the author already
+    (`notes/decisions.md`).
+  - For the author, in a new entry of `TODO.md` (nothing was changed): in a session loaded from results without its
+    parameters, `run_sensitivity_analysis` stops with that error of the stand-in problem too, and the error does not
+    say what the session lacks: the problem of besos, from whose ranges accim takes the bounds for SALib. Measured
+    with the results of a plan of Morris of one and of two buildings, with the code of the commit before and with that
+    of this one: both analyses stop there, and both run in a session that has its problem before the results are
+    loaded (it keeps it). The documentation says that the loaded results can be analysed without simulating again, and
+    it does not tell that condition.
+- Measured for the change (2026-12-13; SALib 1.5.2, pandas 3.0.3, numpy 2.4.6):
+  - pandas keeps the attrs of a DataFrame through `copy`, `loc`, `reset_index`, `rename`, boolean indexing, `assign`,
+    `astype`, `drop_duplicates`, Pickle and `concat` of frames with the same attrs, and not through `merge`. The
+    selections of the rows of a table keep them too (the first defect of the review, above).
+  - `SALib.sample.saltelli.sample` gives the same plan in every call. `SALib.sample.sobol.sample` gives another one in
+    each call without a seed, and the same one with the same seed; it warns when the number of samples is not a power
+    of 2 ("The balance properties of Sobol' points require n to be a power of 2."), and without scrambling its first
+    rows are the lower limits of the ranges. `SALib.sample.morris.sample` gives another plan in each call without a
+    seed, and the same one with the same seed (with the seed 0 too); it refuses a seed that is an integer of numpy,
+    which `SALib.sample.sobol.sample` takes. The docstring of `SALib.sample.saltelli` says that it is deprecated since
+    SALib 1.4.6, and its warning, that it "will be removed in SALib 1.5.1" (the 1.5.2 of the server has it).
+  - The indices of Sobol of the linear outputs of `test_the_indices_of_sobol_of_the_setpoints_of_the_set` (128 samples
+    and three parameters, whose exact shares of the variance of the cooling energy are 0.6377, 0.3587 and 0.0036):
+    with the plan of `SALib.sample.saltelli`, at most 0.0018 from them (0.0062 in the heating energy); with the plans
+    of `SALib.sample.sobol` of the seeds 0 to 299, 0.0063 on average and at most 0.0430 (0.0056 and 0.0338 in the
+    heating energy); with seed 1, that of the test, 0.0103 and 0.0102. The tolerance of the test (0.08) holds with the
+    300 seeds.
+  - `json.dump(..., default=str)` writes the attrs of the results in their JSON file: a number of numpy in the record
+    would be read back as a text, so `record_sampling` writes those of Python.
+- Verification (the server of the author: Windows 11, Python 3.14.3, EnergyPlus 25.1 and 25.2, besos 2.2.3, eppy
+  0.5.69, SALib 1.5.2):
+  - The new tests with the code of the commit before (a tree at that commit with the four test files of this one): as
+    they are, the new file is not collected (`ImportError`: there is no module `sampling_plans`). With the new module
+    alone, next to the `main.py` and the `analysis.py` of before: 26 failed and 23 passed of the 49 tests of the four
+    files. The 26 are 18 of the 21 tests of the new file (the other 3 are those of the functions of the module alone),
+    the 4 new ones of the m-n filter, and the 4 tests of `test_set_setpoints_sensitivity.py` that give a seed to their
+    samplings (its two with EnergyPlus among them, which stop before any simulation). Without the seed in 30 calls of
+    the samplings of the tests (so that the missing argument is not all that fails), and without those two with
+    EnergyPlus: 22 failed, those 18 and those 4, 1 of them for the argument `seed` and 21 for what they check
+    (`KeyError: 'sampling'` in 10 of them, `KeyError: 'mu_star'`, the `ValueError` that is not raised or is another
+    one, the warnings that are not given, the warning of `SALib.sample.saltelli`, and two other assertions). With the
+    code of this entry: the four files, their 49 passed in 147 s, the two with EnergyPlus among them (their plans of
+    seed 1). And 36 pieces of the new code taken out, one at a time (the copy of the sampling to the results, the
+    three of the checkpoints, that of the merged results and what it keeps, the plans left whole by the m-n filter,
+    the seeds given to SALib, two of the records of the plans, the arguments of the analysis of each weather file,
+    three of the refusals and the numbers of numpy of a record; and, of the fixes of the review, the three counts of
+    the rows of a plan and the plan that a session without parameters leaves as it is, the two counts of the rows of
+    the results, four pieces of the count, the two resets of the excluded rows, the seed of numpy, the attrs that the
+    comparators do not compare, and the results put back after an error; and, of those of the second review, the
+    building left out of the parameters, in the function and in the two places that count them, the way out that the
+    error tells, and the rows of a categorical column, with `observed=False` in the place of `observed=True`, since
+    without the argument the pandas of the server counts the same): each one makes a new test fail. That of the plan
+    of the checkpoints did not at first, and the test of the resumed run has one more run for it.
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): 2584 passed and 1 skipped (that of EnergyPlus
+    26.1), without a failure, in 1 h 20 min 44 s: the 2560 tests of the entry below, each with its name, and the 25 of
+    this entry (the 21 of `test_sampling_plans.py` and the 4 of `test_mn_filter.py`). The copy had the code, the tests
+    and the documentation of this entry, and its notes; after the suite, only these totals and the new entry of
+    `TODO.md`, with what this entry and that of `notes/work-log.md` say of it, were written.
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`, on that copy, with the pandoc of `pypandoc_binary`
+    on the `PATH`): exit 0 in 2 min 8 s, `build succeeded, 47 warnings.`; its log is that of the build of the entry
+    below, line by line (without the folders of the copies), but for the numbers of the lines of four warnings of
+    before (the `Unexpected indentation` of the docstrings of `set_mn_filter`, which has four more lines above it, and
+    of `compare_simulation_instances`, which has two more) and for the lines of the highlighting of the code (one
+    more, that of the new module, and the percentages of 30 others).
+
 #### [done] The verdicts of the author on the provisional choices of #12 and on the questions of `TODO.md` (branch `claude/parametric-set-setpoints`, #12)
 - Context: the work of the pull request left 14 entries of `notes/decisions.md` (2026-12-09 to 2026-12-12) with 115
   numbered points marked as provisional, five entries of November with provisional parts, and 18 entries of `TODO.md`,
