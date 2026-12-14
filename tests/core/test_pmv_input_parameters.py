@@ -2,6 +2,10 @@
 insulation, and the dynamic clothing model of ASHRAE 55 (proposal A5 after accim 1.1.0), and for
 accim.sim.people.set_clothing_method, the method of the clothing insulation of the People objects.
 
+Since the parameters of the schedules of the People objects of the parametric module (accim 1.2.0), the air velocity
+takes values by season too, a dictionary with one season keeps the value of the other season of the schedule of the
+People object, and the Fanger model goes beside the thermal comfort models that the People objects have.
+
 A dictionary {'heating_season': x, 'cooling_season': y} gives a Schedule:Compact with the value of the cooling season
 from cooling_season_start to the day before cooling_season_end, as the EMS program set_cooling_season of the PMV-based
 setpoints, and that of the heating season the rest of the year; 'dynamic_ashrae55' sets the Clothing Insulation
@@ -41,6 +45,7 @@ ZONES = ('Block1:Zone1', 'Block1:Zone2')
 # The clothing insulation of the heating and cooling seasons of the design criteria of EN 16798-1 and ISO 7730
 CLOTHING = {'heating_season': 1.0, 'cooling_season': 0.5}
 ACTIVITY = {'heating_season': 120, 'cooling_season': 100}
+AIR_VELOCITY = {'heating_season': 0.1, 'cooling_season': 0.3}
 
 
 def _model(tmp_path, source=SAMPLE_IDF):
@@ -169,12 +174,158 @@ def test_the_values_by_zone(tmp_path):
     assert _fields(building, f'Sch_Act_{name2}') == _periods(('12/31', 110))
 
 
+def test_the_air_velocity_by_season(tmp_path):
+    # As the activity level and the clothing insulation (accim 1.2.0)
+    building = _model(tmp_path)
+    apmv.set_pmv_input_parameters(building, air_velocity=AIR_VELOCITY, cooling_season_start='01/04',
+                                  cooling_season_end='01/11', verbose=False)
+
+    for zone in ZONES:
+        people, name = _people(building, zone)
+        assert people.Air_Velocity_Schedule_Name == f'Sch_Vel_{name}'
+        assert _fields(building, f'Sch_Vel_{name}') == _periods(('3/31', 0.1), ('10/31', 0.3), ('12/31', 0.1))
+        assert [_value(building, f'Sch_Vel_{name}', day) for day in (90, 91, 304, 305)] == [0.1, 0.3, 0.3, 0.1]
+
+
+def test_a_dictionary_with_one_season_keeps_the_value_of_the_other_season(tmp_path):
+    building = _model(tmp_path)
+    name = 'Sch_Clo_People_Block1_Zone1'
+    days = (120, 121, 273, 274)
+    apmv.set_pmv_input_parameters(building, clothing_insulation=CLOTHING, verbose=False)
+    # The value of the heating season (1.0 clo) is that of the schedule of the People object
+    apmv.set_pmv_input_parameters(building, clothing_insulation={'cooling_season': 0.6}, verbose=False)
+    assert _fields(building, name) == _periods(('4/30', 1.0), ('9/30', 0.6), ('12/31', 1.0))
+    apmv.set_pmv_input_parameters(building, clothing_insulation={'heating_season': 0.9}, verbose=False)
+    assert [_value(building, name, day) for day in days] == [0.9, 0.6, 0.6, 0.9]
+    assert building.getobject('People', 'People Block1:Zone1').Clothing_Insulation_Schedule_Name == name
+    # A schedule with one value for the year has it in both seasons: that of a call with a number...
+    apmv.set_pmv_input_parameters(building, air_velocity=0.2, verbose=False)
+    apmv.set_pmv_input_parameters(building, air_velocity={'cooling_season': 0.4}, verbose=False)
+    assert [_value(building, 'Sch_Vel_People_Block1_Zone1', day) for day in days] == [0.2, 0.4, 0.4, 0.2]
+    # ... and that of the model: the activity level schedules of the sample model, with one value
+    activity = {zone: float(_fields(building, _people(building, zone)[0].Activity_Level_Schedule_Name)[-1])
+                for zone in ZONES}
+    apmv.set_pmv_input_parameters(building, activity_level={'heating_season': 125}, verbose=False)
+    for zone in ZONES:
+        people, people_name = _people(building, zone)
+        assert people.Activity_Level_Schedule_Name == f'Sch_Act_{people_name}'
+        assert [_value(building, f'Sch_Act_{people_name}', day) for day in days] == [
+            125, activity[zone], activity[zone], 125]
+    # A cooling season that goes on into the next year, with the same days
+    arguments = dict(cooling_season_start='01/11', cooling_season_end='01/03', verbose=False)
+    apmv.set_pmv_input_parameters(building, clothing_insulation=CLOTHING, **arguments)
+    apmv.set_pmv_input_parameters(building, clothing_insulation={'heating_season': 0.8}, **arguments)
+    assert [_value(building, name, day) for day in (1, 59, 60, 304, 305, 365)] == [0.5, 0.5, 0.8, 0.8, 0.5, 0.5]
+
+
+def test_one_season_of_one_zone(tmp_path):
+    building = _model(tmp_path)
+    apmv.set_pmv_input_parameters(building, clothing_insulation=CLOTHING, verbose=False)
+    apmv.set_pmv_input_parameters(building, clothing_insulation={'Block1:Zone1': {'cooling_season': 0.4}},
+                                  verbose=False)
+    assert [_value(building, 'Sch_Clo_People_Block1_Zone1', day) for day in (120, 121)] == [1.0, 0.4]
+    assert [_value(building, 'Sch_Clo_People_Block1_Zone2', day) for day in (120, 121)] == [1.0, 0.5]
+
+
+def test_one_season_in_a_model_read_from_its_file(tmp_path):
+    # eppy reads the field 'Until: 24:00,0.5' of the schedules of this function as two fields
+    building = _model(tmp_path)
+    apmv.set_pmv_input_parameters(building, clothing_insulation=CLOTHING, activity_level=115, verbose=False)
+    building.saveas(str(tmp_path / 'saved.idf'))
+    building = load_idf(tmp_path / 'saved.idf')
+    assert len(building.getobject('Schedule:Compact', 'Sch_Clo_People_Block1_Zone1').fieldvalues[3:]) == 12
+    apmv.set_pmv_input_parameters(building, clothing_insulation={'cooling_season': 0.6},
+                                  activity_level={'cooling_season': 105}, verbose=False)
+    for zone in ZONES:
+        _, name = _people(building, zone)
+        assert [_value(building, f'Sch_Clo_{name}', day) for day in (120, 121, 273, 274)] == [1.0, 0.6, 0.6, 1.0]
+        assert [_value(building, f'Sch_Act_{name}', day) for day in (120, 121, 273, 274)] == [115, 105, 105, 115]
+
+
+def test_one_season_with_a_schedule_of_one_value_written_otherwise(tmp_path):
+    # A Schedule:Constant object, and a Schedule:Compact object with other spaces and capitals than those of accim
+    building = _model(tmp_path)
+    days = (120, 121, 273, 274)
+    building.newidfobject('Schedule:Constant', Name='Constant activity', Schedule_Type_Limits_Name='Any Number',
+                          Hourly_Value=117)
+    building.newidfobject('Schedule:Compact', Name='Still air', Schedule_Type_Limits_Name='Any Number',
+                          Field_1='THROUGH:12/31', Field_2='for: alldays', Field_3='Until:  24:00', Field_4=0.15)
+    for zone in ZONES:
+        people, _ = _people(building, zone)
+        people.Activity_Level_Schedule_Name = 'Constant activity'
+        people.Air_Velocity_Schedule_Name = 'Still air'
+    apmv.set_pmv_input_parameters(building, activity_level={'cooling_season': 100},
+                                  air_velocity={'heating_season': 0.1}, verbose=False)
+    for zone in ZONES:
+        people, people_name = _people(building, zone)
+        assert people.Activity_Level_Schedule_Name == f'Sch_Act_{people_name}'
+        assert [_value(building, f'Sch_Act_{people_name}', day) for day in days] == [117, 100, 100, 117]
+        assert [_value(building, f'Sch_Vel_{people_name}', day) for day in days] == [0.1, 0.15, 0.15, 0.1]
+    # The schedules of the model stay, for the other objects that may read them
+    assert building.getobject('Schedule:Constant', 'Constant activity').Hourly_Value == 117
+    assert building.getobject('Schedule:Compact', 'Still air') is not None
+
+
+def test_one_season_needs_a_schedule_of_this_function_with_the_same_days(tmp_path):
+    building = _model(tmp_path)
+    apmv.set_pmv_input_parameters(building, clothing_insulation=CLOTHING, verbose=False)
+    before = building.idfstr()
+    # With other days of the cooling season, the schedule does not say which of its values is that of each season
+    for arguments in (dict(cooling_season_start=100), dict(cooling_season_end=300),
+                      dict(cooling_season_start='01/11', cooling_season_end='01/03')):
+        with pytest.raises(ValueError, match=r"A dictionary of clothing_insulation with 'cooling_season' only keeps "
+                                             r"the value of the other season.*'People Block1:Zone[12]' "
+                                             r"\(Sch_Clo_People_Block1_Zone[12]\) is not one that this function "
+                                             r"writes.*Give the values of both seasons"):
+            apmv.set_pmv_input_parameters(building, clothing_insulation={'cooling_season': 0.6}, verbose=False,
+                                          **arguments)
+        assert building.idfstr() == before
+    # A schedule with other periods: that of the working days of the sample model
+    people, _ = _people(building, 'Block1:Zone1')
+    people.Air_Velocity_Schedule_Name = people.Number_of_People_Schedule_Name
+    before = building.idfstr()
+    with pytest.raises(ValueError, match=r"air_velocity with 'heating_season' only keeps.*is not one that this "
+                                         r"function writes"):
+        apmv.set_pmv_input_parameters(building, air_velocity={'heating_season': 0.2}, verbose=False)
+    # And a People object without the schedule
+    people.Air_Velocity_Schedule_Name = ''
+    with pytest.raises(ValueError, match=r"that of 'People Block1:Zone1' \(none\) is not one that this function "
+                                         r"writes"):
+        apmv.set_pmv_input_parameters(building, air_velocity={'heating_season': 0.2}, verbose=False)
+
+
+def test_the_fanger_model_goes_beside_the_models_of_the_people_objects(tmp_path):
+    # Before accim 1.2.0 the Fanger model replaced the first model: in a model with the ACCIS, AdaptiveASH55, whose
+    # running mean outdoor temperature a sensor of the ACCIS reads, so EnergyPlus stopped with a fatal error
+    building = _model(tmp_path)
+    zone1, _ = _people(building, 'Block1:Zone1')
+    zone2, _ = _people(building, 'Block1:Zone2')
+    zone1.Thermal_Comfort_Model_1_Type = 'AdaptiveASH55'
+    zone1.Thermal_Comfort_Model_2_Type = 'AdaptiveCEN15251'
+    zone2.Thermal_Comfort_Model_1_Type = 'Pierce'
+    zone2.Thermal_Comfort_Model_2_Type = 'fanger'
+    apmv.set_pmv_input_parameters(building, clothing_insulation=0.7, verbose=False)
+    apmv.set_pmv_input_parameters(building, air_velocity=0.2, verbose=False)
+
+    def models(people):
+        return [str(getattr(people, f'Thermal_Comfort_Model_{number}_Type')) for number in range(1, 5)]
+
+    # The first empty field of a People object without the Fanger model; nothing for one that has it
+    assert models(zone1) == ['AdaptiveASH55', 'AdaptiveCEN15251', 'Fanger', '']
+    assert models(zone2) == ['Pierce', 'fanger', '', '']
+
+
 @pytest.mark.parametrize('arguments, message', [
     (dict(activity_level='dynamic_ashrae55'), 'is a value of clothing_insulation, not of activity_level'),
-    (dict(clothing_insulation={'heating_season': 1.0}),
-     "must have the keys 'heating_season' and 'cooling_season' only"),
+    (dict(air_velocity='dynamic_ashrae55'), 'is a value of clothing_insulation, not of air_velocity'),
+    # A dictionary with one season is valid since accim 1.2.0 (it keeps the value of the other season), but the
+    # clothing insulation schedule of the sample model is not one of this function, which could give that value
+    (dict(clothing_insulation={'heating_season': 1.0}), 'is not one that this function writes'),
     (dict(clothing_insulation={'Block1:Zone1': {'heating_season': 1.0, 'summer': 0.5}}),
      "must have the keys 'heating_season' and 'cooling_season' only"),
+    (dict(air_velocity={'Block1:Zone1': {'summer': 0.5}}),
+     "must have the keys 'heating_season' and 'cooling_season' only"),
+    (dict(air_velocity={'heating_season': '0.1'}), 'must be numbers'),
     (dict(activity_level={'heating_season': '120', 'cooling_season': 100}), 'must be numbers'),
     (dict(clothing_insulation=CLOTHING, cooling_season_start=0), 'cooling_season_start must be a day of the year'),
     (dict(clothing_insulation=CLOTHING, cooling_season_end='31/02'), 'cooling_season_end must be a day of the year'),

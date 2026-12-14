@@ -11,9 +11,10 @@ The hooks run at the beginning of each timestep before the EMS programs (``befor
 sensors of the timestep, and set for each zone the EMS global variables ``HookAHST_<zone>`` and ``HookACST_<zone>``
 (their heating and cooling setpoints, the limits of their comfort band: setpoints without the tolerance) and
 ``HookSetpoints_<zone>`` (1; the hooks of the SET set it to -1 in the timesteps in which they give the zone no
-setpoints, without the values of their sensors, so that the fallback of the EMS of comfort standard 24 does nothing in
-them, :mod:`accim.sim.ems.set_feedback`). The program ``ApplyHookSetpoints_<zone>``, which ``RunACCIS_<zone>`` runs
-right after SetAST, then sets the setpoints of the ACCIS to them as the subprograms of SetAST set the adaptive ones:
+setpoints, without the values of their sensors, so that the fallback of the EMS of the setpoints of the SET does
+nothing in them, :mod:`accim.sim.ems.set_feedback`). The program ``ApplyHookSetpoints_<zone>``, which
+``RunACCIS_<zone>`` runs right after SetAST, then sets the setpoints of the ACCIS to them as the subprograms of SetAST
+set the adaptive ones:
 ``AHST = HookAHST_<zone> + AHSTtol`` and ``ACST = HookACST_<zone> + ACSTtol`` (with the tolerance of the setpoints of
 the zone), rounded with SetpointAcc (:data:`accim.sim.ems.setpoint_lines.ROUNDING`), and sets ``HookSetpoints_<zone>``
 back to 0.
@@ -25,11 +26,11 @@ setpoints (:mod:`accim.sim.ems.setpoint_limits`, whose program runs after this o
 (``Comfort Temperature_<zone>``) and the applicability limits with which CountHours_<zone> splits its hours stay those of
 the comfort standard of the zone. Without the hook (the EMS backend, or the backend of the API without it),
 ``HookSetpoints_<zone>`` is 0 (the program ``InitHookSetpoints`` sets it at the beginning of each environment), and the
-setpoints are those of the ACCIS, but in the zones with the fallback of the EMS of comfort standard 24
-(``apply_sun2026_setpoints(..., ems_fallback=True)``), whose program ``SetSETFeedback_<zone>`` gives them, as a hook,
-right before ``ApplyHookSetpoints_<zone>``: those zones need no hook (``zones_needing_a_hook`` of
-:mod:`accim.sim.ems.set_feedback`, with which :func:`accim.run.run_ep` and the backend of the API leave them out of
-their error and their warning).
+setpoints are those of the ACCIS, but in the zones with the fallback of the EMS of the setpoints of the SET
+(``apply_set_setpoints`` or ``apply_sun2026_setpoints`` with ``ems_fallback=True``), whose program
+``SetSETFeedback_<zone>`` gives them, as a hook, right before ``ApplyHookSetpoints_<zone>``: those zones need no hook
+(``zones_needing_a_hook`` of :mod:`accim.sim.ems.set_feedback`, with which :func:`accim.run.run_ep` and the backend of
+the API leave them out of their error and their warning).
 
 In mixed mode (the models with the program SetVST, script types 'vrf_mm' and 'ex_mm'; decision of the author of
 2026-11-24, ``notes/decisions.md``), the windows follow the setpoints of the hook too. SetVST, which runs after these
@@ -42,6 +43,15 @@ the timesteps in which the hook has given its setpoints, ``ApplyHookSetpoints_<z
 after SetVST, sets the ventilation setpoint to the midpoint of the setpoints of the zone,
 ``(roundedACST + roundedAHST)/2 + VSToffset``, as SetVST does with the static setpoints of comfort standard 0 and out
 of the applicability limits. The programs of the models with full air-conditioning do not change.
+
+The hooks also report the relative humidity that their sensor read at the beginning of each timestep (since accim
+1.2.0): the EMS global variable ``HookRH_<zone>`` (%), an output of the models prepared for a hook, which is 0 in the
+timesteps in which the hook did not have the values of the sensors of the zone, and in the simulations without the
+hook. The output *Zone Air Relative Humidity* of EnergyPlus cannot tell it: it is the mean of the system timesteps of
+each timestep, while the sensor reads the value of the last one of the previous timestep, which differs when
+EnergyPlus shortens them. With it, check 4 of :func:`accim.utils.verification.verify_accim_simulation` calculates the
+setpoints of the hook that the model keeps again (:mod:`accim.sim.ems.hook_arguments`), and tells the simulations in
+which no hook ran.
 """
 
 import os
@@ -54,6 +64,7 @@ __all__ = [
     'FLAG_PREFIX',
     'HEATING_PREFIX',
     'COOLING_PREFIX',
+    'HUMIDITY_PREFIX',
     'INIT_PROGRAM',
     'MissingHookWarning',
     'PROGRAM_PREFIX',
@@ -78,6 +89,10 @@ FLAG_PREFIX = 'HookSetpoints_'
 #: The EMS global variables of each zone with the heating and cooling setpoints of the hook (without the tolerance)
 HEATING_PREFIX = 'HookAHST_'
 COOLING_PREFIX = 'HookACST_'
+#: The EMS global variable of each zone with the relative humidity (%) that the sensor of the hook read at the
+#: beginning of the timestep (0 in the timesteps in which the hook did not have the values of the sensors of the zone,
+#: and without the hook): an output of the models prepared for a hook since accim 1.2.0 (see the module)
+HUMIDITY_PREFIX = 'HookRH_'
 #: In mixed mode, the program of each zone that sets its ventilation setpoint with the setpoints of the hook is this
 #: prefix and the name of the zone
 VENTILATION_PROGRAM_PREFIX = 'ApplyHookVST_'
@@ -164,20 +179,25 @@ def missing_hook_message(models: Sequence[str], backend: str) -> str:
     """
     names = ', '.join(str(model) for model in models)
     prepared = (f'prepared for the setpoints of a hook of the backend of the Python API of EnergyPlus (the programs '
-                f'{PROGRAM_PREFIX}<zone> of accim.sim.comfort_hooks: apply_athb_setpoints, apply_set_setpoints or '
-                f'apply_sun2026_setpoints)')
+                f'{PROGRAM_PREFIX}<zone> of accim.sim.comfort_hooks: apply_athb_setpoints, apply_pmv_hook_setpoints, '
+                f'apply_set_setpoints or apply_sun2026_setpoints)')
     effect = ('the setpoints of the comfort standard of their zones (those of the names of the output IDFs) and the '
               'outputs of the hook at 0')
-    how = ("run_ep(backend='api', hooks=[hook]), with the hook that the function that prepared each model returned")
-    # The models of comfort standard 24 can have a fallback in their EMS, with which they need no hook
-    fallback = ("Those of comfort standard 24 can also be prepared with apply_sun2026_setpoints(..., "
-                "ems_fallback=True), whose fallback of the EMS gives the setpoints without the hook.")
+    # The models keep the arguments of their hooks (accim.sim.ems.hook_arguments), with which run_ep makes them
+    how = ("run_ep(backend='api'), which runs each model with the hook of the arguments that it keeps; or, for the "
+           "models that keep none (those prepared before accim kept them, which can be prepared again), with "
+           "run_ep(backend='api', hooks=[hook]), with the hook that the function that prepared each model returned")
+    # The models of the setpoints of the SET can have a fallback in their EMS, with which they need no hook
+    fallback = ("Those of the setpoints of the SET can also be prepared with the fallback of the EMS, which gives the "
+                "setpoints without the hook: apply_sun2026_setpoints(..., ems_fallback=True), or "
+                "apply_set_setpoints(..., method='bisection', tr_mode='zone', ems_fallback=True), with the hook that "
+                "reads the occupants from the People objects.")
     if backend == 'ems':
         return (f'These models are {prepared}, which the EMS backend cannot run: {names}. They would be simulated '
                 f'with {effect}. Simulate them with {how}. {fallback}')
     return (f'These models are {prepared}, and no hook runs before their EMS programs: {names}. They are simulated '
-            f'with {effect}. Simulate them with {how} (the argument before_programs of run_simulation and '
-            f'run_simulations). {fallback}')
+            f'with {effect}. Simulate them with {how} (the arguments kept_hook and before_programs of run_simulation '
+            f'and run_simulations). {fallback}')
 
 
 def set_hook_setpoints_code(idf, zones: Sequence[str]) -> None:

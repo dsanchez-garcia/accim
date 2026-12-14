@@ -12,14 +12,15 @@ import warnings
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from accim.energyplus import read_idf_version
 from accim.sim.energyplus_api.controller import ErlController, Hook
 from accim.sim.energyplus_api.idf import prepare_for_api
 from accim.sim.energyplus_api.runtime import load_energyplus_api
 
-__all__ = ['SimulationResult', 'finish_hooks', 'prepare_hooks', 'run_simulation', 'run_simulations']
+__all__ = ['SimulationResult', 'finish_hooks', 'kept_hooks', 'keeps_a_hook', 'prepare_hooks', 'run_simulation',
+           'run_simulations']
 
 PathLike = Union[str, os.PathLike]
 
@@ -94,6 +95,8 @@ def run_simulation(
     after_programs: Sequence[Hook] = (),
     verbose: bool = False,
     raise_errors: bool = True,
+    idf_writer: str = 'eppy_units_table',
+    kept_hook: bool = False,
 ) -> SimulationResult:
     """Run a simulation with the Python API of EnergyPlus, which runs the EMS programs of the model in Python.
 
@@ -126,8 +129,9 @@ def run_simulation(
         gives access to the variables of the programs. A model prepared for the setpoints of a hook (those of
         :mod:`accim.sim.comfort_hooks`, with the programs ``ApplyHookSetpoints_<zone>``) that gets none here is
         simulated with the setpoints of the comfort standard of its zones, with a warning
-        (:func:`warn_without_setpoint_hook`), but for its zones with the fallback of the EMS of comfort standard 24
-        (:mod:`accim.sim.ems.set_feedback`), whose setpoints are those of the fallback.
+        (:func:`warn_without_setpoint_hook`), but for its zones with the fallback of the EMS of the setpoints of
+        the SET (:mod:`accim.sim.ems.set_feedback`), whose setpoints are those of the fallback. ``kept_hook`` gives the
+        model the hook that it keeps.
     :param after_programs: Functions called at each calling point after the EMS programs, before the
         actuators are set. The hooks (before or after the programs) with a method ``prepare()`` get it called once, in
         the process of the simulation, before the library of the API of EnergyPlus is loaded (:func:`prepare_hooks`:
@@ -136,13 +140,31 @@ def run_simulation(
     :param verbose: True to print the messages of EnergyPlus.
     :param raise_errors: True to raise an error if the EMS programs fail or EnergyPlus ends with a fatal
         error; False to return it in the result.
+    :param idf_writer: How eppy writes the copy of the model that EnergyPlus simulates (since accim 1.2.0):
+        'eppy_units_table' (the default), with the units of the fields read from a table, which with eppy 0.6 writes
+        the same file in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is.
+    :param kept_hook: True to run, before the EMS programs and before the hooks of ``before_programs``, the hook of the
+        setpoints that the model keeps (since accim 1.2.0): that which :func:`accim.sim.comfort_hooks.hook_from_file`
+        makes from the arguments kept in the IDF file by ``apply_set_setpoints``, ``apply_sun2026_setpoints``,
+        ``apply_athb_setpoints`` or ``apply_pmv_hook_setpoints`` (:mod:`accim.sim.ems.hook_arguments`), with which
+        :func:`accim.run.run_ep` simulates each model of a folder. A model that keeps none is simulated as without
+        this argument. The hook is made before the library of the API of EnergyPlus is loaded in the process (it can
+        call pythermalcomfort, see :func:`prepare_hooks`).
     :raises RuntimeError: If the simulation fails and ``raise_errors`` is True.
+    :raises ValueError: If ``idf_writer`` is not one of those two, or the arguments that the model keeps are not
+        those of a hook (:func:`accim.sim.comfort_hooks.hook_from_model`).
+    :raises ImportError: With ``kept_hook``, if the hook of the model needs pythermalcomfort and it is not installed.
     """
-    from accim.sim.accis import load_idf, numbers_as_text
+    from accim.sim.accis import check_idf_writer, load_idf, numbers_as_text, units_from_table
     from accim.sim.schedule_files import absolute_schedule_files
 
+    check_idf_writer(idf_writer)
     idf = Path(idf).resolve()
     version = read_idf_version(idf)
+    if kept_hook:
+        # Before the library of the API of EnergyPlus is loaded in the process: the hook of the table of the SET
+        # calls pythermalcomfort when it is made
+        before_programs = [*kept_hooks(idf), *before_programs]
     warn_without_setpoint_hook([idf], before_programs, stacklevel=3)
     # Before the library of the API of EnergyPlus is loaded in the process (see prepare_hooks)
     prepare_hooks([*before_programs, *after_programs])
@@ -164,7 +186,8 @@ def run_simulation(
         # there), and then its output files are moved to the output directory
         model_file = Path(folder) / 'model' / 'in.idf'
         model_file.parent.mkdir()
-        model.saveas(str(model_file))
+        with units_from_table(idf_writer):
+            model.saveas(str(model_file))
         run_folder = Path(folder) / 'output'
         run_folder.mkdir()
         args = ['-d', str(run_folder), '-p', output_prefix, '-s', output_suffix]
@@ -210,14 +233,38 @@ def run_simulation(
     return result
 
 
+def kept_hooks(idf: PathLike) -> List[Hook]:
+    """The hook of the setpoints that the model of an IDF file keeps (since accim 1.2.0,
+    :func:`accim.sim.comfort_hooks.hook_from_file`), in a list; an empty one for a model that keeps none. The file is
+    read as text first (:func:`keeps_a_hook`), so the modules of the hooks are only imported for the models that keep
+    one.
+
+    :param idf: The path of the IDF file.
+    """
+    if not keeps_a_hook(idf):
+        return []
+    from accim.sim.comfort_hooks import hook_from_file
+
+    hook = hook_from_file(idf)
+    return [] if hook is None else [hook]
+
+
+def keeps_a_hook(idf: PathLike) -> bool:
+    """True if the model of an IDF file keeps the arguments of the hook of its setpoints
+    (:func:`accim.sim.ems.hook_arguments.hook_arguments_of_file`: the text of the file, without eppy)."""
+    from accim.sim.ems.hook_arguments import hook_arguments_of_file
+
+    return bool(hook_arguments_of_file(idf))
+
+
 def warn_without_setpoint_hook(idfs: Iterable[PathLike], before_programs: Sequence[Hook], stacklevel: int = 2) -> None:
     """Warn (:class:`accim.sim.ems.hook_setpoints.MissingHookWarning`) of the models prepared for the setpoints of a
-    hook (those of :func:`accim.sim.comfort_hooks.apply_athb_setpoints`, ``apply_set_setpoints`` and
-    ``apply_sun2026_setpoints``, with the programs ``ApplyHookSetpoints_<zone>``) that are simulated without a hook
-    before their EMS programs: they run with the setpoints of the comfort standard of their zones, and the outputs of
-    the hook are 0 (finding A4 of the self-audit of 2026-11-11, decided on 2026-11-12). The zones with the fallback of
-    the EMS of comfort standard 24 (:mod:`accim.sim.ems.set_feedback`) need no hook: a model all of whose prepared zones
-    have it is not named.
+    hook (those of :func:`accim.sim.comfort_hooks.apply_athb_setpoints`, ``apply_pmv_hook_setpoints``,
+    ``apply_set_setpoints`` and ``apply_sun2026_setpoints``, with the programs ``ApplyHookSetpoints_<zone>``) that are
+    simulated without a hook before their EMS programs: they run with the setpoints of the comfort standard of their
+    zones, and the outputs of the hook are 0 (finding A4 of the self-audit of 2026-11-11, decided on 2026-11-12). The
+    zones with the fallback of the EMS of the setpoints of the SET (:mod:`accim.sim.ems.set_feedback`) need no hook: a
+    model all of whose prepared zones have it is not named.
 
     :param idfs: The paths of the IDF files.
     :param before_programs: The hooks that run before the EMS programs of their simulations.
@@ -228,7 +275,8 @@ def warn_without_setpoint_hook(idfs: Iterable[PathLike], before_programs: Sequen
     from accim.sim.ems.hook_setpoints import MissingHookWarning, hook_zones_of_file, missing_hook_message
     from accim.sim.ems.set_feedback import feedback_zones_of_file, zones_needing_a_hook
 
-    # The zones with the fallback of the EMS of comfort standard 24 do not need the hook (accim.sim.ems.set_feedback)
+    # The zones with the fallback of the EMS of the setpoints of the SET do not need the hook
+    # (accim.sim.ems.set_feedback)
     prepared = [Path(idf).name for idf in idfs
                 if zones_needing_a_hook(hook_zones_of_file(idf), feedback_zones_of_file(idf))]
     if prepared:
@@ -265,9 +313,13 @@ def run_simulations(
         stays loaded: the hooks with a method ``prepare()`` (:func:`prepare_hooks`, such as the hook of the SET with
         ``method='bisection'``) must get it called before any library of the API is loaded in the process.
     :param kwargs: Arguments of :func:`run_simulation` for all the simulations (the hooks must be functions
-        defined at the top level of a module, so that they can be sent to the processes). The models prepared for the
-        setpoints of a hook that get none before their EMS programs (``before_programs``) are simulated without them,
-        with one warning for all of them (:func:`warn_without_setpoint_hook`).
+        defined at the top level of a module, so that they can be sent to the processes; ``idf_writer`` is how their
+        processes write the copies of the models; with ``kept_hook=True``, each model runs with the hook of the
+        setpoints that it keeps, made in the process of its simulation). The models prepared for the setpoints of a
+        hook that get none before their EMS programs (``before_programs``, or the hook that they keep with
+        ``kept_hook``) are simulated without them, with one warning for all of them
+        (:func:`warn_without_setpoint_hook`). In the current process (``processes=0``), the hooks that the models
+        keep are all made before the first simulation, which loads the library of the API.
     :return: The results, in the order of the jobs. The simulations that fail have an ``error``.
     :raises ValueError: If ``processes`` is negative.
     """
@@ -284,9 +336,25 @@ def run_simulations(
     if not prepared:
         return []
     # The models prepared for the setpoints of a hook that get none before their EMS programs (finding A4 of the
-    # self-audit of 2026-11-11): one warning for all of them
-    warn_without_setpoint_hook([idf for idf, _, arguments in prepared if not arguments.get('before_programs')], ())
+    # self-audit of 2026-11-11), neither given nor that which they keep: one warning for all of them
+    warn_without_setpoint_hook([idf for idf, _, arguments in prepared if not arguments.get('before_programs')
+                                and not (arguments.get('kept_hook') and keeps_a_hook(idf))], ())
     if processes == 0:
+        # The hooks that the models keep, all of them before the first simulation loads the library of the API of
+        # EnergyPlus in this process (see prepare_hooks): each one once for each IDF file
+        made: Dict[str, Optional[List[Hook]]] = {}
+        for idf, _, arguments in prepared:
+            if not arguments.get('kept_hook'):
+                continue
+            if idf not in made:
+                try:
+                    made[idf] = kept_hooks(idf)
+                except Exception:  # noqa: BLE001 (run_simulation raises it again: the error of that simulation)
+                    made[idf] = None
+            if made[idf] is not None:
+                arguments['kept_hook'] = False
+                arguments['before_programs'] = [*made[idf], *arguments.get('before_programs', ())]
+        prepare_hooks([hook for hooks in made.values() for hook in hooks or ()])
         results = [_run_job(job) for job in prepared]
     else:
         context = multiprocessing.get_context('spawn')

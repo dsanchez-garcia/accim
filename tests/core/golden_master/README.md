@@ -1,10 +1,14 @@
 # Golden master of the output IDFs
 
-`tests/core/test_golden_master.py` checks that the output IDFs of accim do not change by accident: it runs 31
+`tests/core/test_golden_master.py` checks that the output IDFs of accim do not change by accident: it runs 33
 configurations and compares their outputs, object by object and in their order, with the outputs stored in
 `golden/`, those of accim 1.1.0. 29 of them are the configurations with which accim 1.0.0 was checked against accim
 0.8.2 (the migration guide, section 9.3, lists the differences); `b21` and `b22` came later, with the arguments of the
-existing HVAC systems (`existing_hvac_*`). Since accim 1.1.0, `AddAccis` reads the models with eppy instead of besos,
+existing HVAC systems (`existing_hvac_*`), and `b23` and `b24` on 2026-12-10, when `AddAccis` got comfort standard 24
+(INT Sun2026 SET): their golden files are the output IDFs of that day, with the objects of its hook and of the
+feedback of the EMS (`tests/core/test_sun2026_add_accis.py` checks such output IDFs against the models of the two
+steps, object by object and in EnergyPlus), and the other 31 golden files did not change. Since accim 1.1.0,
+`AddAccis` reads the models with eppy instead of besos,
 and eppy writes some numbers of the input models in another way (`2.0` as `2`, `0.00000001` as `1e-08`), with the
 same values: the golden files of the 19 `AddAccis` configurations whose numbers changed were written again then,
 after checking that only these numbers changed and that EnergyPlus gives the same results (`b02`, `b11` and `b17`).
@@ -34,7 +38,7 @@ not change); the other 21 did not change (mixed mode, and the models without win
 
 | File | What it holds |
 | --- | --- |
-| `configs.py` | The configurations: 22 of `AddAccis` (`b01` to `b22`: all the script types, every comfort standard, category and comfort mode, PMV control, the existing HVAC systems (with the thermostats of the model in `b21`, and always available, with wider outdoor temperature limits and with backup ideal loads air systems in `b22`), OpenStudio models, EnergyPlus 25.1 and 26.2, `People:Instance`, `output_take_dataframe`, tolerance ranges...) and 9 of the in-memory functions (`s01` to `s09`: `add_accis_to_idf`, `modify_accis`, `gen_outputs_df` and the aPMV setpoints). With accim 0.8.2, `b10` gives no output IDF (its HVAC system has two kinds of heating coils). |
+| `configs.py` | The configurations: 24 of `AddAccis` (`b01` to `b24`: all the script types, every comfort standard, category and comfort mode, PMV control, the existing HVAC systems (with the thermostats of the model in `b21`, and always available, with wider outdoor temperature limits and with backup ideal loads air systems in `b22`), comfort standard 24 (INT Sun2026 SET: next to INT EN16798 with its defaults in `b23`, and with its arguments in mixed mode in `b24`), OpenStudio models, EnergyPlus 25.1 and 26.2, `People:Instance`, `output_take_dataframe`, tolerance ranges...) and 9 of the in-memory functions (`s01` to `s09`: `add_accis_to_idf`, `modify_accis`, `gen_outputs_df` and the aPMV setpoints). With accim 0.8.2, `b10` gives no output IDF (its HVAC system has two kinds of heating coils). |
 | `runner.py` | Runs a configuration and writes the canonical text of its outputs; also a command-line tool (below). |
 | `inputs/` | The input models, compressed (`.idf.xz`): sample IDFs of `accim/sample_files/sample IDFs/input_IDFs`, updated to EnergyPlus 25.1 or 26.2 with `accim.utils.update_idf_version` (see `configs.INPUT_MODELS`); `vrf2zones262inst` has a `People:Definition` and a `People:Instance` object instead of each `People` object. |
 | `golden/` | The canonical outputs of accim 1.1.0, one `.txt.xz` file for each configuration (about 0.4 MB in all). |
@@ -74,7 +78,8 @@ the diff of the biggest outputs takes seconds) and the path of its whole output.
 
 `runner.py write` uses the accim that Python imports first, so `PYTHONPATH` chooses the version, for instance a
 git worktree of another commit. With `--legacy`, it calls the functions of accim 0.x (`addAccis`,
-`accis_single_idf_funcs`, `apmv_setpoints`) with the names of their arguments; `compare --ignore-order` compares
+`accis_single_idf_funcs`, `apmv_setpoints`) with the names of their arguments, and skips `b23` and `b24`, whose comfort
+standard 24 accim 0.x does not have (`compare` then gives them as missing); `compare --ignore-order` compares
 the objects of each IDF in any order, as accim 0.x did not always write them in the same order. With accim 0.8.2
 (the last commit of `master` before 1.0.0):
 

@@ -145,7 +145,10 @@ setuptools.setup(
         # besos needs pyehub, which imports pulp.apis.cplex_api and the other
         # pulp.apis.*_api modules that PuLP 4.0 renamed.
         'pulp<4',
-        'SALib',
+        # The functions of SALib take every argument that accim.parametric_and_optimisation gives them since SALib
+        # 1.4.8: SALib.sample.sobol is of SALib 1.4.6, and the argument scaled of SALib.analyze.morris.analyze, of
+        # SALib 1.4.8
+        'SALib>=1.4.8',
         'seaborn',
         # The YAML files of the comfort standards defined by their data (accim.sim.standards.load_comfort_standards)
         'pyyaml',

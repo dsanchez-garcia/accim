@@ -11,11 +11,13 @@ import shutil
 import subprocess
 import tempfile
 import warnings
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from collections import Counter
+from contextlib import contextmanager
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 import pandas as pd
 
-from accim._besos_compat import patch_besos_read_eso
+from accim._besos_compat import patch_besos_read_eso, unread_eso_message
 from accim.utils.editing import reduce_runtime
 from accim.utils.people import get_idf_hierarchy_with_people
 
@@ -27,6 +29,30 @@ __all__ = [
 ]
 
 
+@contextmanager
+def _outputs_without_schedule(building: Any) -> Iterator[None]:
+    """The ``Output:Variable`` objects of a model without their schedule (their field Schedule Name) within the
+    context, and with it again after it.
+
+    EnergyPlus writes the name of the schedule of an output at the end of its line of the data dictionary of the ESO
+    file, which besos does not read (``could not match``, or a frequency such as 'Hourly,ON'). A test simulation that
+    only reads the names of the outputs runs without the schedules: the copy of the model that besos writes within
+    the context has none, and the model has its own again after it.
+
+    :param building: The model, an IDF of eppy (as besos reads it); another one (the dictionary of an epJSON file)
+        is left as it is.
+    """
+    outputs = building.idfobjects['Output:Variable'] if hasattr(building, 'idfobjects') else []
+    scheduled = [(output, output.Schedule_Name) for output in outputs if output.Schedule_Name]
+    for output, _ in scheduled:
+        output.Schedule_Name = ''
+    try:
+        yield
+    finally:
+        for output, schedule in scheduled:
+            output.Schedule_Name = schedule
+
+
 class print_available_outputs_mod:
     def __init__(
             self,
@@ -36,14 +62,25 @@ class print_available_outputs_mod:
             frequency=None,
             out_dir: str = 'available_outputs',
             keep_out_dir: bool = False,
+            idf_writer: str = 'eppy_units_table',
     ):
         """
         A modified version of besos' print_available_outputs function.
+
+        Since accim 1.2.0, the copy of the model of its test simulation has the ``Output:Variable`` objects without
+        their schedule (their field Schedule Name), whose lines of the ESO file besos does not read: the outputs are
+        listed with their frequency, and the model keeps its schedules. If besos cannot read the ESO file of the test
+        simulation, a ``RuntimeError`` says why (until then, ``AttributeError: 'NoneType' object has no attribute
+        'keys'``), and the files of the test simulation stay in ``out_dir``.
 
         :param building: The besos or eppy idf class instance.
         :param version: Deprecated.
         :param name:
         :param frequency:
+        :param idf_writer: How eppy writes the copy of the model that besos simulates (since accim 1.2.0):
+            'eppy_units_table' (the default), with the units of the fields read from a table, which with eppy 0.6
+            writes the same file in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy',
+            eppy as it is.
         """
         # backwards compatibility
         if version:
@@ -60,8 +97,15 @@ class print_available_outputs_mod:
         if frequency is not None:
             frequency = frequency.lower()
         from besos.eplus_funcs import run_building
+
+        from accim.sim.accis import units_from_table
         patch_besos_read_eso()
-        results = run_building(building, stdout_mode="Verbose", out_dir=out_dir)
+        # besos writes the model with eppy before simulating it: its copy, without the schedules of the outputs
+        with units_from_table(idf_writer), _outputs_without_schedule(building):
+            results = run_building(building, stdout_mode="Verbose", out_dir=out_dir)
+        if results is None:
+            raise RuntimeError(f'The test simulation of the outputs of the model ended, but its outputs cannot be '
+                               f'listed: {unread_eso_message()}')
         outputlist = []
         for key in results.keys():
             if name is not None:
@@ -184,6 +228,27 @@ def _eso_run_period_start(eso_path: str) -> Optional[str]:
     return found
 
 
+#: The frequency of an output with a schedule of its own and the name of the schedule, at the end of its column in the
+#: CSV files of ReadVarsESO, after the units: 'BLOCK1:ZONE1:Zone Mean Air Temperature [C](Hourly:ON)'
+_CSV_SCHEDULE = re.compile(r'(?<=\])\((Hourly|Daily|Monthly|RunPeriod|Annual|TimeStep|Each Call):(.*)\)$',
+                           re.IGNORECASE)
+
+
+def _csv_column_and_schedule(column: str) -> Tuple[str, str]:
+    """The name of a column of a CSV file of ReadVarsESO as that of the same output without a schedule of its own, and
+    the name of its schedule ('' without one): ``'BLOCK1:ZONE1:Zone Mean Air Temperature [C](Hourly:ON)'`` gives
+    ``('BLOCK1:ZONE1:Zone Mean Air Temperature [C](Hourly)', 'ON')``.
+
+    EnergyPlus writes the name of the schedule of an ``Output:Variable`` object (its field Schedule Name), in
+    capitals, after the frequency of the output in the data dictionary of the ESO file, and ReadVarsESO writes it
+    after the frequency of the column of the output, with a ':'.
+    """
+    match = _CSV_SCHEDULE.search(column)
+    if match is None:
+        return column, ''
+    return f'{column[:match.start()]}({match.group(1)})', match.group(2).strip()
+
+
 def read_csv_outputs(csv_path: str, only_run_period: bool = True,
                      run_period_start: Optional[str] = None) -> Dict[str, Dict[str, pd.DataFrame]]:
     """The outputs of a CSV file of ReadVarsESO (as that which EnergyPlus leaves next to its ESO file), as
@@ -201,6 +266,17 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
     last 8760 (those of an hourly year), so the outputs at timestep frequency of a run period of more than about 61
     days lost their first days.
 
+    An output with a schedule of its own (the field Schedule Name of its ``Output:Variable`` object, which a model
+    generated by DesignBuilder may have) is read as the same output without it, in the DataFrame of its frequency:
+    ReadVarsESO writes the name of the schedule, in capitals, after the frequency of its column
+    (``'BLOCK1:ZONE1:Zone Mean Air Temperature [C](Hourly:ON)'``). EnergyPlus reports such an output only while its
+    schedule is on, so its rows of the other times have no value (NaN). When the file has the same output more than
+    once (the same key, variable, units and frequency, without a schedule or with other schedules), each of those
+    with a schedule has the name of its schedule after the variable (``'Zone Mean Air Temperature (ON)'``), and the
+    one without a schedule has its name. The metadata of a file with such outputs have a fourth column,
+    ``Schedule``, with the name of the schedule of each output ('' without one). Until accim 1.2.0, those outputs
+    were under the frequency 'Other', with the end of the name of the schedule as the variable (``'ON)'``).
+
     :param csv_path: The CSV file.
     :type csv_path: str
     :param only_run_period: True to keep the rows of the last environment only (the run period, without the
@@ -212,7 +288,9 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
         tells apart a sizing period whose last day is the day before the run period begins.
     :type run_period_start: str, optional
     :return: ``{'data': {frequency: DataFrame}, 'metadata': {frequency: DataFrame}}``, with the frequencies of the
-        file ('Timestep', 'Hourly', 'Daily', 'Monthly', 'Runperiod'...).
+        file ('Timestep', 'Hourly', 'Daily', 'Monthly', 'Runperiod'...). The metadata of each frequency have the
+        columns ``Report Type`` (the variable), ``Area`` (the key) and ``Units``, and ``Schedule`` if the file has
+        outputs with a schedule of their own.
     :rtype: dict
     """
     try:
@@ -235,10 +313,15 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
 
     freq_pattern = re.compile(r'\((Hourly|Daily|Monthly|RunPeriod|Annual|TimeStep)\)$', re.IGNORECASE)
     cols_by_freq = {}
+    # An output with a schedule of its own is read as the same output without it: the name of each column without
+    # the schedule, and the schedule. The outputs that the file has more than once differ in the schedule only
+    plain_names = {col: _csv_column_and_schedule(col) for col in df_all.columns if col != date_col}
+    times_in_file = Counter(name for name, _ in plain_names.values())
+    with_schedules = any(schedule for _, schedule in plain_names.values())
 
     for col in df_all.columns:
         if col == date_col: continue
-        match = freq_pattern.search(col)
+        match = freq_pattern.search(plain_names[col][0])
         if match:
             raw_freq = match.group(1).capitalize()
             if raw_freq == "Timestep": raw_freq = "Timestep"
@@ -287,9 +370,15 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
             df_subset.set_index(date_col, inplace=True)
 
         new_columns = []
+        schedules = []
         for col in cols:
-            area, variable, units = parse_column_metadata(col)
+            name, schedule = plain_names[col]
+            area, variable, units = parse_column_metadata(name)
+            if schedule and times_in_file[name] > 1:
+                # The same output without a schedule, or with another one, is in the file too
+                variable = f'{variable} ({schedule})'
             new_columns.append((area, variable, units))
+            schedules.append(schedule)
 
         if not df_subset.empty:
             df_subset.columns = pd.MultiIndex.from_tuples(
@@ -300,7 +389,9 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
         data_dict[freq] = df_subset
 
         meta_df = pd.DataFrame(new_columns, columns=['Area', 'Report Type', 'Units'])
-        meta_df = meta_df[['Report Type', 'Area', 'Units']]
+        if with_schedules:
+            meta_df['Schedule'] = schedules
+        meta_df = meta_df[['Report Type', 'Area', 'Units'] + list(meta_df.columns[3:])]
         meta_df.sort_values(by=['Report Type', 'Area'], inplace=True)
         metadata_dict[freq] = meta_df.reset_index(drop=True)
 
@@ -320,6 +411,10 @@ def read_eso_using_readvarseso(
     With ``only_run_period`` (the default), the outputs are those of the run period, the last environment of the
     ESO file, without the sizing periods before it: see :func:`read_csv_outputs`, which takes the first date and
     time of the run period from the ESO file.
+
+    The outputs with a schedule of their own (the field Schedule Name of their ``Output:Variable`` objects) are in
+    the DataFrame of their frequency, with their names (since accim 1.2.0; until then, under the frequency 'Other'):
+    see :func:`read_csv_outputs`.
     """
 
     # --- 1. ENCONTRAR EJECUTABLE READVARSESO ---
@@ -418,7 +513,8 @@ def identify_variable_key_pattern(
         idf_path: str,
         variable_name: str,
         epw_path: str,
-        eplus_install_dir: Optional[str] = None
+        eplus_install_dir: Optional[str] = None,
+        idf_writer: str = 'eppy_units_table',
 ) -> str:
     """
     Identifies the naming pattern (Key Index) used by EnergyPlus for a specific Report Variable.
@@ -426,6 +522,10 @@ def identify_variable_key_pattern(
     This function performs a quick simulation to generate the .eso output file, extracts the
     actual 'Key Value' (Area) generated by EnergyPlus, and compares it against the IDF objects
     to determine the naming convention.
+
+    Since accim 1.2.0, the copy of the model of that simulation has the ``Output:Variable`` objects without their
+    schedule (their field Schedule Name): the variable that the model reports with a schedule is found too (until
+    then, ``"Error: Variable '...' was not found in the simulation output."``). The file of the model is not changed.
 
     It uses a two-level search strategy:
     1. **Direct Object Match:** Checks the first field of every object in the IDF (obj.obj[1])
@@ -437,6 +537,9 @@ def identify_variable_key_pattern(
     :param variable_name: The name of the Output:Variable to analyze (e.g., 'VRF Heat Pump Cooling Electricity Energy').
     :param epw_path: Path to the weather file (.epw) required for simulation.
     :param eplus_install_dir: (Optional) Path to the EnergyPlus installation directory.
+    :param idf_writer: How eppy writes the copy of the model that besos simulates (since accim 1.2.0):
+        'eppy_units_table' (the default), with the units of the fields read from a table, which with eppy 0.6 writes
+        the same file in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is.
     :return: A string representing the pattern with placeholders (e.g., '[AirConditioner:VariableRefrigerantFlow Name]').
     """
 
@@ -445,6 +548,7 @@ def identify_variable_key_pattern(
     from besos.eplus_funcs import run_building
     from besos.eppy_funcs import get_building
 
+    from accim.sim.accis import units_from_table
     from accim.sim.schedule_files import absolute_schedule_files
     patch_besos_read_eso()
     building = get_building(idf_path)
@@ -492,7 +596,11 @@ def identify_variable_key_pattern(
         # BESOS run_building tries to parse the ESO file automatically and fails on some lines.
         # We wrap it in try/except to ignore BESOS parsing errors, as we use our own parser later.
         try:
-            run_building(building, out_dir=out_dir, epw=epw_path, stdout_mode='Verbose')
+            # besos writes the model with eppy before simulating it: its copy, without the schedules of the outputs
+            # (besos does not read the lines of some of them in the ESO file and would warn about it, and the file is
+            # read below with ReadVarsESO, for the names of the outputs only)
+            with units_from_table(idf_writer), _outputs_without_schedule(building):
+                run_building(building, out_dir=out_dir, epw=epw_path, stdout_mode='Verbose')
         except ValueError as e:
             # If BESOS complains about "could not match", it means E+ finished but BESOS parser failed.
             # We can safely ignore this if the .eso file exists.

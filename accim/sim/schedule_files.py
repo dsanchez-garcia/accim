@@ -201,7 +201,8 @@ def _relative_path(path: str, folder: Path) -> Optional[str]:
     return Path(relative).as_posix()
 
 
-def relative_schedule_files(idf: Any, folder: Union[str, os.PathLike, None] = None) -> Dict[str, str]:
+def relative_schedule_files(idf: Any, folder: Union[str, os.PathLike, None] = None,
+                            idf_writer: str = 'eppy_units_table') -> Dict[str, str]:
     """Give the Schedule:File objects of a model the paths of their files relative to the folder of the model, so
     that the model can be moved with its files, to another folder or computer (since accim 1.2.0): those whose files
     are in that folder or in its subfolders, with '/' between the folders (the separator of Linux and macOS, which
@@ -222,6 +223,8 @@ def relative_schedule_files(idf: Any, folder: Union[str, os.PathLike, None] = No
     :param idf: The model (eppy), changed in place (to be saved afterwards), or the path of an IDF file, which is read
         (:func:`accim.sim.accis.load_idf`) and saved again with eppy if a path changes.
     :param folder: The folder of the IDF file of the model: None for that of the model (:func:`model_folder`).
+    :param idf_writer: How eppy saves the file of a path (:func:`accim.sim.accis.units_from_table`): 'eppy_units_table'
+        (the default) or 'eppy'.
     :return: The new paths, by the name of the Schedule:File object.
     """
     model, from_file = _model(idf)
@@ -243,11 +246,15 @@ def relative_schedule_files(idf: Any, folder: Union[str, os.PathLike, None] = No
                       f'model ({base}) or in its subfolders: the objects keep their absolute paths, so the model finds '
                       f'those files only where they are now.', UserWarning, stacklevel=2)
     if changed and from_file:
-        model.save()
+        from accim.sim.accis import units_from_table
+
+        with units_from_table(idf_writer):
+            model.save()
     return changed
 
 
-def absolute_schedule_files(idf: Any, folders: Optional[Sequence[Union[str, os.PathLike]]] = None) -> Dict[str, str]:
+def absolute_schedule_files(idf: Any, folders: Optional[Sequence[Union[str, os.PathLike]]] = None,
+                            idf_writer: str = 'eppy_units_table') -> Dict[str, str]:
     """Give the Schedule:File objects of a model whose files have relative paths the absolute paths of those files,
     looked for in the folders given, in their order: by default, the current folder and the folder of the model, where
     EnergyPlus looks for them (measured with EnergyPlus 25.1 on 2026-11-18). The paths of files that are not found
@@ -262,6 +269,8 @@ def absolute_schedule_files(idf: Any, folders: Optional[Sequence[Union[str, os.P
         (:func:`accim.sim.accis.load_idf`) and saved again with eppy if a path changes.
     :param folders: The folders where the files are looked for: None for the current folder and that of the model
         (:func:`model_folder`).
+    :param idf_writer: How eppy saves the file of a path (:func:`accim.sim.accis.units_from_table`): 'eppy_units_table'
+        (the default) or 'eppy'.
     :return: The new paths, by the name of the Schedule:File object.
     """
     model, from_file = _model(idf)
@@ -280,5 +289,8 @@ def absolute_schedule_files(idf: Any, folders: Optional[Sequence[Union[str, os.P
                 changed[str(schedule.Name)] = str(candidate)
                 break
     if changed and from_file:
-        model.save()
+        from accim.sim.accis import units_from_table
+
+        with units_from_table(idf_writer):
+            model.save()
     return changed

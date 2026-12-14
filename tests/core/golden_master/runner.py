@@ -8,8 +8,9 @@ worktree), each one in its own process, and writes the canonical text of the out
     python tests/core/golden_master/runner.py write OUT_DIR [--legacy] [--jobs 4] [--only NAME ...]
     python tests/core/golden_master/runner.py compare DIR_A DIR_B [--ignore-order] [--only NAME ...]
 
-``--legacy`` calls the functions of accim 0.x, with the names of its arguments. ``--ignore-order`` compares the
-objects of each IDF in any order (accim 0.x did not always write them in the same order). See README.md.
+``--legacy`` calls the functions of accim 0.x, with the names of its arguments (and skips the configurations that
+accim 0.x cannot run, ``configs.NOT_IN_LEGACY``). ``--ignore-order`` compares the objects of each IDF in any order
+(accim 0.x did not always write them in the same order). See README.md.
 """
 import argparse
 import difflib
@@ -275,10 +276,22 @@ def cmd_run_one(args):
     return 0
 
 
+def names_to_write(only, legacy):
+    """The configurations that ``write`` runs: those given (``--only``), or all of them; with ``--legacy``, without
+    those that accim 0.x cannot run (``configs.NOT_IN_LEGACY``: comfort standard 24)."""
+    names = list(only or configs.NAMES)
+    if legacy:
+        names = [name for name in names if name not in configs.NOT_IN_LEGACY]
+    return names
+
+
 def cmd_write(args):
     import accim
     print(f'accim {getattr(accim, "__version__", "?")} from {Path(accim.__file__).parent}', flush=True)
-    names = args.only or configs.NAMES
+    names = names_to_write(args.only, args.legacy)
+    skipped = [name for name in (args.only or configs.NAMES) if name not in names]
+    if skipped:
+        print(f'[skipped] {", ".join(skipped)}: accim 0.x cannot run them', flush=True)
 
     def run(name):
         command = [sys.executable, str(Path(__file__).resolve()), 'run-one', name, args.out]

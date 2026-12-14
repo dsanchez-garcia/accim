@@ -1,5 +1,6 @@
-"""Golden master of the output IDFs of accim: 31 configurations of AddAccis, add_accis_to_idf, modify_accis,
-gen_outputs_df and the aPMV setpoints, compared object by object (in their order) with the outputs of accim 1.1.0.
+"""Golden master of the output IDFs of accim: 33 configurations of AddAccis, add_accis_to_idf, modify_accis,
+gen_outputs_df and the aPMV setpoints, compared object by object (in their order) with the outputs of accim 1.1.0
+(those of comfort standard 24, ``b23`` and ``b24``, with the outputs of 2026-12-10, when AddAccis got it).
 
 Each configuration runs in its own Python process (``golden_master/runner.py write``), because eppy reads all the
 models of a process with the IDD of the first one, and the configurations use EnergyPlus 25.1 and 26.2. The
@@ -62,6 +63,19 @@ def test_the_outputs_are_those_of_the_golden_master(name, golden_master_outputs,
 
 def test_every_configuration_has_a_golden_file_and_every_golden_file_a_configuration():
     assert sorted(p.name[:-len('.txt.xz')] for p in GOLDEN.glob('*.txt.xz')) == sorted(configs.NAMES)
+
+
+def test_the_configurations_of_comfort_standard_24_are_not_run_with_accim_0_x():
+    # b23 and b24 (2026-12-10): accim 0.x has no comfort standard 24, so runner.py write --legacy skips them
+    assert configs.NOT_IN_LEGACY == ('b23_vrf_ac_sun2026', 'b24_vrf_mm_sun2026_arguments')
+    assert all(24 in configs.BATCH[name]['kwargs']['comfort_standard'] for name in configs.NOT_IN_LEGACY)
+    assert not [name for name in configs.NAMES if name not in configs.NOT_IN_LEGACY
+                and 24 in configs.BATCH.get(name, {}).get('kwargs', {}).get('comfort_standard', [])]
+    assert runner.names_to_write(None, legacy=False) == configs.NAMES
+    assert runner.names_to_write(None, legacy=True) == [name for name in configs.NAMES
+                                                        if name not in configs.NOT_IN_LEGACY]
+    assert runner.names_to_write(['b24_vrf_mm_sun2026_arguments', 'b01_vrf_ac_all'], legacy=True) == ['b01_vrf_ac_all']
+    assert runner.names_to_write(['b24_vrf_mm_sun2026_arguments'], legacy=False) == ['b24_vrf_mm_sun2026_arguments']
 
 
 def test_the_canonical_text_keeps_the_objects_and_their_order_but_not_the_comments_or_the_spaces():

@@ -11,6 +11,1333 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-14 — The verdicts of the author on the provisional choices of the sensitivity analysis and of its error in loaded sessions
+
+- **Status**: accepted (the author, on 2026-12-14). After the fix of the entry of 2026-12-13 below, Claude Code (the
+  model Claude Fable 5.2, on the server of the author; the branch `claude/parametric-set-setpoints`, #12) offered a
+  review of the provisional choices that remained, and the author asked for it ("Sí, prepáralo"). It was one message
+  with 15 numbered points, each with a recommendation (to keep 14 choices as they are, and one change: a minimum
+  version of SALib in `setup.py`), and the question of whether to accept all of them; the author answered "Sí, todas".
+  The verdicts below are those recommendations, with the numbers of that message.
+- **Context**: the two entries of 2026-12-13 below had 14 choices of the implementation marked "provisional, pending
+  author": points 4 to 13 of that of the sensitivity analysis, and points 2 to 5 of that of its error in loaded
+  sessions. The first one left a question in its consequences: `setup.py` required SALib without a version, and which
+  version added `SALib.sample.sobol` had not been found. What was read for that recommendation is in [[../DEVLOG.md]].
+- **Decision** (the numbers of the message: 1 to 5, the choices that a study that worked can notice; 6 to 10, those of
+  the inner design, which a study that uses the module as before does not notice; 11, the change; 12 to 15, those of
+  the error in loaded sessions):
+  1. **Without a seed, `sampling_sobol` draws another plan in each call**, as `sampling_morris` did, and neither has a
+     seed by default (point 9 of the entry of the sensitivity analysis): a study that needs the same plan in every run
+     gives a `seed`.
+  2. **The results of the plans of the other samplings are refused** by the sensitivity analysis (point 8).
+  3. **Another number of levels than that of the plan of Morris, and `calc_second_order=False` for a plan of Sobol,
+     are refused** (point 7).
+  4. **The m-n filter leaves whole the plans of Sobol and of Morris**, with a warning (point 11).
+  5. **A table that says the sampling of a plan of Sobol or of Morris must have the rows of that plan** (point 12): a
+     plan with other rows is simulated as any plan of the user, with a warning, and the analysis of results with other
+     rows is refused, with an error that tells the way out.
+  6. **The sampling is written in the plan and in the results, not in the object** (point 4). The verdict of
+     2026-12-13 said that the object remembers it; the author accepts the attrs of the tables in its place.
+  7. **The results that do not say their sampling are analysed as before**, with the arguments of the call (point 5).
+  8. **The defaults of `method` and of `num_levels` are those of the plan** (`None`; point 6).
+  9. **A resumed run has the sampling of the plan of its checkpoint, and the merged results of two sessions say only
+     what both say alike** (point 10).
+  10. **The comparators of two runs do not compare the sampling by default** (point 13).
+  11. **`setup.py` asks for `SALib>=1.4.8`** (new: the question of the consequences of that entry). It is the first
+      version whose functions take every argument that accim gives them: `SALib.sample.sobol`, which `sampling_sobol`
+      uses since accim 1.2.0, is of SALib 1.4.6, and the argument `scaled` of `SALib.analyze.morris.analyze`, which
+      accim 1.1.0 gave it already, of SALib 1.4.8. That was read in the code of SALib, not run: accim was run with
+      SALib 1.5.2 alone. The message offered the runs with SALib 1.4.8 and with the latest release, 1.6.0, each
+      installed apart from the Python environment of the server, as something to ask for separately; the author did
+      not ask for them, and they are an entry of `TODO.md`.
+  12. **The error of a session without the problem of besos is a `ValueError`** (point 2 of the entry of the error in
+      loaded sessions).
+  13. **One text of the error** for the analyses and for the samplings called before `set_problem()` (point 3).
+  14. **The analysis of each weather file asks for the problem first**, before its filter, its count of the rows and
+      its folder (point 4).
+  15. **The error names the three methods and says that the loaded results stay**, and the documentation gives first
+      the script of the study up to `set_problem()` (point 5).
+  - Not asked again: point 1 of that entry (the bounds of the parameters are not kept with the results), which the
+    author decided on 2026-12-13.
+- **Consequences**: no choice of the two entries changes, and their status says that the author accepted them on
+  2026-12-14. The code of the samplings and of the analyses is that of 2026-12-13. `setup.py` asks for a version of
+  SALib, with which the installation of accim 1.2.0 with pip brings SALib 1.4.8 or later to an environment that has an
+  older one (what pip does with a requirement that the installed version does not meet; not tried), and a test checks
+  the requirement and that the functions of the installed SALib take the arguments of the four calls of accim to
+  SALib. The author can change any of the verdicts.
+
+## 2026-12-13 — The sensitivity analysis of loaded results: the error that says what the session lacks
+
+- **Status**: point 1, decided by the author on 2026-12-13. Points 2 to 5, choices of the implementation, accepted by
+  the author on 2026-12-14 (the verdicts of that day, above); provisional until then (Claude Code, the model Claude
+  Fable 5.2, on the server of the author; the branch `claude/parametric-set-setpoints`, #12).
+- **Context**: the two sensitivity analyses take the bounds of the parameters for SALib from the problem of besos of
+  the session, and a session that only loaded results has not it: `load_outputs_parametric` gives it a stand-in with
+  the names of the parameters and of the outputs, or nothing with a CSV file. In such a session, which is how the
+  documentation loads the results, both analyses stopped with an `AttributeError` about an attribute of that stand-in
+  or of the session, which did not say what the session lacked ([[../DEVLOG.md]]; found by the second review of the
+  change of the entry below, and left in `TODO.md` with two ways to fix it).
+- **Decision**:
+  1. **The error says what the session lacks; the bounds of the parameters are not kept with the results.** By the
+     author, between the two ways of the entry of `TODO.md`: an error that says that the analysis needs the parameters
+     of the session with their ranges, with a sentence in the documentation and a test. The other way (the bounds in
+     the attrs of the results, so that a session that only loaded them could run the analysis) would change what the
+     files of the results keep, and is not done.
+  2. **A `ValueError`, in the place of the `AttributeError`.** It is the error of the other refusals of the two
+     analyses (another method, other rows, no results). A code that caught the `AttributeError` of before no longer
+     catches it; accim has none.
+  3. **One error for every session without the problem of besos.** It is raised where the problem of SALib is built
+     (`_get_salib_problem`), for the session with the stand-in (the Pickle and JSON files), for the session without a
+     problem (the CSV file), and for `sampling_sobol` and `sampling_morris` called before `set_problem()`, which build
+     that problem too. Its text is one for all of them: it names the samplings and the analysis, and what it says of
+     the loaded results does not apply to a sampling.
+  4. **The analysis of each weather file refuses before it writes.** It builds the problem of SALib before its filter,
+     its count of the rows and its folder (the folder was made, empty, before the error). Its count of the rows takes
+     the number of the parameters from that problem, as that of `run_sensitivity_analysis`, and no longer from the
+     names of the inputs of the session without the building (point 12 of the entry below), since the session with the
+     stand-in is refused before. A session that lacks the problem and whose results have not the rows of their plan is
+     told of the problem first.
+  5. **The error names the three methods and says that the loaded results stay.** `set_parameters()`,
+     `set_output_readers()` and `set_problem()`, as before the simulations. Measured with the sample model and the
+     parameters of the setpoints of the SET: a session made as that of the study that loads the results, a session
+     with its model that loads them first, and a session without a model, as the documentation makes it, in which the
+     three methods are called after the load, give the indices of the session that simulated. The documentation gives
+     the first way first (the script of the study up to `set_problem()`), since the analysis in a session without a
+     model was tried with those parameters alone (the three methods, with ranges of the custom model and of the
+     setpoints of the aPMV too: [[../DEVLOG.md]]).
+- **Consequences**: a script that loaded results and ran a sensitivity analysis stopped before and stops now, with
+  another error and, in the analysis of each weather file, without the empty folder. `sampling_sobol` and
+  `sampling_morris` before `set_problem()` raise a `ValueError` in the place of an `AttributeError`. The results of
+  every analysis that ran are those of before. For the author: whether to keep the bounds of the parameters with the
+  results after all (point 1), which was not asked again, and the type and the text of the error (points 2, 3 and 5),
+  which the author accepted on 2026-12-14 (the verdicts of that day, above).
+
+## 2026-12-13 — The sensitivity analysis: the sampling that the plans and the results say
+
+- **Status**: points 1 to 3, decided by the author on 2026-12-13 (point 5 of the verdicts of that day, below). Points
+  4 to 13, choices of the implementation, accepted by the author on 2026-12-14 (the verdicts of that day, above);
+  provisional until then (Claude Code, the model Claude Fable 5.2, on the server of the author; the branch
+  `claude/parametric-set-setpoints`, #12). Points 10, 12 and 13 answer three of the defects that an independent review
+  of the change found before its commit; a second review, of the change with them, found no defect in what the code
+  calculates, and what it found is in points 11 and 12 and in the consequences ([[../DEVLOG.md]]).
+- **Context**: `run_sensitivity_analysis` took the method and the number of levels of its analysis from its arguments,
+  and SALib cannot tell the plan of one sampling from that of another: measured with SALib 1.5.2, it analyses the
+  results of a plan of Morris as those of a plan of Sobol, and the other way round, when the number of rows fits, and
+  those of a plan of Morris with another number of levels, without an error, and the indices mean nothing
+  ([[../DEVLOG.md]]). `sampling_morris` gave SALib no seed, and `sampling_sobol` drew its plan with
+  `SALib.sample.saltelli`, which SALib announces that it will remove. The entry of `TODO.md` of 2026-12-09 had the
+  three changes as its definition of done, and the author decided them with the verdicts of 2026-12-13; how they are
+  done is decided here.
+- **Decision**:
+  1. **The analysis is that of the sampling of the plan** (the author's): `run_sensitivity_analysis` and
+     `run_sensitivity_analysis_by_epw` take the method and the number of levels from the sampling of the plan, and
+     raise an error for the other method.
+  2. **`sampling_morris` takes a `seed`** (the author's).
+  3. **`sampling_sobol` draws its plan with `SALib.sample.sobol`, with its seed** (the author's): the plans of Sobol
+     of the studies change, with the same number of rows.
+  4. **The sampling is written in the plan and in the results, not in the object**: each sampling method writes which
+     one drew the plan, and with which arguments, in the attrs of its DataFrame
+     (`parameters_values_df.attrs['sampling']`, such as `{'method': 'morris', 'num_samples': 10, 'num_levels': 4,
+     'seed': 1}`), and `run_parametric_simulation` copies it to the attrs of its results, where the analysis reads it.
+     The entry of `TODO.md` and the verdict said that the object remembers it. An attribute of the object would be the
+     sampling of the last plan drawn, which is not always the plan that is simulated
+     (`run_parametric_simulation(df=...)` takes any plan: notebook 05 draws a plan of Sobol and one of Morris, and
+     simulates one of them from a variable), and the results of another session would not have it. With the attrs, a
+     copy of the plan keeps its sampling, and so do the Pickle and JSON files of the results
+     (`load_outputs_parametric`) and the plan of the checkpoints. Measured with pandas 3.0.3: the attrs go through
+     `copy`, `loc`, `reset_index`, `rename`, boolean indexing and Pickle, and not through `merge`; a CSV file has no
+     place for them. That the rows chosen from a plan keep them too is what point 12 answers.
+  5. **The results that do not say their sampling are analysed as before**, with the arguments of the call and their
+     defaults of before (`'sobol'` in `run_sensitivity_analysis`, `'morris'` in `run_sensitivity_analysis_by_epw`, and
+     4 levels), and nothing is checked: the results of a plan made by the user or read from a CSV file, the results
+     that are read from a CSV file themselves, and those of accim before 1.2.0. accim cannot know their sampling, and
+     refusing them would stop the studies that work.
+  6. **The defaults of `method` and of `num_levels` are `None`**: those of the plan. A call with the method and the
+     number of levels of the plan gives what it gave.
+  7. **Another number of levels than that of the plan of Morris is refused**, as the other method is; and
+     **`calc_second_order=False` is refused for the results of a plan of `sampling_sobol`**, which always has the rows
+     of the second-order indices: measured with two parameters, SALib analyses such a plan without them without an
+     error, with total indices of 0.471 and 1.374 instead of 0.021 and 0.872.
+  8. **The results of a plan of another sampling method are refused** (`sampling_lhs`, `sampling_full_factorial`,
+     `sampling_full_set`): their rows are not a plan of Sobol or of Morris, and before they were analysed as one when
+     their number fitted.
+  9. **The default seed of both samplings is `None`, and the other arguments of `SALib.sample.sobol` are its
+     defaults** (scrambled sequences, no values skipped): without a seed, each call draws another plan. For
+     `sampling_sobol` that is new: its plan was always the same.
+  10. **A resumed run has the sampling of the plan that it simulates**: that of the plan of its checkpoint when the
+      run goes on with it (`resume_plan_source`), also when the same plan is given without its attrs. The merged
+      results of two sessions (`merge`) say what the analysis of both needs (the method, and the number of levels or
+      the rows of the second-order indices) when the two say it and it is the same, and no sampling otherwise: never
+      the number of samples or the seed of one of them, since two calls without a seed, or two sessions with other
+      ranges, draw two plans that say the same.
+  11. **The m-n filter leaves whole the plans that say that `sampling_sobol` or `sampling_morris` drew them**, in
+      `run_parametric_simulation` and in `set_mn_filter` called after the sampling, with a warning. It is a defect
+      found with this change: the documentation and the warning of those sampling methods said that their plans are
+      not filtered, and both filtered them ([[../DEVLOG.md]]). The same rows in a plan that does not say its sampling
+      are filtered, as before: also those of a plan of Sobol or of Morris read from a CSV file, which the
+      documentation says now.
+  12. **A table that says the sampling of a plan of Sobol or of Morris must have the rows of that plan.** pandas keeps
+      the attrs of a table in the tables made from it (a selection of its rows, `nsmallest`...), which then say the
+      sampling of a plan that they are not. The record tells how many rows the plan has for each building and weather
+      file (`num_samples` × (2 × parameters + 2), or `num_samples` × (parameters + 1)), and accim counts them where it
+      reads the record: a plan with other rows is taken as one that does not say its sampling, with a warning
+      (`sampling_custom`, `set_mn_filter`, `run_parametric_simulation`: it is simulated as any plan of the user, the
+      m-n filter is applied to it, and its results say no sampling), and the sensitivity analysis of results with
+      other rows is refused. Only the number of rows is checked: a table with the rows of the plan in another order,
+      or with other values in them, still says its sampling. The parameters are those of the problem of the session,
+      without its building and its weather file (the problem of a session loaded from the results of several buildings
+      has the building among its inputs). The rows that SALib can analyse on their own are refused too while they say
+      the sampling of the plan (the first trajectories of a plan of Morris, in a study of its convergence): the error
+      tells the way out, which is to delete the record from them (`del results.attrs['sampling']`), and they are then
+      analysed with the arguments of the call.
+  13. **The comparators of two runs do not compare the sampling by default** (`ignore_attr_keys` of
+      `compare_simulation_instances`, `compare_with` and the others, which was `['idf_backup_path']`): the results of
+      a plan and those of the same plan read from a CSV file, or saved before this change, are the same results, and
+      the comparators reported them as equal before this change. `ignore_attr_keys=['idf_backup_path']` compares the
+      sampling too.
+  - Not taken: an attribute of the object with the sampling of its last plan (point 4); telling the sampling of a plan
+    from its rows (those of a plan of Morris of an even number of trajectories are as many as those of a plan of
+    Sobol); an argument of `run_sensitivity_analysis` to analyse the results against what they say (the user can take
+    the record out of the attrs of the results, which are then analysed with the arguments of the call); a seed by
+    default, with which every study without one would draw the same plan; `SALib.sample.sobol` without scrambling,
+    whose first rows are the lower limits of the ranges; an argument `calc_second_order` in `sampling_sobol`, which
+    has always drawn the rows of the second-order indices; and an error for the m-n filter set with a plan of Sobol or
+    of Morris, which the documentation says is not filtered. For the rows (point 12): drawing the plan again from its
+    seed to compare its rows (a plan without a seed cannot be drawn again, and the record has not the ranges of the
+    parameters); an error instead of the warning for a plan with other rows, which is a plan that the user can want to
+    simulate; taking as a plan the rows that are a whole number of its trajectories (the 8 best results of a plan of
+    Morris of three parameters are two trajectories for SALib); and the whole record in the merged results of two
+    sessions that say the same seed (their rows are those of the plan twice, or those of two plans of other ranges).
+- **Consequences**: the analysis of the results of a plan of `sampling_sobol` or `sampling_morris` of accim 1.2.0
+  needs no `method` or `num_levels`, and cannot be another one. Changes for a study that worked:
+  `run_sensitivity_analysis_by_epw()` without a method after a plan of Sobol analysed it as one of Morris, without an
+  error (the rows of a plan of Sobol are always a whole number of trajectories), and analyses it now as one of Sobol;
+  `run_sensitivity_analysis()` without a method after a plan of Morris gave the indices of Sobol of its rows, or the
+  error of SALib, and gives now those of Morris; the plan of `sampling_sobol` is not that of accim 1.1.0 for the same
+  `num_samples`, and a study that needs the same plan in every run needs a seed. Measured with the linear outputs of a
+  test and 128 samples, the indices of the plan of before were at most 0.0062 from the exact ones, and those of the
+  plans of the seeds 0 to 299 of `SALib.sample.sobol`, at most 0.043 (0.006 on average). With the m-n filter set, the
+  plans of Sobol and of Morris are simulated whole, with their rows outside the band: before, a sensitivity analysis
+  with the filter set did not have the results of its plan. The analysis of some of the results of a plan of Sobol or
+  of Morris (the best ones, those of a filter) is refused while they say its sampling: before, SALib gave indices of
+  them when their number fitted, or its own error. That is so for the first trajectories of a plan of Morris too,
+  which SALib analyses rightly: a study of the convergence of a plan has to delete the record from those rows, as the
+  error says. In a resumed run with the m-n filter set and the plan read from a CSV file, the filter prints what it
+  leaves of that plan, and the run goes on with the whole plan of the checkpoint, with the warning that says so. The
+  results of two plans joined by hand say a sampling only if both said the same (`pandas.concat` keeps the attrs
+  then), and are refused for their rows: `merge` joins them with a record that their analysis takes. `setup.py`
+  required SALib without a version (it asks for `SALib>=1.4.8` since 2026-12-14: the verdicts of that day, above,
+  point 11): the code needs one with `SALib.sample.sobol` (that of the server, 1.5.2, has it; its
+  `SALib.sample.saltelli` says that it is deprecated since SALib 1.4.6, and which version added `SALib.sample.sobol`
+  was not found then), and `sampling_sobol` says so in the error of its import.
+
+## 2026-12-13 — The verdicts of the author on the provisional choices of pull request 12 and on the questions of TODO.md
+
+- **Status**: accepted (the author, on 2026-12-13). Asked to help them take the decisions that waited for them
+  ("necesito que me ayudes a tomar las decisiones"), Claude Code (the model Claude Fable 5.2, on the server of the
+  author; the branch `claude/parametric-set-setpoints`, #12) gave them in one message the 18 entries of `TODO.md` and
+  the choices of this file marked as provisional, as 22 numbered points with a recommendation for each one, and asked
+  whether to apply all the recommendations as they were; the author answered "Sí, todas". The verdicts below are those
+  recommendations, with the numbers of that message. Points 18 to 22 are what only the author can do, and stay open.
+- **Context**: the work of pull request 12 (2026-12-09 to 2026-12-12), done autonomously at the request of the author,
+  left 14 entries of this file with 115 numbered points marked "provisional, pending author", and the questions that
+  those choices did not settle as entries of `TODO.md` whose definition of done was "the author decides". Five entries
+  of November still had provisional parts. None of it stopped the work, and all of it waited for the author. What was
+  checked on 2026-12-13 for the recommendations is in [[../DEVLOG.md]].
+- **Decision** (the numbers of the message: 1 to 5, those that deserved the attention of the author; 6 to 16, those
+  left as they are, whose entries leave `TODO.md`; 17, the choices accepted together; 18 to 22, what only the author
+  can do):
+  1. **The new names that the users see are accepted as they are**: the parameters types `'athb setpoints'` and `'pmv
+     hook setpoints'`; the parameters `set_midpoint` and `set_band`, those of the hooks of the ATHB and of the PMV
+     (`athb_...`, `pmv_hook_...`) and those of the seasons of the schedules of the People objects
+     (`clothing_insulation_cooling_season`...); `SetComfort` and its seven metrics; the four arguments of `AddAccis`
+     for comfort standard 24 (`tsv_limit`, `set_offset`, `ems_relaxation`, `ems_slope`); and the tab "3. Setpoints of
+     a hook" of the graphical user interface. They follow the patterns that accim already has, and changing them after
+     the release of 1.2.0 would break the scripts of the users.
+  2. **The timesteps in which a zone passes a limit of the causal band count as out of the band**, as now: no
+     tolerance in the output of the hook and of the fallback, and no setpoints inside the band. It is what happens in
+     the simulation: in comfort mode 1 the setpoints of the SET are the limits of the band, and a zone that arrives at
+     one passes it for some timesteps (20 and 50 of the 1440 occupied minutes of a day of July of the sample model
+     with the hook, with the bands of ±0.5 and ±1.0: 1.4 % and 3.5 %). A tolerance would be another definition of the
+     band. The documentation of the parametric module says it (step 3), and the bounds of the constraints leave room
+     for those timesteps (90 % in its example).
+  3. **The hooks of the ATHB and of the SET keep reading the relative humidity of their sensor in accim 1.2.0.** It is
+     not a defect, and reading the humidity ratio of the zone instead would change the results of the simulations with
+     those hooks. That alternative is feasible (checked that day: EnergyPlus 25.1 reports *Zone Mean Air Humidity
+     Ratio* as an average of the zone timestep, as *Zone Mean Air Temperature*); its effect on the setpoints was not
+     measured, and its entry of `TODO.md` stays, for after the release.
+  4. **The slope of the fallback of the EMS stays one number for the whole simulation.** With the slope that fits the
+     winter (0.78), the electricity for cooling of the week of January that was measured was still 28 % above that of
+     the hook (311 MJ against 243 MJ; 423 MJ with 1.0): a slope for each season would add arguments to the functions,
+     the kept arguments, the parameters and the graphical user interface without mending that. The fallback is an
+     estimate, and the hook is the reference.
+  5. **The sensitivity analysis is changed**, the only new work of the list: the object remembers the sampling of its
+     plan and `run_sensitivity_analysis` refuses the other method; `sampling_morris` takes a seed; and
+     `sampling_sobol` moves from `SALib.sample.saltelli`, which SALib announces that it will remove, to
+     `SALib.sample.sobol`, which changes the plans of Sobol of the studies. Its entry of `TODO.md` is now a task.
+  6. **besos is not made to read the outputs with a schedule of their own.** A study whose model keeps one that besos
+     cannot read stops with the message that says what to change in the model, and reading them would need the name of
+     the schedule in the keys of the results of besos, or one of two equal outputs left out.
+  7. **The three choices of the reader of accim of the ESO files are confirmed**: the name of the schedule after the
+     variable of the outputs that the file has more than once, the column `Schedule` only in the metadata of the files
+     with such outputs, and the outputs of the frequency `Detailed` under `Other`.
+  8. **The zones of comfort standard 24 stay without applicability limits.** It is what accim does with the other
+     comfort standards that have no branch in `SetAppLimits` (checked that day: ESP CTE, 0, and INT ISO 7730, 22):
+     their limits are those of the `else` of the chain, 50, as those of comfort standard 24.
+  9. **`AddAccis` does not request the outputs that check 4 needs** in the output IDFs of comfort standard 24, as
+     `apply_sun2026_setpoints` does not: they are outputs for one use, which `add_people_input_outputs` requests when
+     they are wanted (check 4 needs them at timestep frequency), and without them check 4 says which ones are missing.
+  10. **The simulations of `run_parametric_simulation` do not take the readers `SetComfort` and
+      `WorstPeriodDeviation`**: a parametric study has the outputs of each zone, with the reducers, and calculates the
+      percentages and the values of the building after the run.
+  11. **The tab of the parametric study of the graphical user interface has not the results of the comfort of the
+      SET**: its results are the sums of some meters, as with the other models, and the comfort of each simulation is
+      read with Python.
+  12. **`'apmv setpoints'` and `'epmv setpoints'` keep the parameters of the schedules of the People objects of the
+      whole year only**, until a study needs those of a season.
+  13. **Nothing is changed for the models with several People objects in a zone**: the errors say why, and none of the
+      32 sample models of the package has more than one People object in a zone (counted that day).
+  14. **The times of the simulations with the hooks are left as they are**: the bisections of the hooks of the ATHB
+      and of the PMV (a year of the sample model takes 2 min 15 s and some 3 min 10 s with them, and about 2 min with
+      the hook of comfort standard 24), the import of pythermalcomfort and the two reads of the model in each process,
+      and the bisections of the design days of the sizing. The function that numba compiles for the PMV can be called
+      as that of the SET is, when a large study with those hooks needs it.
+  15. **The limiter of the drift gets no mode for each time of the day**: case (v) of the validation study has been
+      aside since 2026-11-19.
+  16. **`morph_epws(engine='java')` is not checked with the versions 3 and 4 of the Future Weather Generator**: their
+      jars are not at hand, and `engine='pyfwg'`, which the error and the documentation name for them, runs them.
+  17. **The other choices of the implementation are accepted together**: those of the 14 entries of this file of
+      2026-12-09 to 2026-12-12 that were marked as provisional, and the provisional parts of five entries of November
+      (the copies of the models that the runners simulate, 2026-11-18; E4 with the jar of the Future Weather
+      Generator, 2026-11-17; the fans and the limiter of the validation study of F3, 2026-11-13, as the position of
+      the author, still to be agreed with the authors of the models; the implementation of checks 1 and 2, 2026-11-13;
+      and the choices of the implementation of the decisions of 2026-11-12). They are details of the implementation,
+      tested, and the whole suite passes with them. One was named to the author as a risk: for the SET, accim calls a
+      function of pythermalcomfort that is not part of its interface (`_gagge_two_nodes_optimized`); each process
+      compares it with `set_tmp` before using it and goes back to `set_tmp`, with a warning, if they differ, and a
+      year of the sample model with the hook of comfort standard 24 takes about 2 min instead of 7 min 30 s.
+  18. *For the author*: reading the page of the notebook of the setpoints of the SET (number 11), to say what to
+      change in it.
+  19. *For the author*: **the time that eppy 0.6 takes to write the objects with many fields is to be reported to
+      eppy.** The draft of the issue is [[BORRADOR_issue_eppy_EpBunch_repr_2026-12-13.md]], for the author to send: a
+      message to another project is theirs.
+  20. *For the author*: the review of the design of the setpoints of the ATHB in mixed mode (the entry A4 of
+      `TODO.md`), which the author decided on 2026-11-24 and has its test with EnergyPlus.
+  21. *For the author*: the rows of comfort standard 23 in the spreadsheet of the full table of the setpoints.
+  22. *For the author*: what `TODO.md` should say now of the simulations of the validation study of block F and of the
+      message to Ruiji Sun.
+- **Consequences**: the entries of this file of 2026-12-09 to 2026-12-12 and those five of November say in their
+  status that the author accepted them on 2026-12-13. `TODO.md` loses ten entries, whose questions are answered here
+  (the limiter of the drift of each time of the day; `morph_epws` with the versions 3 and 4 of the Future Weather
+  Generator; the parameters of the schedules of the People objects by season with `'apmv setpoints'` and `'epmv
+  setpoints'`; the zones with several People objects; the slope of the fallback of the EMS; comfort standard 24 in
+  `AddAccis`; the time of the simulations with the hooks; the objectives of the comfort of the SET; the results of the
+  comfort of the SET in the parametric study of the graphical user interface; and the outputs with a schedule of their
+  own in the results of a study). Three are rewritten: that of the sensitivity analysis, as a task; that of the
+  notebook, with what is left; and that of the report to eppy, with its draft. That of the relative humidity of the
+  hooks has its status. The author can change any of the verdicts: each entry of this file says where its choice is
+  made in the code. What would open again those left as they are: a study that needs them (12, 13 and 14), the jars
+  (16), case (v) back in the validation study (15), or a user who needs the outputs with a schedule in the results of
+  a study (6).
+
+## 2026-12-12 — The outputs with a schedule of their own in the reader of accim of the ESO files
+
+- **Status**: point 1, decided by the author on 2026-12-12 (asked whether to fix the reader of accim too, so that it
+  recognises the columns of those outputs and lists them with their variable and their frequency, with the way of
+  telling apart two outputs that differ in the schedule only as a provisional choice noted for the author, the author
+  answered "Sí, arréglalo"). Points 2 to 6, choices of the implementation, were accepted by the author on 2026-12-13
+  (the verdicts of that day, above); provisional until then (Claude Code, on the server of the author; the branch
+  `claude/parametric-set-setpoints`, #12).
+- **Context**: the entry of `TODO.md` of the outputs with a schedule of their own had the reader of accim of the ESO
+  files (`read_eso_using_readvarseso`, with `read_csv_outputs`) as one of its options: it listed those outputs under
+  the frequency `Other`, with the end of the name of the schedule as their variable ([[../DEVLOG.md]]).
+  `verify_accim_simulation` and the hourly methods of the parametric module (`file_source='eso'`) read the ESO files
+  with it. Measured: EnergyPlus reports an output with a schedule and the same output without it as different outputs,
+  and a model generated by DesignBuilder to which accim adds its outputs has them (the hourly operative temperature of
+  the zones, with `On` and without a schedule).
+- **Decision**:
+  1. **An output with a schedule is read as the same output without it** (the author's): it is in the table of its
+     frequency, with its key, its variable and its units.
+  2. **Of the outputs that the file has more than once, the one without a schedule keeps its name, and each of those
+     with a schedule has the name of its schedule after the variable** (`Zone Operative Temperature (ON)`). The
+     columns of a table must be different: `verify_accim_simulation` and the hourly methods take each output by its
+     key and its variable. The output without a schedule is the one that accim adds and reads, so it keeps its name
+     whatever the order of the outputs in the file (in the model generated by DesignBuilder, those of the model come
+     first). An output with a schedule that the file has once has its name, as the same output without the schedule.
+     When the file has an output with two schedules and not without one, both have the name of their schedule: neither
+     of them is the output without a schedule.
+  3. **The name of the schedule is in the metadata**, in a fourth column, `Schedule`, only in the metadata of a file
+     that has outputs with a schedule: the results of the files without them are as before, also in their shape.
+  4. **The rows of an output while its schedule is off have no value** (NaN), as ReadVarsESO leaves them: the table of
+     a frequency has the rows in which any of its outputs has a value.
+  5. **The outputs of the frequency `Detailed` stay under `Other`**, with `(Each Call)` after their variable, as those
+     without a schedule were: with a schedule, they are read as the same output without it too.
+  6. **`identify_variable_key_pattern` still simulates without the schedules of the outputs**: besos would warn about
+     the ESO file of that simulation, which is read for the names of the outputs only.
+  - Not taken: a fourth level in the columns of the tables, or a table for each schedule (`Hourly:ON`, as the
+    frequency `Hourly,ON` of besos), which would change the shape of the results that `verify_accim_simulation`, the
+    hourly methods and the scripts of the users read; the name of the schedule after the variable of every output with
+    a schedule, with which an output that a model generated by DesignBuilder reports with `On` would not be found by
+    its name; the name without the schedule for the first of those outputs in the file, which in the model generated
+    by DesignBuilder with the ACCIS would be the output of the model and not that of accim; and the column `Schedule`
+    in the metadata of every file.
+- **Consequences**: the reader has no output with a schedule under `Other` (but those of the frequency `Detailed`):
+  the tables of the frequencies of a file with such outputs have more columns than before, and a file whose outputs of
+  a frequency have all a schedule has now the table of that frequency. The column of an output whose schedule is not
+  always on has rows without a value. The outputs that accim reads by their names (those that accim adds, without a
+  schedule) are the same as before, also when the model reports them with a schedule too: measured with the model
+  generated by DesignBuilder, `verify_accim_simulation` gives the same result. The hourly methods of the parametric
+  module with `file_source='eso'` have the hourly outputs with a schedule, with the name of the schedule in those that
+  the file has more than once (`Zone Operative Temperature (ON) [C] | BLOCK1:ZONE1`). A script that read those outputs
+  under `Other`, with the names of before, has to read them in the table of their frequency. besos reads the ESO files
+  as before: whether it should read those outputs, so that a study can keep them, is for the author to decide
+  ([[../TODO.md]]).
+
+## 2026-12-12 — The outputs with a schedule of their own: the test simulations and the errors
+
+- **Status**: points 1 and 2, decided by the author on 2026-12-12 (asked whether to fix the finding with the test
+  simulation without the schedule of the outputs in its copy of the model and an error that says the cause, the author
+  answered "Sí, arréglalo"). Points 3 to 7, choices of the implementation, were accepted by the author on 2026-12-13
+  (the verdicts of that day, above); provisional until then (Claude Code, on the server of the author; the branch
+  `claude/parametric-set-setpoints`, #12).
+- **Context**: the parametric study of the tab of the GUI stopped in the test simulation that finds the outputs of the
+  model (`AttributeError: 'NoneType' object has no attribute 'keys'`) with a model generated by DesignBuilder, eight
+  of whose `Output:Variable` objects have the schedule `On` in their field Schedule Name (found on 2026-12-12;
+  [[../DEVLOG.md]]). EnergyPlus writes the name of the schedule at the end of the line of the output in the ESO file,
+  and besos does not read the lines of the daily, monthly and run period outputs with it, nor those of a schedule
+  whose name has spaces; it reads the other hourly and timestep ones with the name in their frequency (`Hourly,ON`).
+  The patch of accim for the ESO files that besos cannot read warns and returns None, which the test simulation took
+  as the results. The entry of `TODO.md` had four options: the test simulation without the schedule of the outputs in
+  its copy of the model; `prefer='rdd_mdd'` in the task of the GUI; a patch of the regular expression of besos; or, at
+  the least, an error that says the cause.
+- **Decision**:
+  1. **The test simulation runs without the schedules of the outputs** (the author's). Only the key, the variable and
+     the frequency of each output are read from it, which do not depend on its schedule. The model keeps its
+     schedules: only the copy that besos writes for the test simulation has none.
+  2. **An error that says the cause when besos returns no results** (the author's): the file, the error of besos with
+     the line that it could not read and, when that line ends with the name of a schedule, what to change in the
+     model.
+  3. **The schedules are blanked in the model in memory, within a context, and put back after it**
+     (`_outputs_without_schedule`), instead of in another copy of the model. besos writes its copy of the model within
+     the context. With `reduce_sim_time=False`, and when `print_available_outputs_mod` is called on its own, the model
+     that besos simulates is that of the user. A copy of it read again with eppy would leave it untouched, at the cost
+     of writing and reading the model once more; the context changes it for the time of the test simulation only, and
+     puts the schedules back, after an error too. The `Schedule` objects stay in the copy: other objects may use them.
+  4. **The errors of a study say the cause too.** Measured for this fix, a study whose model keeps a daily output with
+     a schedule stopped in its first simulation with `TypeError: 'NoneType' object is not subscriptable`, in the
+     reader of besos (the entry of `TODO.md` had it as not measured). The patch of `read_eso` now keeps the path and
+     the text of the error of the last ESO file that besos could not read, and a patch of `EvaluatorEP.eval_single`
+     raises a `RuntimeError` with them, from the error of the reader, when an evaluation fails after besos could not
+     read the ESO file of its simulation. The patch of `read_eso` still warns and returns None: the evaluations that
+     read no results go on as before, and so does any code that checks for None.
+  5. **The test simulation of the RDD and MDD files runs within the context too.** It does not read the ESO file, so
+     it did not stop; but besos warned about that file, and its warning now has an advice to change the model, which
+     the user does not need there.
+  6. **The files of a test simulation whose ESO file besos cannot read stay in its folder**, as when EnergyPlus fails:
+     they are what the user needs to look at.
+  7. **The simulation of `identify_variable_key_pattern` runs within the context too.** Found while checking the fix:
+     it did not find the variable that the model reports with a schedule (`Error: Variable '...' was not found in the
+     simulation output.`), because ReadVarsESO writes the name of the schedule in the column of such an output
+     (`BLOCK1:ZONE2:Zone Mean Air Temperature [C](Hourly:ON)`) and the reader of accim splits the name at its last
+     colon. It is the same kind of simulation, of which only the names of the outputs are read, on a copy of the model
+     that the function reads from its file.
+  - Not taken: `prefer='rdd_mdd'` in the task of the GUI (the RDD and MDD files list all that the model can report,
+    not what it reports, and the scripts that run the test simulation would stop as before); a patch of the regular
+    expression of besos, with which besos would read those lines (it is in a new entry of `TODO.md`: two outputs that
+    differ in the schedule only would have the same key in the results of besos, which refuses them); the models of a
+    study without the schedules of their outputs, which would change what the model of the user reports; and a change
+    of the reader of accim of the ESO files (`read_eso_using_readvarseso`), which lists the outputs with a schedule
+    under the frequency `Other` with the end of the name of the schedule as the variable: what it should return for
+    them is the same question as for besos.
+- **Consequences**: the studies of the tab of the GUI and the test simulations of the scripts run with the models
+  whose outputs have a schedule of their own as they are (measured with the model generated by DesignBuilder of the
+  finding), and their tables of the outputs have the frequencies of the outputs (those of the hourly outputs with a
+  schedule were `Hourly,ON`). A study whose model keeps an output with a schedule that besos cannot read still stops,
+  now with the line, the schedule and what to change; the same message is in the warning of besos. The evaluations of
+  besos (`EvaluatorEP.eval_single`) are wrapped while the parametric module of accim is imported: an error of an
+  evaluation after an ESO file that besos could not read is a `RuntimeError` (it was that of the reader, which is its
+  cause). `identify_variable_key_pattern` finds the variables that the model reports with a schedule. Whether accim
+  should read the outputs with a schedule in the results of the simulations (with besos, and with its own reader of
+  the ESO files) is for the author to decide ([[../TODO.md]]).
+
+## 2026-12-12 — The notebook of the setpoints of the SET: the choices of the implementation
+
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author, who asked on 2026-12-09 for "a notebook with a parametric simulation and an
+  optimisation of the setpoints of the SET", with those of the parametric module and its page of the documentation,
+  one of the extensions of `TODO.md`, and asked on 2026-12-12 to go on with the list autonomously; these are the
+  choices that the author has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Context**: the examples of the parametric module are eleven topic tutorials (`00` to `10`) and five complete
+  workflows (`wf1` to `wf5`), with a common style (the `README.md` of their folder), whose pages of the documentation
+  are copies run beforehand (`docs/prepare_parametric_notebooks.py`). The setpoints of the SET have two parameters
+  types (`'set setpoints'` and `'sun2026 setpoints'`), two routes (a hook of the Python API of EnergyPlus with
+  pythermalcomfort, and a fallback of the EMS that EnergyPlus runs alone) and, since 2026-12-12, objectives and
+  constraints of their comfort (the reader `SetComfort` and three reducers). The entry of `TODO.md` asked for one
+  notebook, with a parametric simulation and an optimisation.
+- **Decision**:
+  1. **A topic tutorial, number 11, not a sixth workflow.** One topic in a notebook that runs on its own in about 2
+     min, as the tutorials. The workflows are complete studies, with tens of simulations and the decision support,
+     which notebooks 08 and 10 show and this one points to.
+  2. **Two parts, one for each parameters type and each route.** Part 1 is a parametric simulation of `'set
+     setpoints'` with the hook, the reference, which a study of a few rows can afford; Part 2 is an optimisation of
+     `'sun2026 setpoints'` with the fallback of the EMS, the route that the documentation names for the optimisations.
+     So one notebook shows both parameters types, both routes, a reducer and the reader. Each part has a model of its
+     own, which a function of the notebook loads and prepares.
+  3. **Full air-conditioning (`vrf_ac`)**, as the examples of the setpoints of the SET of the documentation; the
+     function closes the always-open ventilation objects of the sample model. The mixed mode, the default of the
+     parametric module, is left out.
+  4. **The occupants.** The People object of the sample model has 1 as the clothing insulation, the air velocity and
+     the work efficiency. The function gives it 0.1 m/s, no work efficiency, and a clothing insulation of 1.0 clo from
+     October to March and 0.5 clo from April to September (a `Schedule:Compact` object written with eppy). The hook of
+     Part 1 takes numbers (1.1 met, 0.5 clo and 0.1 m/s), so it takes its setpoints from a table, its fastest method,
+     and `set_clo` is a parameter of the study; the fallback of Part 2 reads the People object.
+  5. **The parameters.** Part 1: `set_midpoint` (23 and 25 °C) and `set_band` (4 and 6 K), the setpoints of the SET by
+     their midpoint and the width of their band, which cannot cross each other, and `set_clo` (0.5 and 1.0): the full
+     set, eight simulations. Part 2: `set_offset` (1 to 5 K, the half-width of the band in comfort mode 2) and
+     `air_velocity_cooling_season` (0.1 to 0.8 m/s), a parameter of the schedules of the People objects.
+  6. **The results.** Part 1: the heating and the cooling meters, and the hours with a setpoint at a limit
+     (`SETsaturated_<zone>` with the reducer `hours_at_setpoint_limit`), the output that says whether the setpoints of
+     the SET could be given. Part 2: the electricity of the HVAC system and the mean absolute causal TSV of the
+     occupied hours as the objectives, and the percentage of the occupied hours within the causal band (at least 90 %)
+     and the hours with a setpoint at a limit (none) as the constraints. The mean absolute TSV, not the hours out of
+     the band, is the objective of the comfort: in comfort mode 2 with offsets below 4.5 K, the setpoints are within
+     the band, the hours out of it are nearly none, and they do not tell the evaluations apart.
+  7. **The budget and the seed.** NSGA-II with 12 evaluations (three generations of four), which show the steps in
+     less than a minute; a real study needs many more, and the notebook says so. `random.seed(SEED)` before the run,
+     as the workflows WF4 and WF5, so the page and the text that reads its results are those of every run.
+  8. **`RUN_PERIOD`, a variable of the notebook** (the whole year by default) that every simulation takes: for a quick
+     trial with a few days, and for the test that runs the notebook with two.
+  9. **A test runs the code of the notebook** (two days of July and two processes, in a process of its own: about 2
+     min of the suite). No other notebook of the examples has one; a notebook that the suite does not run can stop
+     working without a failure of the suite, as the optimisation of this one would have.
+  10. **The fix of the IDD of eppy in the processes of an optimisation is in the same commit.** The optimisation of
+      the notebook runs in several processes with a parameter of the People objects, which stopped in every
+      evaluation; the notebook, its page and its test need the fix.
+  11. **What was considered and not done**: the hook in the optimisation (the same steps, in a longer time); a part
+      with figures (those of notebooks 08 to 10 are for other results); a second weather file or model (tutorial 06
+      shows them); a notebook for each parameters type; a notebook of the setpoints of the ATHB and of the PMV of the
+      hook, which have none; and a workflow with a budget of a real study.
+- **Consequences**: a user of the parametric module has a notebook to start a study of the setpoints of the SET from,
+  with both parameters types and both routes, and the documentation shows its results. It needs pythermalcomfort and
+  EnergyPlus 24.2 or later, unlike the other tutorials. The suite runs its code (one test of about 2 min more, with
+  EnergyPlus 25.2). The figures of the text that reads the results are those of its page: if the notebook is run again
+  after a change that moves its results, that text must be read again. Since the fix, the optimisations with several
+  processes take the parameters of the schedules of the People objects, with every parameters type that has them.
+
+## 2026-12-12 — The setpoints of the hooks in the parametric tab of the GUI: the choices of the implementation
+
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author, who asked on 2026-12-09 for the parameters types of the setpoints of the SET in
+  the parametric tab of the GUI, one of the extensions of `TODO.md`, whose entry said that the tab could take those of
+  the ATHB and of the PMV of the hook with them and that the fields of `setpoints_arguments` could follow those of the
+  tab "3. Setpoints of a hook", and asked on 2026-12-12 to go on with the list autonomously; these are the choices
+  that the author has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Context**: the tab "8. Parametric study" of the GUI ran a basic `ParametricSimulation` of the predefined and the
+  custom models: a list of the parameters of the type, their options or ranges, the full set or a Latin hypercube
+  sample, and the sums of some meters as the results. The parametric module has four parameters types of the setpoints
+  that a hook gives to the ACCIS (`'set setpoints'`, `'sun2026 setpoints'`, `'athb setpoints'`, `'pmv hook
+  setpoints'`), whose simulation prepares each model with a function of `accim.sim.comfort_hooks` and the arguments of
+  `setpoints_arguments`, checks the parameters in a copy of each model when they are set
+  (`set_setpoints.check_parameters`) and the plan before its simulations (`check_plan`). The forms of the GUI
+  (`accim/gui/forms.py`) work without tkinter and without the parametric module, which needs besos.
+- **Decision**:
+  1. **The four parameters types, not those of the SET alone.** The entry of `TODO.md` said that the tab could take
+     those of the ATHB and of the PMV of the hook with them: the four are prepared and checked by the same code of the
+     parametric module, and the tab 3 has the fields of the four functions.
+  2. **The arguments of `setpoints_arguments` are the fields of the tab 3, in a frame of the tab 8**: the same fields,
+     labels, choices and boxes (`HOOK_SETPOINT_FIELDS`, `HOOK_SETPOINT_CHOICES`, `HOOK_SETPOINT_OPTIONS`), those of
+     the function of the type enabled (`HOOK_SETPOINT_PARAMETERS`), with the same rules (an empty field is the default
+     of the function, `people`, `adaptive`, the two numbers of the range, the relaxation and the slope only with the
+     box of the fallback). One function builds the arguments for both forms (`_hook_function_arguments`, the loop that
+     `hook_setpoints_arguments` had). The frequencies of the outputs of the hook and the box of the outputs of the
+     occupants of the tab 3 are not in the tab 8: the outputs of a study are its meters, and the simulation gives the
+     hook its frequency.
+  3. **The parameters of each type are written in `accim/gui/forms.py`**, as those of the predefined and the custom
+     models, and a test compares them with `accim.parametric_and_optimisation.params_dicts` (their names and their
+     order): the forms do not import the parametric module.
+  4. **`parametric_arguments` returns `setpoints_arguments` with those types only**, so the arguments and the steps of
+     the predefined and the custom models are what they were, to the last key (no test of before was changed).
+  5. **What the form checks, and what it leaves to the parametric module.** The form checks what needs no model and
+     what its user could not mend otherwise: that `tsv_limit` has its three values (read from
+     `accim.sim.comfort_hooks`) as options, never a range; and that, in a Latin hypercube sample, the ranges of the
+     heating and the cooling setpoint of a pair do not overlap. The parametric module warns about those ranges and
+     stops before simulating a plan with a row whose setpoints cross each other, with a message that says to remove
+     the rows from the plan, which the GUI cannot do: the form refuses them (also when they only touch, as the module
+     warns then) and names `set_midpoint` and `set_band` for the setpoints of the SET. Everything else is the check of
+     the module, not written again in the form: the task calls `set_setpoints.check_parameters` with the models of the
+     simulation as soon as they have their setpoints, so its `ValueError` is shown before the test simulation that
+     finds the outputs, and not after it (`set_parameters` runs the same check later, as in Python).
+  6. **The Latin hypercube sample for the four types**, as for the custom models: their parameters take ranges in the
+     parametric module, but for `tsv_limit`.
+  7. **The results are the sums of the meters, as with the other types.** The reducers and the reader of the comfort
+     of the SET of 2026-12-12 are not in the tab: which outputs of which zones, and the percentages of the occupied
+     hours, are a design of their own, left for the author in `TODO.md`.
+  8. **The three script types of the tab** (`vrf_mm`, `vrf_ac`, `ex_ac`), which the parametric module takes with these
+     parameters types as with the models of accim. Measured with the three: the sample model with `vrf_ac` and
+     `vrf_mm`, and a model with an HVAC system of its own (that of the PTAC units of the tests of the golden master)
+     with `ex_ac` (`DEVLOG.md`, 2026-12-12). The form does not limit them by parameters type.
+  9. **The fields of the functions of the other types keep their values, disabled**, as in the tab 3, and are left out
+     of the arguments: changing the parameters type and back loses nothing. A value typed for another function in a
+     field that both share (the cooling setpoint of the SET, in °C, and that of the ATHB) stays there, as in the tab
+     3, and the function refuses it if it is not one of its setpoints.
+  10. **What was considered and not done**: a tab of its own for the studies of the hooks (the same form twice); the
+      IDFs that the tab 3 writes as the models of the study (the simulation of the tab adds the ACCIS and the
+      setpoints to an input IDF itself, as it adds the ACCIS with the other types; the parametric module takes the
+      models that already have the setpoints with `bypass_add_accis`, which the tab has not); all the checks of the
+      parameters in the form (the rules of the module written twice); and no check in the form at all (the Latin
+      hypercube sample of two ranges that overlap would stop after the test simulation with a message for Python).
+- **Consequences**: a user of the GUI can run a study of the setpoints of the SET, of comfort standard 24, of the ATHB
+  or of the PMV of the hook without writing Python, with the full set or a Latin hypercube sample, and gets the energy
+  of each simulation; the comfort of each one (the hours within the causal band, the mean causal TSV) still needs
+  Python. Each simulation with a hook runs with the Python API of EnergyPlus in its own process, so these studies take
+  longer than those of the models of accim (the tab says so), unless the fallback of the EMS is used. The sessions
+  saved before open as they did, and those saved now have the fields of the hook too. The parameters of the form must
+  follow those of `params_dicts` when these change: the test of their names fails otherwise.
+
+## 2026-12-12 — The objectives and the constraints of the comfort of the SET: the choices of the implementation
+
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author, who asked on 2026-12-09 for objectives and constraints of the comfort of the SET
+  for the optimisations, one of the extensions of `TODO.md`, whose entry named the three outputs and
+  `WorstPeriodDeviation` as the pattern, and asked on 2026-12-12 to go on with the list autonomously; these are the
+  choices that the author has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Context**: the models of the setpoints of the SET report three outputs of each zone, which the hook or the
+  fallback of the EMS sets in each timestep: the occupied hours with the SET within the causal band of comfort
+  standard 24 (`HoursInCausalBand_<zone>`, summed), its causal TSV (`TSV_causal_<zone>`, averaged, set with or without
+  occupants) and the hours with a setpoint at a limit of the temperature range of the hook (`SETsaturated_<zone>`,
+  summed). The objectives of a study of the parametric module are readers of besos of one output with a reducer;
+  `WorstPeriodDeviation`, a reader of several outputs that the evaluators set up with their models, could be a
+  constraint or an `add_output` only, and the simulations of `run_parametric_simulation` cannot read it.
+- **Decision**:
+  1. **Two levels: three reducers of one output of a zone, and a reader of besos of several outputs.** The reducers
+     (`hours_in_causal_band`, `mean_causal_tsv`, `hours_at_setpoint_limit`) are for the readers of the data frames, in
+     both kinds of simulations, as those of the long-term discomfort: they check that the output is theirs. The reader
+     (`SetComfort`) is for what one output of a zone cannot give: the building, the percentages of the occupied hours
+     of each evaluation, the means of the occupied hours, and the run period alone.
+  2. **The seven metrics of `SetComfort` and their names**: `'hours in causal band'`, `'hours outside causal band'`
+     (the default: an objective to minimise, as the energy), `'percentage in causal band'`, `'percentage outside
+     causal band'`, `'mean causal TSV'`, `'mean absolute causal TSV'` and `'hours at setpoint limit'`. One class with
+     a `metric`, and not seven classes or functions, since they share the zones, the rows and the checks. The default
+     name of each one in the results is the metric and the zone (`'Hours outside causal band_Building'`), after the
+     names of the outputs of the ACCIS (`<output>_<zone>`).
+  3. **The means of the causal TSV of `SetComfort` are those of the occupied hours** (each row weighted by its
+     occupied hours), as the `Mean TSV_causal` of `Table(indoor_adaptation_indicators=True)`: the comfort is that of
+     the occupants, and the output has a value without them too (in a week of July of the sample model, 0.40 with the
+     occupants and 0.36 in all its hours). The reducer `mean_causal_tsv`, which has that output alone, gives the mean
+     of all the rows, and its docstring says so. The mean of the absolute value is there because a mean TSV of 0 can
+     hide cold and warm hours that cancel out.
+  4. **`SetComfort` takes the rows of the run period, without those of the sizing periods**, as `WorstPeriodDeviation`
+     (the hook and the fallback set the outputs in the design days too: 36 occupied hours of each zone in those of the
+     sample model); the reducers take all the rows, as the other reducers, and the documentation says so.
+  5. **Without occupied hours in the run period, the percentages and the means raise a `ValueError`**, and are not 0
+     or NaN: an evaluation whose objective is not defined must not pass as a valid one (the postprocessing gives NaN
+     there, which an algorithm of platypus cannot compare). The hours within the band and out of it are 0 then,
+     without an error, and the hours at a setpoint limit do not depend on the occupants.
+  6. **`SetComfort` reads the outputs of the setpoints of the SET only.** The hours with a setpoint at a limit of the
+     hooks of the ATHB and of the PMV (`ATHB_saturated_<zone>`, `HookPMVsaturated_<zone>`) have the reducer
+     `hours_at_setpoint_limit`, which takes the three outputs; those hooks have no band of their own, and nothing was
+     asked for them.
+  7. **The outputs are read hourly by default, or at each timestep** (`frequency`): the models ask for hourly outputs
+     by default, and both give the same hours (to 15 significant figures in the week measured). With hourly rows, the
+     mean causal TSV weights the hourly mean of each hour by its occupied hours, which is exact when the occupants
+     arrive and leave on the hour.
+  8. **`RunPeriodReader`, a class for the readers that keep the state of a model** (`WorstPeriodDeviation` and
+     `SetComfort`), so that the parametric module treats both alike by their class (a copy for each evaluator, the
+     setup of the `add_outputs`, the error of `run_parametric_simulation`) and each one says what those simulations
+     can do instead (`PARAMETRIC_ALTERNATIVE`).
+  9. **The readers given as objects are an argument of `set_output_readers` (`readers`), not of `set_problem`**: the
+     objectives of a problem are the outputs that `set_output_readers` keeps, and `minimize_outputs` follows their
+     order (the meters and the variables of the data frames, and then `readers`). `WorstPeriodDeviation` can so be an
+     objective too.
+  10. **The simulations of `run_parametric_simulation` still cannot read these readers** (a `ValueError` before
+      simulating, with the alternative): their workers make each reader again from its output and its reducer. Sending
+      the readers themselves to the workers, which would set them up with their models, was not done: it changes how
+      those simulations build their problems, and the reducers give the outputs of the zones to them.
+  11. **The band is that of each evaluation** (`tsv_limit`, the half-width of the band of the output): the hours of
+      the band of a study whose parameter is `tsv_limit` measure each evaluation against its own band, and the
+      documentation says so instead of the reader calculating another band from the causal TSV (with hourly values,
+      the hours of a band could not be counted as the hook counts them, timestep by timestep).
+  12. **What was considered and not done**: the reducers alone (no building, no percentages, and the design days in
+      the hours); a reader for each metric (seven classes for the same rows); the mean causal TSV of all the hours in
+      `SetComfort` (it mixes the nights, whose TSV the control does not hold); 0 without occupied hours (an objective
+      that looks valid); and a tolerance of the band in the reader (another definition of the hours than that of the
+      output).
+- **Consequences**: an optimisation of the setpoints of the SET can minimise the hours out of the causal band (or the
+  mean absolute causal TSV) with the energy, and take as constraints a minimum percentage of the occupied hours within
+  the band and no hours at a setpoint limit, without a first simulation for the occupied hours. A parametric study
+  reads the outputs of each zone with the reducers and calculates the percentages and the values of the building after
+  the run. In comfort mode 1 the setpoints are the limits of the band, so a zone that arrives at a setpoint can pass
+  the limit for some timesteps, which the output counts as out of the band (1.4 % and 3.5 % of the occupied hours of a
+  day of July of the sample model with the hook, with the bands of ±0.5 and ±1.0): a bound of 100 % of the occupied
+  hours within the band can leave no evaluation that meets it. Whether those timesteps should count is a matter of the
+  output, which is left as it is (`TODO.md`).
+
+## 2026-12-10 — A faster hook of comfort standard 24: the choices of the implementation
+
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author, who asked on 2026-12-09 for a faster hook of comfort standard 24, one of the
+  extensions of `TODO.md`, whose entry said to measure first where its time went and named the table of
+  `SetSetpointHook(method='table')` as a pattern; these are the choices that the author has not made; the branch
+  `claude/parametric-set-setpoints`, #12).
+- **Context**: the hook of comfort standard 24 (as `SetSetpointHook(method='bisection')`) inverts the SET of
+  pythermalcomfort by bisection for each zone in each timestep: with the mean radiant temperature of the zone and a
+  tolerance of 0.05 K, 13 calls of `set_tmp` with two temperatures. Measured (`DEVLOG.md`, 2026-12-10), nine tenths of
+  the time of each call were not the two-node model, which numba compiles, but what `set_tmp` does around it in each
+  call: it validates its inputs twice (in `set_tmp` and in `two_nodes_gagge`) and makes a `numpy.vectorize` of the
+  function of the model. And three quarters of the calls of the hook in a simulation of three days are those of the
+  design days of the sizing and of their warm-up days.
+- **Decision**:
+  1. **accim calls the function of the two-node model of pythermalcomfort itself** (`_gagge_two_nodes_optimized` of
+     `pythermalcomfort.models.two_nodes_gagge`, the one that `set_tmp` calls for each set of inputs through
+     `two_nodes_gagge` and `numpy.vectorize`), with the arguments that `set_tmp` gives it and with the vapour pressure
+     of the air calculated as `two_nodes_gagge` does (with numpy, from the arrays of the call): the SET is the same
+     number, bit by bit, so the setpoints and the results of the simulations are the same, digit by digit. The
+     alternatives: a table as that of `SetSetpointHook(method='table')` does not fit comfort standard 24, whose
+     setpoints depend on five inputs of each zone in each timestep (its relative humidity and mean radiant
+     temperature, and the metabolic rate, the clothing insulation and the air speed of its People objects), and its
+     setpoints would be interpolated ones, not those of the bisection; an implementation of the two-node model in
+     accim would be a second copy of the model to keep equal to that of pythermalcomfort, against the rule of the
+     project of not writing what its libraries have; and fewer SET for each bisection (a wider tolerance, or the
+     setpoints of the timestep before as its start) would change the setpoints.
+  2. **That function is not part of the interface of pythermalcomfort, so each process checks it before using it**:
+     the first SET of a process compares it with `set_tmp` in five sets of inputs (`_SET_CHECKS`: arrays of two
+     temperatures and numbers, standing and sitting, from a cold environment to a hot and humid one), bit by bit, and
+     accim uses it only if they are equal. With a pythermalcomfort in which the function is not where 4.8.1 has it,
+     takes other arguments or gives another SET, every SET is that of `set_tmp`, as before, with a warning that says
+     why: the results are right, and the simulations slower. The comparison takes a few milliseconds in each process.
+  3. **An environment variable, `ACCIM_SET_TMP`, asks for `set_tmp` itself, and not an argument**: the results do not
+     depend on it, so it is not an input of a model or of a hook (the models keep the arguments of their hooks, and it
+     would be one more in every model, in the functions that prepare them and in the parameters of the parametric
+     module). It is a switch to compare both or to rule the new function out when something looks wrong, and the
+     processes of the simulations (those of `run_kept_hook_simulation` and of besos) inherit it.
+  4. **`set_tmp` still answers what the hooks do not ask**: the function of the two-node model gets the numbers and
+     the arrays of numbers with the postures `'sitting'` and `'standing'`. Any other input (a list, None, a string, a
+     posture that `set_tmp` refuses, its third posture, postures in an array, and the numbers that `set_tmp` refuses:
+     those of numpy of 16 bits, and the whole numbers of Python that do not fit in 64 bits) goes to `set_tmp`, with
+     its checks and its errors: `standard_effective_temperature` is a public function, and without them the function
+     of the model takes a posture that it does not know as standing, without an error.
+  5. **The new function is inside `standard_effective_temperature`**, through which accim calculates every SET (the
+     bisection of the hooks, the table, the SET of the zones that the hooks report, check 4 of
+     `verify_accim_simulation` and the tests of the fallback of the EMS, some of which replace it there).
+     `pythermalcomfort.models.set_tmp` is still imported in every call, so that without pythermalcomfort every SET
+     raises the error that says how to install it, as before (a test of the fallback of the EMS depends on it).
+  6. **The bisection of the four hooks does its own arithmetic with the numbers of Python** (`_bisect`; before, with
+     arrays of numpy of two values): the same temperatures (a test compares 3000 cases with the code of before, also
+     with indices that are not numbers), in 0.1 ms less for each bisection, which was a quarter of the time of that of
+     the SET once its function took less. The index still gets arrays of numpy of two temperatures, so the hooks of
+     the ATHB and of the PMV run as before.
+  7. **The design days of the sizing are not skipped**, though three quarters of the calls of the hook in a simulation
+     of three days are theirs: the setpoints of those days are part of the sizing of the systems, and so of the
+     results.
+  8. **What was measured and is left as it was** (an entry of `TODO.md`, for the author to decide): the bisections of
+     the hooks of the ATHB and of the PMV, which now take longer than that of the SET (`pmv_athb` and `pmv_ppd_iso` of
+     pythermalcomfort validate their inputs in each call too, around a function that numba compiles); the import of
+     pythermalcomfort in each process of a simulation with a hook (3 to 4 s); and the two times that such a process
+     reads the model with eppy (once to make the hook that it keeps, once in `run_simulation`).
+- **Consequences**: a pythermalcomfort later than 4.8.1 that moves or changes `_gagge_two_nodes_optimized` or
+  `p_sat_torr` does not break accim, nor change its results: the simulations with the hooks that calculate the SET in
+  each timestep take the time of before, with one warning in each process. The tests of accim fix that the SET is that
+  of `set_tmp` with the pythermalcomfort of the environment in which they run (1500 random cases, bit by bit), and
+  that the first SET chooses the function of the two-node model without a warning there, so a new pythermalcomfort
+  with which accim falls back to `set_tmp` shows up in the suite. If the author prefers not to depend on a function
+  that pythermalcomfort does not document, the alternative is to ask pythermalcomfort for a way of calling its
+  two-node model without the checks of each call (`set_tmp` has `limit_inputs`, which does not skip them), and the
+  environment variable set by default until then.
+
+## 2026-12-10 — Comfort standard 24 in `AddAccis`: the choices of the implementation
+
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author, who asked on 2026-12-09 for comfort standard 24 in `AddAccis`, with the fallback
+  of the EMS, one of the extensions of `TODO.md`, whose entry left to the task the design of its arguments, of the
+  comfort temperature and the applicability limits of its zones and of the People objects; these are the choices that
+  the author has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Context**: comfort standard 24 (INT Sun2026 SET, the decisions of 2026-11-10) is not a model of the outdoor
+  temperature: its setpoints are those of a hook of the backend of the Python API of EnergyPlus, which inverts the SET
+  in each timestep, or those of the feedback of the EMS that follows them (2026-11-18). It had no EMS code, and
+  `AddAccis` refused it: its models were made in two steps, over the output IDF of another comfort standard. The
+  ACCIS, the names of the output IDFs, `zone_arguments`, `modify_accis`, the parameters of the parametric module, the
+  functions of the EMS code and the GUI are all built on comfort standards that are EMS code which the inputs of each
+  zone choose. What is done is in `DEVLOG.md` (2026-12-10); these are its choices.
+- **Decision**:
+  1. **The output IDF of comfort standard 24 is the model of the two steps, made in one, always with the fallback of
+     the EMS.** `AddAccis` writes the model with the ACCIS and prepares it with `apply_sun2026_setpoints(...,
+     ems_fallback=True)`, so there is one code of the hook and of the feedback, and the output IDF is that model
+     object by object (a test compares them, and their results in EnergyPlus). The fallback is not an argument: with
+     the hook it does nothing (the results are those of the model without it, digit by digit), and without it an
+     output IDF of `AddAccis` would not run with the default backend of `run_ep`, nor with EP-Launch.
+  2. **Its EMS code has the static setpoints of the zone, those of `static_heating_setpoint` and
+     `static_cooling_setpoint`** (20 and 28 °C by default, the inputs `StaticAHST` and `StaticACST` that JPN Aqilah
+     2025 has): they are the setpoints of the timesteps in which neither the hook nor the feedback gives them (the
+     first one of each environment with the EMS backend, and those with an activity level of 0), so they hardly
+     matter, and the model gives none in operative temperature (its band is of SET). The alternatives were two numbers
+     fixed in the code, or the setpoints of another comfort standard, which would have brought its category and its
+     running mean with it.
+  3. **Its zones have neither a comfort temperature nor applicability limits**, as the paper gives none: `Comfort
+     Temperature_<zone>` is 0 and the applicability limits are 50, what a comfort standard without a branch in the
+     chains of `SetComfTemp` and `SetAppLimits` already got. So the counters of the hours with applicability count
+     every hour as `Discomfortable Non Applicable Cold Hours_<zone>`, and the hours within the setpoints are those of
+     the counters without applicability and of `HoursInCausalBand_<zone>`. **For the author to decide**: limits that
+     made every hour applicable (a branch of `SetAppLimits`) would give those hours in `Comfortable
+     Hours_Applicability_<zone>` and in the two counters of the applicable discomfort too, and none as non applicable;
+     it was not done because "applicable" would then mean nothing for this comfort standard, and the percentage of the
+     hours within the setpoints of `accim.data` (`setpoint_hours`) already reads the counters without applicability.
+  4. **Its EMS code is only in the models prepared for it** (`setast.HOOK_COMFORT_MODES`, apart from
+     `MODULAR_COMFORT_MODES`): the models with the code of all the comfort standards do not get the subprogram
+     `SetAST_CS24_0`, so no output IDF of the other comfort standards changes (the 31 golden files of before are the
+     same), and no zone can get comfort standard 24 by editing its inputs, which would give it the static setpoints
+     without the hook.
+  5. **Four arguments of `AddAccis`, with one value each**: `tsv_limit`, `set_offset`, `ems_relaxation` and
+     `ems_slope`, those of `apply_sun2026_setpoints` that the entry of `TODO.md` named, None by default (the band of
+     the paper, no offset, and the defaults of the feedback). They are not lists (several bands or offsets in a call
+     would multiply the output IDFs), and they are not in the names of the output IDFs, whose fields are those of the
+     ACCIS (`name_suffix` tells apart those of two calls). The other arguments of the hook keep their defaults, which
+     are those that the fallback needs (the mean radiant temperature of each zone, the occupants of the People
+     objects, no air speed of its own for the heating setpoint); `modify_set_setpoints`, or the two steps, are for the
+     rest. The prompts do not ask them, so they do not offer comfort standard 24.
+  6. **Comfort mode 2 without `set_offset` gives no output IDF, with a warning**, as the combinations of a comfort
+     standard and a comfort mode without setpoints do: a call with several comfort standards and `comfort_mode=[1, 2]`
+     is valid for the others. The categories and comfort modes that are not those of comfort standard 24 give no
+     output IDF without a warning, as with any comfort standard.
+  7. **What can be checked is checked before any output IDF is written**: the four arguments before any model is read,
+     and each input IDF with the ACCIS for what the hook and the Pierce model need of its People objects
+     (`check_sun2026_model`), with an error that names the input IDF. The arguments given that no output IDF uses are
+     a warning, not an error.
+  8. **All the zones of an output IDF of comfort standard 24 have it, with one category and one comfort mode**, since
+     `apply_sun2026_setpoints` sets the setpoints of all the zones of the model with one band: `zone_arguments` cannot
+     give them another comfort standard, category or comfort mode, nor comfort standard 24 to the zones of the other
+     output IDFs (a `ValueError` before anything is written); the other arguments of the zones are taken.
+  9. **`modify_accis` and the parameters of the ACCIS do not give comfort standard 24 to a zone, nor change the
+     category or the comfort mode of the zones that have it**: they are those of the hook, which
+     `modify_set_setpoints` changes, and it keeps the inputs `CAT` and `ComfMod` of those zones in step, so that the
+     model says the same in both places (the EMS code reads neither). A zone can leave comfort standard 24 with
+     `modify_accis`: it is then a model of the two steps, with the hook over another comfort standard.
+  10. **The functions of the EMS code take comfort standard 24** (`get_setpoint_ems_code`, `print_setpoint_ems_code`,
+      `get_setpoint_ems_programs`), with a header that says what its code is; `compute_setpoints` takes it only with
+      the setpoints of the hook (`hook_setpoints`), since without them it would give the static setpoints as if they
+      were those of the model.
+  11. **The graphical user interface has it in the list of the comfort standards of `AddAccis`, with the fields of its
+      four arguments, and not in the table of the zones.**
+  12. **`AddAccis` does not request the outputs that check 4 needs to calculate the hook again**
+      (`add_people_input_outputs`: the temperatures and the humidity of the zones and the schedules of the People
+      objects), as `apply_sun2026_setpoints` does not: they are outputs for one use, at timestep frequency, and the
+      documentation tells how to add them. **For the author to decide** whether `AddAccis` should request them
+      (always, or with an argument).
+  13. **The estimated size of the results does not count the outputs of the hook**, and a note says so with the number
+      of output IDFs that have them: the estimate is made once for each input IDF, from the model with the ACCIS.
+  14. **Two configurations of the golden master, which `runner.py write --legacy` skips** (`configs.NOT_IN_LEGACY`):
+      accim 0.x has no comfort standard 24, and leaving the new arguments out, as with the other new arguments, would
+      not make them run.
+  15. **`drop_invalid_param_combinations` of the parametric module is left as it is**: its table has no comfort
+      standard 24, so it keeps its rows whatever their category; the models of comfort standard 24 of the parametric
+      module are those of `'sun2026 setpoints'`, which does not use it.
+- **Consequences**: comfort standard 24 is one more number in `comfort_standard`, with its name in the names of the
+  output IDFs (`CS_INT Sun2026 SET`), and its output IDFs run with both backends of `run_ep` (with the hook that they
+  keep, or with the feedback of the EMS). Where it is not a comfort standard as the others (the comfort temperature,
+  the applicability, the zones, `modify_accis`, the parameters of the ACCIS, `compute_setpoints`), accim says so with
+  an error or in the documentation instead of giving numbers that mean something else. The two steps stay for the hook
+  over another comfort standard and for its other arguments. If the author prefers other choices, they are decided in
+  `accim/sim/generation.py` (`hook_setpoints_arguments`, `combinations`, `hook_zone_arguments_errors`),
+  `accim/sim/ems/setpoint_lines.py` (the lines of comfort standard 24) and `accim/sim/accis.py` (`_write_output_idfs`,
+  `_check_hook_standard_zones`).
+
+## 2026-12-10 — The fallback of the EMS for the setpoints of the SET of `apply_set_setpoints`: the choices of the implementation
+
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author; on 2026-12-09 he asked for a fallback of the EMS for the setpoints of
+  `apply_set_setpoints`, as that of comfort standard 24, one of the extensions of `TODO.md`; these are the choices
+  that he has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Context**: the feedback of `accim.sim.ems.set_feedback` (the decisions of 2026-11-18) gave the setpoints of
+  comfort standard 24 without the hook, from the SET of the Pierce model of EnergyPlus; its function already took two
+  setpoints of the SET. The setpoints of `apply_set_setpoints` are two setpoints of the SET, with more freedom in the
+  hook than comfort standard 24 has: the occupants as numbers or from the People objects, the mean radiant temperature
+  of the zone or equal to the air temperature, an air speed for the heating setpoint, a table or the bisection. What
+  is done is in `DEVLOG.md` (2026-12-10); these are its choices.
+- **Decision**:
+  1. **The fallback is for the hook that reads what EnergyPlus reads, and the function says so with an error.** The
+     SET of the Pierce model of EnergyPlus takes the metabolic rate, the clothing insulation and the air speed from
+     the schedules of the People objects, and the mean radiant temperature of each zone. A feedback on it cannot
+     follow a hook with other inputs (numbers of the occupants, `tr_mode='equal_air'`, an air speed of its own for the
+     heating setpoint), and the hook of the table (`method='table'`, the default) is one of them: it takes numbers of
+     the occupants and the mean radiant temperature equal to the air temperature. So `ems_fallback=True` needs
+     `method='bisection'`, `tr_mode='zone'`, and `met`, `clo`, `air_speed` and `air_speed_heating` None, and the
+     function raises a ValueError that names all the arguments given otherwise, before it changes the model. The
+     alternatives were to change those arguments silently with the fallback (the model would not be the one asked
+     for), or to let the fallback and the hook of one model give different setpoints (the same model would then give
+     other results with each backend for a reason that the user cannot see). The defaults of the function
+     (`method='table'`, `tr_mode='equal_air'`) are not changed.
+  2. **The defaults of the relaxation and of the slope are those of comfort standard 24** (0.5 and 1.0), and the slope
+     is one number for the whole simulation. Measured (`DEVLOG.md`): 1.0 K of SET per K fits the 0.5 clo of the summer
+     of the sample model, and about 0.8 its 1.0 clo of winter, when the default leaves the setpoint far from the zone
+     about 1 K off. A slope by season, or one that the EMS estimates from the SET of the timesteps before, would be
+     another program; an entry of `TODO.md` asks the author.
+  3. **The model has no outputs of the causal TSV.** They are those of the band of comfort standard 24;
+     `program_lines` and `set_set_feedback_code` take `band`, `tsv_slope` and `tsv_intercept` None, and the lines of
+     the program of comfort standard 24 are those of before.
+  4. **The model keeps `ems_fallback`, `ems_relaxation` and `ems_slope` with the arguments of its hook, and the hook
+     of the model is the same with and without the fallback.** With the backend of the API and the hook, the hook
+     gives the setpoints (the results are those of the model without the fallback, digit by digit), as with comfort
+     standard 24. `modify_set_setpoints` changes the relaxation and the slope, not `ems_fallback` (the fallback is
+     added when the model is prepared: it gives the People objects the Pierce model and an output), and refuses
+     `air_speed_heating` in these models; it writes the programs of the feedback again with what the model keeps. With
+     `check=False`, the way of the modifiers of the parametric module, a pair of setpoints of the SET that cross each
+     other on the way is written as kept, as the arguments of the hook are.
+  5. **In the parametric module, accim checks the setpoints that no hook checks.** The models with the fallback are
+     simulated by EnergyPlus alone, so the ValueError of the hook for a heating setpoint of the SET that is not lower
+     than the cooling one (which the optimisations can ask for) would not be raised, and EnergyPlus would run a
+     feedback with crossed setpoints. The patched `run_energyplus` of BESOS reads the kept arguments from the text of
+     the model (no eppy, no pythermalcomfort) and raises that error before EnergyPlus runs. `run_ep` does not check
+     it: `apply_set_setpoints` and `modify_set_setpoints` (with its default `check=True`) do not write such a model.
+  6. **`ems_relaxation` and `ems_slope` are parameters of `'set setpoints'` too**, with the names, the classes and the
+     modifiers of `'sun2026 setpoints'`; `set_met`, `set_clo`, `set_air_speed` and `set_air_speed_heating` are not
+     parameters of the models with the fallback, whose occupants are those of the People objects (their parameters are
+     those of the schedules of the People objects, of 2026-12-10).
+  7. **The graphical user interface passes the box of the fallback and its two fields with the setpoints `set`, and
+     does not check what the fallback needs**: the error of the function is shown, as the other errors of the
+     functions are. The note of the tab tells what it needs.
+  8. **Check 4 of `verify_accim_simulation` does not check the zones simulated with the fallback**, as with comfort
+     standard 24 (the decision of 2026-12-10 on check 4): their setpoints depend on the SET of the simulation, which
+     the outputs give with a timestep of delay and the relaxation.
+  9. **The error of `modify_set_setpoints` for `ems_relaxation` or `ems_slope` in a model of `apply_set_setpoints`
+     without the fallback** is now that of the models of comfort standard 24 without it ("…is an argument of the
+     fallback of the EMS, which this model has not"), instead of "cannot change ems_slope in a model with the
+     setpoints of apply_set_setpoints".
+- **Consequences**: a model of `apply_set_setpoints` can run with EnergyPlus alone (the EMS backend of `run_ep`,
+  EP-Launch, the parametric module without a process for each simulation, the EnergyPlus versions before 24.2: a test
+  runs the sample model of EnergyPlus 9.6), with the setpoints of the feedback, which are those of the hook within the
+  differences measured (`DEVLOG.md`, section 4.9.2 of the detailed use): the hook stays the reference. The fallback
+  inherits the two limits of the SET of EnergyPlus (above about 1.05 met it is higher than that of pythermalcomfort,
+  and its occupants stand). If the author prefers the fallback to change `method` and `tr_mode` by itself, or other
+  defaults of the slope, `_ems_fallback_arguments` and the first lines of `apply_set_setpoints`
+  (`accim/sim/comfort_hooks.py`) are where they are decided.
+
+## 2026-12-10 — The schedules of the People objects as parameters of the setpoints of the hooks: the choices of the implementation
+
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author; on 2026-12-09 he asked for the schedules of the People objects, by season, as
+  parameters for the models whose hook reads the occupants from them, one of the extensions of `TODO.md`; these are
+  the choices that he has not made; the branch `claude/parametric-set-setpoints`, #12).
+- **Context**: `clothing_insulation`, `activity_level` and `air_velocity` were parameters of `'apmv setpoints'` and
+  `'epmv setpoints'`, which set the schedules of the People objects with `set_pmv_input_parameters`. The models of
+  the hooks read those schedules through EMS sensors added when they were prepared, and had no parameter of the
+  occupants unless they were prepared with numbers. What is done is in `DEVLOG.md` (2026-12-10); these are its
+  choices.
+- **Decision**:
+  1. **The same parameters, and two more for each input: `<input>_heating_season` and `<input>_cooling_season`.**
+     The three parameters of `'apmv setpoints'` are also those of the four parameters types of a hook (without the
+     clothing insulation with the ATHB, whose hook never reads it from the People objects), and each has one of the
+     heating season and one of the cooling season, named after the keys of the dictionaries by season of
+     `set_pmv_input_parameters`. One parameter with the two values was not possible (a parameter of besos has one
+     value), and the season is what the author asked for.
+  2. **The seasons are those of the ACCIS of each zone**, read from the model (`CoolSeasonStart` and `CoolSeasonEnd`
+     of its EMS programs: the arguments `cooling_season_start` and `cooling_season_end` of `AddAccis`, 1 May and
+     1 October by default, which `modify_accis` changes), and not arguments of the parameters: they are the dates of
+     the seasons that the model already has, and a second pair of dates in a study would be one more thing to keep
+     equal to them. The hooks themselves do not use the season. A model without the ACCIS takes no parameter of a
+     season.
+  3. **The parameters of a season are those of the parameters types of the hooks only.** `'apmv setpoints'` and
+     `'epmv setpoints'` keep their three parameters: their models have not the ACCIS (the cooling season of their
+     setpoints is an argument of `apply_apmv_setpoints` and `apply_epmv_setpoints`), and the author asked for the
+     models of the hooks. An entry of `TODO.md` asks whether they should have them.
+  4. **A parameter of a season keeps the value of the other season by reading the schedule, and stops if it cannot.**
+     `set_pmv_input_parameters` takes a dictionary with one season (a ValueError before), and reads the other value
+     from the schedule of the People object when it has one value for the year or is one that the function wrote for
+     the same days; it does not try to read any schedule (other days, the hours, the days of the week): what the
+     "value of the other season" of such a schedule is has no one answer. The error tells to set both seasons in the
+     model before the study. The other choice, a default for the other season, would have changed the model of the
+     author in silence.
+  5. **The parameter of the whole year and those of the seasons of one input do not go in the same study.** The first
+     writes both seasons, so the values of a simulation would depend on the order of the parameters, which is that
+     of the dictionary of the author; `set_parameters` raises a ValueError.
+  6. **A model takes the parameter of an input only if its hook reads that input from the People objects.** In a
+     model that keeps a number of it, the parameter of the schedule would change the People objects (the PMV that
+     EnergyPlus reports, and the heat of the occupants with the activity level) and not the setpoints, so the
+     occupants of the setpoints and those of the model would be others without notice: the modifier raises a
+     ValueError that names the parameter of the number. Whoever wants that can still change the schedules of the
+     model before the study.
+  7. **A model with several People objects in a zone of the hook does not take these parameters.** The modifiers give
+     each People object its own schedule, and the hooks read one schedule of each input in each zone (they stop if
+     the People objects of a zone have different ones). An entry of `TODO.md` asks whether it is worth solving.
+  8. **`update_people_sensors` is a function of its own, and `set_pmv_input_parameters` does not call it.**
+     `accim.sim.apmv` knows nothing of the hooks, and the same function sets the schedules of the models of the PMV
+     thermostats; its docstring and section 4.8 tell to call it. The modifiers of the parametric module call both.
+  9. **It adds the sensors again and leaves the rest**: the schedules that the People objects had and the requests of
+     their outputs stay (other objects of the model may read them), and the outputs of the new schedules are
+     requested where those of the old ones were.
+  10. **The Fanger model beside the models of the People objects.** `set_pmv_input_parameters` gives it in the first
+      empty field, not over the first model, which was a bug in the models with the ACCIS (`CHANGELOG.md`, *Fixed*).
+      It is still given to the People objects of the models of the hooks, which do not need it: it is what the
+      function does, it costs nothing but the PMV that EnergyPlus calculates, and its outputs are there to ask for.
+- **Consequences**: the lists of the parameters of the four parameters types of a hook are longer (the tests of the
+  lists were updated; `DEVLOG.md`), and a dictionary with one season is no longer an error of
+  `set_pmv_input_parameters` in itself. The studies whose clothing insulation changes with the season in the model
+  on other days than those of the cooling season of the ACCIS (the sample model of two zones does, on 2 April and
+  1 October) need the two seasons set before the study. If the author prefers other names for the parameters, they
+  are the keys of `params_dicts.people_inputs_params` (and those of the six classes of `parameters.py`); if he
+  wants the seasons as arguments, or the parameters of a season in `'apmv setpoints'`, `_set_pmv_input` of
+  `funcs_for_besos/param_apmv.py` is where the cooling season is read.
+
+## 2026-12-10 — `run_ep`, the GUI and check 4 with the hooks that the models keep: the choices of the implementation
+
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author; on 2026-12-09 he asked for `run_ep`, the graphical user interface and check 4 of
+  `verify_accim_simulation` with the arguments of the hooks that the models keep, the definition of done of the entry
+  "A4 and A6" of `TODO.md`; these are the choices that he has not made; the branch `claude/parametric-set-setpoints`,
+  #12).
+- **Context**: the models prepared for the setpoints of a hook keep its arguments (the entry below and those of
+  2026-12-09), and `hook_from_file` makes the hook again. What was left of the entry was to use them where
+  the hooks were still Python objects that the user had to keep and give: the simulations of a folder (`run_ep`),
+  the graphical user interface, and check 4 of `verify_accim_simulation`, which left the zones of a hook unchecked.
+- **Decision**:
+  1. **`run_ep` makes the hook of each model when no hook of the setpoints is given.** With `backend='api'` and no
+     hook with `runs_before_programs` among `hooks`, each model that keeps arguments runs with the hook made from
+     them (`kept_hook=True` of `run_simulation` and `run_simulations`, False by default, so nothing changes for
+     those who call them). A hook of the setpoints given in `hooks` is used for all the models, as before, and the
+     kept ones are not made: the scripts that give `hooks=[hook]` get the results that they got. The other choice,
+     the kept hook always, would have ignored a hook given on purpose (one with other arguments than those kept).
+  2. **Each hook is made in the process of its simulation**, from the text of its IDF file, before the library of
+     the API of EnergyPlus is loaded (the rule of `prepare_hooks`); with `processes=0`, all of them before the
+     first simulation. A hook that cannot be made is the error of its simulation, as an IDF that EnergyPlus refuses,
+     not an error of `run_ep` before any simulation: the other models of the folder are simulated.
+  3. **The hooks report the relative humidity that they read: the output `HookRH_<zone>`.** To calculate the
+     setpoints of a hook again, check 4 needs the values that its sensors read at the beginning of each timestep.
+     The outputs at timestep frequency give all of them (in the row of the timestep or in the row before) but the
+     relative humidity: its sensor reads that of the last system timestep, and the output is the mean of the
+     timestep (the entry of `TODO.md` of 2026-11-19). In two days of July of the sample model, the setpoints of the
+     ATHB calculated with the output differed from those of the simulation by up to 0.156 K, in 36 of 287 timesteps
+     (`DEVLOG.md`). So the hook itself sets a global variable with the humidity that it read, which the model
+     reports. Left aside: a wide tolerance for these zones (it would hide the wrong setpoints that the check is
+     for); the output of the humidity at each system timestep (the frequency `Detailed`: larger outputs, and
+     another reading of them); and an EMS program that copies the sensor, as the tests of the hooks do (a program
+     more for each zone, which the EMS backend would also run). The variable is 0 where the hook had not the values
+     of its sensors and in the simulations without the hook, so it also tells whether the hook ran. `Table` does
+     not name it, as it does not name `HookPMV_<zone>`.
+  4. **Check 4 runs the hook itself**, with a controller that gives it the values of the outputs, and not other
+     code that repeats its calculations: what is checked is that the setpoints and the outputs of the simulation
+     are those of the hook that the model keeps with the values that it read, whatever the hook does (the table of
+     the SET, the bisections, the adaptation of the ATHB, the inputs of the People objects). Its time is that of
+     the hook in the simulation (2 to 5 ms per zone and timestep). The setpoints of the zone are then those of
+     `compute_setpoints`, which gets the pairs of the hook in its new argument `hook_setpoints` (public, as its
+     other arguments: with it the function previews the setpoints of a zone with those of a hook) and runs the
+     program `ApplyHookSetpoints_<zone>` of the models, so the tolerance, the rounding, and the minimum and maximum
+     of the setpoints are checked with the code of the other zones.
+  5. **Only with the outputs at timestep frequency.** The hook runs in each timestep with the values of its
+     beginning; the hourly means are not those values, so the zones of a hook are not checked with hourly outputs
+     only (the summary says it). The first timestep has no row before: the mean air temperature that the hook read
+     in it is not known, so the outputs of the hook that depend on it are not checked in that timestep (the
+     setpoints do not depend on it, and are).
+  6. **What is not checked, with its reason in the summary**: the models that keep no arguments (prepared before
+     accim kept them) or no output `HookRH_<zone>` (prepared before this entry); a hook that cannot be made (for
+     instance, without pythermalcomfort: the reason is the text of its error); a zone without an output that a
+     sensor of the hook reads (`add_people_input_outputs` requests them, and the tab of the graphical user
+     interface has a box for it); the zones with the limiter of the drift of the setpoints, as before; and the
+     zones with the fallback of the EMS of comfort standard 24 simulated without the hook, whose setpoints depend
+     on the SET of the simulation.
+  7. **A model prepared for a hook and simulated without it is a mismatch** (`Check4_hook`, one row for each zone,
+     at its first timestep), since its setpoints are not those that the model was prepared for; its setpoints are
+     then checked as those of the comfort standard of the zone, which is what the ACCIS gives without the hook.
+  8. **The graphical user interface: a tab of its own, the third one.** "3. Setpoints of a hook" comes after the
+     two tabs that prepare the models and before those of the weather files and of the simulations, in the order
+     of the work; the tabs after it have another number. The session files name the tabs by their keys, so they
+     open as before; the texts that named a tab by its number were updated. A tab at the end would have kept the
+     numbers, out of the order of the work.
+  9. **One form for the four functions.** The fields are those of the arguments of the four functions, with those
+     of the others disabled; an empty field leaves the default of the function (a note shows them), so the form
+     does not copy the defaults; the word `people` is `None` (the hook reads the input from the People objects),
+     and `adaptive` is the clothing of the ATHB. The task writes a new IDF, `<IDF>_ATHB.idf`, `<IDF>_SET.idf`,
+     `<IDF>_Sun2026.idf` or `<IDF>_PMVhook.idf` by default, and never the IDF with the ACCIS that it reads (the
+     same name is refused): the other tabs take that IDF too. The tab of the simulations is not changed, but for a
+     sentence: it calls `run_ep` with its form, and the backend `api` now makes the hooks.
+- **Consequences**: the models prepared for a hook from now on have, for each zone, one more EMS global variable,
+  one more EMS output and its `Output:Variable` objects (`HookRH_<zone>`); their other results are the same, digit
+  by digit (tested with the ATHB: the model without those objects, with the same hook). The models prepared for a
+  hook before this entry run as before, and check 4 says that it cannot check their zones; those prepared before
+  2026-12-09 or 2026-12-10 (the hooks of the SET, or those of the ATHB and of the PMV) keep no arguments, and
+  `run_ep(backend='api')` simulates them without a hook, with the warning, unless `hooks=[hook]` is given. If the
+  author decides that the hooks read the humidity ratio of the zone instead of its relative humidity (the entry of
+  `TODO.md` of 2026-11-19), check 4 would take that input from an output of the zone, if EnergyPlus reports the one
+  that the sensor reads, and `HookRH_<zone>` could go. If he prefers the tab elsewhere, or other names for the IDFs
+  that it writes, they are in `accim/gui/app.py` (`HookSetpointsTab`, the order of `AccimApp`) and
+  `accim/gui/forms.py` (`HOOK_SETPOINT_NAMES`).
+
+## 2026-12-10 — The arguments of the hooks of the ATHB and of the PMV in the model, and their parameters types: the choices of the implementation
+
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author; on 2026-12-09 he asked for the arguments of the hooks of the ATHB and of the PMV
+  in the model, with their parameters types of the parametric module, with the design of the EMS program
+  `HookArguments` that he had accepted for the hooks of the SET; these are the choices that he has not made; the
+  branch `claude/parametric-set-setpoints`, #12).
+- **Context**: the models of `apply_set_setpoints` and `apply_sun2026_setpoints` keep the arguments of their hooks
+  since 2026-12-09 (the entries of that day, below), and the parametric module has their parameters types. Doing the
+  same for the hooks of the ATHB (`AthbSetpointHook`) and of the PMV as temperature setpoints (`PmvSetpointHook`)
+  needed choices about what the models keep, the functions that change it, and the names of the parameters types
+  and of their parameters.
+- **Decision**:
+  1. **The kinds.** The same program and the same lines, with two more kinds: 3, the ATHB; 4, the PMV (1 and 2 are
+     the SET and comfort standard 24). `hook_from_model` and `hook_from_file` make the hook of the kind kept.
+  2. **What is kept.** Numbers only, as before. The ATHB keeps a clothing insulation only when one is given: no
+     line for `clo='adaptive'`, its default, since an argument without its line is its default (a code for it, such
+     as 0 clo, would be a number with another meaning). The PMV keeps `relative_air_speed` as 1 or 0, and the mode
+     of the mean radiant temperature by its code, as the hooks of the SET.
+  3. **A function for each hook.** `modify_athb_setpoints` and `modify_pmv_hook_setpoints`, beside
+     `modify_set_setpoints` (of the SET and of comfort standard 24), instead of one function for the four hooks:
+     the arguments of each are those of its function (`modify_set_setpoints` has those of the SET in its name and
+     among its arguments, `set_midpoint` and `set_band`), and each one refuses the models of the other hooks with a
+     message that names the function that changes them.
+  4. **The names of the parameters types**: `'athb setpoints'` and `'pmv hook setpoints'`, after `'set setpoints'`
+     and the functions `apply_athb_setpoints` and `apply_pmv_hook_setpoints`. Not `'pmv setpoints'`: the
+     parameters types `'apmv setpoints'` and `'epmv setpoints'` are those of the Fanger thermostats, which need no
+     hook, and `apply_pmv_setpoints` is their function without adaptation.
+  5. **The names of the parameters**: `athb_cooling_setpoint`, `athb_heating_setpoint`, `athb_met`,
+     `athb_air_speed` and `athb_clo`; `pmv_hook_cooling_setpoint`, `pmv_hook_heating_setpoint`, `pmv_hook_met`,
+     `pmv_hook_clo` and `pmv_hook_air_speed`. The modifier of a parameter is found by its name whatever the
+     parameters type is (`params_dicts.all_params`), and `pmv_cooling_setpoint`, `pmv_heating_setpoint` and
+     `pmv_setpoint` are parameters of `'apmv setpoints'` and `'epmv setpoints'`: so the parameters of the PMV of the
+     hook have a prefix of their own, and the two of its setpoints have not the names of the arguments of
+     `apply_pmv_hook_setpoints` (`pmv_cooling_setpoint`, `pmv_heating_setpoint`), which the documentation says.
+  6. **What is not a parameter.** `tr_mode` and `relative_air_speed` (which change the model of the occupants, not
+     a value of it), and the tolerance, the iterations and the range of the bisection, are those of
+     `setpoints_arguments` in all the simulations of a study, as the same arguments of the SET are. No midpoint and
+     band parameters for these two pairs of setpoints: the author asked for those of the SET; the ranges of both
+     setpoints must not overlap in the samplings that take ranges and in the optimisations (the documentation
+     says it, `sampling_full_set` leaves the crossed rows out and `run_parametric_simulation` stops for a plan
+     with them).
+  7. **`athb_clo` takes numbers in a study.** `set_parameters` makes numbers of the options of all the parameters
+     (rounded to two decimals), so `'adaptive'` cannot be an option of a list beside a clothing insulation:
+     `set_parameters` raises the `ValueError` of that conversion. The modifier called by itself
+     (`param_hooks.modify_athb_clo`) and `modify_athb_setpoints` take it. The comparison of the clothing of the
+     adaptation with a fixed one is made with two studies, or with a model prepared with `'adaptive'` and no
+     `athb_clo`. Changing that conversion for one parameter, or a number that stands for `'adaptive'`, was left
+     aside (for the author, if he wants that option in a study).
+  8. **Where the code is.** A new module of modifiers, `funcs_for_besos/param_hooks.py` (`param_set.py` is that of
+     the SET). `set_setpoints.py` keeps its name and that of `SET_PARAMETERS_TYPES`, now with the four types: they
+     are the checks of the setpoints that a hook gives, and renaming them would change the imports of `main.py`
+     and of the tests for nothing. `check_hook_backend` takes the parameters type for its messages (which name the
+     SET, the ATHB or the PMV) instead of reading the kind from each model.
+- **Consequences**: a model that `apply_athb_setpoints` or `apply_pmv_hook_setpoints` prepared before this change
+  (accim 1.2.0 is not released; the commits before 2026-12-10) keeps no arguments: `hook_from_model` gives `None`
+  for it and the parametric module refuses it, with a message that says to prepare it again. The models of these
+  two functions have one more object, the EMS program `HookArguments`, which nothing runs; EnergyPlus 25.1 reads
+  its lines, the negative setpoint among them, without a warning. If the author prefers other names for the
+  parameters types or their parameters, they are in `main.py` (the three constructors and the checks of
+  `parameters_type`), `set_setpoints.py` (`SET_PARAMETERS_TYPES`, `_SETPOINT_PAIRS`), `params_dicts.py`,
+  `parameters.py`, `param_hooks.py`, `param_accis.py` (`drop_invalid_param_combinations`), the two test modules
+  and the documentation.
+
+## 2026-12-09 — The sensitivity analysis with the setpoints of the SET: a range of `tsv_limit` is refused, and the plans stay as they are
+
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author; he asked for the sensitivity analysis with the parameters types of the setpoints
+  of the SET, with tests and documentation, on 2026-12-09; these are the choices that he has not made; the branch
+  `claude/parametric-set-setpoints`, #12).
+- **Context**: the samplings of SALib of the parametric module (`sampling_sobol`, `sampling_morris`) and its analysis
+  (`run_sensitivity_analysis`, `run_sensitivity_analysis_by_epw`) take any parameter given as a range, so they work
+  with `'set setpoints'` and `'sun2026 setpoints'` without changes. Testing them, three things came up that the
+  request does not decide: `tsv_limit`, which takes three values only, could be given as a range; the analysis does
+  not check that its method is that of the sampling of the plan; and the plans of Morris are others in each run.
+- **Decision**:
+  1. `set_parameters` raises a `ValueError` for a range of `tsv_limit` (`check_parameters`), which says to give it as
+     a list of options, with `sampling_full_set` or `sampling_custom`. Such a study could not run before either: the
+     range passed (its two limits are valid) and the first simulation with a sample between the three values stopped
+     the study. The other option, rounding each sample to the nearest of the three values, was left aside: the plan
+     simulated would no longer be that of the sampling, and SALib would analyse values that were not simulated.
+  2. Nothing changes in the samplings nor in the analysis. That the method of the analysis must be that of the
+     sampling of the plan (accim does not check it, and SALib analyses the results of some plans of Morris as those
+     of Sobol, and the other way round, without an error) is now in the documentation, and with the plans of Morris
+     without a seed it is an entry of [[../TODO.md]] (P3): remembering the sampling of each plan, a `seed` for
+     `sampling_morris` and moving `sampling_sobol` from `SALib.sample.saltelli` (which SALib will remove) to
+     `SALib.sample.sobol` change the arguments of the methods or the plans of the studies, which is for the author.
+  3. The two tests with EnergyPlus keep the plans that `sampling_morris` draws, others in each run, instead of plans
+     written in the tests: they test the sampling of accim as the users call it. The 16 points of the grid of each
+     test were simulated once, and what the tests check held for every plan that SALib can draw on them (32
+     trajectories, 1024 pairs; [[../DEVLOG.md]]).
+- **Consequences**: a study with `tsv_limit` as a range stops when its parameters are set, not in a simulation.
+  `tsv_limit` is not a parameter of the plans of Sobol and Morris, which take ranges only: its effect is studied with
+  its three options (`sampling_full_set`), or with a sensitivity analysis for each of them. The tests with EnergyPlus
+  cannot be compared row by row between two runs; if the author gives `sampling_morris` a seed, they can use it.
+
+## 2026-12-09 — The table of the units of the fields with eppy 0.6: the choices of its implementation
+
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, on the server of the author; he decided the table by default and the argument `idf_writer` on 2026-12-09, the
+  entry
+  [[#2026-12-09 — accim writes the models with eppy, and with a table of the units of the fields by default with eppy 0.6|below]];
+  these are the choices of its implementation that he has not made; the branch `claude/parametric-set-setpoints`,
+  #12).
+- **Context**: the decision of the author gives the table used by default while eppy 0.6 writes, a small helper apart
+  from the code that uses eppy, an argument `idf_writer` (`'eppy_units_table'`, `'eppy'`) in the functions and classes
+  that write models, the same way of writing in the processes that accim starts, and no side effects of importing
+  accim. It does not say where the table lives, how the processes get the argument, which functions take it, nor how
+  the tests get both versions of eppy.
+- **Decision**:
+  1. The helper is the context `accim.sim.accis.units_from_table(idf_writer)`, beside `numbers_with_all_digits()`.
+     While it is open, `eppy.bunch_subclass.getunits` is an object (`_UnitsTable`) with a table for each IDD object:
+     the tables are found by the list of the IDD that eppy keeps in each object (`objidd`, the same list for all the
+     objects of an IDD object; each table keeps its list, so that the id of a list is never that of another one) and
+     made from the names of the fields and the IDD of the first object asked (`objls` and `objidd`: the units of the
+     first field of each name, as `list.index` finds it in eppy's own function), and eppy's own function answers what
+     a table lacks. The tables live while the context is open: no state is left in eppy or in accim after it.
+  2. The innermost context decides: `'eppy'` inside a context of the table puts eppy's own function back, so that
+     `'eppy'` is always eppy as it is.
+  3. The code that writes a model inside another tool takes the `idf_writer` of the innermost open context
+     (`accim.sim.accis.active_idf_writer()`, a list of the open contexts; the default outside them): the patch of
+     `besos.eplus_funcs.run_building`, which writes the copy of each simulation of the parametric module, and the
+     patch of `run_energyplus`, which gives it to the process of a simulation with the hook that a model keeps. So
+     the functions of the parametric module call besos in the context of the `idf_writer` of their object, and
+     nothing else carries it: no environment variable, and no state in the patches. The other options were an
+     environment variable, which every process started later would inherit, also after the study, and a variable of
+     `patches.py` with its own context, which the functions of `accim.utils` that call besos would not share.
+  4. The processes that accim starts get the `idf_writer` as an argument (the workers of the parallel simulations,
+     in their `worker_kwargs`; the evaluators of the optimisations, as the attribute `_accim_idf_writer`, which the
+     processes of platypus receive with them; the processes of the API backend, in the arguments of
+     `run_simulation`; the process of `run_kept_hook_simulation`, in its JSON), and only when it is not the default,
+     which is that of every function: the arguments of the existing tasks, and the tests that compare them, are
+     those of before.
+  5. The argument is in `AddAccis`, `run_ep`, `run_simulation` (and through them `run_simulations` and
+     `run_kept_hook_simulation`), `SimulationBase`, `ParametricSimulation` and `OptimisationSimulation`,
+     `print_available_outputs_mod`, `identify_variable_key_pattern`, `modify_timesteps_path`,
+     `set_occupancy_to_always_path`, `set_operative_temp_control`, `relative_schedule_files`,
+     `absolute_schedule_files` and `apply_heating_activation_time_sch`. Without it, and with the default: the
+     graphical user interface (its task of the setpoints based on the PMV saves in the context; no field in its forms,
+     since the files are the same and the option is for the scripts), `AccimPredefModelsParamSim` (the compatibility
+     wrapper keeps its historical arguments; the attribute `idf_writer` of the object can be set) and the tools of the
+     repository that save models (`tools/indoor_adaptation_study.py`, `tools/compare_backends.py`). The scripts of
+     `accim/misc` and `accim/sample_files/script_usage`, which are not part of the functions of accim, are not
+     changed.
+  6. The tests of the files run in new processes with a version of eppy that writes the units and with one that does
+     not: that of the environment, and the one of the folder of the environment variable `ACCIM_OTHER_EPPY` (as
+     `pip install --target <folder> --no-deps eppy==0.6.7` makes it), and are skipped without it, as those of the
+     other EnergyPlus versions and of the Future Weather Generator are. The files compared byte by byte are the
+     sample model with the ACCIS and an output IDF of `AddAccis`, written with the table and by eppy alone (each
+     file that eppy 0.6.7 writes alone takes half a minute); the other sites are tested by the `idf_writer` of the
+     context in which each one writes.
+- **Consequences**: with eppy 0.6, every model that accim writes takes a fraction of a second instead of half a
+  minute, and the files are the same; with eppy 0.5.69 nothing changes. A model that a user saves with eppy outside
+  the functions of accim takes the time of eppy, unless it is saved in the context (section 4.9 of the detailed
+  use). If eppy changes how `EpBunch.__repr__` asks for the units (another function than `getunits`), the context
+  replaces nothing useful and the files are still those of eppy: the test of the files would show the time again.
+
+## 2026-12-09 — The setpoints of the SET by their midpoint and the width of their band: the model keeps both numbers
+
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, the model Claude Fable 5.2; the author asked for the extension on 2026-12-09, from a list of suggestions, and
+  its details are choices of the implementation; the branch `claude/parametric-set-setpoints`, #12).
+- **Context**: the parameters `set_cooling_setpoint` and `set_heating_setpoint` of `'set setpoints'` can cross each
+  other in the plans of the samplings that take ranges and in the optimisations (decision 6 of the entry on the kept
+  arguments, below: the modifiers change one argument at a time, and nothing repairs a crossed pair). Options
+  considered: (a) the same setpoints by their midpoint and the width of their band; (b) a repair of the crossed pairs
+  (swapping them, or moving one), which gives setpoints that the plan does not have; (c) a constraint of the
+  optimisation, which the samplings do not have, and which costs evaluations.
+- **Decision**:
+  1. Option (a): `modify_set_setpoints` takes `set_midpoint` (°C of SET) and `set_band` (K of SET, greater than 0),
+     and the parameters type `'set setpoints'` has both as parameters, beside the two setpoints.
+  2. The model keeps both numbers beside its setpoints (`HookArg_set_midpoint` and `HookArg_set_band`), since besos
+     calls the modifier of each parameter with the model only: the second one needs the value that the first one
+     set, and the setpoints must be the same in whichever order besos calls them. The one that the model does not
+     keep is that of its setpoints. The hook does not read them (it takes the two setpoints), and changing a
+     setpoint by itself removes them, so they never contradict the setpoints.
+  3. A call of `modify_set_setpoints` and a study of the parametric module take the setpoints or their midpoint and
+     band, not both (a `ValueError`): with both, the setpoints of each simulation would depend on the order of the
+     parameters.
+  4. Only for the setpoints of `apply_set_setpoints`: comfort standard 24 has its band by `tsv_limit` and
+     `set_offset`.
+- **Consequences**: the plans of the Latin hypercube, Sobol and Morris and the evaluations of an optimisation are
+  valid with any ranges of both parameters whose band is greater than 0. The models changed so have two more lines
+  in `HookArguments`, which change no result (nothing runs that program).
+
+## 2026-12-09 — accim writes the models with eppy, and with a table of the units of the fields by default with eppy 0.6
+
+- **Status**: accepted (the author, on 2026-12-09); implemented that day (`DEVLOG.md`; the choices of its
+  implementation, in the entry
+  [[#2026-12-09 — The table of the units of the fields with eppy 0.6: the choices of its implementation|above]]).
+- **Context**: eppy 0.6.1 to 0.6.7 write the units of each field in its comment (`!- Maximum Value {W}`). To do it,
+  `EpBunch.__repr__` calculates the units of every field of the IDD object of each object that it writes, each one
+  with a search in the list of the names of its fields (`getunits`, `getfieldidd`): some 0.4 s for each
+  `Schedule:Compact` object, whose IDD object has 10,001 fields, and 18 to 25 s for each `saveas` of the sample model
+  with the ACCIS and the setpoints of the SET, against 0.07 s with eppy 0.5.69, which writes the comments without the
+  units (`DEVLOG.md`). With eppy 0.6, every model that accim writes pays it: the output IDFs of `AddAccis`, the copies
+  that the runners simulate, and each model of a parametric simulation or an optimisation, which besos writes with
+  eppy. Tried on 2026-12-09: with `eppy.bunch_subclass.getunits` replaced, while the model is written, by a function
+  that reads the units from a table made once for each IDD object, `saveas` took 2.2 s instead of 25.4 s and wrote the
+  same file, byte by byte. The other ways considered: the output types of eppy without comments
+  (`idf.outputtype = 'nocomment'`), another text of the files; and reporting it to eppy.
+- **Decision** (the author, in three answers of that day):
+  1. The table was first left aside: "quiero que el código esté basado en el uso de eppy y/o besos", and "lo que más
+     me importa es el uso como eppy, para poder entenderlo". So the code of accim that reads, changes and writes the
+     models is that of eppy (`idfobjects`, `newidfobject`, `saveas`...) and of besos, which he can read; no writers
+     or parsers of accim's own.
+  2. Asked then whether the table could be used keeping eppy, with an argument for the user to choose, he chose, of
+     the two ways offered (the table only when asked for, the recommendation of Claude Code, or by default): "ponemos
+     la tabla por defecto, que es más rápido, y el resultado debería ser el mismo". accim uses the table by default
+     while eppy 0.6 writes, and an argument goes back to eppy as it is.
+- **Consequences**: eppy still writes every model, with its own `__repr__`; the table only answers what the units of a
+  field are, and is a small helper apart from the code that uses eppy. The implementation needs a test that compares,
+  byte by byte, the files written with the table and by eppy alone (his "the result should be the same"), and another
+  one that nothing changes with eppy 0.5.69; and the times of the documentation of 2026-12-09, which are those of
+  eppy 0.6.7 alone, measured again with eppy 0.5.69, with eppy 0.6.7 and the table, and with eppy 0.6.7 alone.
+
+## 2026-12-09 — The models keep the arguments of the hooks of the SET, and the parametric module simulates each model with the hook made from it
+
+- **Status**: accepted by the author on 2026-12-09, as Claude Code read his answer: offered, among the extensions of
+  this work, the arguments of the hooks of the ATHB and of the PMV kept the same way, and `run_ep`, the GUI and check
+  4 of `verify_accim_simulation` using the kept arguments, he asked for all of them ("me parece bien, hazlas todas"),
+  and was told that his answer was taken as his acceptance of the design ([[questions.md]]). Provisional until then
+  (Claude Code, the model Claude Fable 5.2, in the work that takes the setpoints of the SET to the parametric module;
+  the branch `claude/parametric-set-setpoints`, #12). The design of the kept arguments is the one that the entry "A4
+  and A6" of `TODO.md` proposed "for the author" (the lines of an EMS program that no calling manager runs).
+- **Context**: the setpoints of the SET (`apply_set_setpoints`) and of comfort standard 24 (`apply_sun2026_setpoints`)
+  are those of a hook of the backend of the Python API of EnergyPlus, a Python object whose arguments were only in the
+  object that the function returned. The parametric module simulates each model with besos, which writes it to a
+  temporary file and runs EnergyPlus on it, in worker processes that read each model again from a backup file and
+  apply the parameters of the row to it: nothing there can carry a Python object from the main process to the
+  simulation of each row, and the parameters must change the arguments of the hook row by row. Options considered:
+  (a) the model keeps the arguments, as the lines of an EMS program that nothing runs; (b) a file next to the IDF
+  (JSON), which the copies of besos (`in.idf` in a temporary folder), the backups and the checkpoints of the module
+  would lose; (c) the hooks pickled and given to the workers, which cannot follow the modifiers of the parameters
+  (besos calls them with the model only) and does not serve the files of the models of other tools; (d) comments in
+  the IDF, which eppy does not keep.
+- **Decision**:
+  1. Option (a), for the hooks of the SET and of comfort standard 24: the EMS program `HookArguments`, with a line
+     `set HookArg_<argument> = <number>` for each argument that is not None (`accim.sim.ems.hook_arguments`). Only
+     numbers: the kind of the hook (1, `SetSetpointHook`; 2, `Sun2026SetpointHook`), the method, the mode of the mean
+     radiant temperature and the posture are kept by their numbers, and `temperature_range` as two arguments. The
+     zones, the keys and the schedules of the People objects are not kept: the model has them
+     (`SetSetpointHook.from_model` reads them as the functions that prepare the model do).
+  2. `hook_from_model` and `hook_from_file` make the hook again; `modify_set_setpoints` changes the arguments that
+     change no other object of the model (not `method`, `tr_mode`, `ems_fallback` nor whether an input is read from
+     the People objects), by making the hook with them, and writes again the programs of the fallback of the EMS.
+  3. `run_kept_hook_simulation` runs each simulation in a new process, started with `subprocess` (a process loads
+     the API of one EnergyPlus version; the first calls of pythermalcomfort must be made before that library is
+     loaded; an error inside the library must not end the study; and the processes of a pool cannot start processes
+     with `multiprocessing` on every platform).
+  4. The parametric module has two parameters types, `'set setpoints'` and `'sun2026 setpoints'`, with the argument
+     `setpoints_arguments` for the arguments of the functions that prepare the models, instead of defaults for the
+     setpoints of the SET, which `apply_set_setpoints` has not. A patch of `besos.eplus_funcs.run_energyplus` sends the
+     models whose zones need a hook to `run_kept_hook_simulation` and raises an error for those that keep no arguments
+     (the hooks of the ATHB and of the PMV), which besos simulated until now without their setpoints, in silence; the
+     models of comfort standard 24 with the fallback of the EMS run with EnergyPlus alone.
+  5. The parameters of the occupants are `set_met`, `set_clo`, `set_air_speed` and `set_air_speed_heating`, not
+     `met`, `clo` and `air_speed`: the workers find the modifier of each column of the plan by its name in
+     `params_dicts.all_params`, whatever the parameters type is, so every name there is taken from the additional
+     parameters of the studies, and those three are too likely there.
+  6. The modifiers change one argument at a time, so they do not check that the heating setpoint of the SET is lower
+     than the cooling one (`check=False`): `sampling_full_set` leaves the crossed combinations out,
+     `run_parametric_simulation` checks its plan before simulating, and `set_parameters` warns when the values of
+     both overlap. An optimisation fails when it evaluates a crossed pair: nothing repairs it (as the m-n filter
+     moves the intercept of the custom model), so their ranges must not overlap.
+  7. The test simulations that list the available outputs run with EnergyPlus alone, without the hook
+     (`_without_setpoint_hooks`): only the names of the outputs are read from them.
+- **Consequences**: the models of `apply_set_setpoints` and `apply_sun2026_setpoints` have one more EMS program,
+  which changes no result (two days of July of the sample model with EnergyPlus 25.1, with and without the program:
+  the same ESO files with EnergyPlus alone, with the fallback of the EMS, and with the backend of the API and the
+  hook), and the arguments changed in a model give the results of the model prepared with them, digit by digit
+  (`tests/core/test_hook_arguments.py`). A simulation with the hook takes longer than with EnergyPlus alone, since the
+  EMS programs run in Python and the model is read and written again in the new process (`DEVLOG.md` has the times:
+  some 20 s more for each simulation with eppy 0.6.7, and some 4 s with eppy 0.5.69; a year of the sample model in
+  62 s with `'set setpoints'` and in 6 min 9 s with comfort standard 24, against 25 s, with eppy 0.6.7): the studies
+  of comfort standard 24 should take the fallback of the EMS.
+  Pending, in the entry "A4 and A6" of `TODO.md`: the arguments of the hooks of the ATHB and of the PMV, check 4 of
+  `verify_accim_simulation` with the kept arguments, and `run_ep` and the GUI making the hook of each model.
+
 ## 2026-11-24 — The validation study of F3 in mixed mode: the hooks in mixed mode, the PMV setpoints as temperature setpoints, five cases and thirteen locations
 
 - **Status**: accepted (the author, on 2026-11-23 and 2026-11-24, in the session of Claude Science on the article with
@@ -435,9 +1762,9 @@ template]] to add a new entry.
 
 ## 2026-11-18 — The copies of the models that the runners simulate keep the text of the numbers of the IDF
 
-- **Status**: provisional (Claude Code, for the author, in the P2 entry of `TODO.md` of 2026-11-12 on the difference
-  between the EMS and API backends with the models of `add_accis_to_idf`, which the author asked to take on 2026-11-18:
-  "Continua con eso").
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, for the author, in the P2 entry of `TODO.md` of 2026-11-12 on the difference between the EMS and API backends
+  with the models of `add_accis_to_idf`, which the author asked to take on 2026-11-18: "Continua con eso").
 - **Context**: measured on 2026-11-18 with EnergyPlus 25.1, the model of the test of A24 (two days of July, the design
   days and the warm-up days reported, all the outputs in an SQLite file, with all their digits). The EMS outputs, the
   values of the four actuators at every reported timestep and the sizes of the components were identical, and the
@@ -583,10 +1910,11 @@ template]] to add a new entry.
 
 ## 2026-11-17 — E4 with the jar of the Future Weather Generator: the Java engine of `morph_epws`, the Java of the tool and the How-to notebook
 
-- **Status**: provisional (Claude Code, the models Claude Fable 5.2 and Claude Opus 5.5, for the author, who
-  downloaded the jar of FWG CMIP6 Global 5.3.0 and said so on 2026-11-17, for the entries of E4 of `TODO.md` that
-  waited for it). Points 1 and 2 follow the decision of the author of 2026-11-10 (v04 §6.7): the command line of
-  pyfwg is the reference of that of the Java engine of accim
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); provisional until then (Claude
+  Code, the models Claude Fable 5.2 and Claude Opus 5.5, for the author, who downloaded the jar of FWG CMIP6 Global
+  5.3.0 and said so on 2026-11-17, for the entries of E4 of `TODO.md` that waited for it). Points 1 and 2 follow the
+  decision of the author of 2026-11-10 (v04 §6.7): the command line of pyfwg is the reference of that of the Java
+  engine of accim
 - **Context**: measured on 2026-11-17 on the server. The jar is FWG CMIP6 Global 5.3.0, with the FWG Engine 1.2.0 (its
   manifest), 23 climate models, the scenarios SSP1-2.6 to SSP5-8.5 and the years 2050 and 2080; the class file version
   of its classes is 61, that of Java 17. The Java of the PATH of the server is 1.8.0_481, with which the tool stops
@@ -632,10 +1960,11 @@ template]] to add a new entry.
 
 ## 2026-11-13 — The validation study of F3: the fans that the occupants control, and the limiter of the drift with the setpoints of a hook
 
-- **Status**: provisional (Claude Code, the model Claude Fable 5.2, for the author, who asked on 2026-11-13 for the
-  question of [[questions.md]] of 2026-11-12 to be resolved, and had delegated the open decisions of the review of
-  1.2.0). They are choices of the design of the validation study, to be agreed with the authors of the models (the
-  entry of the message to Ruiji Sun of `TODO.md`); the defaults of accim do not change
+- **Status**: accepted by the author on 2026-12-13 as their position (the verdicts of that day, above); provisional
+  until then (Claude Code, the model Claude Fable 5.2, for the author, who asked on 2026-11-13 for the question of
+  [[questions.md]] of 2026-11-12 to be resolved, and had delegated the open decisions of the review of 1.2.0). They
+  are choices of the design of the validation study, to be agreed with the authors of the models (the entry of the
+  message to Ruiji Sun of `TODO.md`); the defaults of accim do not change
 - **Context**: the try-runs of `tools/indoor_adaptation_study.py` (2026-11-12, the weeks of 8–14 January and 15–21
   July of the sample model in Seville) showed two things of cases (iv) and (v). (1) The hook of comfort standard 24
   converts both limits of the causal band with the air speed of the People objects (decision 5 of the author of
@@ -705,9 +2034,9 @@ template]] to add a new entry.
 ## 2026-11-13 — Checks 1 and 2 of the verification: check 1 apart, an exact check 2, and one implementation
 
 - **Status**: accepted (the author, 2026-11-13: "Haz los checks 1 y 2", after the recommendation of Claude Code in the
-  question of [[questions.md]] of that day: option (b) for check 1 and option (c) for check 2, with one
-  implementation for the function and the class); the choices of the implementation (points 3 to 9) are provisional
-  (Claude Code, the model Claude Fable 5.2)
+  question of [[questions.md]] of that day: option (b) for check 1 and option (c) for check 2, with one implementation
+  for the function and the class); the choices of the implementation (points 3 to 9), provisional until then (Claude
+  Code, the model Claude Fable 5.2), were accepted by the author on 2026-12-13 (the verdicts of that day, above)
 - **Context**: with the outputs of the zones and the windows with ':' found (the entry below), check 1 of
   `verify_accim_simulation` reported the hours in which the HVAC system of the sample model, on, does not hold its
   setpoint (6 to 77 of the 168 hours of each zone in a week of July), and check 2 reported 213 mismatches in a week
@@ -798,9 +2127,10 @@ template]] to add a new entry.
 
 ## 2026-11-12 — The implementation of the decisions of 2026-11-12: the choices that they do not cover
 
-- **Status**: accepted provisionally (taken on 2026-11-12 by Claude Code, the model Claude Fable 5.2, while it
-  implemented the decisions of that day for the author, who asked it to work autonomously; the author can change any of
-  them, and the review of Claude Science of sessions 2 and 3 can contrast them)
+- **Status**: accepted by the author on 2026-12-13 (the verdicts of that day, above); accepted provisionally until
+  then (taken on 2026-11-12 by Claude Code, the model Claude Fable 5.2, while it implemented the decisions of that day
+  for the author, who asked it to work autonomously; the author can change any of them, and the review of Claude
+  Science of sessions 2 and 3 can contrast them)
 - **Context**: on 2026-11-12 the author asked for the implementation of the P1 and P2 tasks of
   [[decisions.md#2026-11-12 — The decisions on the six questions left open after session 3 of the review of 1.2.0|the decisions of that day]]
   (the entry below). The decisions say what to do; these are the choices of how, with the most conservative option

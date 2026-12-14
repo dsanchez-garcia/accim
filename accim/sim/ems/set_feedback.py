@@ -2,11 +2,13 @@
 # Copyright (C) 2021-2026 Daniel Sánchez-García
 # Distributed under the GNU General Public License v3 or later.
 
-"""The fallback of the EMS for the setpoints of comfort standard 24, INT Sun2026 SET (way (a) of proposal A6 of
-``notes/PROPUESTAS_MEJORAS_post_1.1.0_v03.md``, the P2 entry of ``TODO.md`` of task F1): a feedback of the setpoints of
-the operative temperature on the SET of the previous timestep that EnergyPlus calculates (the Pierce model of the People
-object of each zone), which the EMS of EnergyPlus runs, and so the backend of the Python API without the hook
-(:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints` with ``ems_fallback=True``).
+"""The fallback of the EMS for the setpoints of the SET of a hook: those of comfort standard 24, INT Sun2026 SET (way
+(a) of proposal A6 of ``notes/PROPUESTAS_MEJORAS_post_1.1.0_v03.md``, the P2 entry of ``TODO.md`` of task F1) and,
+since 2026-12-10, those of :func:`accim.sim.comfort_hooks.apply_set_setpoints` whose hook reads the inputs of the
+occupants from the People objects and takes the mean radiant temperature of each zone. It is a feedback of the
+setpoints of the operative temperature on the SET of the previous timestep that EnergyPlus calculates (the Pierce model
+of the People object of each zone), which the EMS of EnergyPlus runs, and so the backend of the Python API without the
+hook (:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints` and ``apply_set_setpoints`` with ``ems_fallback=True``).
 
 In each timestep, the program ``SetSETFeedback_<zone>``, which ``RunACCIS_<zone>`` runs right before
 ``ApplyHookSetpoints_<zone>`` (:mod:`accim.sim.ems.hook_setpoints`), does nothing if a hook ran in the timestep: the
@@ -70,6 +72,29 @@ standard of the zone, as without the hook, ``SETsaturated_<zone>`` and ``HoursIn
 ``SET_<zone>`` and ``TSV_causal_<zone>`` keep their values (finding A5 of the self-audit of 2026-11-11, as the hook).
 The SET is that of the Pierce model of EnergyPlus, not that of pythermalcomfort of the hook: near 1 met, about 0.03 to
 0.11 K above it (E-F1, ``notes/decisions.md``, measured again on 2026-11-19), more at higher activity levels.
+
+With the setpoints of ``apply_set_setpoints`` (since 2026-12-10), the setpoints of the SET of the feedback are the two
+numbers of the study, which the model keeps (``set_heating_setpoint`` and ``set_cooling_setpoint``,
+:mod:`accim.sim.ems.hook_arguments`), and the feedback sets ``SET_<zone>`` and ``SETsaturated_<zone>`` only: those
+setpoints have no causal TSV (:func:`program_lines` with ``band`` None). Its SET is that of the People objects, whose
+schedules the Pierce model of EnergyPlus takes: so the fallback is for the hooks that read the metabolic rate, the
+clothing insulation and the air speed from them (``met``, ``clo`` and ``air_speed`` None, with ``method='bisection'``
+and ``tr_mode='zone'``), and not for those with numbers of them, whose setpoints the SET of EnergyPlus would not follow.
+Measured on 2026-12-10 against that hook (the sample model with the ACCIS in Seville, full air-conditioning, EnergyPlus
+25.1, pythermalcomfort 4.8.1, setpoints of the SET of 21 and 27 °C, the People objects of the model: 1.06 met, 0.137
+m/s, 0.5 clo in summer and 1.0 clo in winter; every timestep after the first day, in its two zones;
+``tests/core/test_set_fallback.py`` reproduces the runs of three days): from 15 to 17 July, the cooling setpoints of the
+timesteps with the cooling coil on in both simulations 0.12 K below those of the hook on average (0.22 and 0.26 K at
+most), those of all the timesteps 0.11 and 0.12 K above (0.26 and 0.27 K in absolute value) and the heating setpoints
+0.07 and 0.05 K below, the operative temperatures 0.11 and 0.12 K below, and the electricity for cooling 1.0 % above;
+from 8 to 10 January, with the zones floating between the setpoints, the cooling setpoints 0.61 K below and the heating
+setpoints 1.00 and 1.03 K above with the default slope, and 0.01 and 0.03 K below and 0.09 K below with a slope of 0.78
+K per K, which fits the 1.0 clo of winter as 1.0 fits the 0.5 clo of summer. With the windows of the model closed all
+the time, the electricity for cooling of a week was 0.7 % above that of the hook in July and 4.9 % above in January;
+with them, which open above 24 °C with a control of their own, the two simulations open them in different timesteps, and
+the energies of the week of January are far apart (423 against 243 MJ of electricity for cooling). With 1.2 met in the
+People objects, the cooling setpoints were 0.9 K below those of the hook in July (the SET of EnergyPlus, above). Section
+4.9.2 of the detailed use has all the numbers.
 """
 
 import os
@@ -97,18 +122,22 @@ def _number(value: float) -> str:
     return repr(float(value))
 
 
-def program_lines(zone: str, heating_set: float, cooling_set: float, band: Tuple[float, float], relaxation: float,
-                  slope: float, temperature_range: Tuple[float, float], tsv_slope: float, tsv_intercept: float,
+def program_lines(zone: str, heating_set: float, cooling_set: float, band: Optional[Tuple[float, float]],
+                  relaxation: float, slope: float, temperature_range: Tuple[float, float],
+                  tsv_slope: Optional[float], tsv_intercept: Optional[float],
                   activity: Optional[str] = None) -> List[str]:
     """The lines of the program SetSETFeedback_<zone> (see the module).
 
     :param heating_set: The heating setpoint of the SET (°C).
     :param cooling_set: The cooling setpoint of the SET (°C).
-    :param band: The SET of the limits of the band of TSV of the hours within it (°C).
+    :param band: The SET of the limits of the band of TSV of the hours within it (°C), with comfort standard 24; None
+        for the setpoints of the SET without a causal TSV (those of ``apply_set_setpoints``, since 2026-12-10): the
+        program then sets neither ``TSV_causal_<zone>`` nor ``HoursInCausalBand_<zone>``, which those models have not.
     :param relaxation: The fraction of the way to the estimate that each setpoint goes in each timestep.
     :param slope: The slope of the SET with the operative temperature of the estimates (K/K).
     :param temperature_range: The range of the setpoints of the operative temperature (°C).
-    :param tsv_slope: The slope of the causal TSV with the SET; ``tsv_intercept``, its intercept.
+    :param tsv_slope: The slope of the causal TSV with the SET; ``tsv_intercept``, its intercept (not used with
+        ``band`` None).
     :param activity: The EMS sensor of the activity level of the People object of the zone, if the feedback skips the
         timesteps in which it is 0 or less, as the hook does (``SET_Act_<zone>``); None for none.
     """
@@ -137,17 +166,20 @@ def program_lines(zone: str, heating_set: float, cooling_set: float, band: Tuple
                   f'elseif {variable} > {high}', f'set {variable} = {high}', f'set {saturated} = ZoneTimeStep',
                   'endif']
     lines += [f'set {flag} = 1',
-              f'set SET_{zone} = {pierce}',
-              f'set TSV_causal_{zone} = {_number(tsv_slope)}*{pierce}+({_number(tsv_intercept)})',
-              f'if Occ_count_{zone} > 0 && {pierce} >= {_number(band[0])} && {pierce} <= {_number(band[1])}',
-              f'set {hours} = ZoneTimeStep',
-              'else',
-              f'set {hours} = 0',
-              'endif',
-              'else',
-              f'set {saturated} = 0',
-              f'set {hours} = 0',
-              'endif',
+              f'set SET_{zone} = {pierce}']
+    if band is not None:
+        # The outputs of the causal SET model of comfort standard 24
+        lines += [f'set TSV_causal_{zone} = {_number(tsv_slope)}*{pierce}+({_number(tsv_intercept)})',
+                  f'if Occ_count_{zone} > 0 && {pierce} >= {_number(band[0])} && {pierce} <= {_number(band[1])}',
+                  f'set {hours} = ZoneTimeStep',
+                  'else',
+                  f'set {hours} = 0',
+                  'endif']
+    lines += ['else',
+              f'set {saturated} = 0']
+    if band is not None:
+        lines += [f'set {hours} = 0']
+    lines += ['endif',
               'endif']
     return lines
 
@@ -176,18 +208,19 @@ def feedback_zones_of_file(path: Union[str, os.PathLike]) -> List[str]:
 
 
 def set_set_feedback_code(idf, people: Dict[str, str], heating_set: float, cooling_set: float,
-                          band: Tuple[float, float], relaxation: float, slope: float,
-                          temperature_range: Tuple[float, float], tsv_slope: float, tsv_intercept: float,
-                          activity_prefix: Optional[str] = None) -> None:
-    """Add the feedback to the zones of a model prepared for the setpoints of the SET of comfort standard 24 (with the
-    objects of the hook, :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`, and the Pierce model in its People
-    objects): the sensor of the SET of the Pierce model of each zone, its program SetSETFeedback_<zone>, and the line
-    that runs it in RunACCIS_<zone> right after SetAST, before ApplyHookSetpoints_<zone>.
+                          band: Optional[Tuple[float, float]], relaxation: float, slope: float,
+                          temperature_range: Tuple[float, float], tsv_slope: Optional[float],
+                          tsv_intercept: Optional[float], activity_prefix: Optional[str] = None) -> None:
+    """Add the feedback to the zones of a model prepared for the setpoints of the SET of a hook (with the objects of
+    the hook and the Pierce model in its People objects: :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`, of
+    comfort standard 24, or ``apply_set_setpoints``): the sensor of the SET of the Pierce model of each zone, its
+    program SetSETFeedback_<zone>, and the line that runs it in RunACCIS_<zone> right after SetAST, before
+    ApplyHookSetpoints_<zone>. In a model that has it already, its programs are written again.
 
     :param people: The name of the People object of each zone (the key of its outputs), by the name of the zone in the
         EMS objects.
-    :param heating_set: The setpoints of the SET, the band, the gain, the range and the line of the causal TSV: see
-        :func:`program_lines`.
+    :param heating_set: The setpoints of the SET, the band (None for the setpoints without a causal TSV), the gain,
+        the range and the line of the causal TSV: see :func:`program_lines`.
     :param activity_prefix: The prefix of the EMS sensors of the activity level of the People objects of the zones
         (``SET_Act``: the sensor of each zone is the prefix, '_' and the zone), whose timesteps with 0 or less the
         feedback skips; None for none.

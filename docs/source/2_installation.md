@@ -67,7 +67,7 @@ notebook and the input files it uses (IDFs, EPWs...):
 | `comfort_standards_registry` | Comfort standards defined by their data, in YAML files (since accim 1.2.0) | {doc}`jupyter_notebooks/comfort_standards_registry/using_comfort_standard_registry` |
 | `future_weather_files` | Future weather files with the Future Weather Generator, and their long-term discomfort (since accim 1.2.0; it needs the jar file of the tool and Java) | {doc}`jupyter_notebooks/future_weather_files/using_morph_epws` |
 | `research_paper_case_study_v0-7-3` | Case study of a research paper | {doc}`jupyter_notebooks/research_paper_case_study/research_paper_case_study` |
-| `parametric_and_optimisation_examples` | Parametric simulation and optimisation: tutorials `00`-`10` and complete workflows `wf1`-`wf5` | {doc}`jupyter_notebooks/parametric_and_optimisation_examples/index` |
+| `parametric_and_optimisation_examples` | Parametric simulation and optimisation: tutorials `00`-`11` and complete workflows `wf1`-`wf5` | {doc}`jupyter_notebooks/parametric_and_optimisation_examples/index` |
 
 To run them on your computer:
 

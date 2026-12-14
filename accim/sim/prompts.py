@@ -162,7 +162,9 @@ def ask_generation_arguments(script_type: str, ask: Optional[Callable[[str], str
     """
     ask = ask or input
     print('The information you will be required to enter below will be used to generate the customised output IDFs:')
-    # Not the comfort standards whose setpoints a hook of the API backend sets (comfort standard 24, task F1)
+    # Not the comfort standards whose setpoints a hook of the API backend sets (comfort standard 24, INT Sun2026 SET,
+    # task F1): AddAccis writes their output IDFs (since 2026-12-10) when the call gives them, with arguments that the
+    # prompts do not ask (tsv_limit, set_offset...)
     written = {number: s for number, s in COMFORT_STANDARDS.items() if number not in HOOK_COMFORT_STANDARDS}
     standards = ''.join(f'{s.title};\n' for s in written.values()).replace('1 = INT EN16798;', '1 = INT EN16798-1;')
     args: Dict = {}

@@ -228,7 +228,7 @@ def simulate_run_periods(model):
 def build(case, spec, out, model_file, begin, end, heating_minimum, fan_hours, air_speed_heating,
           accis=None):
     """Make the model of a case in ``out`` (``<case>.idf``); return its path and its hook (None without it)."""
-    from accim.sim.accis import AddAccis, load_idf, modify_accis
+    from accim.sim.accis import AddAccis, load_idf, modify_accis, units_from_table
     from accim.sim.comfort_hooks import apply_pmv_hook_setpoints, apply_sun2026_setpoints
     from accim.sim.people import add_thermal_comfort_outputs, set_clothing_method
     from accim.utils.people import get_people_objects
@@ -242,7 +242,9 @@ def build(case, spec, out, model_file, begin, end, heating_minimum, fan_hours, a
         run_period.Begin_Month, run_period.Begin_Day_of_Month = begin
         run_period.End_Month, run_period.End_Day_of_Month = end
     simulate_run_periods(model)
-    model.save()
+    # With the units of the fields read from a table: eppy 0.6 writes the same file in a fraction of the time
+    with units_from_table():
+        model.save()
     here = os.getcwd()
     os.chdir(folder)
     try:
@@ -284,7 +286,8 @@ def build(case, spec, out, model_file, begin, end, heating_minimum, fan_hours, a
     add_thermal_comfort_outputs(model, ['Fanger', 'Pierce'], output_frequencies=['hourly'], occupant_inputs=True)
     for name in ENERGY:
         model.newidfobject('Output:Variable', Key_Value='*', Variable_Name=name, Reporting_Frequency='Hourly')
-    model.saveas(str(out / f'{case}.idf'))
+    with units_from_table():
+        model.saveas(str(out / f'{case}.idf'))
     return out / f'{case}.idf', hook
 
 

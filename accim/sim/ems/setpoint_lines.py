@@ -3052,6 +3052,18 @@ elseif RMOT > AHSTaul
 set AHST = AHSTaul*0.38+16.9+AHSToffset+AHSTtol
 endif
 """),
+    # INT Sun2026 SET (comfort standard 24; Sun, Brager & Schiavon, 2026): its setpoints are those of a hook of the
+    # backend of the Python API of EnergyPlus, or of the feedback of the EMS that follows them
+    # (accim.sim.comfort_hooks.apply_sun2026_setpoints, accim.sim.ems.set_feedback), which the program
+    # ApplyHookSetpoints_<zone> gives to the ACCIS right after these lines. These are the setpoints of the timesteps in
+    # which neither gives them (the first one of each environment, and those with an activity level of 0): the static
+    # setpoints of the inputs StaticAHST and StaticACST of the zone (20 and 28 °C by default, a choice of the user:
+    # accim.sim.ems.static_setpoints), whatever the comfort mode is. Only the models that AddAccis prepares for comfort
+    # standard 24 have them (since 2026-12-10: accim.sim.ems.setast.HOOK_COMFORT_MODES)
+    (24, None): _lines("""
+set ACST = StaticACST+ACSTtol
+set AHST = StaticAHST+AHSTtol
+"""),
     (99, 3): _lines("""
 if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
 set ACST = PMOT*m+n+ACSToffset+ACSTtol

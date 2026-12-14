@@ -24,6 +24,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
 from typing import Any, Dict, Literal, Optional, Union
+from accim.parametric_and_optimisation import sampling_plans
 from accim.parametric_and_optimisation.utils import apply_data_filter, resolve_subplot_orders
 
 
@@ -1832,7 +1833,7 @@ class AnalysisMixin:
 
     def run_sensitivity_analysis(
             self,
-            method: Literal['sobol', 'morris'] = 'sobol',
+            method: Optional[Literal['sobol', 'morris']] = None,
             calc_second_order: bool = True,
             num_resamples: int = 100,
             conf_level: float = 0.95,
@@ -1842,13 +1843,32 @@ class AnalysisMixin:
             keep_resamples: bool = False,
             seed: Optional[int] = None,
             scaled: bool = False,
-            num_levels: int = 4,
+            num_levels: Optional[int] = None,
     ) -> dict:
         """
         Runs Sensitivity Analysis on the results of a parametric simulation using SALib.
+
+        Since accim 1.2.0, the results say the sampling of their plan (``outputs_param_simulation.attrs['sampling']``,
+        which ``sampling_sobol`` and ``sampling_morris`` write in the plan and ``run_parametric_simulation`` copies;
+        the Pickle and JSON files of the results keep it). The method and the number of levels are then those of the
+        plan, and a ``ValueError`` is raised if another method, another number of levels or
+        ``calc_second_order=False`` is asked for, or if the plan was drawn with another sampling: SALib would analyse
+        such results without an error, and the indices would mean nothing. It is raised too if the results have not
+        as many rows as that plan for each building and weather file (pandas keeps the attrs in the rows chosen from
+        the results, which are not those of the plan). The results that do not say their sampling (those of a plan
+        made without those methods, of a CSV file or of accim before 1.2.0) are analysed with the arguments of the
+        call, and so are some rows of the results of a plan that SALib can analyse on their own (the first
+        trajectories of a plan of Morris, for instance) once ``attrs['sampling']`` is deleted from them.
+
+        The analysis takes the ranges of the parameters from the problem of the session (``set_parameters``,
+        ``set_output_readers`` and ``set_problem``). A session that only loaded the results
+        (``load_outputs_parametric``) lacks it, and a ``ValueError`` says so (since accim 1.2.0): call those three
+        methods in it, as before the simulations, before or after loading the results.
         
-        :param method: 'sobol' or 'morris'. Must match the sampling method used.
-        :param calc_second_order: Sobol only. Calculate second-order sensitivities.
+        :param method: 'sobol' or 'morris'. By default (None), that of the sampling of the plan; 'sobol' if the
+            results do not say it. It must be that of the sampling of the plan.
+        :param calc_second_order: Sobol only. Calculate second-order sensitivities (the plans of ``sampling_sobol``
+            have the rows that they need, and are analysed with them).
         :param num_resamples: number of resamples used for confidence intervals.
         :param conf_level: confidence interval level.
         :param print_to_console: print SALib results directly to console.
@@ -1857,7 +1877,8 @@ class AnalysisMixin:
         :param keep_resamples: Sobol only. Store intermediate resampling results.
         :param seed: random seed used by SALib.
         :param scaled: Morris only. Scale elementary effects by X/Y standard deviation.
-        :param num_levels: Morris only. Number of grid levels used by sampling_morris.
+        :param num_levels: Morris only. Number of grid levels used by sampling_morris. By default (None), that of
+            the plan; 4 if the results do not say it.
         :return: a dictionary mapping each output name to its SALib analysis results.
 
         Usage::
@@ -1869,7 +1890,7 @@ class AnalysisMixin:
 
             sim.sampling_morris(num_samples=50)
             sim.run_parametric_simulation(...)
-            sa = sim.run_sensitivity_analysis(method='morris')
+            sa = sim.run_sensitivity_analysis()
         """
         if getattr(self, 'last_run_type', None) != 'parametric':
             raise ValueError('Sensitivity Analysis can only be run after a parametric simulation. Please ensure you run run_parametric_simulation() first.')
@@ -1879,8 +1900,19 @@ class AnalysisMixin:
             from SALib.analyze import sobol, morris
         except ImportError:
             raise ImportError('SALib is required for Sensitivity Analysis. Install it with: pip install SALib')
-        problem = self._get_salib_problem()
         df = self.outputs_param_simulation
+        # The method, the levels of Morris and the second-order indices of Sobol are those of the sampling of the plan,
+        # when the results say it (since accim 1.2.0): another analysis of them is refused
+        (method, num_levels, calc_second_order) = sampling_plans.sensitivity_arguments(
+            sampling_plans.sampling_of(df),
+            method=method,
+            num_levels=num_levels,
+            calc_second_order=calc_second_order,
+            default_method='sobol',
+        )
+        problem = self._get_salib_problem()
+        # ... and the results must be those of all the rows of that plan
+        sampling_plans.check_rows_of_results(df, problem['num_vars'])
         output_names = self.problem.names('outputs')
         results = {}
         for output_name in output_names:
@@ -2215,7 +2247,7 @@ class AnalysisMixin:
 
     def run_sensitivity_analysis_by_epw(
             self,
-            method: Literal['sobol', 'morris'] = 'morris',
+            method: Optional[Literal['sobol', 'morris']] = None,
             out_dir: str = '.',
             calc_second_order: bool = True,
             num_resamples: int = 100,
@@ -2226,7 +2258,7 @@ class AnalysisMixin:
             keep_resamples: bool = False,
             seed: Optional[int] = None,
             scaled: bool = False,
-            num_levels: int = 4,
+            num_levels: Optional[int] = None,
             subplot_order_mode: Literal['auto', 'alphabetical', 'ascending', 'descending', 'custom'] = 'auto',
             subplot_order_custom: Optional[dict] = None,
             subplot_order_case_sensitive: bool = False,
@@ -2246,10 +2278,15 @@ class AnalysisMixin:
 
             sim.sampling_morris(num_samples=50)
             sim.run_parametric_simulation(epws=['Seville.epw', 'Sydney.epw'], ...)
-            sa = sim.run_sensitivity_analysis_by_epw(method='morris', out_dir='results')
+            sa = sim.run_sensitivity_analysis_by_epw(out_dir='results')
 
-        :param method: ``'sobol'`` or ``'morris'``. Must match the sampling
-            method used before calling ``run_parametric_simulation``.
+        :param method: ``'sobol'`` or ``'morris'``. By default (None), that of the sampling
+            of the plan, which the results say since accim 1.2.0 (see ``run_sensitivity_analysis``);
+            ``'morris'`` if they do not say it. It must be that of the sampling of the plan, and
+            the results (after ``data_filter``), those of all its rows for each building and
+            weather file: otherwise a ``ValueError`` is raised before any file is written. So is
+            one if the session lacks the problem that holds the ranges of the parameters (a
+            session that only loaded results: see ``run_sensitivity_analysis``).
         :param out_dir: directory where CSV and PNG files will be saved.
         :param calc_second_order: Sobol only. Forwarded to ``run_sensitivity_analysis``.
         :param num_resamples: forwarded to ``run_sensitivity_analysis``.
@@ -2260,7 +2297,8 @@ class AnalysisMixin:
         :param keep_resamples: Sobol only. Forwarded to ``run_sensitivity_analysis``.
         :param seed: forwarded to ``run_sensitivity_analysis``.
         :param scaled: Morris only. Forwarded to ``run_sensitivity_analysis``.
-        :param num_levels: Morris only. Forwarded to ``run_sensitivity_analysis``.
+        :param num_levels: Morris only. Forwarded to ``run_sensitivity_analysis``: by default
+            (None), that of the plan.
         :param subplot_order_mode: Strategy used to order output subplots.
             Accepted values are ``'auto'``, ``'alphabetical'``, ``'ascending'``,
             ``'descending'``, and ``'custom'``.
@@ -2296,6 +2334,17 @@ class AnalysisMixin:
         import matplotlib.pyplot as plt
         if getattr(self, 'outputs_param_simulation', None) is None or self.outputs_param_simulation.empty:
             raise ValueError('No parametric simulation results found. Run run_parametric_simulation before calling this method.')
+        # The method and the levels of the plan, which the results say since accim 1.2.0 (run_sensitivity_analysis)
+        (method, num_levels, calc_second_order) = sampling_plans.sensitivity_arguments(
+            sampling_plans.sampling_of(self.outputs_param_simulation),
+            method=method,
+            num_levels=num_levels,
+            calc_second_order=calc_second_order,
+            default_method='morris',
+        )
+        # The ranges of the parameters, which SALib needs: a session without the problem that holds them (one that
+        # only loaded results) is refused here, before a folder or a file is written
+        problem = self._get_salib_problem()
 
         (filtered_outputs, _) = apply_data_filter(
             df=self.outputs_param_simulation,
@@ -2305,6 +2354,8 @@ class AnalysisMixin:
             on_empty=data_filter_on_empty,
             context='run_sensitivity_analysis_by_epw',
         )
+        # ... and the rows of that plan, for each building and weather file, after the filter
+        sampling_plans.check_rows_of_results(filtered_outputs, problem['num_vars'])
 
         os.makedirs(out_dir, exist_ok=True)
         epw_labels = filtered_outputs['epw'].unique()
@@ -2321,21 +2372,24 @@ class AnalysisMixin:
                 raw_tag = os.path.splitext(os.path.basename(raw_tag))[0]
             epw_tag = re.sub(r'[^A-Za-z0-9_.-]+', '_', raw_tag).strip('_') or 'unknown_epw'
             self.outputs_param_simulation = filtered_outputs[filtered_outputs['epw'] == epw_label].copy()
-            sa_results = self.run_sensitivity_analysis(
-                method=method,
-                calc_second_order=calc_second_order,
-                num_resamples=num_resamples,
-                conf_level=conf_level,
-                print_to_console=print_to_console,
-                parallel=parallel,
-                n_processors=n_processors,
-                keep_resamples=keep_resamples,
-                seed=seed,
-                scaled=scaled,
-                num_levels=num_levels,
-            )
+            try:
+                sa_results = self.run_sensitivity_analysis(
+                    method=method,
+                    calc_second_order=calc_second_order,
+                    num_resamples=num_resamples,
+                    conf_level=conf_level,
+                    print_to_console=print_to_console,
+                    parallel=parallel,
+                    n_processors=n_processors,
+                    keep_resamples=keep_resamples,
+                    seed=seed,
+                    scaled=scaled,
+                    num_levels=num_levels,
+                )
+            finally:
+                # The results of the session are those of all the weather files again, also if the analysis stops
+                self.outputs_param_simulation = original_df
             results_by_epw[epw_label] = sa_results
-            self.outputs_param_simulation = original_df
             rows = []
             if method == 'sobol':
                 for (output_name, res) in sa_results.items():
@@ -2524,7 +2578,11 @@ class AnalysisMixin:
             epw_tag = epw.replace('\\', '/').split('/')[-1].replace('.epw', '')
             print(f'  Evaluating robustness against EPW: {epw_tag}...')
             evaluator = self.set_evaluator(epw=epw, out_dir=out_dir)
-            outputs = evaluator.df_apply(df_params, keep_input=True, keep_dirs=False)
+            from accim.sim.accis import units_from_table
+
+            # BESOS writes each model with eppy before simulating it: as the idf_writer of the simulation says
+            with units_from_table(self.idf_writer):
+                outputs = evaluator.df_apply(df_params, keep_input=True, keep_dirs=False)
             outputs['Robustness_EPW'] = epw_tag
             outputs['Solution_ID'] = 'Sol_' + outputs.index.astype(str)
             results_list.append(outputs)

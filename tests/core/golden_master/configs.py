@@ -9,7 +9,9 @@ These are the 29 configurations with which accim 1.0.0 was checked against accim
 section 9.3); with accim 0.8.2, b10 gives no output IDF (its existing HVAC system has two kinds of heating coils,
 which 'ex_mm' rejected until it read the loads of the thermostats instead of the coils). b21 and b22 were added later
 with the arguments of the existing HVAC systems (``existing_hvac_*``), which accim 0.x does not have (``runner.py
-write --legacy`` leaves them out: b21 is then b11).
+write --legacy`` leaves them out: b21 is then b11). b23 and b24 came with comfort standard 24 (INT Sun2026 SET) in
+``AddAccis`` (2026-12-10), which accim 0.x does not have either: ``runner.py write --legacy`` does not run them
+(``NOT_IN_LEGACY``).
 """
 
 ALL_CS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 99]
@@ -118,6 +120,18 @@ BATCH = {
         BASE, script_type='ex_mm', comfort_standard=[2], category=[90], comfort_mode=[3], hvac_mode=[2],
         ventilation_control=[0], output_type='detailed', existing_hvac_availability_schedule='On 24/7',
         existing_hvac_widen_outdoor_temperature_limits=True, existing_hvac_ideal_loads_backup=True)),
+    # comfort standard 24 (INT Sun2026 SET), whose output IDFs have the objects of its hook and of the feedback of the
+    # EMS, next to INT EN16798, with the defaults of its arguments: its comfort mode 2 gives no output IDF without
+    # the offset
+    'b23_vrf_ac_sun2026': dict(models=['vrf2zones'], kwargs=dict(
+        BASE, script_type='vrf_ac', comfort_standard=[1, 24], category=[1, 80, 90], comfort_mode=[1, 2],
+        hvac_mode=[0])),
+    # and with its arguments (the band of TSV, the offset of comfort mode 2, the relaxation and the slope of the
+    # feedback, the static setpoints and a minimum heating setpoint), in mixed mode
+    'b24_vrf_mm_sun2026_arguments': dict(models=['vrf2zones'], kwargs=dict(
+        BASE, script_type='vrf_mm', comfort_standard=[24], category=[80], comfort_mode=[1, 2], hvac_mode=[0, 2],
+        ventilation_control=[0, 2], tsv_limit=0.7, set_offset=2.5, ems_relaxation=0.4, ems_slope=0.9,
+        static_heating_setpoint=19, static_cooling_setpoint=27, heating_setpoint_minimum=18)),
 }
 
 _ADD = dict(supply_air_temp_input_method='temperature difference', output_type='standard', output_frequencies=['hourly'],
@@ -172,6 +186,10 @@ SINGLE = {
 }
 
 NAMES = list(BATCH) + list(SINGLE)
+
+# The configurations that accim 0.x cannot run, which runner.py write --legacy skips: those of comfort standard 24
+# (INT Sun2026 SET), of accim 1.2.0
+NOT_IN_LEGACY = ('b23_vrf_ac_sun2026', 'b24_vrf_mm_sun2026_arguments')
 
 # The arguments that accim 0.x does not have, which runner.py write --legacy leaves out (their values in the
 # configurations b21 and b22; accim 0.x controlled the air temperature, as b21)

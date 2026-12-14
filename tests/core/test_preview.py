@@ -481,6 +481,60 @@ def test_compute_setpoints_timesteps(epw):
     assert result['ComfTemp'].iloc[1] == pytest.approx(0.31 * result['PMOT'].iloc[1] + 17.8)
 
 
+def test_compute_setpoints_with_the_setpoints_of_a_hook(epw):
+    # The setpoints that a hook of the backend of the API gave to a zone in each timestep (accim 1.2.0): the program
+    # ApplyHookSetpoints_<zone> gives them to the ACCIS, as in the models prepared for a hook
+    arguments = dict(setpoint_tolerance=0.1, frequency='timestep', start_date='15/07')
+    plain = compute_setpoints(epw, 1, 2, 3, **arguments)
+    steps = 2 * 24 * 6
+    heating = 21 + 0.00123 * np.arange(steps)
+    cooling = 25.5 + 0.00123 * np.arange(steps)
+    pairs = [(float(low), float(high)) for low, high in zip(heating, cooling)]
+    # No setpoints in two timesteps (None, and NaN), and none after the second day
+    pairs[5], pairs[7] = None, (np.nan, np.nan)
+
+    hooked = compute_setpoints(epw, 1, 2, 3, hook_setpoints=pairs, **arguments)
+
+    assert list(hooked.columns) == list(plain.columns) and len(hooked) == len(plain)
+    given = np.arange(len(plain)) < steps
+    given[[5, 7]] = False
+    # Without a pair, the setpoints of the comfort standard, as without the hook
+    pd.testing.assert_frame_equal(hooked[~given], plain[~given])
+    of_hook = np.delete(np.arange(steps), [5, 7])
+    # With it, those of the hook: with the tolerance of the setpoints of the zone and their rounding (a ten-thousandth)
+    assert hooked['AHSTnoTol'][given].to_numpy() == pytest.approx(heating[of_hook], abs=1e-9)
+    assert hooked['ACSTnoTol'][given].to_numpy() == pytest.approx(cooling[of_hook], abs=1e-9)
+    assert hooked['AHST'][given].to_numpy() == pytest.approx(heating[of_hook] + 0.1, abs=1.01e-4)
+    assert hooked['ACST'][given].to_numpy() == pytest.approx(cooling[of_hook] - 0.1, abs=1.01e-4)
+    assert not np.allclose(hooked['ACST'][given], plain['ACST'][given], atol=0.01)
+    # The comfort temperature, the applicability and the outdoor temperatures stay those of the comfort standard
+    for column in ('Tout', 'RMOT', 'PMOT', 'ComfTemp', 'applicable', 'cooling_season'):
+        assert hooked[column].equals(plain[column]), column
+    # The minimum and maximum of the setpoints of the zone bound those of the hook too
+    limited = compute_setpoints(epw, 1, 2, 3, hook_setpoints=pairs, heating_setpoint_minimum=21.2,
+                                cooling_setpoint_maximum=25.6, **arguments)
+    assert limited['AHSTnoTol'][given].to_numpy() == pytest.approx(np.maximum(heating[of_hook], 21.2), abs=1e-9)
+    assert limited['ACSTnoTol'][given].to_numpy() == pytest.approx(np.minimum(cooling[of_hook], 25.6), abs=1e-9)
+    assert limited['AHST'][given].to_numpy() == pytest.approx(np.maximum(heating[of_hook], 21.2) + 0.1, abs=1.01e-4)
+    assert limited['ACST'][given].to_numpy() == pytest.approx(np.minimum(cooling[of_hook], 25.6) - 0.1, abs=1.01e-4)
+    # The hourly values are the means of those of the timesteps
+    hourly = compute_setpoints(epw, 1, 2, 3, hook_setpoints=pairs, setpoint_tolerance=0.1, start_date='15/07')
+    assert hourly['ACSTnoTol'].iloc[1] == pytest.approx(cooling[6:12][[0, 2, 3, 4, 5]].sum() / 6
+                                                        + plain['ACSTnoTol'].iloc[7] / 6)
+    # An empty list is no setpoints of the hook
+    pd.testing.assert_frame_equal(compute_setpoints(epw, 1, 2, 3, hook_setpoints=[], **arguments), plain)
+
+
+@pytest.mark.parametrize('pairs, message', [
+    ([21.0, 25.0, 26.0], 'hook_setpoints must have a pair'),
+    ([(21.0, 25.0, 26.0)], 'hook_setpoints must have a pair'),
+    ([(21.0, 25.0)] * (24 * 6 + 1), 'hook_setpoints has 145 pairs, more than the 144 timesteps'),
+])
+def test_wrong_setpoints_of_a_hook_for_compute_setpoints(epw, pairs, message):
+    with pytest.raises(ValueError, match=message):
+        compute_setpoints(epw, 1, 2, 3, hook_setpoints=pairs, start_date='31/12')
+
+
 @pytest.mark.parametrize('arguments, message', [
     (dict(frequency='daily'), 'frequency must be'),
     (dict(timesteps_per_hour=8), 'timesteps_per_hour must be one of'),

@@ -24,7 +24,9 @@ The EMS cannot calculate it: it needs the whole PMV (with the iteration of the t
 with the adapted clothing and metabolic rate in each timestep, and EnergyPlus only calculates the PMV with the
 parameters of the People objects. :func:`apply_athb_setpoints` prepares a model with the ACCIS and returns an
 :class:`AthbSetpointHook`, which the backend of the Python API runs at the beginning of each timestep before the EMS
-programs (``run_ep(backend='api', hooks=[hook])``, or ``run_simulation(..., before_programs=[hook])``): for each zone,
+programs (``run_ep(backend='api')``, which makes the hook of each model from the arguments that the model keeps, as
+``run_simulation(..., kept_hook=True)``; or the hook itself, ``run_ep(backend='api', hooks=[hook])`` and
+``run_simulation(..., before_programs=[hook])``): for each zone,
 it finds by bisection the operative temperatures whose ATHB_PMV (with the air temperature and the mean radiant
 temperature equal to them, and the relative humidity of the zone) is the heating and the cooling setpoints of the
 ATHB, and gives them to the ACCIS instead of the adaptive setpoints (:mod:`accim.sim.ems.hook_setpoints`: the program
@@ -70,7 +72,10 @@ numba: in the development environment of accim 1.2.0 (Python 3.14.3, numba 0.68.
 been loaded in the process before (in a callback of the API, or before the simulation), and worked when it was made
 before loading that library, after which it also works in the callbacks; the review of 1.2.0 ran it inside the
 callbacks with Python 3.12 and numba 0.68.1 without such a call. So ``run_simulation`` calls the method ``prepare`` of
-the hooks in the process of the simulation before it loads the library (:meth:`SetSetpointHook.prepare`). Those of the
+the hooks in the process of the simulation before it loads the library (:meth:`SetSetpointHook.prepare`). Since
+2026-12-10, accim calculates the SET with the function of the two-node model that ``set_tmp`` calls for each set of
+inputs, which numba compiles too, once the first SET of the process has compared both: the same SET, bit by bit, in
+about a seventh of the time of each call (:func:`standard_effective_temperature`). Those of the
 predicted percentage of dissatisfied (PPD) of the categories of ISO 7730:2025 (Table A.1: PPD < 6, 10, 15 and 25 %) are
 those of the PMV of :func:`accim.sim.apmv.apply_pmv_setpoints` (−0.2 and 0.2, −0.5 and 0.5, −0.7 and 0.7, and −1.0 and
 1.0), which the EMS controls. With ``method='bisection'``, the metabolic rate, the clothing insulation and the air speed
@@ -100,14 +105,37 @@ The models can have full air-conditioning or be in mixed mode (script types 'vrf
 author of 2026-11-24, before which the hooks needed full air-conditioning): in mixed mode, the windows follow the
 setpoints of the hook as the thermostats do, and with the ventilation controls 0 and 2 their ventilation setpoint is
 the midpoint of the setpoints of the hook (:mod:`accim.sim.ems.hook_setpoints`).
+
+The models keep the arguments of their hooks (since accim 1.2.0; the task "A4 and A6" of 2026-12-10): the functions
+that prepare them (:func:`apply_set_setpoints`, :func:`apply_sun2026_setpoints`, :func:`apply_athb_setpoints` and
+:func:`apply_pmv_hook_setpoints`) write them as the lines of an EMS program that nothing runs
+(:mod:`accim.sim.ems.hook_arguments`), with the kind of the hook (1, the SET; 2, comfort standard 24; 3, the ATHB; 4,
+the PMV), so that the hook of a model can be made again from the model or from its file, in another process or another
+day (:func:`hook_from_model`, :func:`hook_from_file`, :meth:`SetSetpointHook.from_model`,
+:meth:`AthbSetpointHook.from_model`), and its arguments changed in the model (:func:`modify_set_setpoints`, which also
+takes the setpoints of the SET by their midpoint and the width of their band, with which they cannot cross each other;
+:func:`modify_athb_setpoints` and :func:`modify_pmv_hook_setpoints`). The parametric module
+(:mod:`accim.parametric_and_optimisation`, the parameters types 'set setpoints', 'sun2026 setpoints', 'athb setpoints'
+and 'pmv hook setpoints') changes them in each model of a study and makes the hook of each simulation in its own
+process (:mod:`accim.sim.energyplus_api.model_hooks`).
+
+The inputs of the occupants of which a model keeps no number are those that its hook reads from the People objects
+(:func:`kept_people_inputs`), with EMS sensors of the schedules that the People objects had when the model was
+prepared. When the People objects get other schedules afterwards (:func:`accim.sim.apmv.set_pmv_input_parameters`),
+:func:`update_people_sensors` makes those sensors read them: the parameters of the schedules of the People objects of
+the parametric module (``clothing_insulation``, ``activity_level_cooling_season``...) do so in each model of a study.
 """
 
+import functools
+import importlib
 import math
 import numbers
+import os
 import warnings
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from accim.constants import PMV_BODY_SURFACE_AREA, PMV_INPUT_RANGES, PMV_MET_RANGE
+from accim.sim.ems.hook_setpoints import HUMIDITY_PREFIX
 
 __all__ = [
     'ATHB_SATURATED',
@@ -140,7 +168,15 @@ __all__ = [
     'athb_met',
     'athb_pmv',
     'causal_tsv',
+    'check_sun2026_arguments',
+    'check_sun2026_model',
     'fanger_pmv',
+    'hook_from_file',
+    'hook_from_model',
+    'kept_people_inputs',
+    'modify_athb_setpoints',
+    'modify_pmv_hook_setpoints',
+    'modify_set_setpoints',
     'people_inputs',
     'pmv_hook_zone_outputs',
     'relative_air_speed',
@@ -149,6 +185,7 @@ __all__ = [
     'standard_effective_temperature',
     'sun2026_set_setpoints',
     'sun2026_zone_outputs',
+    'update_people_sensors',
     'zone_outputs',
 ]
 
@@ -211,6 +248,13 @@ _SET_HUMIDITIES = tuple(float(value) for value in range(0, 101))
 #: thermostats of the ACCIS, (air + mean radiant temperature)/2: decision of the author of 2026-11-10 in
 #: ``notes/decisions.md``)
 TR_MODES = ('equal_air', 'zone')
+#: The numbers with which a model keeps the arguments of its hook of the SET that are not numbers
+#: (:mod:`accim.sim.ems.hook_arguments`, :meth:`SetSetpointHook.kept_arguments`): argument -> value -> number
+_KEPT_CODES: Dict[str, Dict[str, int]] = {
+    'method': {'table': 1, 'bisection': 2},
+    'tr_mode': {'equal_air': 1, 'zone': 2},
+    'position': {'sitting': 1, 'standing': 2},
+}
 #: The activity level (W/person) of a metabolic rate of 1 met: 58.2 W/m² (Engineering Reference 25.2, equation 19.28,
 #: hc = 5.66·(M/58.2 − 0.85)^0.39) times the body surface area with which EnergyPlus gives the activity levels per
 #: person, 1.8 m² (Input Output Reference 25.2, 1.14.2.1.10; :data:`accim.constants.PMV_BODY_SURFACE_AREA`). The code
@@ -428,24 +472,34 @@ def _bisect(index, targets: Tuple[float, float], temperature_range: Tuple[float,
     both: ``index(temperatures)`` gives the index of an array of two temperatures. The targets out of the range give
     its limits.
 
+    The index gets arrays of numpy, as before, and the bisection does its own arithmetic with the numbers of Python
+    (since 2026-12-10; before, with arrays of numpy of two values, which gave the same temperatures and took 0.1 ms of
+    each bisection, a quarter of the time of that of the SET since its function takes less:
+    :func:`standard_effective_temperature`).
+
     :return: The two temperatures, in the order of the targets.
     """
     import numpy as np
 
-    targets = np.asarray(targets, dtype=float)
-    low = np.full(2, temperature_range[0])
-    high = np.full(2, temperature_range[1])
-    below_range = index(low) >= targets
-    above_range = index(high) <= targets
+    targets = [float(target) for target in targets]
+    lowest, highest = (float(limit) for limit in temperature_range)
+    low, high = [lowest, lowest], [highest, highest]
+    at_lowest, at_highest = index(np.array(low)), index(np.array(high))
+    below_range = [at_lowest[n] >= targets[n] for n in (0, 1)]
+    above_range = [at_highest[n] <= targets[n] for n in (0, 1)]
     for _ in range(max_iterations):
-        if float(np.max(high - low)) <= tolerance:
+        if max(high[0] - low[0], high[1] - low[1]) <= tolerance:
             break
-        middle = (low + high) / 2
-        higher = index(middle) < targets
-        low = np.where(higher, middle, low)
-        high = np.where(higher, high, middle)
-    result = np.where(below_range, temperature_range[0], np.where(above_range, temperature_range[1], (low + high) / 2))
-    return float(result[0]), float(result[1])
+        middle = [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2]
+        values = index(np.array(middle))
+        for n in (0, 1):
+            if values[n] < targets[n]:
+                low[n] = middle[n]
+            else:
+                high[n] = middle[n]
+    heating, cooling = (lowest if below_range[n] else highest if above_range[n] else (low[n] + high[n]) / 2
+                        for n in (0, 1))
+    return heating, cooling
 
 
 class AthbSetpointHook:
@@ -502,6 +556,9 @@ class AthbSetpointHook:
 
     #: The hook runs before the EMS programs (:func:`accim.run.run_ep` passes it as ``before_programs``)
     runs_before_programs = True
+    #: The kind of the hook in the arguments that its model keeps (the argument ``kind`` of
+    #: :mod:`accim.sim.ems.hook_arguments`; 1 and 2 are the hooks of the SET, :attr:`SetSetpointHook.kept_kind`)
+    kept_kind: Optional[int] = 3
 
     def __init__(self, zones: Sequence[str], athb_cooling_setpoint: float = 0.5, athb_heating_setpoint: float = -0.5,
                  met: Optional[float] = 1.1, air_speed: Optional[float] = 0.1, clo: Any = 'adaptive',
@@ -545,6 +602,67 @@ class AthbSetpointHook:
         return (f'AthbSetpointHook(zones={self.zones!r}, athb_cooling_setpoint={self.athb_cooling_setpoint}, '
                 f'athb_heating_setpoint={self.athb_heating_setpoint}, met={self.met}, air_speed={self.air_speed}, '
                 f'clo={self.clo!r})')
+
+    def kept_arguments(self) -> Dict[str, Any]:
+        """The arguments of the hook as its model keeps them (:mod:`accim.sim.ems.hook_arguments`, since accim 1.2.0),
+        from which :meth:`from_model` makes the hook again: numbers by their names, with ``kind`` (:attr:`kept_kind`)
+        and ``temperature_range`` as ``temperature_low`` and ``temperature_high``. Those that are None are not kept:
+        the metabolic rate and the air speed that the hook reads from the People objects, and the clothing insulation
+        of the behavioural adaptation (``clo='adaptive'``: the model keeps a clothing insulation only when one is
+        given). The zones and the schedules of their People objects are not arguments: the model has them.
+        """
+        return {
+            'kind': self.kept_kind,
+            'athb_cooling_setpoint': self.athb_cooling_setpoint,
+            'athb_heating_setpoint': self.athb_heating_setpoint,
+            'met': self.met,
+            'air_speed': self.air_speed,
+            'clo': None if isinstance(self.clo, str) else self.clo,
+            'tolerance_k': self.tolerance_k,
+            'max_iterations': self.max_iterations,
+            'temperature_low': self.temperature_range[0],
+            'temperature_high': self.temperature_range[1],
+        }
+
+    @classmethod
+    def _kept_to_arguments(cls, values: Mapping[str, Any]) -> Dict[str, Any]:
+        """The arguments of the class that a model keeps (:meth:`kept_arguments`), as the class takes them; without the
+        zones, which the model gives (:meth:`from_model`)."""
+        clo = values.get('clo')
+        return {
+            'athb_cooling_setpoint': _kept_value(values, 'athb_cooling_setpoint'),
+            'athb_heating_setpoint': _kept_value(values, 'athb_heating_setpoint'),
+            'met': values.get('met'),
+            'air_speed': values.get('air_speed'),
+            'clo': 'adaptive' if clo is None else clo,
+            'tolerance_k': _kept_value(values, 'tolerance_k'),
+            'max_iterations': _kept_iterations(values),
+            'temperature_range': (_kept_value(values, 'temperature_low'), _kept_value(values, 'temperature_high')),
+        }
+
+    @classmethod
+    def from_model(cls, building) -> 'AthbSetpointHook':
+        """Make again the hook of a model prepared by :func:`apply_athb_setpoints` (accim 1.2.0 or later), from the
+        arguments that the model keeps (:mod:`accim.sim.ems.hook_arguments`, as :func:`modify_athb_setpoints` may have
+        changed them) and its zones (those with the sensor ``ATHB_RH_<zone>``, with the schedules of their People
+        objects when the hook reads the metabolic rate or the air speed from them): the hook that
+        :func:`apply_athb_setpoints` returned, for the simulations of the model in another process or another day
+        (``run_ep(backend='api')`` makes it so for each model of a folder). It does not change the model.
+
+        :param building: The model (eppy).
+        :return: The hook.
+        :raises ValueError: If the model keeps no arguments, keeps those of another hook, has not the zones of the hook
+            or the People objects whose inputs it reads, or the arguments are not valid (for instance, a heating
+            setpoint of the ATHB that is not lower than the cooling one).
+        """
+        kind, values = _kept_hook_class(building, cls)
+        keys = _kept_zones(building, 'ATHB_RH', 'apply_athb_setpoints')
+        arguments = kind._kept_to_arguments(values)
+        needed = [name for name in ('met', 'air_speed') if arguments.get(name) is None]
+        people = _people_inputs(building, list(keys), needed, hook='the hook of the ATHB') if needed else {}
+        hook = kind(list(keys), **arguments)
+        hook.people = {zone: dict(item, key=keys[zone]) for zone, item in people.items()}
+        return hook
 
     def _inputs(self, met: Optional[float], air_speed: Optional[float]) -> Tuple[float, float]:
         """The metabolic rate and the relative air speed given, or those of the hook."""
@@ -626,11 +744,13 @@ class AthbSetpointHook:
             return
         _check_before_programs(self, controller)
         t_running_mean = controller.get('RMOT')
-        if t_running_mean is None:
-            return
         for zone in self.zones:
             air, radiant, humidity = (controller.get(f'{prefix}_{zone}') for prefix in _SENSORS)
-            if air is None or radiant is None or humidity is None:
+            known = None not in (t_running_mean, air, radiant, humidity)
+            # The relative humidity that the hook read, with which verify_accim_simulation calculates its setpoints
+            # again (0: the hook did not have the values of its sensors)
+            controller.set(f'{HUMIDITY_PREFIX}{zone}', humidity if known else 0.0)
+            if not known:
                 continue
             inputs = self.zone_inputs(controller, zone)
             if inputs is None:
@@ -692,11 +812,15 @@ def _add_hook_objects(building, keys: Dict[str, str], sensors: Dict[str, str], o
     """Add to each zone the EMS sensors of a hook, and its global variables and averaged EMS output variables (and the
     summed ones of ``summed``, prefix -> units), with Output:Variable objects at the frequencies given, and the EMS
     objects with which the hook gives its setpoints to the ACCIS
-    (:func:`accim.sim.ems.hook_setpoints.set_hook_setpoints_code`)."""
+    (:func:`accim.sim.ems.hook_setpoints.set_hook_setpoints_code`). Among those variables and outputs, that of the
+    relative humidity that the hook reads in each timestep (``HookRH_<zone>``, %, since accim 1.2.0: see
+    :mod:`accim.sim.ems.hook_setpoints`)."""
     from accim.sim.ems.hook_setpoints import set_hook_setpoints_code
 
     kinds = [(prefix, units, 'Averaged') for prefix, units in outputs.items()]
     kinds += [(prefix, units, 'Summed') for prefix, units in (summed or {}).items()]
+    # The last one, so that the other variables and outputs of each zone keep their order
+    kinds += [(HUMIDITY_PREFIX.rstrip('_'), '%', 'Averaged')]
     for zone, key in keys.items():
         for prefix, variable in sensors.items():
             building.newidfobject('EnergyManagementSystem:Sensor', Name=f'{prefix}_{zone}',
@@ -728,8 +852,11 @@ def apply_athb_setpoints(building, athb_cooling_setpoint: float = 0.5, athb_heat
 
     Its zones get the EMS sensors of their mean air temperature, mean radiant temperature and relative humidity
     (``ATHB_MAT_<zone>``, ``ATHB_MRT_<zone>`` and ``ATHB_RH_<zone>``), and the global variables and outputs
-    ``ATHB_PMV_<zone>``, ``ATHB_clo_<zone>`` and ``ATHB_met_<zone>`` (averaged) and ``ATHB_saturated_<zone>`` (the
-    hours in which a setpoint is at a limit of ``temperature_range``, summed), with Output:Variable objects at the
+    ``ATHB_PMV_<zone>``, ``ATHB_clo_<zone>`` and ``ATHB_met_<zone>`` (averaged), ``ATHB_saturated_<zone>`` (the
+    hours in which a setpoint is at a limit of ``temperature_range``, summed) and ``HookRH_<zone>`` (the relative
+    humidity that the hook reads in each timestep, %, averaged, with which check 4 of
+    :func:`accim.utils.verification.verify_accim_simulation` calculates the setpoints of the hook again), with
+    Output:Variable objects at the
     frequencies given, and the program ``ApplyHookSetpoints_<zone>`` with which the hook gives its setpoints to the
     ACCIS (:mod:`accim.sim.ems.hook_setpoints`, run by ``RunACCIS_<zone>`` right after SetAST): the thermostats of the
     ACCIS (dual setpoints of the operative temperature) get them with the tolerance of the setpoints of the zone, as
@@ -738,9 +865,13 @@ def apply_athb_setpoints(building, athb_cooling_setpoint: float = 0.5, athb_heat
     without the tolerance...) are those of the ATHB; the comfort temperature and the applicability limits stay those of
     the comfort standard of the zone. With ``met`` or ``air_speed`` None, the hook reads them from the People object of
     each zone in each timestep (see :class:`AthbSetpointHook`), and the zones get the EMS sensors of its activity level
-    schedule (``ATHB_Act_<zone>``) or of its air velocity schedule (``ATHB_Vel_<zone>``). The model must be simulated
-    with the backend of the Python API and the hook (``run_ep(backend='api', hooks=[hook])``): without the hook (with
-    the EMS backend, for instance), its setpoints are those of the ACCIS and the outputs of the ATHB are 0.
+    schedule (``ATHB_Act_<zone>``) or of its air velocity schedule (``ATHB_Vel_<zone>``). The model also keeps the
+    arguments of the hook (since accim 1.2.0: the EMS program ``HookArguments``, which nothing runs,
+    :mod:`accim.sim.ems.hook_arguments`), with which :func:`hook_from_model` and :func:`hook_from_file` make the hook
+    again and which :func:`modify_athb_setpoints` changes. The model must be simulated
+    with the backend of the Python API and the hook (``run_ep(backend='api')``, which makes the hook of each model
+    from the arguments that it keeps; or ``run_ep(backend='api', hooks=[hook])``): without the hook (with the EMS
+    backend, for instance), its setpoints are those of the ACCIS and the outputs of the ATHB are 0.
 
     :param building: The model (eppy), changed in place.
     :param met: The metabolic rate (met), or None for that of the People objects; and so ``air_speed``, the relative air
@@ -765,6 +896,8 @@ def apply_athb_setpoints(building, athb_cooling_setpoint: float = 0.5, athb_heat
     _add_hook_objects(building, keys, _SENSORS, _OUTPUTS, _output_frequencies(building, output_frequencies),
                       summed=_SUMMED_OUTPUTS)
     _add_people_sensors(building, people, needed, prefixes=_ATHB_PEOPLE_SENSORS)
+    # The model keeps the arguments of its hook, with which it can be made again (hook_from_model)
+    _keep_arguments(building, hook)
     return hook
 
 
@@ -799,18 +932,197 @@ def standard_effective_temperature(air_temperature, mean_radiant_temperature, ai
     :param position: 'standing' (the default of pythermalcomfort) or 'sitting'.
     :return: The SET (a number, or an array for arrays).
     :raises ImportError: If pythermalcomfort is not installed.
+
+    Since 2026-12-10, accim calculates it with the function of the two-node model that ``set_tmp`` itself calls for
+    each set of inputs (``_gagge_two_nodes_optimized`` of ``pythermalcomfort.models.two_nodes_gagge``, which numba
+    compiles), with the vapour pressure of the air calculated as ``two_nodes_gagge`` does and with the arguments that
+    ``set_tmp`` gives it (:func:`_two_node_set`): the SET is the same number, bit by bit, and a call takes about a
+    seventh of the time (measured that day in the development environment of accim 1.2.0, with pythermalcomfort 4.8.1:
+    30 µs instead of 208 µs for the two temperatures of a step of the bisection of the hooks, since ``set_tmp``
+    validates its inputs twice and makes a ``numpy.vectorize`` of that function in each call, which took nine tenths
+    of its time). That function is not part of the interface of pythermalcomfort, so the first SET of each process
+    compares it with ``set_tmp`` in five sets of inputs (:data:`_SET_CHECKS`), and accim uses it only if they are
+    equal; otherwise, or with the environment variable :data:`SET_TMP_VARIABLE`, every SET is that of ``set_tmp``,
+    as before (with a warning, unless it is the variable that asks for it). So is that of the inputs that are not
+    numbers or arrays of numpy of numbers (a list, None) and of the postures other than those two, with the checks
+    and the errors of ``set_tmp``.
+    """
+    global _SET_FUNCTION
+    # In every call, as when every SET was that of set_tmp: without pythermalcomfort, the error that says how to
+    # install it
+    _set_tmp()
+    if _SET_FUNCTION is None:
+        _SET_FUNCTION = _choose_set_function()
+    result = _SET_FUNCTION(air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo, position)
+    try:
+        return float(result)
+    except TypeError:
+        return result
+
+
+#: The environment variable with which accim calculates every SET with ``set_tmp`` of pythermalcomfort itself (with any
+#: value but '' and '0') instead of with the function of its two-node model
+#: (:func:`standard_effective_temperature`); the processes of the simulations inherit it
+SET_TMP_VARIABLE = 'ACCIM_SET_TMP'
+#: The arguments that ``set_tmp`` of pythermalcomfort 4.8.1 gives, through ``two_nodes_gagge``, to the function of its
+#: two-node model besides the inputs of the SET: before the posture, the external work (met), the body surface area
+#: (m²) and the atmospheric pressure (Pa), the defaults of ``set_tmp``; after it, whether the SET is that of the
+#: cooling effect (it is not), and the maximum skin blood flow, the maximum sweating rate and the maximum skin
+#: wettedness (False: that of the model), the defaults of ``two_nodes_gagge``. With the types of those defaults, so
+#: that numba runs the function that it has compiled for ``set_tmp``
+_TWO_NODE_ARGUMENTS = ((0.0, 1.8258, 101325), (False, 90, 500, False))
+#: The postures with which accim calls the function of the two-node model itself: the two of the hooks, which
+#: ``set_tmp`` gives it as they are. ``set_tmp`` refuses the postures that are not its own, and takes one more
+#: ('standing, forced convection'), its own in another case and arrays of them: with those, the SET is that of
+#: ``set_tmp`` (:func:`_two_node_set`)
+_TWO_NODE_POSITIONS = ('sitting', 'standing')
+#: The inputs with which the first SET of a process compares that of the function of the two-node model with that of
+#: ``set_tmp`` (:func:`_choose_set_function`): the air temperature, the mean radiant temperature, the air speed, the
+#: relative humidity, the metabolic rate, the clothing insulation and the posture; with the arrays of two temperatures
+#: of the bisection of the hooks (the tuples: with the mean radiant temperature of the zone, and with that of the air
+#: and the air speed of each setpoint) and with numbers, standing and sitting, from a cold environment to a hot and
+#: humid one (where the skin wettedness is at its maximum), and below and above the 0.85 met of the convective
+#: coefficient of the activity
+_SET_CHECKS = (
+    ((18.0, 31.0), 26.5, 0.137, 45.0, 1.06, 0.5, 'standing'),
+    ((20.5, 29.5), (20.5, 29.5), (0.1, 0.9), 62.0, 1.3, 1.0, 'sitting'),
+    (24.3, 25.1, 0.2, 55.0, 1.1, 0.74, 'sitting'),
+    ((36.0, 41.0), 38.0, 0.4, 85.0, 2.0, 0.3, 'standing'),
+    ((5.0, 12.0), 8.0, 0.05, 30.0, 0.8, 1.4, 'sitting'),
+)
+#: The function with which :func:`standard_effective_temperature` calculates the SET in this process: None until its
+#: first SET, which chooses it (:func:`_choose_set_function`)
+_SET_FUNCTION = None
+
+
+def _set_tmp():
+    """``set_tmp`` of pythermalcomfort.
+
+    :raises ImportError: If pythermalcomfort is not installed, with how to install it.
     """
     try:
         from pythermalcomfort.models import set_tmp
     except ImportError as error:
         raise ImportError('The setpoints of the SET need pythermalcomfort (4.8 or later, Python 3.11 or later): '
                           'install it with pip install accim[comfort] (or pip install pythermalcomfort).') from error
-    result = set_tmp(tdb=air_temperature, tr=mean_radiant_temperature, v=air_speed, rh=relative_humidity, met=met,
-                     clo=clo, position=position, limit_inputs=False, round_output=False).set
+    return set_tmp
+
+
+def _set_tmp_set(air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo, position):
+    """The SET (°C) of ``set_tmp`` of pythermalcomfort, without the limits of its inputs and without rounding (see
+    :func:`standard_effective_temperature`).
+
+    :raises ImportError: If pythermalcomfort is not installed.
+    """
+    return _set_tmp()(tdb=air_temperature, tr=mean_radiant_temperature, v=air_speed, rh=relative_humidity, met=met,
+                      clo=clo, position=position, limit_inputs=False, round_output=False).set
+
+
+def _two_node_functions():
+    """The function of the two-node model of pythermalcomfort that ``set_tmp`` calls for each set of inputs, through
+    ``two_nodes_gagge`` (``_gagge_two_nodes_optimized`` of ``pythermalcomfort.models.two_nodes_gagge``, 4.8.1), and
+    that of the saturation vapour pressure with which ``two_nodes_gagge`` calculates the vapour pressure of the air
+    (``pythermalcomfort.psychrometrics.p_sat_torr``); None if this pythermalcomfort does not have them there."""
     try:
-        return float(result)
-    except TypeError:
-        return result
+        # The module: pythermalcomfort.models gives its function the same name, two_nodes_gagge
+        module = importlib.import_module('pythermalcomfort.models.two_nodes_gagge')
+        psychrometrics = importlib.import_module('pythermalcomfort.psychrometrics')
+    except ImportError:
+        return None
+    functions = (getattr(module, '_gagge_two_nodes_optimized', None), getattr(psychrometrics, 'p_sat_torr', None))
+    return functions if all(callable(function) for function in functions) else None
+
+
+def _are_numbers(*values) -> bool:
+    """True if every value is a number of Python or of numpy, or an array of numpy of them that is not empty: the
+    inputs with which the function of the two-node model gets what ``set_tmp`` would give it (:func:`_two_node_set`).
+    Not booleans, None, strings, lists and so on, which ``set_tmp`` takes or refuses with its own checks; nor the
+    floating point numbers of numpy that are not of 32 or 64 bits and the whole numbers of Python that do not fit in
+    64 bits, which ``set_tmp`` refuses (measured with pythermalcomfort 4.8.1 and numba 0.68.1)."""
+    import numpy as np
+
+    for value in values:
+        if isinstance(value, (np.ndarray, np.floating, np.integer)):
+            kind = value.dtype.kind
+            if not value.size or not (kind in 'iu' or (kind == 'f' and value.dtype.itemsize in (4, 8))):
+                return False
+        elif isinstance(value, (bool, np.bool_)) or not isinstance(value, (float, int)):
+            return False
+        elif isinstance(value, int) and not -2 ** 63 <= value < 2 ** 64:
+            return False
+    return True
+
+
+def _two_node_set(functions, air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo,
+                  position):
+    """The SET (°C) of the function of the two-node model of pythermalcomfort (:func:`_two_node_functions`), called
+    for each set of inputs as ``set_tmp`` does through ``two_nodes_gagge`` and ``numpy.vectorize``, without what they
+    do in each call besides it (see :func:`standard_effective_temperature`): the inputs are broadcast, each one is
+    given as a number of Python (as ``numpy.vectorize`` does), and the vapour pressure of the air (torr) is calculated
+    with numpy from the arrays of the call, as ``two_nodes_gagge`` does (the exponential of numpy for an array need
+    not be, bit by bit, that of ``math`` for each of its numbers).
+
+    That is so with the inputs of the hooks: numbers and arrays of numbers (:func:`_are_numbers`) and the postures of
+    :data:`_TWO_NODE_POSITIONS`. With any other input (a list, None, a posture that ``set_tmp`` refuses or takes
+    otherwise), the SET is that of ``set_tmp`` (:func:`_set_tmp_set`), with its checks and its errors.
+
+    :param functions: The two functions of :func:`_two_node_functions`.
+    :return: The SET: a number, or an array for arrays.
+    """
+    import numpy as np
+
+    if not (isinstance(position, str) and position in _TWO_NODE_POSITIONS
+            and _are_numbers(air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo)):
+        return _set_tmp_set(air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo, position)
+    two_nodes, p_sat_torr = functions
+    air_temperature = np.asarray(air_temperature, dtype=float)
+    vapor_pressure = np.asarray(relative_humidity) * p_sat_torr(air_temperature) / 100
+    inputs = np.broadcast(air_temperature, mean_radiant_temperature, air_speed, met, clo, vapor_pressure)
+    before, after = _TWO_NODE_ARGUMENTS
+    values = [two_nodes(float(tdb), float(tr), float(v), float(m), float(c), float(p), *before, position, *after)[0]
+              for tdb, tr, v, m, c, p in inputs]
+    return values[0] if not inputs.shape else np.array(values, dtype=float).reshape(inputs.shape)
+
+
+def _choose_set_function():
+    """The function with which a process calculates the SET (:func:`standard_effective_temperature`): that of the
+    two-node model of pythermalcomfort (:func:`_two_node_set`) if its SET is that of ``set_tmp``, bit by bit, with the
+    inputs of :data:`_SET_CHECKS`; else, ``set_tmp`` itself (:func:`_set_tmp_set`), with a warning: when
+    pythermalcomfort does not have that function where 4.8.1 does, when it does not take those arguments, or when its
+    SET differs. With the environment variable :data:`SET_TMP_VARIABLE`, ``set_tmp`` itself, without the comparison.
+
+    :raises ImportError: If pythermalcomfort is not installed.
+    """
+    import numpy as np
+
+    if os.environ.get(SET_TMP_VARIABLE, '0') not in ('', '0'):
+        return _set_tmp_set
+    checks = [tuple(np.array(value) if isinstance(value, tuple) else value for value in inputs)
+              for inputs in _SET_CHECKS]
+    # The SET of set_tmp first: without pythermalcomfort, its error
+    expected = [_set_tmp_set(*inputs) for inputs in checks]
+    functions = _two_node_functions()
+    if functions is None:
+        problem = 'this pythermalcomfort does not have it where pythermalcomfort 4.8.1 does'
+    else:
+        two_node_set = functools.partial(_two_node_set, functions)
+        try:
+            found = [two_node_set(*inputs) for inputs in checks]
+        except Exception as error:  # noqa: BLE001 (that of another pythermalcomfort can take other arguments)
+            problem = (f'it failed with the arguments of that of pythermalcomfort 4.8.1 '
+                       f'({type(error).__name__}: {error})')
+        else:
+            if all(np.array_equal(one, other) for one, other in zip(found, expected)):
+                return two_node_set
+            problem = 'its SET was not that of set_tmp with the inputs with which accim compares them'
+    import pythermalcomfort
+
+    warnings.warn(f'accim calculates the SET with set_tmp of pythermalcomfort '
+                  f'{getattr(pythermalcomfort, "__version__", "")} in every call, and not with the function of its '
+                  f'two-node model that set_tmp calls, with which it calculates the same SET in about a seventh of '
+                  f'the time: {problem}. The setpoints and the results are the same; the hooks that calculate the '
+                  f'SET by bisection in each timestep take longer.', UserWarning, stacklevel=3)
+    return _set_tmp_set
 
 
 def _occupant_set(hook, air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo,
@@ -858,8 +1170,14 @@ class SetSetpointHook:
 
     - ``'table'`` (the default): the setpoints of each relative humidity from 0 to 100 % (every 1 %) are calculated when
       the hook is made, and interpolated linearly in each timestep (:meth:`setpoints_of_humidity`), so pythermalcomfort
-      does not run in the callbacks of EnergyPlus (about 1.5 s to make the hook).
-    - ``'bisection'``: the setpoints are calculated by bisection in each timestep (about ten SET for each zone), and the
+      does not run in the callbacks of EnergyPlus (0.04 s to make the hook since 2026-12-10, when accim calculates
+      the SET with the function of the two-node model of pythermalcomfort, :func:`standard_effective_temperature`,
+      and 0.25 s with ``set_tmp``; besides the 3 to 4 s of the first SET of a process, those of importing
+      pythermalcomfort).
+    - ``'bisection'``: the setpoints are calculated by bisection in each timestep (about ten SET for each zone: with
+      ``tr_mode='zone'`` and a tolerance of 0.05 K, 13 SET of two temperatures, which take 0.4 ms for each zone and
+      timestep since 2026-12-10 and took 3.0 ms until then, with ``set_tmp`` and the bisection with arrays of numpy:
+      :func:`standard_effective_temperature` and :func:`_bisect`), and the
       SET of each zone, from the values of its sensors ``SET_MAT_<zone>``, ``SET_MRT_<zone>`` and ``SET_RH_<zone>``
       (its mean air temperature of the previous timestep, its relative humidity of the last system timestep of the
       previous timestep, and the mean radiant temperature that EnergyPlus has calculated for the timestep itself:
@@ -931,6 +1249,11 @@ class SetSetpointHook:
     radiant temperature 3 K above or below the air temperature, the SET of the zone is up to 0.10 K (heating) and 0.07
     K (cooling) away from its setpoint.
 
+    The model keeps the arguments of the hook (since accim 1.2.0: :func:`apply_set_setpoints` writes
+    :meth:`kept_arguments` in the model, :mod:`accim.sim.ems.hook_arguments`), so the hook of a model can be made again
+    from it (:meth:`from_model`, :func:`hook_from_model`, :func:`hook_from_file`) and its arguments changed in the model
+    (:func:`modify_set_setpoints`, which the parametric module uses).
+
     :param zones: The zones, by their names in the EMS objects.
     :param set_cooling_setpoint: The cooling setpoint of the SET (°C).
     :param set_heating_setpoint: The heating setpoint of the SET (°C), lower than the cooling one.
@@ -971,6 +1294,13 @@ class SetSetpointHook:
     #: (:class:`PmvSetpointHook`)
     _index_output = 'SET'
     _saturated_output = SET_SATURATED
+    #: The kind of the hook in the arguments that its model keeps (the argument ``kind`` of
+    #: :mod:`accim.sim.ems.hook_arguments`): 1, the hook of the SET; 2, that of comfort standard 24
+    #: (:class:`Sun2026SetpointHook`); 3, that of the ATHB (:class:`AthbSetpointHook`); 4, that of the PMV
+    #: (:class:`PmvSetpointHook`); None, for a hook whose arguments the models do not keep (none of accim)
+    kept_kind: Optional[int] = 1
+    #: The hook, for the messages about the People objects whose inputs it reads
+    _hook_name = 'the hook of the SET'
 
     def __init__(self, zones: Sequence[str], set_cooling_setpoint: float, set_heating_setpoint: float,
                  met: Optional[float] = None, clo: Optional[float] = None, air_speed: Optional[float] = None,
@@ -1007,10 +1337,13 @@ class SetSetpointHook:
             if value is not None and not low <= value <= high:
                 warnings.warn(f'{name} = {value} is out of the range of the SET of pythermalcomfort ({low} to {high}).',
                               UserWarning, stacklevel=2)
-        if position is None and self.met is not None:
-            position = 'sitting' if self.met <= 1.2 else 'standing'
         if position not in ('standing', 'sitting', None):
             raise ValueError(f"position must be 'standing', 'sitting' or None, not {position!r}.")
+        # The posture as it was given, which the model keeps (kept_arguments): with None, a hook made again from the
+        # model after its metabolic rate was changed has the posture of the new metabolic rate
+        self._given_position = position
+        if position is None and self.met is not None:
+            position = 'sitting' if self.met <= 1.2 else 'standing'
         self.position = position
         self.tolerance_k = _check_number('tolerance_k', tolerance_k, 0.0)
         if self.tolerance_k <= 0:
@@ -1045,6 +1378,85 @@ class SetSetpointHook:
                 f'air_speed={self.air_speed}, position={self.position!r}, method={self.method!r}, '
                 f'tr_mode={self.tr_mode!r}, air_speed_heating={self.air_speed_heating})')
 
+    def kept_arguments(self) -> Dict[str, Any]:
+        """The arguments of the hook as its model keeps them (:mod:`accim.sim.ems.hook_arguments`, since accim 1.2.0),
+        from which :meth:`from_model` makes the hook again: numbers by their names, with ``kind`` (:attr:`kept_kind`),
+        ``method``, ``tr_mode`` and ``position`` by their numbers (:data:`_KEPT_CODES`) and ``temperature_range`` as
+        ``temperature_low`` and ``temperature_high``. Those that are None are not kept: the inputs that the hook reads
+        from the People objects, ``air_speed_heating``, and the posture that was not given (that of the metabolic rate,
+        again). The zones, their keys and the schedules of their People objects are not arguments: the model has
+        them.
+
+        :raises ValueError: If the models do not keep the arguments of the hook (a class whose :attr:`kept_kind` is
+            None).
+        """
+        if self.kept_kind is None:
+            raise ValueError(f'The models do not keep the arguments of {type(self).__name__}.')
+        return {
+            'kind': self.kept_kind,
+            'set_cooling_setpoint': self.set_cooling_setpoint,
+            'set_heating_setpoint': self.set_heating_setpoint,
+            'met': self.met,
+            'clo': self.clo,
+            'air_speed': self.air_speed,
+            'air_speed_heating': self.air_speed_heating,
+            'position': _KEPT_CODES['position'].get(getattr(self, '_given_position', self.position)),
+            'tolerance_k': self.tolerance_k,
+            'max_iterations': self.max_iterations,
+            'temperature_low': self.temperature_range[0],
+            'temperature_high': self.temperature_range[1],
+            'method': _KEPT_CODES['method'][self.method],
+            'tr_mode': _KEPT_CODES['tr_mode'][self.tr_mode],
+        }
+
+    @classmethod
+    def _kept_to_arguments(cls, values: Mapping[str, Any]) -> Dict[str, Any]:
+        """The arguments of the class that a model keeps (:meth:`kept_arguments`), as the class takes them; without the
+        zones and what the model gives (:meth:`from_model`)."""
+        arguments = _kept_common_arguments(values)
+        arguments.update(set_cooling_setpoint=_kept_value(values, 'set_cooling_setpoint'),
+                         set_heating_setpoint=_kept_value(values, 'set_heating_setpoint'),
+                         method=_kept_choice(values, 'method'))
+        return arguments
+
+    @classmethod
+    def _model_arguments(cls, building, zones: Sequence[str]) -> Dict[str, Any]:
+        """The arguments of the class that :meth:`from_model` reads from other objects of the model: none (the hook of
+        comfort standard 24 reads the minimum heating setpoints of its zones)."""
+        return {}
+
+    @classmethod
+    def from_model(cls, building) -> 'SetSetpointHook':
+        """Make again the hook of a model prepared by :func:`apply_set_setpoints` or
+        :func:`apply_sun2026_setpoints` (accim 1.2.0 or later), from the arguments that the model keeps
+        (:mod:`accim.sim.ems.hook_arguments`, as :func:`modify_set_setpoints` may have changed them) and its zones (those
+        with the sensor ``SET_RH_<zone>``, with their keys and the schedules of their People objects): the hook that the
+        function that prepared the model returned, for the simulations of the model in another process or another day
+        (``run_ep(backend='api')`` makes it so for each model of a folder). It does not change the model.
+
+        ``SetSetpointHook.from_model`` makes the hook of the kind that the model keeps: a :class:`Sun2026SetpointHook`
+        for comfort standard 24, and a :class:`PmvSetpointHook` (a hook by bisection of this class, with the PMV
+        instead of the SET) for the models of :func:`apply_pmv_hook_setpoints`; ``Sun2026SetpointHook.from_model`` and
+        ``PmvSetpointHook.from_model`` take their own models only. With ``method='table'``, the table of the setpoints
+        is calculated again (pythermalcomfort).
+
+        :param building: The model (eppy).
+        :return: The hook.
+        :raises ValueError: If the model keeps no arguments, keeps those of another hook, has not the zones of the hook
+            or the People objects whose inputs it reads, or the arguments are not valid (for instance, a heating
+            setpoint of the SET that is not lower than the cooling one).
+        """
+        kind, values = _kept_hook_class(building, cls)
+        keys = _kept_zones(building)
+        arguments = kind._kept_to_arguments(values)
+        needed = [name for name in ('met', 'clo', 'air_speed') if arguments.get(name) is None]
+        people = _people_inputs(building, list(keys), needed, hook=kind._hook_name) if needed else {}
+        hook = kind(list(keys), clothing_sources={zone: item['clothing_source'] for zone, item in people.items()},
+                    **arguments, **kind._model_arguments(building, list(keys)))
+        hook.keys = dict(keys)
+        hook.people = {zone: dict(item, key=keys[zone]) for zone, item in people.items()}
+        return hook
+
     def _index(self, air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo, position):
         """The index whose setpoints the bisection inverts, which grows with the temperature: the SET
         (:func:`standard_effective_temperature`); the hooks of other indices override it
@@ -1074,7 +1486,9 @@ class SetSetpointHook:
         """Calculate the SET with numbers and with arrays of two values (the calls of the bisection, also with the mean
         radiant temperature of the zone), which :func:`accim.sim.energyplus_api.run_simulation` does in the process of
         the simulation before it loads the library of the API of EnergyPlus, so that the first calls of ``set_tmp``
-        (and the compilation of numba) are made before it (see the class). The inputs that the hook reads from the
+        (and the compilation of numba) are made before it (see the class); the first SET of a process also chooses the
+        function with which it calculates the others (:func:`standard_effective_temperature`). The inputs that the
+        hook reads from the
         People objects are 1.1 met, 0.5 clo and 0.1 m/s in these calls (numba compiles the functions for the types of
         their arguments, not for their values). With ``method='table'``, it calculates nothing. It also resets
         :attr:`saturated_hours`.
@@ -1235,8 +1649,8 @@ class SetSetpointHook:
         """A timestep in which the hook gives no setpoints to a zone (without the values of its sensors): no hours at a
         limit (the output is summed), the flag of the zone at -1, and :meth:`_skipped`. The flag tells the EMS that a
         hook ran and gave no setpoints: the program ApplyHookSetpoints_<zone> keeps those of the ACCIS (and sets the
-        flag back to 0), and the fallback of the EMS of comfort standard 24 does nothing, so that the model with it
-        gives the results of the model without it (:mod:`accim.sim.ems.set_feedback`; the review of 2026-11-18)."""
+        flag back to 0), and the fallback of the EMS of the setpoints of the SET does nothing, so that the model with
+        it gives the results of the model without it (:mod:`accim.sim.ems.set_feedback`; the review of 2026-11-18)."""
         from accim.sim.ems.hook_setpoints import zone_variables
 
         controller.set(f'{self._saturated_output}_{zone}', 0.0)
@@ -1304,6 +1718,9 @@ class SetSetpointHook:
         _check_before_programs(self, controller)
         for zone in self.zones:
             humidity = controller.get(f'SET_RH_{zone}')
+            # The relative humidity that the hook read, with which verify_accim_simulation calculates its setpoints
+            # again (0: none)
+            controller.set(f'{HUMIDITY_PREFIX}{zone}', 0.0 if humidity is None else humidity)
             if humidity is None:
                 self._not_given(controller, zone)
                 continue
@@ -1431,6 +1848,10 @@ class Sun2026SetpointHook(SetSetpointHook):
     :data:`SET_HEATING_WARNING_TEMPERATURE`, it warns once (in the process of the simulation), and keeps the first such
     setpoint in :attr:`low_heating_setpoints`.
 
+    In the parametric module, the reducers and the reader ``SetComfort`` of
+    :mod:`accim.parametric_and_optimisation.objectives` make objectives and constraints of the optimisations of these
+    outputs and of the hours with a setpoint at a limit (since 2026-12-12).
+
     :param zones: The zones, by their names in the EMS objects.
     :param comfort_mode: 1 or 'SET band' (the default), or 2 or 'SET neutral +/- offset'
         (:data:`SUN2026_COMFORT_MODES`).
@@ -1453,6 +1874,7 @@ class Sun2026SetpointHook(SetSetpointHook):
 
     #: Its comfort standard (:mod:`accim.sim.standards`)
     comfort_standard = 24
+    kept_kind = 2
 
     def __init__(self, zones: Sequence[str], comfort_mode: Any = 1, category: int = 80,
                  tsv_limit: Optional[float] = None, set_offset: Optional[float] = None, tr_mode: str = 'zone',
@@ -1480,6 +1902,34 @@ class Sun2026SetpointHook(SetSetpointHook):
         return (f'Sun2026SetpointHook(zones={self.zones!r}, comfort_mode={self.comfort_mode}, '
                 f'category={self.category!r}, tsv_limit={self.tsv_limit}, set_offset={self.set_offset}, '
                 f'tr_mode={self.tr_mode!r}, air_speed_heating={self.air_speed_heating})')
+
+    def kept_arguments(self) -> Dict[str, Any]:
+        """The arguments of the hook as its model keeps them (see :meth:`SetSetpointHook.kept_arguments`): with its
+        comfort mode (by its number), category, ``tsv_limit`` and ``set_offset`` instead of the setpoints of the SET
+        (:func:`sun2026_set_setpoints` gives them) and of the method (the bisection)."""
+        values = super().kept_arguments()
+        for name in ('set_cooling_setpoint', 'set_heating_setpoint', 'method'):
+            del values[name]
+        values.update(comfort_mode=self.comfort_mode, category=self.category, tsv_limit=self.tsv_limit,
+                      set_offset=self.set_offset)
+        return values
+
+    @classmethod
+    def _kept_to_arguments(cls, values: Mapping[str, Any]) -> Dict[str, Any]:
+        arguments = _kept_common_arguments(values)
+        arguments.update(comfort_mode=_kept_value(values, 'comfort_mode'), category=values.get('category'),
+                         tsv_limit=values.get('tsv_limit'), set_offset=values.get('set_offset'))
+        return arguments
+
+    @classmethod
+    def _model_arguments(cls, building, zones: Sequence[str]) -> Dict[str, Any]:
+        """The minimum heating setpoints of the zones of the model, as :func:`apply_sun2026_setpoints` reads them
+        (those of the model now: :meth:`from_model` after ``heating_setpoint_minimum`` was changed gives the hook of
+        the new ones)."""
+        from accim.sim.ems.setpoint_limits import zone_limits
+
+        limits = zone_limits(building)
+        return {'heating_minimums': {zone: limits.get(zone, {}).get('AHSTmin') for zone in zones}}
 
     def _given(self, controller, zone: str, heating: float, cooling: float) -> None:
         if (heating >= SET_HEATING_WARNING_TEMPERATURE or self.heating_minimums.get(zone) is not None
@@ -1734,12 +2184,48 @@ def add_people_input_outputs(building, output_frequencies: Optional[Sequence[str
     return inputs
 
 
+def _ems_fallback_arguments(ems_fallback: bool, ems_relaxation: Optional[float], ems_slope: Optional[float],
+                            tr_mode: str, air_speed_heating: Optional[float]
+                            ) -> Tuple[Optional[float], Optional[float]]:
+    """The relaxation and the slope of the fallback of the EMS of the setpoints of the SET
+    (:mod:`accim.sim.ems.set_feedback`; :func:`apply_set_setpoints` and :func:`apply_sun2026_setpoints` with
+    ``ems_fallback``), with their defaults, checked with the arguments of the hook that the fallback needs; (None,
+    None) without the fallback.
+
+    :raises ValueError: With the fallback, if ``tr_mode`` is not 'zone', ``air_speed_heating`` is given, or the
+        relaxation or the slope is not valid; without it, if the relaxation or the slope is given.
+    """
+    from accim.sim.ems.set_feedback import DEFAULT_RELAXATION, DEFAULT_SLOPE
+
+    if not ems_fallback:
+        if ems_relaxation is not None or ems_slope is not None:
+            raise ValueError('ems_relaxation and ems_slope are those of the fallback of the EMS: give them with '
+                             'ems_fallback=True.')
+        return None, None
+    if tr_mode != 'zone':
+        raise ValueError("The fallback of the EMS (ems_fallback) takes the SET of the Pierce model of EnergyPlus, "
+                         "with the mean radiant temperature of each zone: it needs tr_mode='zone'.")
+    if air_speed_heating is not None:
+        raise ValueError('The fallback of the EMS (ems_fallback) takes the SET of the Pierce model of EnergyPlus, '
+                         'with the air velocity schedule of the People objects in both setpoints: it cannot take '
+                         'air_speed_heating.')
+    ems_relaxation = DEFAULT_RELAXATION if ems_relaxation is None else _check_number('ems_relaxation', ems_relaxation)
+    ems_slope = DEFAULT_SLOPE if ems_slope is None else _check_number('ems_slope', ems_slope)
+    if not 0 < ems_relaxation <= 1:
+        raise ValueError(f'ems_relaxation must be greater than 0 and not greater than 1, not {ems_relaxation!r}.')
+    if ems_slope <= 0:
+        raise ValueError(f'ems_slope must be greater than 0, not {ems_slope!r}.')
+    return ems_relaxation, ems_slope
+
+
 def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpoint: float,
                         met: Optional[float] = None, clo: Optional[float] = None, air_speed: Optional[float] = None,
                         position: Optional[str] = None, tolerance_k: float = 0.1, max_iterations: int = 20,
                         temperature_range: Optional[Tuple[float, float]] = None, method: str = 'table',
                         output_frequencies: Optional[Sequence[str]] = None,
-                        tr_mode: str = 'equal_air', air_speed_heating: Optional[float] = None) -> SetSetpointHook:
+                        tr_mode: str = 'equal_air', air_speed_heating: Optional[float] = None,
+                        ems_fallback: bool = False, ems_relaxation: Optional[float] = None,
+                        ems_slope: Optional[float] = None) -> SetSetpointHook:
     """Prepare a model with the ACCIS (temperature setpoints, with full air-conditioning or in mixed mode, as
     :func:`apply_athb_setpoints`)
     for the setpoints of the standard effective temperature (SET), and return the hook that sets them
@@ -1750,9 +2236,14 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
     Temperature*, *Zone Mean Radiant Temperature* and *Zone Air Relative Humidity*, with which :func:`set_of_results`
     calculates the SET of the zones after the simulation), with ``method='bisection'`` the global variable and output
     ``SET_<zone>`` (the SET of the zone, averaged), with either method the global variable and output
-    ``SETsaturated_<zone>`` (the hours in which a setpoint is at a limit of ``temperature_range``, summed), and the
+    ``SETsaturated_<zone>`` (the hours in which a setpoint is at a limit of ``temperature_range``, summed) and
+    ``HookRH_<zone>`` (the relative humidity that the hook reads in each timestep, %, averaged: see
+    :func:`apply_athb_setpoints`), and the
     program ``ApplyHookSetpoints_<zone>`` with which the hook gives its setpoints to the ACCIS
-    (:mod:`accim.sim.ems.hook_setpoints`; see :func:`apply_athb_setpoints`). The setpoints of the SET have no
+    (:mod:`accim.sim.ems.hook_setpoints`; see :func:`apply_athb_setpoints`). The model also keeps the arguments of the
+    hook (since accim 1.2.0: the EMS program ``HookArguments``, which nothing runs,
+    :mod:`accim.sim.ems.hook_arguments`), with which :func:`hook_from_model` and :func:`hook_from_file` make the hook
+    again and which :func:`modify_set_setpoints` changes. The setpoints of the SET have no
     default: they are those of the study; so the metabolic rate, the clothing insulation and the air speed, unless
     the hook reads them from the People object of each zone in each timestep (None, with ``method='bisection'``: the
     zones then get the EMS sensors of their schedules, ``SET_Act_<zone>``,
@@ -1763,8 +2254,25 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
     Pierce or KSU model, since EnergyPlus reports the clothing insulation that the sensors ``SET_CloValue_<zone>``
     read (*Zone Thermal Comfort Clothing Value*) only with them, and stops before the simulation otherwise (finding A3
     of the self-audit of 2026-11-11). The model must be simulated with the backend of the Python API and the hook
-    (``run_ep(backend='api', hooks=[hook])``): without it, its setpoints are those of the ACCIS (and ``SET_<zone>`` is
-    0).
+    (``run_ep(backend='api')``, which makes the hook of each model from the arguments that it keeps; or
+    ``run_ep(backend='api', hooks=[hook])``): without it, its setpoints are those of the ACCIS (and ``SET_<zone>`` is
+    0), unless the model has the fallback of the EMS.
+
+    With ``ems_fallback`` (since 2026-12-10; as that of comfort standard 24 of :func:`apply_sun2026_setpoints`), the
+    model also gets a feedback in the EMS on the SET of the previous timestep that EnergyPlus calculates
+    (:mod:`accim.sim.ems.set_feedback`: that of the Pierce model, which the People objects get, with the output of its
+    SET, ``Zone Thermal Comfort Pierce Model Standard Effective Temperature``), which gives the setpoints when the hook
+    does not. The model then runs with EnergyPlus alone (``run_ep`` with the EMS backend, the backend of the API
+    without the hook, and the parametric module, which then simulates it as the models of the other parameters types),
+    with setpoints that follow those of the hook with a delay of one timestep and the difference between the SET of
+    the Pierce model of EnergyPlus and that of pythermalcomfort (small up to about 1.05 met, and about 1 K of SET at
+    1.2 met: section 4.9.2 of the detailed use); the setpoint far from the zone is an extrapolation with
+    ``ems_slope`` (the measurement against the hook is in :mod:`accim.sim.ems.set_feedback`). ``SET_<zone>`` is then
+    the SET of EnergyPlus of the previous timestep. The SET of EnergyPlus is that of the schedules of the People
+    objects and of the conditions of each zone, so the fallback is for the hook that reads them: it needs ``met``,
+    ``clo`` and ``air_speed`` None (:func:`accim.sim.apmv.set_pmv_input_parameters` sets those schedules),
+    ``method='bisection'``, ``tr_mode='zone'`` and no ``air_speed_heating``. With the hook (the backend of the API),
+    the model with the fallback gives the results of the model without it.
 
     :param building: The model (eppy), changed in place.
     :param met: The metabolic rate (met), or None for that of the People objects (with ``method='bisection'``); and so
@@ -1780,18 +2288,46 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
     :param air_speed_heating: The air speed of the heating setpoint (m/s), for the fans that the occupants control:
         None (the default) for that of the cooling setpoint (``air_speed``, or that of the People objects); see
         :class:`SetSetpointHook`.
+    :param ems_fallback: True to add the feedback of the EMS (see above and :mod:`accim.sim.ems.set_feedback`), with
+        which the model runs with EnergyPlus alone too; it takes the inputs of the occupants of the People objects and
+        the conditions of the zones, so it needs ``met``, ``clo`` and ``air_speed`` None, ``method='bisection'``,
+        ``tr_mode='zone'`` and no ``air_speed_heating``.
+    :param ems_relaxation: With ``ems_fallback``, the fraction of the way to its estimate that each setpoint goes in
+        each timestep: None for :data:`accim.sim.ems.set_feedback.DEFAULT_RELAXATION` (0.5).
+    :param ems_slope: With ``ems_fallback``, the growth of the SET per K of operative temperature with which the
+        setpoints are estimated (K/K): None for :data:`accim.sim.ems.set_feedback.DEFAULT_SLOPE` (1.0).
     :return: The hook, with the other arguments, and the keys of the zones in the outputs (``hook.keys``).
     :raises ValueError: If the model has no ACCIS of accim 1.0.0 or later, has already the objects of
         the SET or of the ATHB (both would set the same thermostats), has not the People objects whose inputs the hook
         reads (or, when they get the Pierce model, the schedules that it needs, or an empty field for it), or an
-        argument is not valid.
+        argument is not valid (with ``ems_fallback``, those of a hook that does not read the inputs of the occupants
+        from the People objects with the mean radiant temperature of the zones).
     """
+    if ems_fallback:
+        # The SET of the fallback is that of EnergyPlus, with the schedules of the People objects and the mean radiant
+        # temperature of each zone: the hook must be the one that reads them, so that the setpoints of the fallback
+        # follow its own. All the arguments that it cannot take, in one message
+        given = [f'{name}={value!r}' for name, value in (('met', met), ('clo', clo), ('air_speed', air_speed),
+                                                         ('air_speed_heating', air_speed_heating))
+                 if value is not None]
+        given += [f'{name}={value!r}' for name, value, needed in (('method', method, 'bisection'),
+                                                                  ('tr_mode', tr_mode, 'zone')) if value != needed]
+        if given:
+            raise ValueError(f"The fallback of the EMS (ems_fallback) takes the SET of the Pierce model of EnergyPlus, "
+                             f"with the metabolic rate, the clothing insulation and the air speed of the schedules of "
+                             f"the People objects and the mean radiant temperature of each zone: it needs the hook "
+                             f"that reads them (method='bisection' and tr_mode='zone', with met, clo, air_speed and "
+                             f"air_speed_heating None), not {', '.join(given)}. "
+                             f"accim.sim.apmv.set_pmv_input_parameters sets those schedules.")
+    ems_relaxation, ems_slope = _ems_fallback_arguments(ems_fallback, ems_relaxation, ems_slope, tr_mode,
+                                                        air_speed_heating)
     keys = _model_zones(building, 'the SET', _HOOK_SENSOR_PREFIXES, running_mean=False)
     needed = [name for name, value in (('met', met), ('clo', clo), ('air_speed', air_speed)) if value is None]
     people = _people_inputs(building, list(keys), needed) if needed else {}
     # The clothing insulation of the dynamic clothing model is an output of the thermal comfort models of EnergyPlus
-    # (finding A3 of the self-audit of 2026-11-11), which the People objects need for the sensors SET_CloValue_<zone>
-    pierce = 'clo' in needed and _needs_comfort_model(building, people)
+    # (finding A3 of the self-audit of 2026-11-11), which the People objects need for the sensors SET_CloValue_<zone>;
+    # the fallback of the EMS reads the SET of the Pierce model
+    pierce = bool(ems_fallback) or ('clo' in needed and _needs_comfort_model(building, people))
     if pierce:
         people = _people_inputs(building, list(keys), needed, pierce=True)
     hook = SetSetpointHook(list(keys), set_cooling_setpoint=set_cooling_setpoint,
@@ -1812,6 +2348,21 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
                       summed=_SET_SUMMED_OUTPUTS)
     _add_people_sensors(building, people, needed)
     _add_zone_output_variables(building, keys, _SET_ZONE_VARIABLES, frequencies)
+    if ems_fallback:
+        from accim.sim.ems.set_feedback import set_set_feedback_code
+        from accim.sim.people import PIERCE_SET_OUTPUT
+
+        # The SET of EnergyPlus that the feedback reads is an output of the model too (as with comfort standard 24);
+        # the feedback skips the timesteps with an activity level of 0 or less, as the hook, and has no causal TSV
+        occupants = {zone: values['occupants'] for zone, values in people.items()}
+        _add_zone_output_variables(building, occupants, [PIERCE_SET_OUTPUT], frequencies)
+        set_set_feedback_code(building, occupants, hook.set_heating_setpoint, hook.set_cooling_setpoint, None,
+                              ems_relaxation, ems_slope, hook.temperature_range, None, None,
+                              activity_prefix=_PEOPLE_SENSORS['activity'])
+    # The model keeps the arguments of its hook, with which it can be made again (hook_from_model), with those of the
+    # feedback, which modify_set_setpoints writes again with them
+    _keep_arguments(building, hook, ems_fallback=1 if ems_fallback else None, ems_relaxation=ems_relaxation,
+                    ems_slope=ems_slope)
     return hook
 
 
@@ -1835,7 +2386,8 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
     for comfort standard 24, INT Sun2026 SET (the causal SET model of Sun, Brager & Schiavon, 2026, Energy and
     Buildings 370, 118097; task F1 of block F, with the decisions of the author of 2026-11-10 in
     ``notes/decisions.md``), and return its hook (:class:`Sun2026SetpointHook`), which the backend of the Python API
-    runs (``run_ep(backend='api', hooks=[hook])``).
+    runs (``run_ep(backend='api')``, with the hook made from the arguments that the model keeps, or
+    ``run_ep(backend='api', hooks=[hook])``).
 
     The setpoints of the SET of its comfort mode (:func:`sun2026_set_setpoints`: the band of TSV ±tsv_limit, 19.1 and
     28.2 °C with 0.5, or the neutral SET of 23.6 °C ± ``set_offset``) are inverted by bisection in each timestep (to
@@ -1853,14 +2405,20 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
     with that of accim (``notes/decisions.md``, task E-F1). The minimum and maximum of the setpoints of the zones
     (``heating_setpoint_minimum`` and ``cooling_setpoint_maximum`` of B5) bound its setpoints after the inversion: give
     them before this function, which reads the minimums for the warning of the hook (see
-    :class:`Sun2026SetpointHook`). Comfort standard 24 has no EMS code of its own: :class:`accim.sim.accis.AddAccis`
-    cannot write it, and the EMS backend cannot run the hook; with ``ems_fallback`` (since accim 1.2.0, way (a) of v03
-    A6), the model also gets a feedback in the EMS on the SET of the previous timestep that EnergyPlus calculates
-    (:mod:`accim.sim.ems.set_feedback`), which gives the setpoints when the hook does not: the model then runs with the
-    EMS backend (and with the backend of the API without the hook), with setpoints that follow those of the hook with a
-    delay of one timestep and the difference between the SET of the Pierce model of EnergyPlus and that of
-    pythermalcomfort. The comfort temperature and the applicability limits of the zones stay those of their comfort
-    standard.
+    :class:`Sun2026SetpointHook`). The EMS backend cannot run the hook; with ``ems_fallback`` (since accim 1.2.0, way
+    (a) of v03 A6), the model also gets a feedback in the EMS on the SET of the previous timestep that EnergyPlus
+    calculates (:mod:`accim.sim.ems.set_feedback`), which gives the setpoints when the hook does not: the model then
+    runs with the EMS backend (and with the backend of the API without the hook), with setpoints that follow those of
+    the hook with a delay of one timestep and the difference between the SET of the Pierce model of EnergyPlus and that
+    of pythermalcomfort. The comfort temperature and the applicability limits of the zones stay those of their comfort
+    standard, whose setpoints the zones have in the timesteps without those of the hook or of the feedback.
+
+    :class:`accim.sim.accis.AddAccis` writes the output IDFs of comfort standard 24 with this function and the fallback
+    (``comfort_standard=[24]``, since 2026-12-10; before, it did not take it, and the model was generated with another
+    comfort standard and prepared with this function, which is still the way to have its setpoints over those of that
+    comfort standard): their zones have comfort standard 24, whose EMS code gives them their static setpoints
+    (:mod:`accim.sim.ems.static_setpoints`) in those timesteps, with neither a comfort temperature nor applicability
+    limits. :func:`check_sun2026_model` checks a model for this function without changing it.
 
     :param building: The model (eppy), changed in place.
     :param comfort_mode: 1 or 'SET band' (the default), or 2 or 'SET neutral +/- offset'.
@@ -1904,28 +2462,12 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
         the SET or of the ATHB, its People objects have not the schedules that the hook and the Pierce model need (or
         no empty field for the Pierce model), or an argument is not valid.
     """
-    from accim.sim.ems.set_feedback import DEFAULT_RELAXATION, DEFAULT_SLOPE, set_set_feedback_code
+    from accim.sim.ems.set_feedback import set_set_feedback_code
     from accim.sim.ems.setpoint_limits import zone_limits
     from accim.sim.people import PIERCE_SET_OUTPUT, add_thermal_comfort_model
 
-    if ems_fallback:
-        if tr_mode != 'zone':
-            raise ValueError("The fallback of the EMS (ems_fallback) takes the SET of the Pierce model of EnergyPlus, "
-                             "with the mean radiant temperature of each zone: it needs tr_mode='zone'.")
-        if air_speed_heating is not None:
-            raise ValueError('The fallback of the EMS (ems_fallback) takes the SET of the Pierce model of EnergyPlus, '
-                             'with the air velocity schedule of the People objects in both setpoints: it cannot take '
-                             'air_speed_heating.')
-        ems_relaxation = (DEFAULT_RELAXATION if ems_relaxation is None
-                          else _check_number('ems_relaxation', ems_relaxation))
-        ems_slope = DEFAULT_SLOPE if ems_slope is None else _check_number('ems_slope', ems_slope)
-        if not 0 < ems_relaxation <= 1:
-            raise ValueError(f'ems_relaxation must be greater than 0 and not greater than 1, not {ems_relaxation!r}.')
-        if ems_slope <= 0:
-            raise ValueError(f'ems_slope must be greater than 0, not {ems_slope!r}.')
-    elif ems_relaxation is not None or ems_slope is not None:
-        raise ValueError('ems_relaxation and ems_slope are those of the fallback of the EMS: give them with '
-                         'ems_fallback=True.')
+    ems_relaxation, ems_slope = _ems_fallback_arguments(ems_fallback, ems_relaxation, ems_slope, tr_mode,
+                                                        air_speed_heating)
     keys = _model_zones(building, 'comfort standard 24 (INT Sun2026 SET)', _HOOK_SENSOR_PREFIXES, running_mean=False)
     needed = ['met', 'clo', 'air_speed']
     people = _people_inputs(building, list(keys), needed, pierce=True)
@@ -1952,7 +2494,683 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
         set_set_feedback_code(building, occupants, hook.set_heating_setpoint, hook.set_cooling_setpoint, hook.band,
                               ems_relaxation, ems_slope, hook.temperature_range, SUN2026_TSV_SLOPE,
                               SUN2026_TSV_INTERCEPT, activity_prefix=_PEOPLE_SENSORS['activity'])
+    # The model keeps the arguments of its hook (hook_from_model), with those of the feedback, which
+    # modify_set_setpoints writes again with them
+    _keep_arguments(building, hook, ems_fallback=1 if ems_fallback else None, ems_relaxation=ems_relaxation,
+                    ems_slope=ems_slope)
     return hook
+
+
+def check_sun2026_arguments(tsv_limit: Any = None, set_offset: Any = None, ems_relaxation: Any = None,
+                            ems_slope: Any = None) -> None:
+    """Check the arguments of comfort standard 24 that :class:`accim.sim.accis.AddAccis` takes for its output IDFs
+    (since 2026-12-10; those of :func:`apply_sun2026_setpoints`), each one by itself and before any model is read.
+    The warning of a band of TSV that the paper does not publish is not given here: the function that prepares each
+    model gives it.
+
+    :param tsv_limit: The half-width of the band of TSV, or None for that of the paper.
+    :param set_offset: The offset of the setpoints of comfort mode 2 from the neutral SET (K of SET), or None.
+    :param ems_relaxation: The relaxation of the feedback of the EMS, or None for its default.
+    :param ems_slope: The slope of the feedback of the EMS (K/K), or None for its default.
+    :raises ValueError: If one is not valid.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        sun2026_set_setpoints(1, tsv_limit)
+        if set_offset is not None:
+            sun2026_set_setpoints(2, tsv_limit, set_offset)
+    _ems_fallback_arguments(True, ems_relaxation, ems_slope, 'zone', None)
+
+
+def check_sun2026_model(building) -> None:
+    """Check that a model with the ACCIS can be prepared for comfort standard 24 with the fallback of the EMS
+    (:func:`apply_sun2026_setpoints` with ``ems_fallback=True``), without changing it:
+    :class:`accim.sim.accis.AddAccis` checks each input IDF with it before it writes any output IDF of comfort standard
+    24 (since 2026-12-10).
+
+    :param building: The model (eppy), with the ACCIS.
+    :raises ValueError: As :func:`apply_sun2026_setpoints`, for what depends on the model only: it has no ACCIS of accim
+        1.0.0 or later, has already the objects of the SET or of the ATHB, or its People objects have not the schedules
+        that the hook and the Pierce model need (or no empty field for the Pierce model).
+    """
+    from accim.sim.people import _comfort_model_changes
+
+    keys = _model_zones(building, 'comfort standard 24 (INT Sun2026 SET)', _HOOK_SENSOR_PREFIXES, running_mean=False)
+    _people_inputs(building, list(keys), ['met', 'clo', 'air_speed'], pierce=True)
+    # The changes of the Pierce model, which are not made
+    _comfort_model_changes(building, ['Pierce'])
+
+
+# The arguments of the hooks that the models keep (since accim 1.2.0) ------------------------------------------------
+
+#: The classes of the hooks whose arguments the models keep, by their kind (the argument ``kind``,
+#: :attr:`SetSetpointHook.kept_kind`); that of the PMV, defined below, is added after its class
+_KEPT_HOOKS: Dict[int, type] = {SetSetpointHook.kept_kind: SetSetpointHook,
+                                Sun2026SetpointHook.kept_kind: Sun2026SetpointHook,
+                                AthbSetpointHook.kept_kind: AthbSetpointHook}
+#: The functions that prepare the models of each kind of hook, which write the arguments that the models keep
+_KEPT_FUNCTIONS = {1: 'apply_set_setpoints', 2: 'apply_sun2026_setpoints', 3: 'apply_athb_setpoints',
+                   4: 'apply_pmv_hook_setpoints'}
+#: The setpoints of the SET of :func:`apply_set_setpoints`, and the two numbers with which :func:`modify_set_setpoints`
+#: also takes them, their midpoint and the width of their band, which the model keeps beside them while they hold
+_SET_PAIR = ('set_heating_setpoint', 'set_cooling_setpoint')
+_SET_MIDPOINT_AND_BAND = ('set_midpoint', 'set_band')
+#: The arguments that :func:`modify_set_setpoints` (kinds 1 and 2), :func:`modify_athb_setpoints` (3) and
+#: :func:`modify_pmv_hook_setpoints` (4) change, by the kind of the hook
+_MODIFIED_ARGUMENTS = {
+    1: ('set_cooling_setpoint', 'set_heating_setpoint', 'set_midpoint', 'set_band', 'met', 'clo', 'air_speed',
+        'air_speed_heating', 'position', 'tolerance_k', 'max_iterations', 'temperature_range', 'ems_relaxation',
+        'ems_slope'),
+    2: ('comfort_mode', 'category', 'tsv_limit', 'set_offset', 'air_speed_heating', 'position', 'tolerance_k',
+        'max_iterations', 'temperature_range', 'ems_relaxation', 'ems_slope'),
+    3: ('athb_cooling_setpoint', 'athb_heating_setpoint', 'met', 'air_speed', 'clo', 'tolerance_k', 'max_iterations',
+        'temperature_range'),
+    4: ('pmv_cooling_setpoint', 'pmv_heating_setpoint', 'met', 'clo', 'air_speed', 'relative_air_speed',
+        'tolerance_k', 'max_iterations', 'temperature_range'),
+}
+#: The function that changes the arguments that the models of each kind of hook keep
+_MODIFY_FUNCTIONS = {1: 'modify_set_setpoints', 2: 'modify_set_setpoints', 3: 'modify_athb_setpoints',
+                     4: 'modify_pmv_hook_setpoints'}
+#: The setpoints of the hooks of the ATHB and of the PMV in the arguments that their models keep, (heating, cooling),
+#: and what they are setpoints of, for the messages
+_PMV_PAIRS = {3: ('athb_heating_setpoint', 'athb_cooling_setpoint'),
+              4: ('pmv_heating_setpoint', 'pmv_cooling_setpoint')}
+_PMV_PAIR_NAMES = {3: 'the ATHB', 4: 'the PMV of the hook'}
+
+
+def _kept_value(values: Mapping[str, Any], name: str) -> Any:
+    """An argument that a model keeps and its hook needs."""
+    from accim.sim.ems.hook_arguments import PROGRAM
+
+    value = values.get(name)
+    if value is None:
+        raise ValueError(f'The arguments of the hook that the model keeps (the EMS program {PROGRAM}) have no {name}.')
+    return value
+
+
+def _kept_choice(values: Mapping[str, Any], name: str, required: bool = True) -> Optional[str]:
+    """The value of an argument that a model keeps by its number (:data:`_KEPT_CODES`); None without it, if the hook
+    does not need it."""
+    number = _kept_value(values, name) if required else values.get(name)
+    if number is None:
+        return None
+    for value, code in _KEPT_CODES[name].items():
+        if number == code:
+            return value
+    raise ValueError(f'The {name} that the model keeps is {number!r}, not one of {_KEPT_CODES[name]}.')
+
+
+def _kept_iterations(values: Mapping[str, Any]) -> Any:
+    """The iterations of the bisection that a model keeps (``max_iterations``), as an integer when they are one."""
+    iterations = _kept_value(values, 'max_iterations')
+    if isinstance(iterations, float) and iterations.is_integer():
+        iterations = int(iterations)
+    return iterations
+
+
+def _kept_common_arguments(values: Mapping[str, Any]) -> Dict[str, Any]:
+    """The arguments that the hooks of the SET share, of those that a model keeps
+    (:meth:`SetSetpointHook.kept_arguments`), as their classes take them."""
+    return {
+        'met': values.get('met'),
+        'clo': values.get('clo'),
+        'air_speed': values.get('air_speed'),
+        'air_speed_heating': values.get('air_speed_heating'),
+        'position': _kept_choice(values, 'position', required=False),
+        'tolerance_k': _kept_value(values, 'tolerance_k'),
+        'max_iterations': _kept_iterations(values),
+        'temperature_range': (_kept_value(values, 'temperature_low'), _kept_value(values, 'temperature_high')),
+        'tr_mode': _kept_choice(values, 'tr_mode'),
+    }
+
+
+def _kept_hook_class(building, cls: type) -> Tuple[type, Dict[str, Any]]:
+    """The class of the hook whose arguments a model keeps, and those arguments
+    (:func:`accim.sim.ems.hook_arguments.hook_arguments`), for the method ``from_model`` of a class.
+
+    :param cls: The class asked: that of the model must be it, or a class of it.
+    :raises ValueError: If the model keeps no arguments, or keeps those of another hook.
+    """
+    from accim.sim.ems.hook_arguments import PROGRAM, hook_arguments
+
+    values = hook_arguments(building)
+    if values is None:
+        raise ValueError(f'The model keeps no arguments of a hook (the EMS program {PROGRAM}, which '
+                         f'{", ".join(_KEPT_FUNCTIONS.values())} of accim 1.2.0 or later write): make the hook with '
+                         f'its arguments, or prepare the model again.')
+    kind = _KEPT_HOOKS.get(values.get('kind'))
+    if kind is None or not issubclass(kind, cls):
+        kept = f'kind {values.get("kind")!r}' if kind is None else f'those of {kind.__name__}'
+        raise ValueError(f'The arguments of the hook that the model keeps (the EMS program {PROGRAM}) are {kept}, '
+                         f'not those of {cls.__name__}.')
+    return kind, values
+
+
+def _kept_zones(building, sensor_prefix: str = 'SET_RH',
+                functions: str = 'apply_set_setpoints, apply_sun2026_setpoints or apply_pmv_hook_setpoints'
+                ) -> Dict[str, str]:
+    """The zones of a model prepared for a hook (those of its ACCIS with the sensor of the relative humidity of the
+    hook: ``SET_RH_<zone>`` for the hooks of the SET and of the PMV, ``ATHB_RH_<zone>`` for that of the ATHB), with the
+    key of each one in the outputs of EnergyPlus (that of the sensor).
+
+    :param sensor_prefix: The prefix of the sensor.
+    :param functions: The functions that add it, for the message.
+    :raises ValueError: If the model has none.
+    """
+    from accim.sim.ems.inputs import input_programs
+
+    sensors = {str(s.Name).upper(): s for s in building.idfobjects['EnergyManagementSystem:Sensor']}
+    keys: Dict[str, str] = {}
+    for zone in input_programs(building):
+        sensor = sensors.get(f'{sensor_prefix}_{zone}'.upper())
+        if sensor is not None:
+            keys[zone] = str(sensor.OutputVariable_or_OutputMeter_Index_Key_Name)
+    if not keys:
+        raise ValueError(f'The model has not the zones of the hook whose arguments it keeps (the programs '
+                         f'SetInputData_<zone> of the ACCIS and the sensors {sensor_prefix}_<zone> of {functions}).')
+    return keys
+
+
+def _kept_hook_zones(building, kind: int) -> Dict[str, str]:
+    """The zones of the hook of the kind that a model keeps (1, the SET; 2, comfort standard 24; 3, the ATHB; 4, the
+    PMV), with the key of each one in the outputs of EnergyPlus (:func:`_kept_zones`, with the sensor of the relative
+    humidity of the hook of the kind)."""
+    if kind == 3:
+        return _kept_zones(building, 'ATHB_RH', 'apply_athb_setpoints')
+    return _kept_zones(building)
+
+
+def _keep_arguments(building, hook, **others) -> None:
+    """Write in a model the arguments of its hook (its method ``kept_arguments``) and others of the function that
+    prepares it (those of the feedback of the EMS of the setpoints of the SET), as the lines of the EMS program that
+    nothing runs (:mod:`accim.sim.ems.hook_arguments`)."""
+    from accim.sim.ems.hook_arguments import set_hook_arguments
+
+    set_hook_arguments(building, {**hook.kept_arguments(), **others})
+
+
+def hook_from_model(building):
+    """The hook of the setpoints of a model prepared by :func:`apply_set_setpoints`,
+    :func:`apply_sun2026_setpoints`, :func:`apply_athb_setpoints` or :func:`apply_pmv_hook_setpoints`, made again from
+    the arguments that the model keeps (since accim 1.2.0; the method ``from_model`` of its class): a
+    :class:`SetSetpointHook`, a :class:`Sun2026SetpointHook` for comfort standard 24, an :class:`AthbSetpointHook` or a
+    :class:`PmvSetpointHook`, as the function that prepared the model returned it, with the arguments that
+    :func:`modify_set_setpoints`, :func:`modify_athb_setpoints` or :func:`modify_pmv_hook_setpoints` may have changed
+    since. For the simulations of the model in another process or another day: ``run_ep(backend='api')`` and
+    ``run_simulation(idf, epw, kept_hook=True)`` (:mod:`accim.sim.energyplus_api`) make it so for each model that they
+    simulate, and check 4 of :func:`accim.utils.verification.verify_accim_simulation`, to calculate its setpoints
+    again.
+
+    :param building: The model (eppy); it is not changed.
+    :return: The hook; None if the model keeps no arguments of a hook (the models without the setpoints of a hook,
+        and those prepared by accim before 1.2.0, or by its first commits of the setpoints of the hooks of the ATHB and
+        of the PMV, which did not keep them).
+    :raises ValueError: If the arguments that the model keeps are not valid, or the model has not the zones of the hook
+        or the People objects whose inputs it reads.
+    """
+    from accim.sim.ems.hook_arguments import hook_arguments
+
+    values = hook_arguments(building)
+    if values is None:
+        return None
+    # The class of the kind that the model keeps; that of the SET raises the error of a kind that is not known
+    return _KEPT_HOOKS.get(values.get('kind'), SetSetpointHook).from_model(building)
+
+
+def hook_from_file(path):
+    """The hook of the setpoints of the model of an IDF file (:func:`hook_from_model` of the model, which eppy reads
+    with the IDD of its EnergyPlus version, :func:`accim.sim.accis.load_idf`); None, without reading the model, if the
+    file keeps no arguments of a hook (:func:`accim.sim.ems.hook_arguments.hook_arguments_of_file`).
+
+    :param path: The path of the IDF file.
+    """
+    from accim.sim.accis import load_idf
+    from accim.sim.ems.hook_arguments import hook_arguments_of_file
+
+    if hook_arguments_of_file(path) is None:
+        return None
+    return hook_from_model(load_idf(path))
+
+
+#: The inputs of the occupants that the hook of each kind reads from the People objects of its zones when the model
+#: keeps no number of them: the hook of the ATHB (3) never reads the clothing insulation, which is a number or that of
+#: its behavioural adaptation, and that of comfort standard 24 (2) keeps no number, so it reads the three
+_PEOPLE_INPUTS_OF_KIND = {1: ('met', 'clo', 'air_speed'), 2: ('met', 'clo', 'air_speed'), 3: ('met', 'air_speed'),
+                          4: ('met', 'clo', 'air_speed')}
+
+
+def kept_people_inputs(building) -> Optional[List[str]]:
+    """The inputs of the occupants that the hook of a model reads from the schedules of its People objects in each
+    timestep: 'met' (their activity level schedule), 'clo' (their clothing insulation schedule, or the clothing
+    insulation of the dynamic clothing model) and 'air_speed' (their air velocity schedule). They are those of which
+    the model keeps no number among the arguments of its hook (:mod:`accim.sim.ems.hook_arguments`): the hook of the
+    ATHB never reads the clothing insulation, and that of comfort standard 24 always reads the three. They are the
+    inputs that the schedules of the People objects give to the setpoints, and so those that the parameters of the
+    schedules of the People objects of the parametric module can change (``clothing_insulation``,
+    ``activity_level_cooling_season``...).
+
+    :param building: The model (eppy); it is not changed.
+    :return: The inputs, in that order (an empty list if the hook reads none); None if the model keeps no arguments
+        of a hook.
+    """
+    from accim.sim.ems.hook_arguments import hook_arguments
+
+    values = hook_arguments(building)
+    if values is None:
+        return None
+    return [name for name in _PEOPLE_INPUTS_OF_KIND.get(values.get('kind'), ()) if values.get(name) is None]
+
+
+def update_people_sensors(building) -> Dict[str, dict]:
+    """Make the sensors of the hook of a model read the schedules that its People objects have now.
+
+    The functions that prepare a model for the setpoints of a hook (:func:`apply_set_setpoints`,
+    :func:`apply_sun2026_setpoints`, :func:`apply_athb_setpoints` and :func:`apply_pmv_hook_setpoints`) add an EMS
+    sensor for each input of the occupants that the hook reads from the People objects (:func:`kept_people_inputs`):
+    that of the schedule that the People objects of each zone have then (or that of the clothing insulation that
+    EnergyPlus calculates, with the dynamic clothing model of ASHRAE 55). If the People objects get other schedules
+    afterwards (:func:`accim.sim.apmv.set_pmv_input_parameters` writes new ones) or another clothing insulation
+    calculation method (:func:`accim.sim.people.set_clothing_method`), those sensors go on reading the old ones, and
+    the setpoints of the hook would not follow the new inputs: call this function then.
+
+    It removes the sensors of the inputs of the occupants of the zones of the hook and adds them again for the People
+    objects as they are now, as the function that prepared the model would (with a thermal comfort model that reports
+    the clothing insulation, if the dynamic clothing model needs one now). The outputs *Schedule Value* that the model
+    requested of the schedules that the sensors read before (:func:`add_people_input_outputs`) are also requested of
+    those that they read now, with the same frequencies; the old schedules, and the requests of their outputs, stay in
+    the model. The modifiers of the parameters of the schedules of the People objects of the parametric module call it
+    (:mod:`accim.parametric_and_optimisation.funcs_for_besos.param_apmv`).
+
+    :param building: The model (eppy), changed in place.
+    :return: The schedules of the People objects of each zone that the hook reads now (as :func:`people_inputs` gives
+        them); empty, and nothing changes, if the model keeps no arguments of a hook or its hook reads no input from
+        the People objects.
+    :raises ValueError: Before changing anything, if the model has not the zones of the hook, or their People objects
+        cannot give it its inputs: for instance, those of a zone have different schedules (those of a zone with
+        several People objects after :func:`accim.sim.apmv.set_pmv_input_parameters`, which writes one schedule for
+        each People object), or have not a schedule that the hook reads (or that the Pierce model needs, when they get
+        it).
+    """
+    from accim.sim.ems.hook_arguments import hook_arguments
+
+    needed = kept_people_inputs(building)
+    if not needed:
+        return {}
+    # The zones and the People objects of the hook, as from_model reads them, without making the hook (whose table of
+    # the setpoints of the SET would be calculated again)
+    kind = hook_arguments(building)['kind']
+    keys = _kept_hook_zones(building, kind)
+    hook_name = 'the hook of the ATHB' if kind == 3 else (PmvSetpointHook if kind == 4 else SetSetpointHook)._hook_name
+    people = _people_inputs(building, list(keys), needed, hook=hook_name)
+    if 'clo' in needed and _needs_comfort_model(building, people):
+        from accim.sim.people import add_thermal_comfort_model
+
+        if kind != 4:
+            # The schedules that the Pierce model needs, as apply_set_setpoints checks them
+            people = _people_inputs(building, list(keys), needed, pierce=True, hook=hook_name)
+        # It raises its errors before changing anything
+        add_thermal_comfort_model(building, 'Fanger' if kind == 4 else 'Pierce')
+    prefixes = _ATHB_PEOPLE_SENSORS if kind == 3 else _PEOPLE_SENSORS
+    names = {f'{prefix}_{zone}'.upper() for prefix in prefixes.values() for zone in keys}
+    old = [sensor for sensor in building.idfobjects['EnergyManagementSystem:Sensor']
+           if str(sensor.Name).strip().upper() in names]
+    # The schedule that each sensor read, by the name of the sensor
+    before = {str(sensor.Name).strip().upper(): str(sensor.OutputVariable_or_OutputMeter_Index_Key_Name).strip()
+              for sensor in old if str(sensor.OutputVariable_or_OutputMeter_Name).strip().upper() == 'SCHEDULE VALUE'}
+    for sensor in old:
+        building.removeidfobject(sensor)
+    _add_people_sensors(building, people, needed, prefixes=prefixes)
+    # The outputs of a schedule that a sensor read are also requested of the schedule that the sensor reads now
+    requested: Dict[str, List[str]] = {}
+    for output in building.idfobjects['Output:Variable']:
+        if str(output.Variable_Name).strip().upper() == 'SCHEDULE VALUE':
+            requested.setdefault(str(output.Key_Value).strip().upper(), []).append(str(output.Reporting_Frequency))
+    for sensor in list(building.idfobjects['EnergyManagementSystem:Sensor']):
+        schedule = str(sensor.OutputVariable_or_OutputMeter_Index_Key_Name).strip()
+        previous = before.get(str(sensor.Name).strip().upper())
+        if previous is not None and previous.upper() != schedule.upper() and previous.upper() in requested:
+            _add_zone_output_variables(building, {schedule.upper(): schedule}, ['Schedule Value'],
+                                       requested[previous.upper()])
+    return {zone: dict(values, key=keys[zone]) for zone, values in people.items()}
+
+
+def _kept_feedback(building, hook: SetSetpointHook, values: Mapping[str, Any]) -> None:
+    """Write again the feedback of the EMS of a model of the setpoints of the SET (:mod:`accim.sim.ems.set_feedback`)
+    with the range of a hook and the relaxation and the slope kept in the model: with comfort standard 24, with the
+    setpoints of the SET and the band of its hook; with the setpoints of :func:`apply_set_setpoints`, with those that
+    the model keeps (``values``: those of the hook are not them while :func:`modify_set_setpoints` changes them one at
+    a time without its check), and without the outputs of the causal TSV."""
+    from accim.sim.ems.set_feedback import PIERCE_SENSOR_PREFIX, feedback_zones, set_set_feedback_code
+
+    sensors = {str(s.Name).upper(): s for s in building.idfobjects['EnergyManagementSystem:Sensor']}
+    occupants: Dict[str, str] = {}
+    for zone in feedback_zones(building):
+        sensor = sensors.get(f'{PIERCE_SENSOR_PREFIX}_{zone}'.upper())
+        if sensor is None:
+            raise ValueError(f'The model has not the sensor {PIERCE_SENSOR_PREFIX}_{zone} of the feedback of the EMS '
+                             f'of the setpoints of the SET.')
+        occupants[zone] = str(sensor.OutputVariable_or_OutputMeter_Index_Key_Name)
+    if not occupants:
+        raise ValueError('The model keeps the arguments of the feedback of the EMS of the setpoints of the SET, but '
+                         'has not its programs (SetSETFeedback_<zone>).')
+    if isinstance(hook, Sun2026SetpointHook):
+        setpoints = (hook.set_heating_setpoint, hook.set_cooling_setpoint)
+        causal = (hook.band, SUN2026_TSV_SLOPE, SUN2026_TSV_INTERCEPT)
+    else:
+        setpoints = (_kept_value(values, 'set_heating_setpoint'), _kept_value(values, 'set_cooling_setpoint'))
+        causal = (None, None, None)
+    set_set_feedback_code(building, occupants, setpoints[0], setpoints[1], causal[0],
+                          _kept_value(values, 'ems_relaxation'), _kept_value(values, 'ems_slope'),
+                          hook.temperature_range, causal[1], causal[2], activity_prefix=_PEOPLE_SENSORS['activity'])
+
+
+def _set_hook_standard_inputs(building, hook: 'Sun2026SetpointHook') -> None:
+    """Keep the category and the comfort mode of the zones of comfort standard 24 of a model (the inputs CAT and
+    ComfMod of their programs SetInputData_<zone>, in the output IDFs of :class:`accim.sim.accis.AddAccis` with it,
+    since 2026-12-10) in step with those of its hook, which :func:`modify_set_setpoints` has changed: the EMS code of
+    comfort standard 24 reads neither, but they say which setpoints the model has, as its file name does. The zones of
+    another comfort standard (the models prepared with :func:`apply_sun2026_setpoints` after it) keep theirs."""
+    from accim.sim.ems.inputs import input_programs, read_inputs, set_inputs
+
+    values = {name: value for name, value in (('CAT', hook.category), ('ComfMod', hook.comfort_mode))
+              if value is not None}
+    for program in input_programs(building).values():
+        if read_inputs(program).get('ComfStand') == hook.comfort_standard:
+            set_inputs(program, values)
+
+
+def _modified_occupants_input(values: Mapping[str, Any], name: str, value: Any) -> float:
+    """The new number of an input of the occupants (``met``, ``clo`` or ``air_speed``) of the arguments that a model
+    keeps, for the functions that change them.
+
+    :param values: The arguments that the model keeps.
+    :raises ValueError: If the model keeps no number of it (its hook reads it from the People objects), or the new
+        value is not a number.
+    """
+    if values.get(name) is None or value is None:
+        schedule = {'met': 'activity_level', 'clo': 'clothing_insulation', 'air_speed': 'air_velocity'}.get(name)
+        raise ValueError(f'{name} can be changed to another number in the models that keep a number of it: '
+                         f'whether the hook reads it from the People objects cannot be changed (their sensors '
+                         f'are objects of the model). '
+                         + (f'This model reads it from the schedules of its People objects, which {schedule} of '
+                            f'accim.sim.apmv.set_pmv_input_parameters sets (with update_people_sensors after it; '
+                            f'in the parametric module, the parameter {schedule}).'
+                            if values.get(name) is None else 'Prepare the model again for that.'))
+    return _check_number(name, value)
+
+
+def _modified_range(value: Any, default: Tuple[float, float]) -> Tuple[Any, Any]:
+    """The limits of a new ``temperature_range`` of the arguments that a model keeps: those given, or the default of
+    the hook for None.
+
+    :raises ValueError: If it is not (lower, higher).
+    """
+    try:
+        low, high = default if value is None else value
+    except (TypeError, ValueError):
+        raise ValueError(f'temperature_range must be (lower, higher), not {value!r}.') from None
+    return low, high
+
+
+def modify_set_setpoints(building, check: bool = True, **arguments) -> None:
+    """Change arguments of the setpoints of the SET of a model prepared by :func:`apply_set_setpoints` or
+    :func:`apply_sun2026_setpoints`, in the arguments that the model keeps (since accim 1.2.0,
+    :mod:`accim.sim.ems.hook_arguments`): the hooks made from the model afterwards (:func:`hook_from_model`,
+    :func:`hook_from_file`) have them. It is to these setpoints what :func:`accim.sim.accis.modify_accis` is to the
+    arguments of the ACCIS, and the modifiers of the parametric module call it
+    (:mod:`accim.parametric_and_optimisation.funcs_for_besos.param_set`). A hook made before (that which the function
+    that prepared the model returned) does not change: make it again.
+
+    The arguments that can be changed are those that change no object of the model but the kept arguments:
+
+    - with the setpoints of :func:`apply_set_setpoints`: ``set_cooling_setpoint``, ``set_heating_setpoint``; ``met``,
+      ``clo`` and ``air_speed``, if the model keeps a number of them (those that the hook reads from the People objects
+      are their schedules, and stay so); ``air_speed_heating`` (a number, or None for none), ``position`` ('sitting',
+      'standing', or None for that of the metabolic rate), ``tolerance_k``, ``max_iterations`` and
+      ``temperature_range`` ((low, high), or None for :data:`SET_TEMPERATURE_RANGE`). The setpoints of the SET can
+      also be given by their midpoint and the width of their band, ``set_midpoint`` (°C of SET) and ``set_band`` (K of
+      SET, greater than 0): the heating setpoint is then ``set_midpoint - set_band/2`` and the cooling one
+      ``set_midpoint + set_band/2``, which cannot cross each other whatever the two numbers are (for the samplings and
+      the optimisations of the parametric module, whose parameters change one at a time). The model keeps both numbers
+      beside the setpoints: the one that is not given is the one that it keeps, or that of its setpoints (their
+      midpoint, or their difference) if it keeps none, so the setpoints are the same in whichever order both are
+      changed; changing ``set_cooling_setpoint`` or ``set_heating_setpoint`` afterwards removes them. They cannot be
+      given together with the setpoints. In the models with the fallback of the EMS (``ems_fallback=True``, since
+      2026-12-10), also ``ems_relaxation`` and ``ems_slope`` (None for their defaults), and not
+      ``air_speed_heating``;
+    - with comfort standard 24 (:func:`apply_sun2026_setpoints`): ``comfort_mode``, ``category``, ``tsv_limit`` (None
+      for that of the paper) and ``set_offset`` (None for none, with comfort mode 1), ``air_speed_heating`` (not with
+      the fallback of the EMS), ``position``, ``tolerance_k``, ``max_iterations`` and ``temperature_range``; and, in
+      the models with the fallback of the EMS (``ems_fallback=True``), ``ems_relaxation`` and ``ems_slope`` (None for
+      their defaults).
+
+    In the models with the fallback of the EMS, of either function, the programs of the feedback
+    (``SetSETFeedback_<zone>``) are written again with the new setpoints of the SET, band, range, relaxation and
+    slope, so the model simulated with EnergyPlus alone has them too. In the output IDFs of comfort standard 24 of
+    :class:`accim.sim.accis.AddAccis` (since 2026-12-10), whose zones have that comfort standard, the category and the
+    comfort mode of the zones (the inputs CAT and ComfMod of their programs SetInputData_<zone>) follow those of the
+    hook: :func:`accim.sim.accis.modify_accis` does not change them in those zones.
+
+    ``method``, ``tr_mode``, ``ems_fallback`` and whether the hook reads ``met``, ``clo`` and ``air_speed`` from the
+    People objects cannot be changed: they change the sensors, outputs and programs of the model (prepare the model
+    again with them).
+
+    :param building: The model (eppy), changed in place.
+    :param check: True (the default) to check that the heating setpoint of the SET is lower than the cooling one; False
+        to leave that check for when the hook is made (:meth:`SetSetpointHook.from_model` raises it), for the changes
+        made one argument at a time, as those of the parameters of a parametric simulation, whose values can cross
+        each other on the way (the other checks are always made).
+    :param arguments: The arguments to change, with their new values.
+    :raises ValueError: If the model keeps no arguments of the setpoints of the SET (those of the hooks of the ATHB
+        and of the PMV are changed by :func:`modify_athb_setpoints` and :func:`modify_pmv_hook_setpoints`), an argument
+        cannot be changed, or the arguments are not valid together; nothing is changed then.
+    """
+    from accim.sim.ems.hook_arguments import PROGRAM, hook_arguments, program_lines, set_hook_arguments
+    from accim.sim.ems.set_feedback import DEFAULT_RELAXATION, DEFAULT_SLOPE
+
+    values = hook_arguments(building)
+    kind = None if values is None else _KEPT_HOOKS.get(values.get('kind'))
+    if kind is None or kind.kept_kind not in (SetSetpointHook.kept_kind, Sun2026SetpointHook.kept_kind):
+        # The models of the hooks of the ATHB and of the PMV keep their own arguments, with their own functions
+        other = '' if kind is None else (f' It keeps those of {kind.__name__}, which '
+                                         f'{_MODIFY_FUNCTIONS[kind.kept_kind]} changes.')
+        raise ValueError(f'The model keeps no arguments of the setpoints of the SET (the EMS program {PROGRAM}): '
+                         f'prepare it with apply_set_setpoints or apply_sun2026_setpoints (accim 1.2.0 or later).'
+                         + other)
+    allowed = _MODIFIED_ARGUMENTS[kind.kept_kind]
+    unknown = [name for name in arguments if name not in allowed]
+    if unknown:
+        raise ValueError(f'modify_set_setpoints cannot change {", ".join(unknown)} in a model with the setpoints of '
+                         f'{kind.__name__}: it changes {", ".join(allowed)} (the others change objects of the model: '
+                         f'prepare it again with them).')
+    fallback = bool(values.get('ems_fallback'))
+    new = dict(values)
+    by_midpoint = [name for name in _SET_MIDPOINT_AND_BAND if name in arguments]
+    by_setpoints = [name for name in _SET_PAIR if name in arguments]
+    if by_midpoint and by_setpoints:
+        raise ValueError(f'The setpoints of the SET are changed by themselves ({" and ".join(_SET_PAIR)}) or by their '
+                         f'midpoint and the width of their band ({" and ".join(_SET_MIDPOINT_AND_BAND)}), not by both '
+                         f'({", ".join(by_setpoints + by_midpoint)}).')
+    if by_setpoints:
+        # The midpoint and the band that the model may keep are no longer those of its setpoints
+        for name in _SET_MIDPOINT_AND_BAND:
+            new.pop(name, None)
+    if by_midpoint:
+        heating, cooling = (_kept_value(values, name) for name in _SET_PAIR)
+        derived = {'set_midpoint': (heating + cooling) / 2, 'set_band': cooling - heating}
+        midpoint, band = (_check_number(name, arguments[name]) if name in arguments
+                          else values.get(name, derived[name]) for name in _SET_MIDPOINT_AND_BAND)
+        if not midpoint - band / 2 < midpoint + band / 2:
+            raise ValueError(f'set_band, the width of the band of the setpoints of the SET (K), must be greater than 0, '
+                             f'not {band!r}' + ('.' if not band > 0 else f' (with a midpoint of {midpoint!r}, both '
+                                                                         f'setpoints would be the same number).'))
+        new.update(set_midpoint=midpoint, set_band=band, set_heating_setpoint=midpoint - band / 2,
+                   set_cooling_setpoint=midpoint + band / 2)
+    for name, value in arguments.items():
+        if name in _SET_MIDPOINT_AND_BAND:
+            continue
+        if name in ('met', 'clo', 'air_speed'):
+            new[name] = _modified_occupants_input(values, name, value)
+        elif name in ('ems_relaxation', 'ems_slope'):
+            if not fallback:
+                raise ValueError(f'{name} is an argument of the fallback of the EMS, which this model has not '
+                                 f'(apply_set_setpoints or apply_sun2026_setpoints with ems_fallback=True).')
+            default = DEFAULT_RELAXATION if name == 'ems_relaxation' else DEFAULT_SLOPE
+            new[name] = default if value is None else _check_number(name, value)
+        elif name == 'temperature_range':
+            new['temperature_low'], new['temperature_high'] = _modified_range(value, SET_TEMPERATURE_RANGE)
+        elif name == 'position':
+            if value is not None and value not in _KEPT_CODES['position']:
+                raise ValueError(f"position must be 'standing', 'sitting' or None, not {value!r}.")
+            new[name] = _KEPT_CODES['position'].get(value)
+        elif name == 'comfort_mode':
+            new[name] = _sun2026_comfort_mode(value)
+        else:
+            if name == 'air_speed_heating' and fallback and value is not None:
+                raise ValueError('The fallback of the EMS of this model takes the air velocity schedule of the People '
+                                 'objects in both setpoints: it cannot take air_speed_heating.')
+            new[name] = value
+    new = {name: value for name, value in new.items() if value is not None}
+    # The checks of the class of the hook, with a hook of one zone by bisection, which calculates nothing
+    trial = dict(kind._kept_to_arguments(new))
+    if kind.kept_kind == 1:
+        trial['method'] = 'bisection'
+        heating = _check_number('set_heating_setpoint', trial['set_heating_setpoint'])
+        cooling = _check_number('set_cooling_setpoint', trial['set_cooling_setpoint'])
+        if not check and not heating < cooling:
+            # The setpoints of the SET can cross each other while they are changed one at a time
+            trial.update(set_heating_setpoint=cooling - 1.0)
+    hook = kind(['zone'], **trial)
+    if kind.kept_kind == 2:
+        # As apply_sun2026_setpoints keeps it: the half-width of the band of TSV of the hook (0.5 for None)
+        new['tsv_limit'] = hook.tsv_limit
+    # The errors of the lines of the kept arguments too, before anything is changed
+    program_lines(new)
+    if fallback:
+        if not 0 < _kept_value(new, 'ems_relaxation') <= 1:
+            raise ValueError(f"ems_relaxation must be greater than 0 and not greater than 1, not "
+                             f"{new['ems_relaxation']!r}.")
+        if _kept_value(new, 'ems_slope') <= 0:
+            raise ValueError(f"ems_slope must be greater than 0, not {new['ems_slope']!r}.")
+        _kept_feedback(building, hook, new)
+    set_hook_arguments(building, new)
+    if kind.kept_kind == Sun2026SetpointHook.kept_kind:
+        # The zones of comfort standard 24 of the output IDFs of AddAccis say the category and the comfort mode too
+        _set_hook_standard_inputs(building, hook)
+
+
+def _modify_pmv_setpoints(building, kept_kind: int, check: bool, arguments: Mapping[str, Any]) -> None:
+    """Change arguments of the setpoints of the hook of the ATHB (kind 3) or of the PMV (kind 4) in those that a model
+    keeps: :func:`modify_athb_setpoints` and :func:`modify_pmv_hook_setpoints`, which are to these setpoints what
+    :func:`modify_set_setpoints` is to those of the SET.
+
+    :param kept_kind: The kind of the hook whose arguments the model must keep (:attr:`SetSetpointHook.kept_kind`).
+    :param check: False to leave the check of the heating setpoint against the cooling one for when the hook is made.
+    :param arguments: The arguments to change, with their new values.
+    :raises ValueError: If the model keeps no arguments of that hook, an argument cannot be changed, or the arguments
+        are not valid together; nothing is changed then.
+    """
+    from accim.sim.ems.hook_arguments import PROGRAM, hook_arguments, program_lines, set_hook_arguments
+
+    kind, function = _KEPT_HOOKS[kept_kind], _MODIFY_FUNCTIONS[kept_kind]
+    values = hook_arguments(building)
+    if values is None or values.get('kind') != kept_kind:
+        kept = None if values is None else _KEPT_HOOKS.get(values.get('kind'))
+        other = '' if kept is None else (f' It keeps those of {kept.__name__}, which '
+                                         f'{_MODIFY_FUNCTIONS[kept.kept_kind]} changes.')
+        raise ValueError(f'The model keeps no arguments of the setpoints of {_PMV_PAIR_NAMES[kept_kind]} (the EMS '
+                         f'program {PROGRAM}): prepare it with {_KEPT_FUNCTIONS[kept_kind]} (accim 1.2.0 or later).'
+                         + other)
+    allowed = _MODIFIED_ARGUMENTS[kept_kind]
+    unknown = [name for name in arguments if name not in allowed]
+    if unknown:
+        raise ValueError(f'{function} cannot change {", ".join(unknown)} in a model with the setpoints of '
+                         f'{kind.__name__}: it changes {", ".join(allowed)} (the others change objects of the model: '
+                         f'prepare it again with them).')
+    default_range = ATHB_TEMPERATURE_RANGE if kept_kind == AthbSetpointHook.kept_kind else PMV_HOOK_TEMPERATURE_RANGE
+    new = dict(values)
+    for name, value in arguments.items():
+        if name == 'clo' and kept_kind == AthbSetpointHook.kept_kind:
+            # That of the ATHB is not read from the People objects: 'adaptive' (no line of it is kept), or a number
+            if value is None or (isinstance(value, str) and value != 'adaptive'):
+                raise ValueError(f"clo must be 'adaptive' (the clothing insulation of the behavioural adaptation of "
+                                 f"the ATHB) or a clothing insulation (clo), not {value!r}.")
+            new[name] = None if isinstance(value, str) else _check_number(name, value, 0.0)
+        elif name in ('met', 'clo', 'air_speed'):
+            new[name] = _modified_occupants_input(values, name, value)
+        elif name == 'temperature_range':
+            new['temperature_low'], new['temperature_high'] = _modified_range(value, default_range)
+        elif name == 'relative_air_speed':
+            if not isinstance(value, bool):
+                raise ValueError(f'relative_air_speed must be True or False, not {value!r}.')
+            new[name] = 1 if value else 0
+        else:
+            new[name] = value
+    new = {name: value for name, value in new.items() if value is not None}
+    # The checks of the class of the hook, with a hook of one zone, which calculates nothing
+    trial = dict(kind._kept_to_arguments(new))
+    heating_name, cooling_name = _PMV_PAIRS[kept_kind]
+    heating = _check_number(heating_name, trial[heating_name])
+    cooling = _check_number(cooling_name, trial[cooling_name])
+    if not check and not heating < cooling:
+        # The setpoints can cross each other while they are changed one at a time
+        trial[heating_name] = cooling - 1.0
+    kind(['zone'], **trial)
+    # The errors of the lines of the kept arguments too, before anything is changed
+    program_lines(new)
+    set_hook_arguments(building, new)
+
+
+def modify_athb_setpoints(building, check: bool = True, **arguments) -> None:
+    """Change arguments of the setpoints of the ATHB of a model prepared by :func:`apply_athb_setpoints`, in the
+    arguments that the model keeps (since accim 1.2.0, :mod:`accim.sim.ems.hook_arguments`): the hooks made from the
+    model afterwards (:func:`hook_from_model`, :func:`hook_from_file`) have them. It is to these setpoints what
+    :func:`modify_set_setpoints` is to those of the SET, and the modifiers of the parametric module call it
+    (:mod:`accim.parametric_and_optimisation.funcs_for_besos.param_hooks`). A hook made before (that which
+    :func:`apply_athb_setpoints` returned) does not change: make it again.
+
+    The arguments that can be changed are those that change no object of the model but the kept arguments:
+    ``athb_cooling_setpoint`` and ``athb_heating_setpoint``; ``met`` and ``air_speed``, if the model keeps a number of
+    them (those that the hook reads from the People objects are their schedules, and stay so); ``clo`` ('adaptive' for
+    the clothing insulation of the behavioural adaptation, or a clothing insulation), ``tolerance_k``,
+    ``max_iterations`` and ``temperature_range`` ((low, high), or None for :data:`ATHB_TEMPERATURE_RANGE`).
+
+    :param building: The model (eppy), changed in place.
+    :param check: True (the default) to check that the heating setpoint of the ATHB is lower than the cooling one;
+        False to leave that check for when the hook is made (:meth:`AthbSetpointHook.from_model` raises it), for the
+        changes made one argument at a time, as those of the parameters of a parametric simulation, whose values can
+        cross each other on the way (the other checks are always made).
+    :param arguments: The arguments to change, with their new values.
+    :raises ValueError: If the model keeps no arguments of the setpoints of the ATHB, an argument cannot be changed, or
+        the arguments are not valid together; nothing is changed then.
+    """
+    _modify_pmv_setpoints(building, 3, check, arguments)
+
+
+def modify_pmv_hook_setpoints(building, check: bool = True, **arguments) -> None:
+    """Change arguments of the setpoints of the PMV of a model prepared by :func:`apply_pmv_hook_setpoints`, in the
+    arguments that the model keeps (since accim 1.2.0, :mod:`accim.sim.ems.hook_arguments`): the hooks made from the
+    model afterwards (:func:`hook_from_model`, :func:`hook_from_file`) have them, as :func:`modify_athb_setpoints`
+    does for the setpoints of the ATHB, and the modifiers of the parametric module call it
+    (:mod:`accim.parametric_and_optimisation.funcs_for_besos.param_hooks`). The Fanger thermostats of
+    :func:`accim.sim.apmv.apply_pmv_setpoints` are not those of a hook, and their models keep no such arguments.
+
+    The arguments that can be changed are those that change no object of the model but the kept arguments:
+    ``pmv_cooling_setpoint`` and ``pmv_heating_setpoint``; ``met``, ``clo`` and ``air_speed``, if the model keeps a
+    number of them (those that the hook reads from the People objects are their schedules, and stay so);
+    ``relative_air_speed`` (True or False), ``tolerance_k``, ``max_iterations`` and ``temperature_range`` ((low,
+    high), or None for :data:`PMV_HOOK_TEMPERATURE_RANGE`). ``tr_mode`` cannot be changed, as in
+    :func:`modify_set_setpoints`.
+
+    :param building: The model (eppy), changed in place.
+    :param check: True (the default) to check that the heating setpoint of the PMV is lower than the cooling one;
+        False to leave that check for when the hook is made (:meth:`SetSetpointHook.from_model` raises it), as in
+        :func:`modify_athb_setpoints`.
+    :param arguments: The arguments to change, with their new values.
+    :raises ValueError: If the model keeps no arguments of the setpoints of the PMV of the hook, an argument cannot be
+        changed, or the arguments are not valid together; nothing is changed then.
+    """
+    _modify_pmv_setpoints(building, 4, check, arguments)
 
 
 # The PMV of Fanger as temperature setpoints (decision of the author of 2026-11-24) ---------------------------------
@@ -2030,6 +3248,9 @@ class PmvSetpointHook(SetSetpointHook):
 
     _index_output = 'HookPMV'
     _saturated_output = 'HookPMVsaturated'
+    #: The kind of the hook in the arguments that its model keeps (:attr:`SetSetpointHook.kept_kind`)
+    kept_kind = 4
+    _hook_name = 'the hook of the PMV'
 
     def __init__(self, zones: Sequence[str], pmv_cooling_setpoint: float = 0.5, pmv_heating_setpoint: float = -0.5,
                  met: Optional[float] = None, clo: Optional[float] = None, air_speed: Optional[float] = None,
@@ -2061,6 +3282,36 @@ class PmvSetpointHook(SetSetpointHook):
                 f'pmv_heating_setpoint={self.pmv_heating_setpoint}, met={self.met}, clo={self.clo}, '
                 f'air_speed={self.air_speed}, tr_mode={self.tr_mode!r}, '
                 f'relative_air_speed={self.relative_air_speed})')
+
+    def kept_arguments(self) -> Dict[str, Any]:
+        """The arguments of the hook as its model keeps them (see :meth:`SetSetpointHook.kept_arguments`): with the
+        setpoints of the PMV instead of those of the SET, with ``relative_air_speed`` as 1 or 0, and without the
+        arguments that this hook has not (``air_speed_heating``, the posture and the method, the bisection)."""
+        values = super().kept_arguments()
+        for name in ('set_cooling_setpoint', 'set_heating_setpoint', 'air_speed_heating', 'position', 'method'):
+            del values[name]
+        # The setpoints after the kind, as the hooks of the SET keep theirs
+        return {'kind': values.pop('kind'), 'pmv_cooling_setpoint': self.pmv_cooling_setpoint,
+                'pmv_heating_setpoint': self.pmv_heating_setpoint, **values,
+                'relative_air_speed': 1 if self.relative_air_speed else 0}
+
+    @classmethod
+    def _kept_to_arguments(cls, values: Mapping[str, Any]) -> Dict[str, Any]:
+        relative = _kept_value(values, 'relative_air_speed')
+        if relative not in (0, 1):
+            raise ValueError(f'The relative_air_speed that the model keeps is {relative!r}, not 1 (True) or 0 (False).')
+        return {
+            'pmv_cooling_setpoint': _kept_value(values, 'pmv_cooling_setpoint'),
+            'pmv_heating_setpoint': _kept_value(values, 'pmv_heating_setpoint'),
+            'met': values.get('met'),
+            'clo': values.get('clo'),
+            'air_speed': values.get('air_speed'),
+            'tolerance_k': _kept_value(values, 'tolerance_k'),
+            'max_iterations': _kept_iterations(values),
+            'temperature_range': (_kept_value(values, 'temperature_low'), _kept_value(values, 'temperature_high')),
+            'tr_mode': _kept_choice(values, 'tr_mode'),
+            'relative_air_speed': bool(relative),
+        }
 
     def _index(self, air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo, position):
         """The PMV, with the relative air speed of the air speed of the zone and the metabolic rate (with the air
@@ -2109,6 +3360,9 @@ class PmvSetpointHook(SetSetpointHook):
                           UserWarning, stacklevel=2)
 
 
+_KEPT_HOOKS[PmvSetpointHook.kept_kind] = PmvSetpointHook
+
+
 def pmv_hook_zone_outputs(zone: str) -> List[str]:
     """The names of the outputs of the hook of the PMV of a zone (:func:`apply_pmv_hook_setpoints`): its PMV and its
     hours with a setpoint at a limit of the range of the bisection."""
@@ -2132,7 +3386,11 @@ def apply_pmv_hook_setpoints(building, pmv_cooling_setpoint: float = 0.5, pmv_he
     setpoints to the ACCIS (:mod:`accim.sim.ems.hook_setpoints`; in mixed mode, also ``ApplyHookVST_<zone>``). With
     the clothing insulation of the dynamic clothing model in a zone, the People objects get the Fanger model unless
     they all have the Fanger, Pierce or KSU model, as in :func:`apply_set_setpoints` with the Pierce model. The model
-    must be simulated with the backend of the Python API and the hook (``run_ep(backend='api', hooks=[hook])``):
+    also keeps the arguments of the hook (since accim 1.2.0: the EMS program ``HookArguments``, which nothing runs,
+    :mod:`accim.sim.ems.hook_arguments`), with which :func:`hook_from_model` and :func:`hook_from_file` make the hook
+    again and which :func:`modify_pmv_hook_setpoints` changes. The model
+    must be simulated with the backend of the Python API and the hook (``run_ep(backend='api')``, which makes the hook
+    of each model from the arguments that it keeps; or ``run_ep(backend='api', hooks=[hook])``):
     without it, its setpoints are those of the ACCIS (and ``HookPMV_<zone>`` is 0). Unlike the Fanger thermostats of
     :func:`accim.sim.apmv.apply_pmv_setpoints`, which control the PMV that EnergyPlus calculates, the setpoints are
     temperatures: everything that the ACCIS does with its setpoints (the tolerance, the minimum and maximum, the hour
@@ -2167,6 +3425,8 @@ def apply_pmv_hook_setpoints(building, pmv_cooling_setpoint: float = 0.5, pmv_he
     _add_hook_objects(building, keys, _SET_SENSORS, _PMV_HOOK_OUTPUTS, frequencies, summed=_PMV_HOOK_SUMMED_OUTPUTS)
     _add_people_sensors(building, people, needed)
     _add_zone_output_variables(building, keys, _SET_ZONE_VARIABLES, frequencies)
+    # The model keeps the arguments of its hook, with which it can be made again (hook_from_model)
+    _keep_arguments(building, hook)
     return hook
 
 

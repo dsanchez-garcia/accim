@@ -155,9 +155,15 @@ def test_the_arguments_of_a_zone_in_an_output_idf():
     ({'comfort_standard': 22, 'category': 2}, True, None),
     ({'comfort_standard': 0}, True, None),
     ({'comfort_standard': 25}, True, 'comfort_standard 25 is not a comfort standard'),
-    # INT Sun2026 SET is set by a hook of the API backend, without EMS code (task F1)
-    ({'comfort_standard': 24, 'category': 80, 'comfort_mode': 1}, True,
-     'comfort standard 24 (24 = INT Sun, Brager & Schiavon 2026 (causal SET band)) has no EMS code'),
+    # INT Sun2026 SET is set by a hook of the API backend (task F1). Since 2026-12-10 AddAccis writes its output IDFs,
+    # and its categories and comfort modes are valid arguments (until then it had no EMS code, which this entry
+    # fixed); that all the zones of an output IDF have it is another check (hook_zone_arguments_errors,
+    # tests/core/test_sun2026_add_accis.py)
+    ({'comfort_standard': 24, 'category': 80, 'comfort_mode': 1}, True, None),
+    ({'comfort_standard': 24, 'category': 80, 'comfort_mode': 3}, True,
+     'comfort_mode 3 is not a comfort mode of comfort_standard 24 (valid: [1, 2])'),
+    ({'comfort_standard': 24, 'category': 85, 'comfort_mode': 1}, True,
+     'category 85 is not a category of comfort_standard 24 (valid: [80, 90])'),
     ({'hvac_mode': 2}, False, 'hvac_mode 2 is not valid with this script type'),
     ({'hvac_mode': 1, 'ventilation_control': 2}, True, 'ventilation_control 2 is not valid with hvac_mode 1'),
 ])

@@ -236,3 +236,133 @@ def test_sampling_lhs_draws_inside_the_band():
     assert len(sim.mn_filter_excluded_df) > 0
     with pytest.raises(ValueError):
         sim.sampling_lhs(num_samples=5, mn_filter_mode='other')
+
+
+def _worker_without_energyplus(idf_path, epw, epwname, idf_basename, out_dir, problem_names_inputs,
+                               problem_names_outputs, output_specs, add_output_specs, add_output_names, row_dict,
+                               keep_dirs, keep_input, sim_files_extensions=None, sim_files_policy='keep', **arguments):
+    """A worker of the parametric simulations that simulates nothing."""
+    result = {'out': float(row_dict['custom_slope']) + 2 * float(row_dict['custom_offset']), 'epw': epwname,
+              'idf': idf_basename}
+    if keep_input:
+        result.update(row_dict)
+    return result
+
+
+@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
+@pytest.mark.parametrize('method, rows', [('sobol', 8 * (2 * 3 + 2)), ('morris', 4 * (3 + 1))])
+def test_the_plans_of_sobol_and_morris_are_simulated_whole(tmp_path, monkeypatch, method, rows):
+    """The plans of the sensitivity analysis are not filtered: not at their sampling, and neither when the filter is
+    set after it, nor by run_parametric_simulation (which dropped their rows outside the band before accim 1.2.0, so
+    that the results were not those of the plan)."""
+    pytest.importorskip('SALib')
+    import accim.parametric_and_optimisation.main as main_module
+
+    monkeypatch.setattr(main_module, '_run_single_evaluation_worker', _worker_without_energyplus)
+    monkeypatch.setattr(pd.DataFrame, 'to_excel', lambda self, *args, **kwargs: None, raising=False)
+    monkeypatch.chdir(tmp_path)
+    sim = ParametricSimulation(buildings=None, epws=['Test.epw'], parameters_type=None, bypass_add_accis=True)
+    sim.problem = _custom_model_session().problem
+    sim.descriptors_has_range = True
+
+    def draw():
+        if method == 'sobol':
+            sim.sampling_sobol(num_samples=8, seed=1)
+        else:
+            sim.sampling_morris(num_samples=4, num_levels=4, seed=1)
+
+    # The filter set before the sampling: the plan is whole, with a warning
+    sim.set_mn_filter(verbose=False)
+    with pytest.warns(UserWarning, match=f'sampling_{method}: the m-n filter is not applied'):
+        draw()
+    plan = sim.parameters_values_df.copy()
+    pairs = ['custom_slope', 'custom_intercept']
+    outside = int((~np.asarray(sim.mn_filter.contains(plan[pairs[0]], plan[pairs[1]]), dtype=bool)).sum())
+    assert len(plan) == rows and 0 < outside < rows
+    # The filter set after the sampling: the plan is still whole
+    with pytest.warns(UserWarning, match=f'set_mn_filter: the m-n filter is not applied to the plan of '
+                                         f'sampling_{method}'):
+        sim.set_mn_filter(verbose=False)
+    assert sim.parameters_values_df.equals(plan) and sim.mn_filter_excluded_df is None
+    # ... and all its rows are simulated, those outside the band too
+    with pytest.warns(UserWarning, match=f'run_parametric_simulation: the m-n filter is not applied to the plan of '
+                                         f'sampling_{method}'):
+        results = sim.run_parametric_simulation(out_dir=str(tmp_path / 'results'), processes=1, keep_dirs=False,
+                                                keep_input=True)
+    assert len(results) == rows and np.allclose(results[pairs].astype(float), plan[pairs])
+    # Their sensitivity analysis is that of the plan: the intercept does not change the output
+    indices = sim.run_sensitivity_analysis(seed=1)['out']
+    importance = dict(zip(plan.columns[:3], indices['ST' if method == 'sobol' else 'mu_star']))
+    assert importance['custom_offset'] > importance['custom_slope'] > importance['custom_intercept']
+    assert importance['custom_intercept'] == pytest.approx(0.0, abs=1e-9)
+    # The same rows as a plan that does not say its sampling are filtered, as those of the other plans
+    bare = pd.DataFrame(plan.to_numpy(), columns=list(plan.columns))
+    filtered = sim.run_parametric_simulation(out_dir=str(tmp_path / 'filtered'), df=bare, processes=1,
+                                             keep_dirs=False, keep_input=True)
+    assert len(filtered) == rows - outside
+    assert sim.mn_filter.contains(filtered[pairs[0]].astype(float), filtered[pairs[1]].astype(float)).all()
+
+
+@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
+def test_the_rows_chosen_from_a_plan_of_morris_are_filtered(tmp_path, monkeypatch):
+    """pandas keeps the attrs of a plan in the rows chosen from it, which say its sampling and are not that plan: the
+    filter is applied to them, as to the other plans of the user, and neither they nor their results say a sampling."""
+    pytest.importorskip('SALib')
+    import accim.parametric_and_optimisation.main as main_module
+
+    monkeypatch.setattr(main_module, '_run_single_evaluation_worker', _worker_without_energyplus)
+    monkeypatch.setattr(pd.DataFrame, 'to_excel', lambda self, *args, **kwargs: None, raising=False)
+    monkeypatch.chdir(tmp_path)
+    sim = ParametricSimulation(buildings=None, epws=['Test.epw'], parameters_type=None, bypass_add_accis=True)
+    sim.problem = _custom_model_session().problem
+    sim.descriptors_has_range = True
+    sim.sampling_morris(num_samples=8, num_levels=4, seed=1)
+    plan = sim.parameters_values_df.copy()
+    with pytest.warns(UserWarning, match='set_mn_filter: the m-n filter is not applied to the plan of sampling_morris'):
+        sim.set_mn_filter(verbose=False)
+    # Every other row of the plan, as pandas gives them: with the attrs of the plan
+    chosen = plan.iloc[::2].copy()
+    chosen.attrs.update(plan.attrs)
+    pairs = ['custom_slope', 'custom_intercept']
+    outside = int((~np.asarray(sim.mn_filter.contains(chosen[pairs[0]], chosen[pairs[1]]), dtype=bool)).sum())
+    assert len(chosen) == 16 and chosen.attrs['sampling']['method'] == 'morris' and 0 < outside < 16
+    warning = r'{}: the plan says that sampling_morris\(num_samples=8\) drew it, but it has 16 rows'
+    # As a custom plan
+    with pytest.warns(UserWarning, match=warning.format('sampling_custom')):
+        sim.sampling_custom(chosen)
+    assert len(sim.parameters_values_df) == 16 - outside and len(sim.mn_filter_excluded_df) == outside
+    assert 'sampling' not in sim.parameters_values_df.attrs
+    # As the plan of the session when the filter is set
+    sim.parameters_values_df = chosen
+    with pytest.warns(UserWarning, match=warning.format('set_mn_filter')):
+        sim.set_mn_filter(verbose=False)
+    assert len(sim.parameters_values_df) == 16 - outside and 'sampling' not in sim.parameters_values_df.attrs
+    # As the plan given to the simulation
+    with pytest.warns(UserWarning, match=warning.format('run_parametric_simulation')):
+        results = sim.run_parametric_simulation(out_dir=str(tmp_path / 'results'), df=chosen, processes=1,
+                                                keep_dirs=False, keep_input=True)
+    assert len(results) == 16 - outside and 'sampling' not in results.attrs
+    assert sim.mn_filter.contains(results[pairs[0]].astype(float), results[pairs[1]].astype(float)).all()
+
+
+@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
+def test_the_excluded_rows_are_those_of_the_plan_of_the_session():
+    """The rows that the filter excluded from a plan are not kept as those of the plan of Sobol or of Morris that comes
+    after it, from which none is excluded (``plot_mn_filter`` draws them)."""
+    pytest.importorskip('SALib')
+    sim = _custom_model_session()
+    sim.set_mn_filter(verbose=False)
+    for draw in (lambda: sim.sampling_morris(num_samples=4, num_levels=4, seed=1),
+                 lambda: sim.sampling_sobol(num_samples=8, seed=1)):
+        sim.sampling_lhs(num_samples=40, mn_filter_mode='exclude')
+        assert len(sim.mn_filter_excluded_df) > 0
+        with pytest.warns(UserWarning, match='the m-n filter is not applied'):
+            draw()
+        assert sim.mn_filter_excluded_df is None
+        # ... and neither as those of that plan given as a custom one
+        whole = sim.parameters_values_df.copy()
+        sim.sampling_lhs(num_samples=40, mn_filter_mode='exclude')
+        assert len(sim.mn_filter_excluded_df) > 0
+        with pytest.warns(UserWarning, match='sampling_custom: the m-n filter is not applied to the plan of sampling_'):
+            sim.sampling_custom(whole)
+        assert sim.mn_filter_excluded_df is None and sim.parameters_values_df.equals(whole)

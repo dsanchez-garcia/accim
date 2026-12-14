@@ -22,7 +22,7 @@ from pathlib import Path
 import pandas as pd
 
 from accim.energyplus import find_energyplus, read_idf_version
-from accim.sim.accis import load_idf
+from accim.sim.accis import load_idf, units_from_table
 from accim.sim.energyplus_api import run_simulation
 
 
@@ -36,7 +36,9 @@ def shorten_run_period(idf, out, start, days):
         run_period.Begin_Month, run_period.Begin_Day_of_Month, run_period.Begin_Year = begin.month, begin.day, ''
         run_period.End_Month, run_period.End_Day_of_Month, run_period.End_Year = end.month, end.day, ''
     path = Path(out) / 'model.idf'
-    model.saveas(str(path))
+    # With the units of the fields read from a table: eppy 0.6 writes the same file in a fraction of the time
+    with units_from_table():
+        model.saveas(str(path))
     return path
 
 

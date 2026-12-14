@@ -36,6 +36,14 @@ accim.sim.ems.erl module
    :show-inheritance:
    :undoc-members:
 
+accim.sim.ems.hook\_arguments module
+------------------------------------
+
+.. automodule:: accim.sim.ems.hook_arguments
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.ems.hook\_setpoints module
 ------------------------------------
 

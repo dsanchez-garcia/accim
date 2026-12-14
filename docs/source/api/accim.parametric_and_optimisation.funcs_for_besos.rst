@@ -20,6 +20,22 @@ accim.parametric\_and\_optimisation.funcs\_for\_besos.param\_apmv module
    :show-inheritance:
    :undoc-members:
 
+accim.parametric\_and\_optimisation.funcs\_for\_besos.param\_hooks module
+-------------------------------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.funcs_for_besos.param_hooks
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.parametric\_and\_optimisation.funcs\_for\_besos.param\_set module
+-----------------------------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.funcs_for_besos.param_set
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 Module contents
 ---------------
 

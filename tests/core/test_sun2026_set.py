@@ -86,9 +86,13 @@ def test_comfort_modes_0_and_3_of_comfort_standard_24_give_a_clear_error(tmp_pat
     assert list(st.get_comfort_standard(24).comfort_modes) == [1, 2]
 
 
-def test_comfort_standard_24_has_no_ems_code():
+def test_comfort_standard_24_needs_the_objects_of_its_hook():
+    # Until 2026-12-10 comfort standard 24 had no EMS code, and AddAccis, the arguments of the zones, the EMS code of
+    # the setpoints and the GUI did not take it (this test fixed that, as test_comfort_standard_24_has_no_ems_code).
+    # Since then AddAccis writes its output IDFs, with the objects of its hook and of the feedback of the EMS
+    # (tests/core/test_sun2026_add_accis.py): what a zone cannot do is get it by changing its comfort standard only
     from accim.gui import forms
-    from accim.sim.generation import GenerationArguments, zone_arguments_errors
+    from accim.sim.generation import GenerationArguments, combinations, zone_arguments_errors
     from accim.utils.ems_code import get_setpoint_ems_code
 
     standard = st.get_comfort_standard(24)
@@ -99,17 +103,18 @@ def test_comfort_standard_24_has_no_ems_code():
     assert st.HOOK_COMFORT_STANDARDS == {24: 'accim.sim.comfort_hooks.apply_sun2026_setpoints'}
     assert st.hook_comfort_standard_error(1) is None and st.hook_comfort_standard_error([24]) is None
     reason = st.hook_comfort_standard_error(24)
-    assert reason.startswith('comfort standard 24 (24 = INT Sun, Brager & Schiavon 2026 (causal SET band)) has no '
-                             'EMS code') and reason.endswith('apply_sun2026_setpoints')
-    # AddAccis, modify_accis (the arguments of the zones), the EMS code and the GUI do not take it
-    with pytest.raises(ValueError, match='AddAccis cannot write comfort standard 24'):
-        GenerationArguments(comfort_standard=[1, 24], category=[80], comfort_mode=[1])
-    errors = zone_arguments_errors(dict(comfort_standard=24, category=80, comfort_mode=1, hvac_mode=0,
-                                        ventilation_control=0), mixed_mode=False)
-    assert errors == [reason]
-    with pytest.raises(ValueError, match='has no EMS code'):
-        get_setpoint_ems_code(24, 80, 1)
-    assert 24 not in [number for number, _ in forms.comfort_standard_choices()]
+    assert reason.startswith('comfort standard 24 (24 = INT Sun, Brager & Schiavon 2026 (causal SET band)) needs the '
+                             'objects of the hook of the backend of the Python API of EnergyPlus that sets its '
+                             'setpoints and of the feedback of the EMS that follows them (ems_fallback=True): generate '
+                             'the model with AddAccis (comfort_standard=[24])')
+    assert reason.endswith('prepare it with accim.sim.comfort_hooks.apply_sun2026_setpoints')
+    # AddAccis, the arguments of the zones, the EMS code of the setpoints and the GUI take it
+    args = GenerationArguments(comfort_standard=[1, 24], category=[80], comfort_mode=[1], hvac_mode=[0])
+    assert [(c.comfort_standard, c.category, c.comfort_mode) for c in combinations(args)] == [(24, 80, 1)]
+    assert zone_arguments_errors(dict(comfort_standard=24, category=80, comfort_mode=1, hvac_mode=0,
+                                      ventilation_control=0), mixed_mode=False) == []
+    assert 'run SetAST_CS24_0' in get_setpoint_ems_code(24, 80, 1)
+    assert 24 in [number for number, _ in forms.comfort_standard_choices()]
     assert 23 in [number for number, _ in forms.comfort_standard_choices()]
 
 

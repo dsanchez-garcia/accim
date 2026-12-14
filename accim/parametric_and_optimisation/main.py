@@ -34,8 +34,10 @@ import besos.optimizer as optimizer
 from besos.parameters import RangeParameter, CategoryParameter
 from besos.problem import EPProblem
 from besos.objectives import VariableReader, MeterReader
+from besos.IO_Objects import Objective
 from besos import IDF_class
 from accim.utils import print_available_outputs_mod, modify_timesteps, set_occupancy_to_always, remove_accents_in_idf, reduce_runtime, read_eso_using_readvarseso
+from accim.utils.outputs import _outputs_without_schedule
 from accim.parametric_and_optimisation.utils import (
     expand_to_hourly_dataframe,
     identify_hourly_columns,
@@ -52,12 +54,16 @@ import accim.parametric_and_optimisation.parameters as params
 from accim.parametric_and_optimisation.analysis import AnalysisMixin
 from accim.parametric_and_optimisation.plotting import PlottingMixin
 from accim.parametric_and_optimisation.patches import (GlobalAllCapsDict, _ensure_run_building_writes_all_digits,
-                                                       _ensure_run_energyplus_copies_in_idf, _patched_eval_func,
-                                                       _patched_to_platypus, _register_comfort_standards)
+                                                       _ensure_run_energyplus_copies_in_idf,
+                                                       _ensure_run_energyplus_runs_setpoint_hooks, _patched_eval_func,
+                                                       _patched_to_platypus, _register_comfort_standards,
+                                                       _without_setpoint_hooks)
 from accim.parametric_and_optimisation.mn_filter import MNFilter, MNFilterMapping
 from accim.parametric_and_optimisation.file_cleanup import normalize_sim_file_cleanup_options, sim_file_policy_will_remove_extension, prune_simulation_output_files
 from accim.parametric_and_optimisation._pareto import non_dominated_mask
 import accim.parametric_and_optimisation.params_dicts as params_dicts
+import accim.parametric_and_optimisation.set_setpoints as set_setpoints
+import accim.parametric_and_optimisation.sampling_plans as sampling_plans
 allowed_output_freqs = Literal['timestep', 'hourly', 'daily', 'monthly', 'runperiod']
 
 # Default coefficients of the custom comfort model (comfort_standard 99), those of ASHRAE 55 with 80 % acceptability:
@@ -315,12 +321,13 @@ def _resolve_output_func(func_spec: Any):
 
 
 def _readers_with_model_state(readers: Any) -> list:
-    """The readers of a list (of a besos problem) that keep the state of the model with which they are set up
-    (:class:`accim.parametric_and_optimisation.objectives.WorstPeriodDeviation`)."""
-    from accim.parametric_and_optimisation.objectives import WorstPeriodDeviation
+    """The readers of a list (of a besos problem) that keep the state of the model with which they are set up: those of
+    :class:`accim.parametric_and_optimisation.objectives.RunPeriodReader` (``WorstPeriodDeviation`` and, since
+    2026-12-12, ``SetComfort``)."""
+    from accim.parametric_and_optimisation.objectives import RunPeriodReader
 
     return [reader for reader in (readers if isinstance(readers, list) else [])
-            if isinstance(reader, WorstPeriodDeviation)]
+            if isinstance(reader, RunPeriodReader)]
 
 
 def _problem_for_evaluator(problem: Any) -> Any:
@@ -342,15 +349,17 @@ def _problem_for_evaluator(problem: Any) -> Any:
     return copied
 
 
-#: The attributes of a reader of besos (and of WorstPeriodDeviation) in the signature of a checkpoint of an optimisation
+#: The attributes of a reader of besos (and of WorstPeriodDeviation and SetComfort) in the signature of a checkpoint of
+#: an optimisation
 _READER_SIGNATURE_FIELDS = ('name', 'key_name', 'key_value', 'variable_name', 'frequency', 'zone', 'output', 'period',
-                            'level')
+                            'level', 'metric')
 
 
 def _reader_signature(reader: Any) -> Any:
     """What tells a reader of besos apart in the signature of a checkpoint of an optimisation: its name, what it reads,
-    its reducer (module and name) and, for WorstPeriodDeviation, its zone, output, period and level; a text for the
-    objects that are not readers. Only plain values, so that the signature is the same in every run."""
+    its reducer (module and name) and, for WorstPeriodDeviation, its zone, output, period and level (for SetComfort,
+    its zone and metric); a text for the objects that are not readers. Only plain values, so that the signature is the
+    same in every run."""
     if not hasattr(reader, 'name'):
         return str(reader)
     signature = {field: str(getattr(reader, field)) for field in _READER_SIGNATURE_FIELDS
@@ -418,6 +427,7 @@ def _run_single_evaluation_worker(
     sim_files_policy: str,
     additional_params: Optional[list] = None,
     comfort_standards: Optional[list] = None,
+    idf_writer: str = 'eppy_units_table',
 ) -> dict:
     """Run one evaluation in a worker process and return output values.
 
@@ -460,6 +470,10 @@ def _run_single_evaluation_worker(
         The comfort standards defined by their data of the main process
         (``accim.sim.standards.ComfortStandardDefinition``), which a new process does not
         have: they are registered before the parameters are written.
+    idf_writer : str
+        How eppy writes the model that BESOS simulates (``accim.sim.accis.units_from_table``):
+        'eppy_units_table' (the default) or 'eppy'. That of the simulation
+        (``SimulationBase.idf_writer``), which a new process does not have.
 
     Returns
     -------
@@ -483,6 +497,7 @@ def _run_single_evaluation_worker(
     from besos.parameters import Parameter
     from besos.objectives import MeterReader, VariableReader
 
+    # It also makes BESOS simulate the models whose setpoints are those of a hook with it (since accim 1.2.0)
     _ensure_run_energyplus_copies_in_idf()
     _ensure_run_building_writes_all_digits()
 
@@ -608,7 +623,11 @@ def _run_single_evaluation_worker(
         prob.pre_optimisation()
     row_values = [row_dict[n] for n in problem_names_inputs]
 
-    result = evaluator(row_values, keep_dirs=keep_dirs)
+    from accim.sim.accis import units_from_table
+
+    # BESOS writes the model with eppy before simulating it: as the idf_writer of the simulation says
+    with units_from_table(idf_writer):
+        result = evaluator(row_values, keep_dirs=keep_dirs)
     if not isinstance(result, (list, tuple)):
         result = (result,)
 
@@ -684,7 +703,9 @@ def compare_simulation_instances(
         are inferred from ``df.attrs['outputs_names']``.
     :param ignore_columns: columns to drop before comparing.
     :param compare_attrs: when ``True``, compare ``DataFrame.attrs`` metadata.
-    :param ignore_attr_keys: attr keys ignored when ``compare_attrs=True``.
+    :param ignore_attr_keys: attr keys ignored when ``compare_attrs=True``. By default, ``'idf_backup_path'`` and
+        ``'sampling'`` (the sampling of the plan, which the results say since accim 1.2.0 and those of a CSV file
+        do not keep).
     :param inputs_mismatch_strategy: fallback strategy when input batteries differ.
         - ``strict``: do not attempt fallback matching.
         - ``auto``: prefer nearest matching by reference columns; fallback to row order.
@@ -1519,7 +1540,9 @@ def compare_simulation_instances(
     }
     if compare_attrs:
         if ignore_attr_keys is None:
-            ignore_attr_keys = ['idf_backup_path']
+            # The sampling of the plan (since accim 1.2.0) is not a result: the results of a CSV file, or those of
+            # accim before 1.2.0, do not say it, and are the same results
+            ignore_attr_keys = ['idf_backup_path', sampling_plans.ATTR]
         ignore_attr_keys_set = {str(k) for k in ignore_attr_keys}
 
         left_attrs = {
@@ -2178,7 +2201,7 @@ class SimulationComparisonSession:
         compare_attrs : bool
             Whether to compare dataframe/object attrs in reports.
         ignore_attr_keys : Optional[list[str]]
-            Attr keys excluded when `compare_attrs` is enabled.
+            Attr keys excluded when `compare_attrs` is enabled (by default, `'idf_backup_path'` and `'sampling'`).
         inputs_mismatch_strategy : Literal['strict', 'auto', 'nearest', 'row_order']
             Strategy used when input rows are not aligned.
         reference_columns : Optional[list[str]]
@@ -3132,12 +3155,17 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
     obj = SimulationBase()
     """
 
+    #: How eppy writes the models of the simulations (the argument ``idf_writer``; since accim 1.2.0)
+    idf_writer = 'eppy_units_table'
+
     @accepts_legacy_kwargs(_LEGACY_ARGUMENTS)
     def __init__(
             self,
             buildings: Union[Any, List] = None,
             epws: list = None,
-            parameters_type: Literal['accim custom model', 'accim predefined model', 'apmv setpoints', 'epmv setpoints', None] = None,
+            parameters_type: Literal['accim custom model', 'accim predefined model', 'apmv setpoints', 'epmv setpoints',
+                                     'set setpoints', 'sun2026 setpoints', 'athb setpoints', 'pmv hook setpoints',
+                                     None] = None,
             output_type: Literal['standard', 'custom', 'detailed', 'simplified'] = 'standard',
             keep_existing_outputs: bool = True,
             output_frequencies: List[allowed_output_freqs] = ['hourly'],
@@ -3164,6 +3192,8 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             existing_hvac_radiant_setpoints: bool = True,
             report_long_term_discomfort: bool = False,
             long_term_range: Optional[Sequence[Any]] = None,
+            setpoints_arguments: Optional[dict] = None,
+            idf_writer: str = 'eppy_units_table',
     ):
         """Initialize the simulation base instance.
         
@@ -3173,7 +3203,25 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             the simulations run copies of the models in other folders (since accim 1.2.0; before, EnergyPlus stopped
             with the severe error ``Schedule:File="...", File Name: "..." not found``).
         :param epws: a list of .epw filenames
-        :param parameters_type: to specify the type of parameters that should be used
+        :param parameters_type: to specify the type of parameters that should be used: 'accim predefined model',
+            'accim custom model', 'apmv setpoints', 'epmv setpoints' or, since accim 1.2.0, 'set setpoints' (the
+            setpoints of the standard effective temperature, SET:
+            :func:`accim.sim.comfort_hooks.apply_set_setpoints`), 'sun2026 setpoints' (comfort standard 24, INT
+            Sun2026 SET: :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`), 'athb setpoints' (the setpoints
+            of the adaptive thermal heat balance, ATHB: :func:`accim.sim.comfort_hooks.apply_athb_setpoints`) and
+            'pmv hook setpoints' (the PMV of Fanger as temperature setpoints of the ACCIS:
+            :func:`accim.sim.comfort_hooks.apply_pmv_hook_setpoints`; the setpoints of the aPMV and of the ePMV of
+            :mod:`accim.sim.apmv`, which need no hook, are those of 'apmv setpoints' and 'epmv setpoints'). With the
+            last four, the models get
+            the ACCIS, as with the accim predefined and custom models and with the same arguments, and then those
+            setpoints, which a hook of the backend of the Python API of EnergyPlus gives to the ACCIS in each
+            timestep: each of their simulations runs with that backend and the hook, in its own process, and takes
+            longer than with EnergyPlus alone (1.7 times in a year of the sample model with 'set setpoints', and 13
+            to 14 times with 'sun2026 setpoints'; they need pythermalcomfort and a model of EnergyPlus 24.2 or
+            later). The models of 'sun2026 setpoints' and of 'set setpoints' prepared with the fallback of the EMS
+            (``setpoints_arguments={'ems_fallback': True}``; with 'set setpoints', also ``'method': 'bisection'`` and
+            ``'tr_mode': 'zone'``, with the occupants of the People objects) need no hook, and are simulated as those
+            of the other parameters types. See :mod:`accim.parametric_and_optimisation.set_setpoints`.
         :param output_type: to specify the outputs that are going to be requested
         :param keep_existing_outputs: to keep or remove existing outputs
         :param output_frequencies: output frequency specification
@@ -3188,7 +3236,11 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         :param vrf_eer: forwarded to ``accim.sim.accis.add_accis_to_idf``.
         :param vrf_cop: forwarded to ``accim.sim.accis.add_accis_to_idf``.
         :param hvac_zone_map: forwarded to ``accim.sim.accis.add_accis_to_idf``.
-        :param bypass_add_accis: True to skip the internal addAccis execution
+        :param bypass_add_accis: True to skip the internal addAccis execution. With 'set setpoints', 'sun2026
+            setpoints', 'athb setpoints' and 'pmv hook setpoints', the models then have the ACCIS already: those that
+            also have the setpoints (prepared with ``apply_set_setpoints``, ``apply_sun2026_setpoints``,
+            ``apply_athb_setpoints`` or ``apply_pmv_hook_setpoints`` of accim 1.2.0 or later, whose arguments they
+            keep) are simulated as they are, and the others get the setpoints (``setpoints_arguments``).
         :param building: legacy alias for buildings, accepted for backward compatibility
         :param accim_results_root: optional base directory used to resolve relative
             out_dir paths for simulation outputs.
@@ -3216,11 +3268,30 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             its Table B.5, by the running mean outdoor temperature of each timestep
             (:func:`accim.sim.ems.long_term_discomfort.long_term_limits`); a ``ValueError`` with 'apmv setpoints'
             and 'epmv setpoints', whose range is that of their setpoints.
-        
+        :param setpoints_arguments: with 'set setpoints', 'sun2026 setpoints', 'athb setpoints' and 'pmv hook
+            setpoints' (since accim 1.2.0), a dictionary
+            with the arguments of the function that prepares the models (``apply_set_setpoints``,
+            ``apply_sun2026_setpoints``, ``apply_athb_setpoints`` or ``apply_pmv_hook_setpoints``, but for the model
+            and ``output_frequencies``), the values of the models that
+            the parameters of the study do not change: for instance ``{'set_cooling_setpoint': 27,
+            'set_heating_setpoint': 21, 'met': 1.1, 'clo': 0.5, 'air_speed': 0.1}`` (the setpoints of 'set setpoints'
+            have no defaults), ``{'comfort_mode': 1, 'ems_fallback': True}``, ``{'met': 1.2, 'clo': 0.7}`` (the
+            occupants of the ATHB) or ``{'met': 1.2, 'clo': 0.6, 'air_speed': 0.1}`` (those of the PMV of the hook,
+            which reads them from the People objects by default: the parameters ``pmv_hook_met``, ``pmv_hook_clo``
+            and ``pmv_hook_air_speed`` need numbers of them). None (the default) for the defaults
+            of the function, and, with ``bypass_add_accis=True``, for the models that already have the setpoints. A
+            ``ValueError`` with the other parameters types.
+        :param idf_writer: how eppy writes the models of the simulations (since accim 1.2.0): the copies that BESOS
+            simulates, in this process and in those of the parallel simulations, their backups and the copies of the
+            test simulations. 'eppy_units_table' (the default) writes them with the units of the fields read from a
+            table, which with eppy 0.6 writes the same files in a fraction of the time
+            (:func:`accim.sim.accis.units_from_table`: some 34 s less for each simulation of the sample model);
+            'eppy', with eppy as it is.
+
         Usage
         -----
         Use `SimulationBase.__init__` within ACCIM parametric and optimisation workflows.
-        
+
         Examples
         --------
         obj = SimulationBase(buildings=..., epws=..., parameters_type=..., ...)
@@ -3230,6 +3301,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
 
         if not isinstance(remove_output_tables, bool):
             raise TypeError("Argument 'remove_output_tables' must be a boolean value.")
+        self.idf_writer = accis.check_idf_writer(idf_writer)
 
         self.building = buildings[0] if isinstance(buildings, list) and len(buildings) > 0 else buildings
         self.buildings = buildings if isinstance(buildings, list) else ([buildings] if buildings is not None else [])
@@ -3253,6 +3325,10 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         is_accim_custom_model = False
         is_apmv_setpoints = False
         is_epmv_setpoints = False
+        is_set_setpoints = False
+        is_sun2026_setpoints = False
+        is_athb_setpoints = False
+        is_pmv_hook_setpoints = False
         if parameters_type == 'accim custom model':
             setpoint_type = 'temperature'
             is_accim_custom_model = True
@@ -3265,10 +3341,29 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         elif parameters_type == 'epmv setpoints':
             setpoint_type = 'PMV'
             is_epmv_setpoints = True
+        elif parameters_type == 'set setpoints':
+            # The setpoints of the SET are given to the ACCIS with temperature setpoints (since accim 1.2.0)
+            setpoint_type = 'temperature'
+            is_set_setpoints = True
+        elif parameters_type == 'sun2026 setpoints':
+            setpoint_type = 'temperature'
+            is_sun2026_setpoints = True
+        elif parameters_type == 'athb setpoints':
+            # The setpoints of the ATHB and of the PMV of the hook are temperature setpoints of the ACCIS too
+            setpoint_type = 'temperature'
+            is_athb_setpoints = True
+        elif parameters_type == 'pmv hook setpoints':
+            setpoint_type = 'temperature'
+            is_pmv_hook_setpoints = True
         elif parameters_type is None:
             setpoint_type = None
         else:
-            raise KeyError(f'String {parameters_type} entered in argument parametric_simulation_type is not supported. Valid strings are: "accim custom model", "accim predefined model", "apmv setpoints" or "epmv setpoints".')
+            raise KeyError(f'String {parameters_type} entered in argument parametric_simulation_type is not supported. Valid strings are: "accim custom model", "accim predefined model", "apmv setpoints", "epmv setpoints", "set setpoints", "sun2026 setpoints", "athb setpoints" or "pmv hook setpoints".')
+        # The setpoints that a hook gives to the ACCIS: those of the SET and of comfort standard 24, and those of the
+        # ATHB and of the PMV of the hook
+        is_hook_setpoints = is_set_setpoints or is_sun2026_setpoints or is_athb_setpoints or is_pmv_hook_setpoints
+        # The arguments of those setpoints (a ValueError if they are given with another parameters type)
+        setpoints_arguments = set_setpoints.check_setpoints_arguments(parameters_type, setpoints_arguments)
         allowed_script_types = ['vrf_mm', 'vrf_ac', 'ex_ac']
         if script_type not in allowed_script_types:
             raise ValueError(f'Invalid script_type: {script_type}. Allowed values are: {allowed_script_types}')
@@ -3278,7 +3373,11 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         allowed_output_type = ['standard', 'custom', 'detailed', 'simplified']
         if output_type not in allowed_output_type:
             raise ValueError(f'Invalid output_type: {output_type}. Allowed values are: {allowed_output_type}')
-        if is_accim_custom_model or is_accim_predef_model:
+        if is_hook_setpoints:
+            # Before the models are changed: those that already have the setpoints of a hook, and the setpoints of
+            # the SET that have no defaults
+            set_setpoints.check_buildings(self.buildings, parameters_type, setpoints_arguments, bypass_add_accis)
+        if is_accim_custom_model or is_accim_predef_model or is_hook_setpoints:
             self.script_type = script_type
             self.setpoint_type = setpoint_type
             self.supply_air_temp_input_method = supply_air_temp_input_method
@@ -3318,6 +3417,17 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
                         report_long_term_discomfort=report_long_term_discomfort,
                         long_term_range=long_term_range,
                     )
+            if is_hook_setpoints:
+                # The models with the ACCIS get the setpoints (those that already have them are left as they are)
+                set_setpoints.apply_setpoints(self.buildings, parameters_type, setpoints_arguments,
+                                              self.output_frequencies)
+                # pythermalcomfort and the EnergyPlus version, before the simulations of the models that need the hook
+                models_with_hook = set_setpoints.check_hook_backend(self.buildings, parameters_type)
+                if models_with_hook and verbose:
+                    print(f'The setpoints of {len(models_with_hook)} of the {len(self.buildings)} models are those of '
+                          f'a hook of the Python API of EnergyPlus: each of their simulations runs with the API '
+                          f'backend of accim in its own process, and takes longer than with EnergyPlus alone (time '
+                          f'one simulation before a large study).')
         elif is_apmv_setpoints or is_epmv_setpoints:
             if long_term_range is not None:
                 raise ValueError("long_term_range is the range of the temperature setpoints of the ACCIS: with "
@@ -3346,6 +3456,12 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         self.is_accim_predef_model = is_accim_predef_model
         self.is_apmv_setpoints = is_apmv_setpoints
         self.is_epmv_setpoints = is_epmv_setpoints
+        self.is_set_setpoints = is_set_setpoints
+        self.is_sun2026_setpoints = is_sun2026_setpoints
+        self.is_athb_setpoints = is_athb_setpoints
+        self.is_pmv_hook_setpoints = is_pmv_hook_setpoints
+        self.is_hook_setpoints = is_hook_setpoints
+        self.setpoints_arguments = dict(setpoints_arguments)
         self.bypass_add_accis = bypass_add_accis
 
         for b in self.buildings:
@@ -3624,7 +3740,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
                 "or 'optim_results') so the backup lands there instead of "
                 "creating a separate 'accim_idf_backups' folder."
             )
-        from accim.sim.accis import numbers_with_all_digits
+        from accim.sim.accis import numbers_with_all_digits, units_from_table
 
         backup_dir = out_dir
         os.makedirs(backup_dir, exist_ok=True)
@@ -3634,8 +3750,9 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             idf_basename = _strip_idf_extension(os.path.basename(b.idfname)) if hasattr(b, 'idfname') and b.idfname else f'unknown_idf_{i}'
             filename = f'accim_idf_backup_{idf_basename}{suffix}_{timestamp}.idf'
             backup_path = os.path.join(backup_dir, filename)
-            # The workers simulate the backups: eppy writes the numbers with all their digits (since accim 1.2.0)
-            with numbers_with_all_digits():
+            # The workers simulate the backups: eppy writes the numbers with all their digits (since accim 1.2.0),
+            # and the units of the fields as idf_writer says
+            with numbers_with_all_digits(), units_from_table(self.idf_writer):
                 b.savecopy(backup_path)
             self.idf_backup_path.append(os.path.abspath(backup_path))
         if len(self.idf_backup_path) == 1:
@@ -5335,13 +5452,13 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         if reduce_sim_time or force_temp_copy:
             from besos.eppy_funcs import get_building
 
-            from accim.sim.accis import numbers_as_text, numbers_with_all_digits
+            from accim.sim.accis import numbers_as_text, numbers_with_all_digits, units_from_table
 
             idf_id = self._get_idf_identifier(selected_building, selected_idx)
             safe_idf_id = re.sub(r'[^A-Za-z0-9_.-]+', '_', idf_id)
             temp_path = f'{temp_prefix}_{selected_idx}_{safe_idf_id}.idf'
             # The copy keeps all the digits of the numbers of the model (since accim 1.2.0)
-            with numbers_with_all_digits():
+            with numbers_with_all_digits(), units_from_table(self.idf_writer):
                 selected_building.savecopy(temp_path)
             with numbers_as_text(only_wide=True):
                 building_for_testsim = get_building(temp_path)
@@ -5484,11 +5601,17 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             temp_prefix='temp_reduced_runtime',
         )
         try:
-            available_outputs = print_available_outputs_mod(
-                building_for_testsim,
-                out_dir='available_outputs',
-                keep_out_dir=keep_available_outputs,
-            )
+            # Only the names of the outputs of this test simulation are read, which are the same without the hook of
+            # the setpoints of the model (those of the SET): EnergyPlus alone runs it, several times faster. BESOS
+            # writes its model with eppy as idf_writer says, without the schedules of the outputs of the model, whose
+            # lines of the ESO file it does not read (print_available_outputs_mod; the model keeps them)
+            with _without_setpoint_hooks():
+                available_outputs = print_available_outputs_mod(
+                    building_for_testsim,
+                    out_dir='available_outputs',
+                    keep_out_dir=keep_available_outputs,
+                    idf_writer=self.idf_writer,
+                )
         finally:
             if temp_path is not None:
                 try:
@@ -5665,7 +5788,10 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         :param prefer: 'testsimeplus' (default) uses a lightweight EnergyPlus run via
             a lightweight EnergyPlus test simulation; 'rdd_mdd' reads `available_outputs/eplusout.rdd`
             and `available_outputs/eplusout.mdd` when available, otherwise generates
-            them with a reduced test simulation and parses them directly.
+            them with a reduced test simulation and parses them directly. Since accim 1.2.0, the copy of
+            the model of the test simulation has the ``Output:Variable`` objects without their schedule
+            (their field Schedule Name), whose lines of the ESO file besos does not read: the model keeps
+            its schedules.
         :param refresh: when False, reuse cached results in ``self.available_outputs_``.
         :param idf_scope: IDFs to discover. Defaults to 'all'. Use 'first', an index,
             an IDF name, or a list of selectors to run fewer test simulations.
@@ -5757,12 +5883,18 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
 
                     run_error = None
                     try:
-                        run_building(
-                            building_for_testsim,
-                            out_dir=out_dir,
-                            epw=self.epws[0],
-                            stdout_mode='Verbose',
-                        )
+                        # Only the RDD and MDD files of this test simulation are read, which are the same without
+                        # the hook of the setpoints of the model (those of the SET). BESOS writes its model with
+                        # eppy as idf_writer says, without the schedules of the outputs of the model, whose lines
+                        # of the ESO file it does not read (it would warn about a file that is not used here)
+                        with _without_setpoint_hooks(), accis.units_from_table(self.idf_writer), \
+                                _outputs_without_schedule(building_for_testsim):
+                            run_building(
+                                building_for_testsim,
+                                out_dir=out_dir,
+                                epw=self.epws[0],
+                                stdout_mode='Verbose',
+                            )
                     except Exception as exc:
                         run_error = exc
 
@@ -6353,7 +6485,8 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
 
         return report
 
-    def set_output_readers(self, df_output_variable: pd.DataFrame=None, df_output_meter: pd.DataFrame=None):
+    def set_output_readers(self, df_output_variable: pd.DataFrame=None, df_output_meter: pd.DataFrame=None,
+                           readers: list = None):
         """Registers the besos output readers (VariableReader/MeterReader) used to collect
         results during parametric or optimisation runs. This method does NOT modify the
         IDFs; use ``set_output_variables_to_idf``/``set_output_meters_to_idf`` for that.
@@ -6369,6 +6502,12 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             returned in key ``variables`` from method discover_available_outputs()
         :param df_output_meter: a pandas DataFrame containing the Output:Meter objects, similar to that one
             returned in key ``meters`` from method discover_available_outputs()
+        :param readers: other readers of besos, as objects (since 2026-12-12), which follow those of the data frames
+            in the outputs of the problem, in their order: the objectives of an optimisation that read several
+            outputs in each evaluation, such as ``SetComfort`` and ``WorstPeriodDeviation`` of
+            :mod:`accim.parametric_and_optimisation.objectives`, which the simulations of
+            ``run_parametric_simulation`` cannot read (a ``ValueError``).
+        :raises TypeError: If ``readers`` is not a list of readers of besos.
 
         Usage
         -----
@@ -6378,6 +6517,11 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         --------
         result = self.set_output_readers(df_output_variable=..., df_output_meter=...)
         """
+        if readers is None:
+            readers = []
+        elif not isinstance(readers, (list, tuple)) or not all(isinstance(reader, Objective) for reader in readers):
+            raise TypeError('readers must be a list of readers of besos (MeterReader, VariableReader, or the readers '
+                            'of accim.parametric_and_optimisation.objectives), given as objects.')
         # Work on copies so the caller's DataFrames are never mutated.
         if df_output_variable is not None:
             df_output_variable = df_output_variable.copy()
@@ -6415,7 +6559,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
                     objs_variables.append(VariableReader(key_value=df_output_variable.loc[i, 'key_value'], variable_name=df_output_variable.loc[i, 'variable_name'], frequency=df_output_variable.loc[i, 'frequency'], name=df_output_variable.loc[i, 'output_name'], func=output_func))
                 else:
                     objs_variables.append(VariableReader(key_value=df_output_variable.loc[i, 'key_value'], variable_name=df_output_variable.loc[i, 'variable_name'], frequency=df_output_variable.loc[i, 'frequency'], name=df_output_variable.loc[i, 'output_name']))
-        self.sim_outputs = objs_meters + objs_variables
+        self.sim_outputs = objs_meters + objs_variables + list(readers)
 
     def set_outputs_for_simulation(self, df_output_variable: pd.DataFrame=None, df_output_meter: pd.DataFrame=None):
         """Deprecated alias. Use set_output_readers instead.
@@ -6467,6 +6611,14 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             available_params = [i for i in params_dicts.apmv_setpoints_params.keys()]
         elif getattr(self, 'is_epmv_setpoints', False):
             available_params = [i for i in params_dicts.epmv_setpoints_params.keys()]
+        elif getattr(self, 'is_set_setpoints', False):
+            available_params = [i for i in params_dicts.set_setpoints_params.keys()]
+        elif getattr(self, 'is_sun2026_setpoints', False):
+            available_params = [i for i in params_dicts.sun2026_setpoints_params.keys()]
+        elif getattr(self, 'is_athb_setpoints', False):
+            available_params = [i for i in params_dicts.athb_setpoints_params.keys()]
+        elif getattr(self, 'is_pmv_hook_setpoints', False):
+            available_params = [i for i in params_dicts.pmv_hook_setpoints_params.keys()]
         else:
             available_params = []
         return available_params
@@ -6626,6 +6778,12 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         elif self.is_accim_predef_model and len(accis_params_dict) > 0:
             if descriptors_has_range:
                 raise KeyError('Accim predefined models approach is only valid with options descriptors.')
+        elif getattr(self, 'is_hook_setpoints', False):
+            # The parameters of the setpoints of a hook (those of the SET, of the ATHB and of the PMV) are tried in a
+            # copy of each model, so that those that a model cannot take are found now and not in the first
+            # simulation (since accim 1.2.0)
+            set_setpoints.check_parameters([b for b in (self.buildings or [self.building]) if b is not None],
+                                           accis_params_dict)
         if not (descriptors_has_options or descriptors_has_range):
             parameters_list = []
         else:
@@ -6665,7 +6823,11 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
           ``sampling_full_factorial`` and ``sampling_custom`` drop the combinations outside the
           band from ``parameters_values_df`` (they are kept in ``mn_filter_excluded_df``), and
           ``run_parametric_simulation`` never simulates them. Sobol and Morris samples are not
-          filtered, because the sensitivity analysis needs the complete sample.
+          filtered, because the sensitivity analysis needs the complete sample:
+          ``run_parametric_simulation`` simulates their plans whole (since accim 1.2.0, in which
+          the plan says its sampling; before, their rows outside the band were dropped there).
+          A plan that does not say its sampling (one read from a CSV file, for instance) is
+          filtered as any other, also when its rows are those of a plan of Sobol or of Morris.
         - Optimisation: ``run_optimisation`` maps the custom_intercept proposed by the algorithm linearly
           from its range onto the interval of n inside the band for the proposed custom_slope, so
           every evaluated combination lies inside the band. The results show the simulated n.
@@ -6748,6 +6910,20 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         mn_filter = getattr(self, 'mn_filter', None)
         if mn_filter is None or not isinstance(df, pd.DataFrame) or df.empty:
             return df
+        df = self._drop_sampling_of_other_rows(df, context=context)
+        if sampling_plans.is_sensitivity_plan(df):
+            # A plan of sampling_sobol or of sampling_morris (it says so since accim 1.2.0) is simulated whole, as
+            # those methods warn: the sensitivity analysis needs every row of it
+            warnings.warn(
+                f'{context}: the m-n filter is not applied to the plan of '
+                f'sampling_{sampling_plans.sampling_of(df)["method"]}, because the sensitivity analysis needs the '
+                'complete sample.',
+                UserWarning,
+            )
+            if store_excluded:
+                # None of its rows is excluded: those of the plan before are not of this one
+                self.mn_filter_excluded_df = None
+            return df
         if 'custom_slope' not in df.columns or 'custom_intercept' not in df.columns:
             warnings.warn(
                 f'{context}: the m-n filter is set, but the plan has no custom_slope and custom_intercept columns; '
@@ -6773,6 +6949,56 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         if kept.empty:
             raise ValueError(f'{context}: all (custom_slope, custom_intercept) combinations are outside the m-n band.')
         return kept
+
+    def _drop_sampling_of_other_rows(self, df: pd.DataFrame, context: str) -> pd.DataFrame:
+        """Takes from a plan the sampling that it says, when its rows are not those of the plan of that sampling.
+
+        pandas keeps the attrs of a table in the tables made from it, so the rows chosen from a plan of
+        ``sampling_sobol`` or of ``sampling_morris`` still say that sampling: the m-n filter would not be applied to
+        them, and their results would be analysed as those of the plan. Such a plan is taken as one that does not
+        say its sampling, with a warning (since accim 1.2.0).
+
+        Parameters
+        ----------
+        df : pd.DataFrame
+            Simulation plan.
+        context : str
+            Label used in the warning.
+
+        Returns
+        -------
+        pd.DataFrame
+            df, or a copy of it without ``attrs['sampling']`` if it has not as many rows as the plan of that
+            sampling for each building and weather file (``sampling_plans.has_the_rows_of_its_plan``).
+
+        Usage
+        -----
+        Internal helper used by ``sampling_custom``, the m-n filter and ``run_parametric_simulation``.
+
+        Examples
+        --------
+        df = self._drop_sampling_of_other_rows(df, context='sampling_custom')
+        """
+        # The parameters of the plan: the inputs of the problem, but for the building (that of a session loaded from
+        # the results of several buildings has it among them)
+        num_vars = sampling_plans.number_of_parameters(self._get_problem_input_names())
+        if not isinstance(df, pd.DataFrame) or num_vars == 0:
+            return df
+        if sampling_plans.has_the_rows_of_its_plan(df, num_vars):
+            return df
+        sampling = sampling_plans.sampling_of(df)
+        found = ', '.join(str(rows) for rows in sorted(set(sampling_plans.rows_of_each_group(df))))
+        warnings.warn(
+            f'{context}: the plan says that sampling_{sampling["method"]}(num_samples={sampling["num_samples"]}) '
+            f'drew it, but it has {found} rows for each building and weather file, not the '
+            f'{sampling_plans.plan_rows(sampling, num_vars)} of that plan (rows were removed or added). It is taken '
+            'as a plan that does not say its sampling: the m-n filter, if one is set, is applied to it, and its '
+            'results do not say a sampling.',
+            UserWarning,
+        )
+        df = df.copy()
+        del df.attrs[sampling_plans.ATTR]
+        return df
 
     def _apply_mn_filter_to_samples(self, context: str) -> None:
         """Applies the m-n filter to ``parameters_values_df`` after sampling.
@@ -6880,6 +7106,8 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
                 'complete sample.',
                 UserWarning,
             )
+            # None of the rows of this plan is excluded: those of the plan before are not of this one
+            self.mn_filter_excluded_df = None
 
     def _build_mn_filter_mapping(self):
         """Builds the mapping of custom_intercept into the m-n band used by ``run_optimisation``.
@@ -6997,18 +7225,28 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             parameters_values_df = pd.DataFrame()
         else:
             parameters_values_df = make_all_combinations(parameters_values)
-            if self.is_accim_predef_model or self.is_accim_custom_model:
+            if (self.is_accim_predef_model or self.is_accim_custom_model
+                    or getattr(self, 'is_hook_setpoints', False)):
                 # The combinations that are not valid (also a minimum heating setpoint that is not lower than the
-                # maximum cooling setpoint, since accim 1.2.0)
+                # maximum cooling setpoint, since accim 1.2.0; and, with the setpoints of a hook, a heating setpoint
+                # of the SET, of the ATHB or of the PMV that is not lower than the cooling one)
                 parameters_values_df = bf_accim.drop_invalid_param_combinations(parameters_values_df)
         self.parameters_values_df = parameters_values_df
         self._apply_mn_filter_to_samples('sampling_full_set')
+        sampling_plans.record_sampling(self.parameters_values_df, 'full_set')
 
     def sampling_custom(self, custom_plan: Union[List[dict], dict, pd.DataFrame]):
         """Sets a custom simulation plan.
         :param custom_plan: A pandas DataFrame, a list of dictionaries, or a dictionary mapping IDFs to EPWs.
             Example list: [{'idf': 'Building_A', 'epw': 'seville.epw'}, {'idf': 'Building_B', 'epw': 'madrid.epw'}]
             Example dict: {'Building_A': 'seville.epw', 'Building_B': ['madrid_2024.epw', 'madrid_2025.epw']}
+
+        A plan given as a DataFrame keeps its attrs, so one drawn by another sampling method (of this object or of
+        another one) still says its sampling (``custom_plan.attrs['sampling']``, since accim 1.2.0), which
+        ``run_sensitivity_analysis`` reads from the results; the sampling of the other plans is not known. The rows
+        chosen from a plan of ``sampling_sobol`` or of ``sampling_morris`` say its sampling too (pandas keeps the
+        attrs), and are not that plan: a table that has not as many rows as the plan that it says, for each building
+        and weather file, is taken as a plan that does not say its sampling, with a warning.
         
         Usage
         -----
@@ -7032,6 +7270,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         # A plan with the parameter names of accim 0.x keeps working, with a DeprecationWarning
         self.parameters_values_df = params_dicts.rename_legacy_parameter_columns(
             self.parameters_values_df, 'custom_plan')
+        self.parameters_values_df = self._drop_sampling_of_other_rows(self.parameters_values_df, 'sampling_custom')
         self._apply_mn_filter_to_samples('sampling_custom')
 
     def _expand_samples_with_buildings_and_epws(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -7091,6 +7330,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             raise KeyError('sampling_full_factorial method can only be used with range descriptors.')
         self.parameters_values_df = self._expand_samples_with_buildings_and_epws(parameters_values_df)
         self._apply_mn_filter_to_samples('sampling_full_factorial')
+        sampling_plans.record_sampling(self.parameters_values_df, 'full_factorial', level=level)
 
     def sampling_lhs(self, num_samples: int, mn_filter_mode: str = 'inside'):
         """Uses Latin Hypercube Sampling to make samples, where the total number is specified in the num_samples argument,
@@ -7122,9 +7362,15 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             parameters_values_df = self._sample_mn_inside_band(parameters_values_df, context='sampling_lhs')
         self.parameters_values_df = self._expand_samples_with_buildings_and_epws(parameters_values_df)
         self._apply_mn_filter_to_samples('sampling_lhs')
+        sampling_plans.record_sampling(self.parameters_values_df, 'lhs', num_samples=num_samples)
 
     def _get_salib_problem(self) -> dict:
         """Internal method to build the SALib problem dictionary based on besos parameters.
+
+        Its bounds are the ranges of the parameters of the problem of the session, that of ``set_problem``. A session
+        without that problem (one that only loaded results has, at most, the stand-in of ``load_outputs_parametric``,
+        with the names of the parameters and of the outputs alone) gets a ``ValueError`` that says what it lacks
+        (since accim 1.2.0; before, an ``AttributeError`` that did not).
         
         Usage
         -----
@@ -7134,10 +7380,22 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         --------
         result = self._get_salib_problem()
         """
+        try:
+            inputs = self.problem.inputs
+        except AttributeError:
+            # No problem of besos in the session: at most, the stand-in of load_outputs_parametric, with the names alone
+            raise ValueError(
+                'The samplings and the sensitivity analysis of Sobol and of Morris need the ranges of the parameters, '
+                'and this session lacks the problem that holds them: set_problem() makes it from the parameters of '
+                'set_parameters() and the outputs of set_output_readers(), and a session that only loads results '
+                '(load_outputs_parametric()) has, at most, the names of their parameters and of their outputs. Set '
+                'the parameters of the study with their ranges, its outputs and its problem in this session with '
+                'those three methods, as before the simulations, and call the method again: the results that the '
+                'session loaded stay.') from None
         names = self.problem.names('inputs')
         bounds = []
         from besos.parameters import RangeParameter
-        for inp in self.problem.inputs:
+        for inp in inputs:
             desc = inp.value_descriptors[0]
             if not isinstance(desc, RangeParameter):
                 raise ValueError(f'Parameter {inp.name} must be a RangeParameter for Sensitivity Analysis.')
@@ -7145,14 +7403,22 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         problem = {'num_vars': len(names), 'names': names, 'bounds': bounds}
         return problem
 
-    def sampling_sobol(self, num_samples: int=128):
+    def sampling_sobol(self, num_samples: int=128, seed: Optional[int]=None):
         """Uses Saltelli's extension of the Sobol sequence to generate samples for Sensitivity Analysis.
         The samples are saved into a pandas DataFrame, stored in an internal variable named parameters_values_df.
         Requires SALib to be installed.
+
+        Since accim 1.2.0, the plan is drawn with ``SALib.sample.sobol`` (``SALib.sample.saltelli``, which accim used
+        before, is deprecated in SALib): its Sobol sequence is scrambled, so the plan is another one in each call
+        unless a ``seed`` is given, and it is not that of accim 1.1.0 for the same ``num_samples``. The plan says its
+        sampling (``parameters_values_df.attrs['sampling']``), which ``run_parametric_simulation`` copies to its
+        results and ``run_sensitivity_analysis`` reads there.
         
         :param num_samples: an integer; represents the number of samples to generate.
             The total number of samples generated will be num_samples * (2 * num_vars + 2).
             For Sobol, num_samples should preferably be a power of 2 (e.g. 64, 128, 256, 512, 1024).
+        :param seed: an integer, with which the plan is the same in every call; None (default) for another plan in
+            each call.
         
         Usage
         -----
@@ -7160,28 +7426,37 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         
         Examples
         --------
-        result = self.sampling_sobol(num_samples=...)
+        result = self.sampling_sobol(num_samples=..., seed=...)
         """
         if not self.descriptors_has_range:
             raise KeyError('sampling_sobol method can only be used with range descriptors.')
         try:
-            from SALib.sample import saltelli
+            from SALib.sample import sobol as sobol_sampler
         except ImportError:
-            raise ImportError('SALib is required for Sensitivity Analysis. Install it with: pip install SALib')
+            raise ImportError('SALib (with its module SALib.sample.sobol) is required for Sensitivity Analysis. '
+                              'Install or update it with: pip install --upgrade SALib')
         problem = self._get_salib_problem()
-        samples = saltelli.sample(problem, num_samples)
+        samples = sobol_sampler.sample(problem, num_samples, calc_second_order=True, seed=seed)
         parameters_values_df = pd.DataFrame(samples, columns=problem['names'])
         self.parameters_values_df = self._expand_samples_with_buildings_and_epws(parameters_values_df)
+        sampling_plans.record_sampling(self.parameters_values_df, 'sobol', num_samples=num_samples,
+                                       calc_second_order=True, seed=sampling_plans.seed_of_record(seed))
         self._warn_mn_filter_not_applied('sampling_sobol')
 
-    def sampling_morris(self, num_samples: int=100, num_levels: int=4):
+    def sampling_morris(self, num_samples: int=100, num_levels: int=4, seed: Optional[int]=None):
         """Uses Morris' method to generate samples for Sensitivity Analysis.
         The samples are saved into a pandas DataFrame, stored in an internal variable named parameters_values_df.
         Requires SALib to be installed.
+
+        The trajectories are random: the plan is another one in each call unless a ``seed`` is given (since accim
+        1.2.0). The plan says its sampling and its number of levels (``parameters_values_df.attrs['sampling']``), which
+        ``run_parametric_simulation`` copies to its results and ``run_sensitivity_analysis`` reads there.
         
         :param num_samples: an integer; represents the number of trajectories (N).
             The total number of samples generated will be num_samples * (num_vars + 1).
         :param num_levels: number of grid levels.
+        :param seed: an integer, with which the plan is the same in every call; None (default) for another plan in
+            each call.
         
         Usage
         -----
@@ -7189,7 +7464,7 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         
         Examples
         --------
-        result = self.sampling_morris(num_samples=..., num_levels=...)
+        result = self.sampling_morris(num_samples=..., num_levels=..., seed=...)
         """
         if not self.descriptors_has_range:
             raise KeyError('sampling_morris method can only be used with range descriptors.')
@@ -7198,9 +7473,12 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         except ImportError:
             raise ImportError('SALib is required for Sensitivity Analysis. Install it with: pip install SALib')
         problem = self._get_salib_problem()
-        samples = morris_sampler.sample(problem, N=num_samples, num_levels=num_levels)
+        seed = sampling_plans.seed_of_call(seed)
+        samples = morris_sampler.sample(problem, N=num_samples, num_levels=num_levels, seed=seed)
         parameters_values_df = pd.DataFrame(samples, columns=problem['names'])
         self.parameters_values_df = self._expand_samples_with_buildings_and_epws(parameters_values_df)
+        sampling_plans.record_sampling(self.parameters_values_df, 'morris', num_samples=num_samples,
+                                       num_levels=num_levels, seed=sampling_plans.seed_of_record(seed))
         self._warn_mn_filter_not_applied('sampling_morris')
 
     # ------------------------------------------------------------------
@@ -8175,10 +8453,17 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         b = building if building is not None else self.building
         # The copies that BESOS simulates keep all the digits of the numbers of the model (since accim 1.2.0)
         _ensure_run_building_writes_all_digits()
+        # The models whose setpoints are those of a hook (those of the SET) are simulated with it (since accim 1.2.0)
+        _ensure_run_energyplus_runs_setpoint_hooks()
         problem = _problem_for_evaluator(self.problem)
         evaluator = EvaluatorEP(problem=problem, building=b, epw=epw, out_dir=out_dir)
+        # How eppy writes the models of its evaluations, also in the processes of platypus (_patched_eval_func)
+        evaluator._accim_idf_writer = self.idf_writer
+        # The IDD of the model, which eppy keeps in the class of the model of each process: those of platypus read it
+        # (_patched_eval_func), for the modifiers that add objects to the model (the schedules of the People objects)
+        evaluator._accim_iddname = getattr(type(b), 'iddname', None)
         # BESOS sets up the inputs, outputs and constraints of the problem with the model of the evaluator, not its
-        # add_outputs: the readers with a setup of their own (WorstPeriodDeviation) are set up here
+        # add_outputs: the readers with a setup of their own (WorstPeriodDeviation, SetComfort) are set up here
         for reader in _readers_with_model_state(getattr(problem, 'add_outputs', None)):
             reader.setup(b)
         return evaluator
@@ -8220,17 +8505,19 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         outputs = self._run_evaluator_df_apply(evaluator, df, keep_input=True, keep_dirs=False, processes=1)
         """
         if len(self._get_problem_input_names()) > 0:
-            return evaluator.df_apply(
-                df=df,
-                keep_input=keep_input,
-                keep_dirs=keep_dirs,
-                processes=processes,
-            )
+            with accis.units_from_table(self.idf_writer):
+                return evaluator.df_apply(
+                    df=df,
+                    keep_input=keep_input,
+                    keep_dirs=keep_dirs,
+                    processes=processes,
+                )
 
         rows = []
         output_names = evaluator.problem.names('outputs')
         for (_, row) in df.iterrows():
-            result = evaluator(row, keep_dirs=keep_dirs)
+            with accis.units_from_table(self.idf_writer):
+                result = evaluator(row, keep_dirs=keep_dirs)
             if not isinstance(result, (list, tuple)):
                 result = (result,)
             result_dict = {
@@ -8346,12 +8633,12 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
 
         for idx, obj in enumerate(readers):
             if _readers_with_model_state([obj]):
-                # Its worker would rebuild it as a plain VariableReader (the sum of the daily values) without its setup
+                # Its worker would rebuild it as a plain VariableReader (the sum of the values of its first output)
+                # without its setup
                 raise ValueError(
                     f"{getattr(obj, 'name', obj)}: the simulations of run_parametric_simulation cannot read a "
-                    f"WorstPeriodDeviation, a reader that the evaluators of run_optimisation set up with their models "
-                    f"(as a constraint or an add_output); after the simulations, period_deviations of "
-                    f"accim.data.postprocessing.long_term_discomfort gives the deviations of each period.")
+                    f"{type(obj).__name__}, a reader that the evaluators of run_optimisation set up with their models "
+                    f"(as an objective, a constraint or an add_output); {obj.PARAMETRIC_ALTERNATIVE}")
             output_name = output_names[idx] if idx < len(output_names) else getattr(obj, 'name', None)
             # BESOS EPReader stores the reducer in `_process` (not `func`).
             # Keep fallbacks for compatibility with any custom reader wrappers.
@@ -9074,6 +9361,9 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         worker_kwargs = {'additional_params': additional_params} if additional_params else {}
         if registered_comfort_standards():
             worker_kwargs['comfort_standards'] = list(registered_comfort_standards().values())
+        # And how eppy writes the models, if it is not the default of the workers
+        if self.idf_writer != accis.IDF_WRITERS[0]:
+            worker_kwargs['idf_writer'] = self.idf_writer
 
         # What identifies the tasks besides their parameters, for the checkpoints: the contents of the IDF and the
         # EPW (computed once for each file) and the names of the outputs
@@ -9751,7 +10041,17 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             # A plan with the parameter names of accim 0.x keeps working, with a DeprecationWarning
             df = params_dicts.rename_legacy_parameter_columns(df, "The plan 'df'")
 
+        # The sampling of the plan, if it says it (since accim 1.2.0): the results keep it for the sensitivity analysis.
+        # The rows chosen from a plan of Sobol or of Morris say its sampling too (pandas keeps the attrs) and are not
+        # that plan: theirs is taken as one that does not say it
+        df = self._drop_sampling_of_other_rows(df, context='run_parametric_simulation')
+        plan_sampling = sampling_plans.sampling_of(df)
         df = self._filter_plan_by_mn_filter(df, context='run_parametric_simulation')
+        if getattr(self, 'is_hook_setpoints', False):
+            # The hook of the rows whose setpoints (those of the SET, of the ATHB or of the PMV) cross each other
+            # cannot be made: they are found before the simulations, since theirs would fail after those of the rows
+            # before them (since accim 1.2.0)
+            set_setpoints.check_plan(df, self.buildings)
 
         out_dir = self._resolve_results_out_dir(
             out_dir=out_dir,
@@ -9858,6 +10158,15 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
                         UserWarning,
                     )
                     df = checkpoint_input_plan
+                    plan_sampling = sampling_plans.sampling_of(df)
+            elif plan_sampling is None:
+                # The same plan, read from a file that has not its attrs: its sampling is that of the checkpoint
+                plan_sampling = sampling_plans.sampling_of(checkpoint_input_plan)
+
+        if plan_sampling is not None and sampling_plans.sampling_of(df) != plan_sampling:
+            # The plan of the checkpoints says its sampling too
+            df = df.copy()
+            df.attrs[sampling_plans.ATTR] = dict(plan_sampling)
 
         grouped_dfs = self._prepare_dataframe_for_buildings(df=df, epws=epws)
         
@@ -10192,6 +10501,9 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         elif hasattr(self, 'parameters_names') and hasattr(self, 'outputs_names'):
             outputs_param_simulation.attrs['parameters_names'] = self.parameters_names + self._get_external_input_names()
             outputs_param_simulation.attrs['outputs_names'] = self.outputs_names
+        if plan_sampling is not None:
+            # The sampling of the plan (since accim 1.2.0), which run_sensitivity_analysis reads from the results
+            outputs_param_simulation.attrs[sampling_plans.ATTR] = dict(plan_sampling)
             
         self.outputs_param_simulation = outputs_param_simulation
         # The new results are in J, even if the previous ones were normalised.
@@ -10251,6 +10563,12 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
         """Loads outputs of a previous parametric simulation from a CSV, Pickle, or JSON file.
         This allows you to resume a parametric session without rerunning the simulations.
         It also refreshes ``self.simulation_summary`` for quick inspection.
+
+        The sensitivity analysis of the loaded results (``run_sensitivity_analysis`` and
+        ``run_sensitivity_analysis_by_epw``) also needs the ranges of the parameters, which the results do not keep:
+        give the session the parameters, the outputs and the problem of the study (``set_parameters``,
+        ``set_output_readers`` and ``set_problem``, as before the simulations), before or after this method. In a
+        session without them, the analysis raises a ``ValueError`` that says so.
         
         :param csv_path: path to the CSV file containing parametric simulation results.
         :param pickle_path: path to the Pickle file containing parametric simulation results (recommended).
@@ -11499,6 +11817,12 @@ class SimulationBase(AnalysisMixin, PlottingMixin):
             else:
                 merged_df = pd.concat([self_df, other_df], ignore_index=True)
                 merged_df.attrs.update(self_df.attrs)   # self attrs win
+                # ... but for the sampling of the plan (since accim 1.2.0): the rows of two plans are those of plans
+                # of a sampling only if both were drawn with it, and are not those of the plan of either
+                merged_df.attrs.pop(sampling_plans.ATTR, None)
+                merged_sampling = sampling_plans.merged_sampling(self_df, other_df)
+                if merged_sampling is not None:
+                    merged_df.attrs[sampling_plans.ATTR] = merged_sampling
                 setattr(self, attr, merged_df)
 
         # ── Merge scalar / dict metadata ───────────────────────────────────────
@@ -13592,7 +13916,9 @@ class ParametricSimulation(SimulationBase):
             self,
             buildings: Union[Any, List] = None,
             epws: list = None,
-            parameters_type: Literal['accim custom model', 'accim predefined model', 'apmv setpoints', 'epmv setpoints', None] = None,
+            parameters_type: Literal['accim custom model', 'accim predefined model', 'apmv setpoints', 'epmv setpoints',
+                                     'set setpoints', 'sun2026 setpoints', 'athb setpoints', 'pmv hook setpoints',
+                                     None] = None,
             output_type: Literal['standard', 'custom', 'detailed', 'simplified'] = 'standard',
             keep_existing_outputs: bool = True,
             output_frequencies: List[allowed_output_freqs] = ['hourly'],
@@ -13618,13 +13944,17 @@ class ParametricSimulation(SimulationBase):
             existing_hvac_radiant_setpoints: bool = True,
             report_long_term_discomfort: bool = False,
             long_term_range: Optional[Sequence[Any]] = None,
+            setpoints_arguments: Optional[dict] = None,
+            idf_writer: str = 'eppy_units_table',
     ):
         """Initialize a parametric simulation.
         
         :param buildings: one BESOS/eppy IDF object or a list of IDF objects.
         :param epws: one EPW filename or a list of EPW filenames.
         :param parameters_type: parameter workflow to prepare: accim custom model,
-            accim predefined model, apmv setpoints, epmv setpoints, or None.
+            accim predefined model, apmv setpoints, epmv setpoints, set setpoints, sun2026 setpoints, athb setpoints
+            or pmv hook setpoints (the setpoints of the SET, of comfort standard 24, of the ATHB and of the PMV of a
+            hook, since accim 1.2.0: see ``SimulationBase``), or None.
         :param output_type: output selection preset used by addAccis.
         :param keep_existing_outputs: keep existing IDF output objects when addAccis runs.
         :param output_frequencies: output frequencies requested from EnergyPlus.
@@ -13639,7 +13969,9 @@ class ParametricSimulation(SimulationBase):
         :param vrf_eer: forwarded to ``accim.sim.accis.add_accis_to_idf``.
         :param vrf_cop: forwarded to ``accim.sim.accis.add_accis_to_idf``.
         :param hvac_zone_map: forwarded to ``accim.sim.accis.add_accis_to_idf``.
-        :param bypass_add_accis: skip addAccis/apply_apmv_setpoints preparation.
+        :param bypass_add_accis: skip addAccis/apply_apmv_setpoints preparation (with set setpoints, sun2026
+            setpoints, athb setpoints and pmv hook setpoints, the models then have the ACCIS, and those without the
+            setpoints get them: see ``SimulationBase``).
         :param building: legacy alias for buildings, accepted for backward compatibility.
         :param accim_results_root: optional base directory used to resolve
             relative output directories.
@@ -13666,7 +13998,19 @@ class ParametricSimulation(SimulationBase):
             its Table B.5, by the running mean outdoor temperature of each timestep
             (:func:`accim.sim.ems.long_term_discomfort.long_term_limits`); a ``ValueError`` with 'apmv setpoints'
             and 'epmv setpoints', whose range is that of their setpoints.
-        
+        :param setpoints_arguments: with 'set setpoints', 'sun2026 setpoints', 'athb setpoints' and 'pmv hook
+            setpoints' (since accim 1.2.0), a dictionary with the arguments of
+            ``accim.sim.comfort_hooks.apply_set_setpoints``, ``apply_sun2026_setpoints``, ``apply_athb_setpoints`` or
+            ``apply_pmv_hook_setpoints`` (but
+            for the model and ``output_frequencies``), the values of the models that the parameters of the study do
+            not change, such as ``{'set_cooling_setpoint': 27, 'set_heating_setpoint': 21, 'met': 1.1, 'clo': 0.5,
+            'air_speed': 0.1}`` or ``{'ems_fallback': True}``; None for the defaults of the function (see
+            ``SimulationBase``).
+        :param idf_writer: how eppy writes the models of the simulations (since accim 1.2.0): 'eppy_units_table'
+            (the default), with the units of the fields read from a table, which with eppy 0.6 writes the same files
+            in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is (see
+            ``SimulationBase``).
+
         Usage
         -----
         Use `ParametricSimulation.__init__` within ACCIM parametric and optimisation workflows.
@@ -13704,6 +14048,8 @@ class ParametricSimulation(SimulationBase):
             existing_hvac_radiant_setpoints=existing_hvac_radiant_setpoints,
             report_long_term_discomfort=report_long_term_discomfort,
             long_term_range=long_term_range,
+            setpoints_arguments=setpoints_arguments,
+            idf_writer=idf_writer,
         )
         # Parametric-specific attributes
         self.outputs_param_simulation = None
@@ -13794,7 +14140,9 @@ class OptimisationSimulation(SimulationBase):
             self,
             buildings: Union[Any, List] = None,
             epws: list = None,
-            parameters_type: Literal['accim custom model', 'accim predefined model', 'apmv setpoints', 'epmv setpoints', None] = None,
+            parameters_type: Literal['accim custom model', 'accim predefined model', 'apmv setpoints', 'epmv setpoints',
+                                     'set setpoints', 'sun2026 setpoints', 'athb setpoints', 'pmv hook setpoints',
+                                     None] = None,
             output_type: Literal['standard', 'custom', 'detailed', 'simplified'] = 'standard',
             keep_existing_outputs: bool = True,
             output_frequencies: List[allowed_output_freqs] = ['hourly'],
@@ -13820,13 +14168,17 @@ class OptimisationSimulation(SimulationBase):
             existing_hvac_radiant_setpoints: bool = True,
             report_long_term_discomfort: bool = False,
             long_term_range: Optional[Sequence[Any]] = None,
+            setpoints_arguments: Optional[dict] = None,
+            idf_writer: str = 'eppy_units_table',
     ):
         """Initialize an optimisation simulation.
         
         :param buildings: one BESOS/eppy IDF object or a list of IDF objects.
         :param epws: one EPW filename or a list of EPW filenames.
         :param parameters_type: parameter workflow to prepare: accim custom model,
-            accim predefined model, apmv setpoints, epmv setpoints, or None.
+            accim predefined model, apmv setpoints, epmv setpoints, set setpoints, sun2026 setpoints, athb setpoints
+            or pmv hook setpoints (the setpoints of the SET, of comfort standard 24, of the ATHB and of the PMV of a
+            hook, since accim 1.2.0: see ``SimulationBase``), or None.
         :param output_type: output selection preset used by addAccis.
         :param keep_existing_outputs: keep existing IDF output objects when addAccis runs.
         :param output_frequencies: output frequencies requested from EnergyPlus.
@@ -13841,7 +14193,9 @@ class OptimisationSimulation(SimulationBase):
         :param vrf_eer: forwarded to ``accim.sim.accis.add_accis_to_idf``.
         :param vrf_cop: forwarded to ``accim.sim.accis.add_accis_to_idf``.
         :param hvac_zone_map: forwarded to ``accim.sim.accis.add_accis_to_idf``.
-        :param bypass_add_accis: skip addAccis/apply_apmv_setpoints preparation.
+        :param bypass_add_accis: skip addAccis/apply_apmv_setpoints preparation (with set setpoints, sun2026
+            setpoints, athb setpoints and pmv hook setpoints, the models then have the ACCIS, and those without the
+            setpoints get them: see ``SimulationBase``).
         :param building: legacy alias for buildings, accepted for backward compatibility.
         :param accim_results_root: optional base directory used to resolve
             relative output directories.
@@ -13868,7 +14222,19 @@ class OptimisationSimulation(SimulationBase):
             its Table B.5, by the running mean outdoor temperature of each timestep
             (:func:`accim.sim.ems.long_term_discomfort.long_term_limits`); a ``ValueError`` with 'apmv setpoints'
             and 'epmv setpoints', whose range is that of their setpoints.
-        
+        :param setpoints_arguments: with 'set setpoints', 'sun2026 setpoints', 'athb setpoints' and 'pmv hook
+            setpoints' (since accim 1.2.0), a dictionary with the arguments of
+            ``accim.sim.comfort_hooks.apply_set_setpoints``, ``apply_sun2026_setpoints``, ``apply_athb_setpoints`` or
+            ``apply_pmv_hook_setpoints`` (but
+            for the model and ``output_frequencies``), the values of the models that the parameters of the study do
+            not change, such as ``{'set_cooling_setpoint': 27, 'set_heating_setpoint': 21, 'met': 1.1, 'clo': 0.5,
+            'air_speed': 0.1}`` or ``{'ems_fallback': True}``; None for the defaults of the function (see
+            ``SimulationBase``).
+        :param idf_writer: how eppy writes the models of the simulations (since accim 1.2.0): 'eppy_units_table'
+            (the default), with the units of the fields read from a table, which with eppy 0.6 writes the same files
+            in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is (see
+            ``SimulationBase``).
+
         Usage
         -----
         Use `OptimisationSimulation.__init__` within ACCIM parametric and optimisation workflows.
@@ -13906,6 +14272,8 @@ class OptimisationSimulation(SimulationBase):
             existing_hvac_radiant_setpoints=existing_hvac_radiant_setpoints,
             report_long_term_discomfort=report_long_term_discomfort,
             long_term_range=long_term_range,
+            setpoints_arguments=setpoints_arguments,
+            idf_writer=idf_writer,
         )
         # Optimization-specific attributes
         self.outputs_optimisation = None

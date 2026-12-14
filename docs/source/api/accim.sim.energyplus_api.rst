@@ -20,6 +20,14 @@ accim.sim.energyplus\_api.idf module
    :show-inheritance:
    :undoc-members:
 
+accim.sim.energyplus\_api.model\_hooks module
+---------------------------------------------
+
+.. automodule:: accim.sim.energyplus_api.model_hooks
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.energyplus\_api.runner module
 ---------------------------------------
 

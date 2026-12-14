@@ -8,11 +8,14 @@ of the comfort standards defined by their data (proposal B3).
 The built-in comfort standards (0 to 23, and the custom model, 99) have their EMS code in
 :mod:`accim.sim.ems.program_lines` and :mod:`accim.sim.ems.setpoint_lines`; that of JPN Aqilah 2025 (23, proposal B4
 and decisions D1 and D2 of the brief of 1.2.0), a comfort standard defined by its data (:func:`definition_of`), is
-added at the end of the chains of the others, which do not change. Comfort standard 24, INT Sun2026 SET (the causal
-SET model of Sun, Brager & Schiavon, 2026; task F1 of block F), has no EMS code: its setpoints are those of a hook of
-the backend of the Python API of EnergyPlus (:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`), so
-:class:`accim.sim.accis.AddAccis`, ``modify_accis``, the functions of the EMS code and ``compute_setpoints`` do not take
-it (:data:`HOOK_COMFORT_STANDARDS`). Other comfort standards can be defined by
+added at the end of the chains of the others, which do not change. The setpoints of comfort standard 24, INT Sun2026
+SET (the causal SET model of Sun, Brager & Schiavon, 2026; task F1 of block F), are those of a hook of the backend of
+the Python API of EnergyPlus (:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`), or of the feedback of the EMS
+that follows them: :class:`accim.sim.accis.AddAccis` writes it with the objects of both (since 2026-12-10; its EMS code
+is that of the timesteps in which neither gives the setpoints), and a zone cannot get it by changing its comfort
+standard only, so ``modify_accis``, the parameter of the comfort standard of the parametric module and
+``compute_setpoints`` without the setpoints of a hook do not take it (:data:`HOOK_COMFORT_STANDARDS`). Other comfort
+standards can be defined by
 their data, a :class:`ComfortStandardDefinition` (a comfort temperature that is a straight line of an outdoor metric
 of :mod:`accim.sim.ems.outdoor_metric`, its applicability limits, the offsets of its categories and its static
 setpoints; or several comfort temperatures and applicability limits, each one under a condition, as the regimes of the
@@ -203,10 +206,14 @@ COMFORT_STANDARDS: Dict[int, ComfortStandard] = {s.number: s for s in [
 ]}
 
 
-#: The comfort standards without EMS code, whose setpoints a hook of the backend of the Python API of EnergyPlus sets
+#: The comfort standards whose setpoints a hook of the backend of the Python API of EnergyPlus sets
 #: (:mod:`accim.sim.comfort_hooks`), and the function that prepares a model for them: 24, INT Sun2026 SET (task F1 of
-#: block F). :class:`accim.sim.accis.AddAccis`, ``modify_accis``, the functions of the EMS code
-#: (``print_setpoint_ems_code``...) and ``compute_setpoints`` do not take them (:func:`hook_comfort_standard_error`).
+#: block F). :class:`accim.sim.accis.AddAccis` writes them with the objects of that function and of its fallback of the
+#: EMS (the output IDFs of comfort standard 24, since 2026-12-10: before, it did not take it), whose EMS code is that
+#: of the timesteps in which neither gives the setpoints (:data:`accim.sim.ems.setast.HOOK_COMFORT_MODES`). A zone
+#: cannot get one of them by changing its comfort standard only: ``modify_accis`` and the parameter of the comfort
+#: standard of the parametric module do not take them (:func:`hook_comfort_standard_error`), nor does
+#: ``compute_setpoints`` without the setpoints of a hook.
 HOOK_COMFORT_STANDARDS = {24: 'accim.sim.comfort_hooks.apply_sun2026_setpoints'}
 
 #: The argument of the function of :data:`HOOK_COMFORT_STANDARDS` that also gives the model an EMS code whose setpoints
@@ -215,8 +222,9 @@ _EMS_FALLBACKS = {24: 'ems_fallback=True'}
 
 
 def hook_comfort_standard_error(number: Any) -> Optional[str]:
-    """The reason why a comfort standard has no EMS code (one of :data:`HOOK_COMFORT_STANDARDS`), for the messages of
-    the functions that write or read the EMS code; None for the other comfort standards."""
+    """The reason why a zone cannot get a comfort standard whose setpoints a hook sets (one of
+    :data:`HOOK_COMFORT_STANDARDS`) by changing its comfort standard only, for the messages of the functions that do
+    not take it; None for the other comfort standards."""
     try:
         function = HOOK_COMFORT_STANDARDS.get(number)
     except TypeError:
@@ -226,11 +234,10 @@ def hook_comfort_standard_error(number: Any) -> Optional[str]:
     standard = COMFORT_STANDARDS.get(number)
     fallback = _EMS_FALLBACKS.get(number)
     # With the fallback of the EMS, the model also runs with the EMS backend
-    also = (f' (or, with {fallback}, those of a feedback of the EMS that follows them, with which the EMS backend runs '
-            f'the model)' if fallback else '')
-    return (f'comfort standard {number} ({standard.title if standard else number}) has no EMS code: its setpoints are '
-            f'those of a hook of the backend of the Python API of EnergyPlus{also}. Generate the model with another '
-            f'comfort standard and prepare it with {function}')
+    also = f' and of the feedback of the EMS that follows them ({fallback})' if fallback else ''
+    return (f'comfort standard {number} ({standard.title if standard else number}) needs the objects of the hook of '
+            f'the backend of the Python API of EnergyPlus that sets its setpoints{also}: generate the model with '
+            f'AddAccis (comfort_standard=[{number}]), or with another comfort standard and prepare it with {function}')
 
 
 def get_comfort_standard(number: int) -> ComfortStandard:

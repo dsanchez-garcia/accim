@@ -100,6 +100,22 @@ accim.parametric\_and\_optimisation.plotting module
    :show-inheritance:
    :undoc-members:
 
+accim.parametric\_and\_optimisation.sampling\_plans module
+----------------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.sampling_plans
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.parametric\_and\_optimisation.set\_setpoints module
+---------------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.set_setpoints
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.parametric\_and\_optimisation.utils module
 ------------------------------------------------
 

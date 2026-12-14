@@ -210,7 +210,7 @@ How-to Guides:
 | Comfort standards defined by their data | `comfort_standards_registry/using_comfort_standard_registry.ipynb` | `comfort_standards_registry/` | 1 min (two simulations) |
 | Future weather files | `future_weather_files/using_morph_epws.ipynb` | `future_weather_files/` | 9 min (7 min to morph the EPW with 20 climate models, and nine simulations) |
 
-Simulación paramétrica y optimización: los tutoriales `00` a `10` y los flujos completos `wf1` a
+Simulación paramétrica y optimización: los tutoriales `00` a `11` y los flujos completos `wf1` a
 `wf5`, con el mismo nombre en `docs/source/jupyter_notebooks/parametric_and_optimisation_examples/`
 (copias ejecutadas) y en `accim/sample_files/jupyter_notebooks/parametric_and_optimisation_examples/`
 (fuentes). El `index.rst` de esa carpeta de la documentación, que presenta los notebooks y da los
@@ -255,7 +255,7 @@ python docs/prepare_parametric_notebooks.py run --run-dir D:\runs_param --only 0
 python docs/prepare_parametric_notebooks.py export --executed-dir D:\runs_param --only 05 wf1
 ```
 
-- Sin `--only`, todos: los tutoriales `00` a `10` en orden y después `wf1` a `wf5`. `--only` admite
+- Sin `--only`, todos: los tutoriales `00` a `11` en orden y después `wf1` a `wf5`. `--only` admite
   el principio del nombre (`05`, `wf1`). `run` copia los notebooks y los IDF y EPW de muestra a la
   carpeta de trabajo; `export` hace la misma limpieza que en §7.2.
 - Usa una carpeta de trabajo nueva en cada ejecución: `run` no borra los resultados que dejó una
@@ -267,12 +267,13 @@ python docs/prepare_parametric_notebooks.py export --executed-dir D:\runs_param 
   `nb07_basic_optimization_results` de la carpeta de la ejecución anterior a la nueva, y exporta
   con las dos carpetas (`--executed-dir` se puede repetir).
 - Necesitan EnergyPlus 25.2. Tiempos del 16/10/2026, con 12 CPU lógicas: los tutoriales sin el 03,
-  unos 10 min; `wf1`, 3 min; `wf2`, 6 min; `wf3`, 1-2 min; `wf4`, 7,5 min; `wf5`, 3-3,5 min.
-- Resultados aleatorios: solo `wf4` y `wf5` fijan una semilla. 00, 01, 05 y `wf1` (LHS, Sobol y
+  unos 10 min; `wf1`, 3 min; `wf2`, 6 min; `wf3`, 1-2 min; `wf4`, 7,5 min; `wf5`, 3-3,5 min. El
+  11 (12/12/2026), unos 2 min; necesita además pythermalcomfort (`pip install "accim[comfort]"`).
+- Resultados aleatorios: solo el 11, `wf4` y `wf5` fijan una semilla. 00, 01, 05 y `wf1` (LHS, Sobol y
   Morris) y 07 y 08 (NSGA-II) dan valores nuevos en cada ejecución; en `wf4` y `wf5` cambia el
   orden de las filas (se evalúan en paralelo), y con él los índices y algunos píxeles de sus
   figuras. Para comprobar una regeneración, mira las páginas deterministas: 02, 04, 06, `wf2` y
-  `wf3`.
+  `wf3`, y las dos tablas de resultados del 11, que son las mismas en cada ejecución.
 - Antes de cambiar el contenido de `wf1`-`wf5` o de `00`-`10`, lee
   `llm_project_files/HANDOFF_notebooks_claude_code.md` (carpeta local, fuera de git): relaciona los
   notebooks con el artículo. Los notebooks van en inglés, sin rutas personales y con simulaciones
@@ -359,7 +360,7 @@ Lo que toca a la documentación. La construcción del paquete y la subida a PyPI
    la versión solo.
 6. Opcional: vuelve a ejecutar las páginas que imprimen la cabecera de `AddAccis()` con la versión:
    `using_addAccis`, `full_example_IBPSA` y `research_paper_case_study` (unos 35 min en total,
-   §7.2) y, si quieres, las de los 12 notebooks paramétricos que también la imprimen (todos salvo
+   §7.2) y, si quieres, las de los 13 notebooks paramétricos que también la imprimen (todos salvo
    03, 09, `wf3` y `wf5`, §7.3), sabiendo que cambian sus resultados aleatorios.
 
 ## 9. Dudas y problemas frecuentes

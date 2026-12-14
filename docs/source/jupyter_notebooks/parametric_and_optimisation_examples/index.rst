@@ -68,8 +68,10 @@ Topic tutorials
 
 Shorter notebooks, one topic each: the first run, parametric runs of each kind of parameters,
 outputs, sampling and sensitivity analysis, several models and weather files, optimisation,
-post-processing and decision support. Run them in order: notebooks 09 and 10 reuse the results
-of notebooks 02 and 07.
+post-processing, decision support and the setpoints of the standard effective temperature (SET).
+Run them in order: notebooks 09 and 10 reuse the results of notebooks 02 and 07. Notebook 11 runs
+on its own; it needs pythermalcomfort (``pip install "accim[comfort]"``, Python 3.11 or later) and
+EnergyPlus 24.2 or later.
 
 .. toctree::
    :maxdepth: 1
@@ -85,6 +87,7 @@ of notebooks 02 and 07.
    08_advanced_optimization_algorithms_and_constraints
    09_hourly_monthly_postprocessing_normalization_and_plots
    10_decision_support_robustness_and_session_merge
+   11_set_setpoints_parametric_and_optimization
 
 Updating these pages
 --------------------
