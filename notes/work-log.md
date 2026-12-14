@@ -15,6 +15,49 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-14 — Pull request 12 merged into `v1.2.0`, and `v1.2.0` into `master`; the branch of the pull request deleted
+
+- **Objective**: The request of the author ("fusiónalo todo en master y limpia la rama"): merge everything into
+  `master` and clean up the branch. Asked afterwards whether to log it as the merge of `v1.1.0` was, the author said
+  yes ("Sí, anótala"): this entry, committed on `master`.
+- **Affected files**: none in the tree until this entry (`notes/work-log.md`). On GitHub, `v1.2.0` moved from
+  `4d39bb71` to `ed798b3f`, the merge commit of the pull request (#12), and `master`, from `6ca8c69d` (the log of the
+  1.1.0 release) to that commit; the branch `claude/parametric-set-setpoints` was deleted there, and so was the branch
+  of the clone of the server from which its commits were pushed.
+- **Finding or decision**: `master` was an ancestor of `v1.2.0` (110 commits behind), and `v1.2.0`, of the head of the
+  pull request (`357fd3b0`, 20 commits ahead): nothing had to be resolved. The pull request was merged on GitHub with
+  a merge commit, as the pull requests 8 to 11 (`gh pr merge 12 --merge --match-head-commit`; GitHub gave it as
+  mergeable, with its only check, that of GitGuardian, passed): `ed798b3f`, whose parents are `4d39bb71` and
+  `357fd3b0` and whose tree is that of `357fd3b0` (`git diff --quiet`). `master` was then fast-forwarded to it, with
+  no merge commit of its own, as `v1.1.0` on 2026-11-08, and pushed without forcing (`6ca8c69..ed798b3`, 131 commits).
+  As then, and unlike §4.8 of [[../packaging/README.md]], `master` is pushed before the release because the author
+  asked for it: `latest` of Read the Docs and `master` show the changes of 1.2.0, which is not on PyPI, under the
+  title of 1.1.0 (`__version__`). No tag, no release and no version commit were made. `v1.2.0` was kept: the release
+  guide deletes it before pushing the tag (§4.5), and [[COPILOT_SIGUIENTE_SESION.md]] works on it. Before the push, as
+  on 2026-11-08, the Python files were checked against Python 3.9, that of Read the Docs: the 160 files of `accim`,
+  `setup.py` and `docs/source/conf.py` were parsed with the Python 3.9.4 of the server (`py -3.9 -B`, `ast.parse`),
+  without a syntax error, and a static look at the files of `accim` for `X | Y` evaluated at import and for names and
+  arguments of the standard library of Python 3.10 or later found none of those that it looks for. That Python has no
+  packages, so accim was not imported with it.
+- **Validation**: `git ls-remote --heads origin`: `master` and `v1.2.0` at `ed798b3f`, and no other branch; `gh pr
+  view 12`: merged, and no pull request is open; the clone of the server is on `master`, with a clean tree. The tree
+  of `ed798b3f` is that of `357fd3b0`, whose whole suite is in its message (2588 passed, 1 skipped). The builds
+  36626852 (`latest`) and 36626853 (`master`) of Read the Docs, of `ed798b3f`, passed, with Python 3.9.25 and Sphinx
+  7.4.7: their logs, read whole, say `build succeeded, 47 warnings.` for the HTML, as the log of the last build of
+  `latest` before the merge (35733417, of `6ca8c69d`) and as the local build, have no line with `failed to import` or
+  with a traceback, and give exit code 0 for their 16 commands. In those logs pip says that SALib 1.5.2 and rbfopt
+  4.3.0 require numpy 2.0 or later and that numpy 1.26.4 is installed (`docs/requirements.txt` asks for
+  `numpy<2.0.0`); the same lines are in the log of the build of before the merge. For the commit of this entry: the
+  whole suite (`tests/core` and `tests/parametric_and_optimisation`, on a copy of the tree with the entry, eppy
+  0.5.69): 2588 passed and 1 skipped, without a failure, in 1 h 21 min 57 s, the 2589 tests of the suite of
+  `357fd3b0`, each with its name, with as many warnings; and the docs build of that copy: exit 0 in 2 min 9 s, `build
+  succeeded, 47 warnings.`; its log is that of the build of `357fd3b0`, line by line (without the folders of the
+  copies). No code, no test and no page of the documentation changes.
+- **Next step**: where the work goes on (`master`, as after 2026-11-08, or `v1.2.0`) is for the author to say:
+  `v1.2.0` stays at the merge commit, one commit behind `master` (this entry), and has to be fast-forwarded before any
+  work on it. At the release, delete the branch `v1.2.0` (local and on GitHub) before pushing the tag `v1.2.0` (§4.5
+  of [[../packaging/README.md]]). What waits for the author is in [[../TODO.md]].
+
 ## 2026-12-14 — The verdicts of the author on the provisional choices of the sensitivity analysis, and `SALib>=1.4.8` in `setup.py` (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the review of the provisional choices of the two entries below, which the author asked for ("Sí,
