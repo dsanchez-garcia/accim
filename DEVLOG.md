@@ -35,6 +35,66 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 
 ## Entries
 
+### 2026-12-14
+#### [done] The verdicts of the author on the provisional choices of the sensitivity analysis, and `SALib>=1.4.8` in `setup.py` (branch `claude/parametric-set-setpoints`, #12)
+- Context: the two entries of 2026-12-13 of `notes/decisions.md` (the sensitivity analysis that follows the sampling
+  of its plan, and its error in a session that only loaded results) left 14 choices of the implementation marked
+  provisional, and the question of a minimum version of SALib in `setup.py`. The author asked for a review of them
+  ("Sí, prepáralo"), got 15 numbered points with a recommendation each, and accepted all of them ("Sí, todas",
+  2026-12-14): the 14 choices stay as they are, and `setup.py` asks for a version of SALib (`notes/decisions.md`, the
+  verdicts of 2026-12-14).
+- What was read for the minimum version: the code of SALib at the tags of its repository on GitHub, on 2026-12-13 and
+  2026-12-14 (the function `analyze` of `SALib.analyze.morris` at v1.4.7 and at v1.4.8, in two separate reads, which
+  agree). Nothing of it was run.
+  - `src/SALib/sample/sobol.py`, the sampler that `sampling_sobol` uses since accim 1.2.0, is not among the files of
+    the tag v1.4.5, and is among those of v1.4.6, where its `sample` takes `calc_second_order` and `seed`.
+    `SALib.sample.saltelli` of the SALib of the server says that it is deprecated since SALib 1.4.6.
+  - `SALib.analyze.morris.analyze` has no argument `scaled` at the tags v1.4.6, v1.4.6.1 and v1.4.7, and has it at
+    v1.4.8 (`scaled: bool = False`). accim 1.1.0 gave it that argument already (`run_sensitivity_analysis` of the tag
+    `v1.1.0`), so its analysis of Morris needed SALib 1.4.8 too.
+  - The other arguments that accim gives to the four functions (`SALib.sample.sobol.sample`,
+    `SALib.sample.morris.sample`, `SALib.analyze.sobol.analyze` and `SALib.analyze.morris.analyze`) are in their
+    signatures at v1.4.6.
+  - The releases of SALib on PyPI after 1.4.4 (`pip index versions SALib`, 2026-12-14): 1.4.5, 1.4.6, 1.4.6.1, 1.4.7,
+    1.4.8, 1.5.0, 1.5.1, 1.5.2 and 1.6.0. The server has 1.5.2. In its Python environment, only accim (the 1.1.0
+    installed there) and besos (in its extra `complete`) require SALib, neither with a version.
+- Changes:
+  - `setup.py`: `'SALib'` is `'SALib>=1.4.8'` in `install_requires`, with a comment that says why.
+  - `tests/parametric_and_optimisation/test_sampling_plans.py` (one new test, 24 now):
+    `test_setup_asks_for_the_salib_whose_functions_take_the_arguments_of_accim` reads the requirement of `setup.py`
+    (it must be `>=1.4.8`, and the installed SALib must meet it) and the keyword arguments of the four calls of accim
+    to SALib from the code of its two modules, and checks that each one is an argument of the function of the
+    installed SALib, with `scaled` and the `seed` of the sampler of Sobol among them. And a heading for the test of
+    the comparators, which the tests of the entry below had left under theirs.
+  - Docs: `docs/source/parametric_and_optimisation.rst` (a paragraph in *Sensitivity analysis*: the version of SALib
+    that accim requires, and why).
+  - `notes/decisions.md`: the verdicts, as an entry of 2026-12-14; the status of the two entries of 2026-12-13, which
+    says that the author accepted their choices; and what the first of them said of `setup.py`.
+  - `TODO.md`: a new entry, of what this change did not do (below).
+- Not done: accim was not run with SALib 1.4.8 nor with SALib 1.6.0, which need a download and an installation apart
+  from the Python environment of the server. The message of the review offered those runs as something for the author
+  to ask for separately, and the author did not ask for them: they are the new entry of `TODO.md`. The release notes
+  of SALib 1.4.8 on GitHub say nothing of `scaled` ("Bump version to 1.4.8"), and its changelog was not found at the
+  address tried: the versions above are those of the code.
+- Verification (the server of the author: Windows 11, Python 3.14.3, EnergyPlus 25.1 and 25.2, besos 2.2.3, eppy
+  0.5.69, SALib 1.5.2):
+  - The new test with the `setup.py` of the commit before (a tree at that commit with the test file of this entry): 1
+    failed, since the requirement has no version (`assert '' == '>=1.4.8'`), and the 23 other tests of the file
+    passed. With the `setup.py` of this entry: 24 passed. Five pieces changed, one at a time, in a copy of the tree:
+    `setup.py` without a version of SALib, as before; `setup.py` with `SALib>=1.4.6`, the version of the sampler of
+    Sobol alone; a call of accim to SALib with an argument that its function does not take; the analysis of Morris
+    without its argument `scaled`; and the sampler of Sobol called by a name that the test does not look for. Each one
+    makes the new test fail.
+  - The whole suite (`py -m pytest tests/core tests/parametric_and_optimisation -q -p no:cacheprovider`, on a copy of
+    the working tree, with `ACCIM_FWG_JAR` and `ACCIM_OTHER_EPPY`): 2588 passed and 1 skipped (that of EnergyPlus
+    26.1), without a failure, in 1 h 20 min 15 s: the 2588 tests of the entry below, each with its name, and the new
+    one. Its 368 warnings are as many as those of the suite of the entry below. The copy had the code, the test, the
+    documentation and the notes of this entry; after the copy was made, only these totals were written.
+  - The docs build (`py -m sphinx -M html docs/source docs/_build`, on that copy, with the pandoc of `pypandoc_binary`
+    on the `PATH`): exit 0 in 2 min 6 s, `build succeeded, 47 warnings.`; its log is that of the build of the entry
+    below, line by line (without the folders of the copies). The page of the module has the new paragraph of
+    *Sensitivity analysis*.
+
 ### 2026-12-13
 #### [done] The sensitivity analysis of the results loaded in another session says what the session lacks (branch `claude/parametric-set-setpoints`, #12)
 - Context: the entry of `TODO.md` "The sensitivity analyses of a session loaded from results: an error that says what

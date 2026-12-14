@@ -16,10 +16,16 @@ and those of the last ones, by ``run_parametric_simulation`` with a worker that 
 
 The samplings and the analyses of Sobol and of Morris take the ranges of the parameters from the problem of the
 session. A session that only loaded results lacks it, and is told so, with the way to give it to the session.
+
+``setup.py`` asks for the first version of SALib whose functions take every argument that accim gives them.
 """
+import ast
+import inspect
 import json
 import os
 import warnings
+from importlib.metadata import version
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -30,11 +36,13 @@ pytest.importorskip('SALib')
 
 from besos.parameters import CategoryParameter, Parameter, RangeParameter  # noqa: E402
 from besos.problem import Problem  # noqa: E402
+from packaging.requirements import Requirement  # noqa: E402
 from SALib.analyze import morris as morris_analysis  # noqa: E402
 from SALib.analyze import sobol as sobol_analysis  # noqa: E402
 from SALib.sample import morris as morris_sampler  # noqa: E402
 from SALib.sample import sobol as sobol_sampler  # noqa: E402
 
+import accim.parametric_and_optimisation.analysis as analysis_module  # noqa: E402
 import accim.parametric_and_optimisation.main as main_module  # noqa: E402
 from accim.parametric_and_optimisation import sampling_plans  # noqa: E402
 from accim.parametric_and_optimisation.main import ParametricSimulation  # noqa: E402
@@ -44,6 +52,10 @@ BOUNDS = {'x1': (0.0, 1.0), 'x2': (0.0, 2.0), 'x3': (-1.0, 1.0)}
 SALIB_PROBLEM = {'num_vars': 3, 'names': list(BOUNDS), 'bounds': [list(limits) for limits in BOUNDS.values()]}
 #: What a session without the problem that holds the ranges of its parameters is told
 LACKS_THE_PROBLEM = r'this session lacks the problem that holds them: set_problem\(\) makes it'
+SETUP_PY = Path(__file__).resolve().parents[2] / 'setup.py'
+#: The functions of SALib that accim calls, by the names that its two modules give them
+SALIB_CALLS = {('sobol_sampler', 'sample'): sobol_sampler.sample, ('morris_sampler', 'sample'): morris_sampler.sample,
+               ('sobol', 'analyze'): sobol_analysis.analyze, ('morris', 'analyze'): morris_analysis.analyze}
 
 
 def _output(plan):
@@ -776,6 +788,8 @@ def test_the_samplings_of_a_session_without_its_problem_are_told_what_it_lacks()
     assert len(session.parameters_values_df) == 16
 
 
+# The comparators of two runs ----------------------------------------------------------------------------------------
+
 @pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
 def test_the_comparison_of_two_runs_is_not_that_of_their_samplings(tmp_path, study):
     # The plan of a Latin hypercube kept in a CSV file to repeat it, as the documentation advises: the results of
@@ -793,3 +807,40 @@ def test_the_comparison_of_two_runs_is_not_that_of_their_samplings(tmp_path, stu
     # The comparison of the samplings too is asked for with the keys of the attrs that are not compared
     report = main_module.compare_simulation_instances(first, again, ignore_attr_keys=['idf_backup_path'])
     assert report['equal'] is False and report['attrs']['keys_only_left'] == ['sampling']
+
+
+# The version of SALib that setup.py asks for ------------------------------------------------------------------------
+
+def _keywords_of_the_calls_to_salib():
+    """The keyword arguments that the code of accim gives to each function of SALib, read from its two modules."""
+    keywords = {}
+    for module in (main_module, analysis_module):
+        for node in ast.walk(ast.parse(Path(module.__file__).read_text(encoding='utf-8'))):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                    and isinstance(node.func.value, ast.Name) and (node.func.value.id, node.func.attr) in SALIB_CALLS:
+                call = (node.func.value.id, node.func.attr)
+                keywords.setdefault(call, set()).update(keyword.arg for keyword in node.keywords)
+    return keywords
+
+
+def test_setup_asks_for_the_salib_whose_functions_take_the_arguments_of_accim():
+    # setup.py asks for SALib 1.4.8 or later, the first version whose functions take every argument that accim gives
+    # them (read in the repository of SALib, at its tags v1.4.5 to v1.4.8): SALib.sample.sobol is of SALib 1.4.6, and
+    # the argument scaled of SALib.analyze.morris.analyze, of SALib 1.4.8
+    install_requires = None
+    for node in ast.walk(ast.parse(SETUP_PY.read_text(encoding='utf-8'))):
+        if isinstance(node, ast.keyword) and node.arg == 'install_requires':
+            install_requires = ast.literal_eval(node.value)
+    (salib,) = [requirement for requirement in map(Requirement, install_requires)
+                if requirement.name.lower() == 'salib']
+    assert str(salib.specifier) == '>=1.4.8' and salib.marker is None
+    # The installed SALib is one of those versions ...
+    assert salib.specifier.contains(version('SALib'))
+    # ... and its functions take the arguments that the code of accim gives them in its four calls, the argument
+    # scaled of the analysis of Morris and the seed of the sampler of Sobol among them
+    keywords = _keywords_of_the_calls_to_salib()
+    assert sorted(keywords) == sorted(SALIB_CALLS)
+    assert 'scaled' in keywords[('morris', 'analyze')] and 'seed' in keywords[('sobol_sampler', 'sample')]
+    for call, function in SALIB_CALLS.items():
+        missing = sorted(keywords[call] - set(inspect.signature(function).parameters))
+        assert not missing, (call, missing)

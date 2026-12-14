@@ -15,6 +15,33 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-14 — The verdicts of the author on the provisional choices of the sensitivity analysis, and `SALib>=1.4.8` in `setup.py` (branch `claude/parametric-set-setpoints`, #12, on the server)
+
+- **Objective**: the review of the provisional choices of the two entries below, which the author asked for ("Sí,
+  prepáralo"): 15 numbered points with a recommendation each, all of them accepted ("Sí, todas"). To record the
+  verdicts, and to make the only change that they ask for: a minimum version of SALib in `setup.py`.
+- **Affected files**: `setup.py`, `tests/parametric_and_optimisation/test_sampling_plans.py`,
+  `docs/source/parametric_and_optimisation.rst`, `CHANGELOG.md`, `DEVLOG.md`, `TODO.md`, `notes/decisions.md`,
+  `notes/work-log.md`, `CAMBIOS_CODIGO_v1.2.0.md` (section 102).
+- **Finding or decision**: (1) The 14 choices of the implementation of the two entries of 2026-12-13 of
+  `notes/decisions.md` stay as they are, accepted by the author. (2) `setup.py` asks for `SALib>=1.4.8`, the first
+  version whose functions take every argument that accim gives them: read in the code of SALib at the tags of its
+  repository, `SALib.sample.sobol` is of SALib 1.4.6, and the argument `scaled` of its analysis of Morris, which accim
+  1.1.0 gave it already, of SALib 1.4.8. (3) A test checks the requirement and, with the calls of accim read from its
+  code, that the functions of the installed SALib take their arguments. (4) accim was run with SALib 1.5.2 alone: the
+  runs with SALib 1.4.8 and with 1.6.0, the latest release, were offered to the author and not asked for, and are a
+  new entry of [[../TODO.md]].
+  ([[decisions.md#2026-12-14 — The verdicts of the author on the provisional choices of the sensitivity analysis and of its error in loaded sessions|the verdicts]].)
+- **Validation**: the new test fails with the `setup.py` of the commit before (1 failed, and the 23 other tests of its
+  file passed) and passes with that of this entry; and each of five pieces changed, one at a time, makes it fail (the
+  detail, in [[../DEVLOG.md]]). The whole suite (`tests/core` and `tests/parametric_and_optimisation`, on a copy of
+  the tree, eppy 0.5.69, SALib 1.5.2): 2588 passed and 1 skipped, without a failure, in 1 h 20 min 15 s, the 2588
+  tests of the commit before and the new one. The docs build: exit 0 in 2 min 6 s, `build succeeded, 47 warnings.`;
+  its log is that of the build of the entry below, line by line (without the folders of the copies). The page of the
+  module has the new paragraph of *Sensitivity analysis*. Not run: accim with SALib 1.4.8 or with SALib 1.6.0.
+- **Next step**: none of this work. What waits for the author is in [[../TODO.md]]: what only they can do, and the
+  runs with the other versions of SALib if they ask for them.
+
 ## 2026-12-13 — The sensitivity analysis of the results loaded in another session says what the session lacks (branch `claude/parametric-set-setpoints`, #12, on the server)
 
 - **Objective**: the entry of [[../TODO.md]] that the second review of the change of the sensitivity analysis left

@@ -5423,3 +5423,45 @@ un solo texto para los muestreos y los análisis, y que el análisis por clima c
 filas), y si aun así conviene guardar los rangos junto a los resultados. El análisis en una sesión sin modelo solo se
 ha probado con los parámetros de las consignas del SET; con rangos del modelo personalizado y de las consignas de aPMV
 se ha comprobado que los tres métodos funcionan en ella y que la sesión tiene después sus rangos para SALib.
+
+## 102. Los veredictos del autor sobre el análisis de sensibilidad y la versión mínima de SALib
+
+Después del arreglo de la sección 101, el autor pidió un repaso de las elecciones provisionales que quedaban («Sí,
+prepáralo»). Fueron 15 puntos numerados, cada uno con una recomendación, y los aceptó todos el 14 de diciembre («Sí,
+todas»). Los veredictos están en `notes/decisions.md`.
+
+**Qué se acepta tal como está.** Catorce elecciones de las secciones 100 y 101, con el número que tenían en el repaso:
+
+| N.º | Elección | Sección |
+|---|---|---|
+| 1 | Sin semilla, `sampling_sobol` da otro plan en cada llamada | 100 |
+| 2 | Se rechaza el análisis de los resultados de otros muestreos | 100 |
+| 3 | Se rechaza otro número de niveles de Morris, y `calc_second_order=False` con un plan de Sobol | 100 |
+| 4 | El filtro m-n deja enteros los planes de Sobol y de Morris, con un aviso | 100 |
+| 5 | Unos resultados que dicen su muestreo deben tener todas las filas de ese plan | 100 |
+| 6 | El muestreo se anota en las tablas del plan y de los resultados, no en el objeto | 100 |
+| 7 | Los resultados que no dicen su muestreo se analizan como antes | 100 |
+| 8 | `method` y `num_levels` valen por defecto los del plan | 100 |
+| 9 | Una simulación reanudada conserva el muestreo de su punto de control, y `merge` solo lo que las dos sesiones dicen igual | 100 |
+| 10 | Los comparadores no comparan el muestreo por defecto | 100 |
+| 12 | El error de una sesión sin su problema es un `ValueError` | 101 |
+| 13 | Un solo texto de error para los análisis y para los muestreos | 101 |
+| 14 | El análisis por clima comprueba el problema antes de filtrar, contar filas o crear su carpeta | 101 |
+| 15 | El error nombra los tres métodos y dice que los resultados cargados se conservan | 101 |
+
+**Qué cambia** (punto 11). `setup.py` pide `SALib>=1.4.8`; antes pedía SALib sin versión. Es la primera versión cuyas
+funciones aceptan todos los argumentos que accim les pasa:
+
+- El muestreador `SALib.sample.sobol`, que `sampling_sobol` usa desde accim 1.2.0, llega en SALib 1.4.6.
+- El argumento `scaled` del análisis de Morris, que accim ya pasaba en la 1.1.0, llega en SALib 1.4.8.
+
+Está leído en el código de SALib de cada versión (sus etiquetas v1.4.5 a v1.4.8 en GitHub), no ejecutado: accim solo
+se ha ejecutado con SALib 1.5.2, la del servidor.
+
+**Test.** Uno nuevo en `tests/parametric_and_optimisation/test_sampling_plans.py`. Comprueba el requisito de
+`setup.py`, que la SALib instalada lo cumple y que sus funciones aceptan los argumentos de las cuatro llamadas de
+accim a SALib, leídos de su código. Falla con el `setup.py` anterior.
+
+**Qué queda abierto**, en una entrada nueva de `TODO.md`: ejecutar los tests del análisis de sensibilidad con SALib
+1.4.8 y con la última, la 1.6.0, instaladas aparte del entorno del servidor. Se ofreció en el repaso como algo a pedir
+aparte y el autor no lo pidió.

@@ -11,11 +11,66 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-14 — The verdicts of the author on the provisional choices of the sensitivity analysis and of its error in loaded sessions
+
+- **Status**: accepted (the author, on 2026-12-14). After the fix of the entry of 2026-12-13 below, Claude Code (the
+  model Claude Fable 5.2, on the server of the author; the branch `claude/parametric-set-setpoints`, #12) offered a
+  review of the provisional choices that remained, and the author asked for it ("Sí, prepáralo"). It was one message
+  with 15 numbered points, each with a recommendation (to keep 14 choices as they are, and one change: a minimum
+  version of SALib in `setup.py`), and the question of whether to accept all of them; the author answered "Sí, todas".
+  The verdicts below are those recommendations, with the numbers of that message.
+- **Context**: the two entries of 2026-12-13 below had 14 choices of the implementation marked "provisional, pending
+  author": points 4 to 13 of that of the sensitivity analysis, and points 2 to 5 of that of its error in loaded
+  sessions. The first one left a question in its consequences: `setup.py` required SALib without a version, and which
+  version added `SALib.sample.sobol` had not been found. What was read for that recommendation is in [[../DEVLOG.md]].
+- **Decision** (the numbers of the message: 1 to 5, the choices that a study that worked can notice; 6 to 10, those of
+  the inner design, which a study that uses the module as before does not notice; 11, the change; 12 to 15, those of
+  the error in loaded sessions):
+  1. **Without a seed, `sampling_sobol` draws another plan in each call**, as `sampling_morris` did, and neither has a
+     seed by default (point 9 of the entry of the sensitivity analysis): a study that needs the same plan in every run
+     gives a `seed`.
+  2. **The results of the plans of the other samplings are refused** by the sensitivity analysis (point 8).
+  3. **Another number of levels than that of the plan of Morris, and `calc_second_order=False` for a plan of Sobol,
+     are refused** (point 7).
+  4. **The m-n filter leaves whole the plans of Sobol and of Morris**, with a warning (point 11).
+  5. **A table that says the sampling of a plan of Sobol or of Morris must have the rows of that plan** (point 12): a
+     plan with other rows is simulated as any plan of the user, with a warning, and the analysis of results with other
+     rows is refused, with an error that tells the way out.
+  6. **The sampling is written in the plan and in the results, not in the object** (point 4). The verdict of
+     2026-12-13 said that the object remembers it; the author accepts the attrs of the tables in its place.
+  7. **The results that do not say their sampling are analysed as before**, with the arguments of the call (point 5).
+  8. **The defaults of `method` and of `num_levels` are those of the plan** (`None`; point 6).
+  9. **A resumed run has the sampling of the plan of its checkpoint, and the merged results of two sessions say only
+     what both say alike** (point 10).
+  10. **The comparators of two runs do not compare the sampling by default** (point 13).
+  11. **`setup.py` asks for `SALib>=1.4.8`** (new: the question of the consequences of that entry). It is the first
+      version whose functions take every argument that accim gives them: `SALib.sample.sobol`, which `sampling_sobol`
+      uses since accim 1.2.0, is of SALib 1.4.6, and the argument `scaled` of `SALib.analyze.morris.analyze`, which
+      accim 1.1.0 gave it already, of SALib 1.4.8. That was read in the code of SALib, not run: accim was run with
+      SALib 1.5.2 alone. The message offered the runs with SALib 1.4.8 and with the latest release, 1.6.0, each
+      installed apart from the Python environment of the server, as something to ask for separately; the author did
+      not ask for them, and they are an entry of `TODO.md`.
+  12. **The error of a session without the problem of besos is a `ValueError`** (point 2 of the entry of the error in
+      loaded sessions).
+  13. **One text of the error** for the analyses and for the samplings called before `set_problem()` (point 3).
+  14. **The analysis of each weather file asks for the problem first**, before its filter, its count of the rows and
+      its folder (point 4).
+  15. **The error names the three methods and says that the loaded results stay**, and the documentation gives first
+      the script of the study up to `set_problem()` (point 5).
+  - Not asked again: point 1 of that entry (the bounds of the parameters are not kept with the results), which the
+    author decided on 2026-12-13.
+- **Consequences**: no choice of the two entries changes, and their status says that the author accepted them on
+  2026-12-14. The code of the samplings and of the analyses is that of 2026-12-13. `setup.py` asks for a version of
+  SALib, with which the installation of accim 1.2.0 with pip brings SALib 1.4.8 or later to an environment that has an
+  older one (what pip does with a requirement that the installed version does not meet; not tried), and a test checks
+  the requirement and that the functions of the installed SALib take the arguments of the four calls of accim to
+  SALib. The author can change any of the verdicts.
+
 ## 2026-12-13 — The sensitivity analysis of loaded results: the error that says what the session lacks
 
-- **Status**: point 1, decided by the author on 2026-12-13. Points 2 to 5 are choices of the implementation,
-  provisional, pending author (Claude Code, the model Claude Fable 5.2, on the server of the author; the branch
-  `claude/parametric-set-setpoints`, #12).
+- **Status**: point 1, decided by the author on 2026-12-13. Points 2 to 5, choices of the implementation, accepted by
+  the author on 2026-12-14 (the verdicts of that day, above); provisional until then (Claude Code, the model Claude
+  Fable 5.2, on the server of the author; the branch `claude/parametric-set-setpoints`, #12).
 - **Context**: the two sensitivity analyses take the bounds of the parameters for SALib from the problem of besos of
   the session, and a session that only loaded results has not it: `load_outputs_parametric` gives it a stand-in with
   the names of the parameters and of the outputs, or nothing with a CSV file. In such a session, which is how the
@@ -54,16 +109,17 @@ template]] to add a new entry.
   another error and, in the analysis of each weather file, without the empty folder. `sampling_sobol` and
   `sampling_morris` before `set_problem()` raise a `ValueError` in the place of an `AttributeError`. The results of
   every analysis that ran are those of before. For the author: whether to keep the bounds of the parameters with the
-  results after all (point 1), and the type and the text of the error (points 2, 3 and 5).
+  results after all (point 1), which was not asked again, and the type and the text of the error (points 2, 3 and 5),
+  which the author accepted on 2026-12-14 (the verdicts of that day, above).
 
 ## 2026-12-13 — The sensitivity analysis: the sampling that the plans and the results say
 
 - **Status**: points 1 to 3, decided by the author on 2026-12-13 (point 5 of the verdicts of that day, below). Points
-  4 to 13 are choices of the implementation, provisional, pending author (Claude Code, the model Claude Fable 5.2, on
-  the server of the author; the branch `claude/parametric-set-setpoints`, #12). Points 10, 12 and 13 answer three of
-  the defects that an independent review of the change found before its commit; a second review, of the change with
-  them, found no defect in what the code calculates, and what it found is in points 11 and 12 and in the consequences
-  ([[../DEVLOG.md]]).
+  4 to 13, choices of the implementation, accepted by the author on 2026-12-14 (the verdicts of that day, above);
+  provisional until then (Claude Code, the model Claude Fable 5.2, on the server of the author; the branch
+  `claude/parametric-set-setpoints`, #12). Points 10, 12 and 13 answer three of the defects that an independent review
+  of the change found before its commit; a second review, of the change with them, found no defect in what the code
+  calculates, and what it found is in points 11 and 12 and in the consequences ([[../DEVLOG.md]]).
 - **Context**: `run_sensitivity_analysis` took the method and the number of levels of its analysis from its arguments,
   and SALib cannot tell the plan of one sampling from that of another: measured with SALib 1.5.2, it analyses the
   results of a plan of Morris as those of a plan of Sobol, and the other way round, when the number of rows fits, and
@@ -170,9 +226,10 @@ template]] to add a new entry.
   leaves of that plan, and the run goes on with the whole plan of the checkpoint, with the warning that says so. The
   results of two plans joined by hand say a sampling only if both said the same (`pandas.concat` keeps the attrs
   then), and are refused for their rows: `merge` joins them with a record that their analysis takes. `setup.py`
-  requires SALib without a version: the code needs one with `SALib.sample.sobol` (that of the server, 1.5.2, has it;
-  its `SALib.sample.saltelli` says that it is deprecated since SALib 1.4.6, and which version added
-  `SALib.sample.sobol` was not found), and `sampling_sobol` says so in the error of its import.
+  required SALib without a version (it asks for `SALib>=1.4.8` since 2026-12-14: the verdicts of that day, above,
+  point 11): the code needs one with `SALib.sample.sobol` (that of the server, 1.5.2, has it; its
+  `SALib.sample.saltelli` says that it is deprecated since SALib 1.4.6, and which version added `SALib.sample.sobol`
+  was not found then), and `sampling_sobol` says so in the error of its import.
 
 ## 2026-12-13 — The verdicts of the author on the provisional choices of pull request 12 and on the questions of TODO.md
 
