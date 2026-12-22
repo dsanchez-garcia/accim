@@ -5465,3 +5465,31 @@ accim a SALib, leídos de su código. Falla con el `setup.py` anterior.
 **Qué queda abierto**, en una entrada nueva de `TODO.md`: ejecutar los tests del análisis de sensibilidad con SALib
 1.4.8 y con la última, la 1.6.0, instaladas aparte del entorno del servidor. Se ofreció en el repaso como algo a pedir
 aparte y el autor no lo pidió.
+
+## 103. El requisito de SALib sube a la 1.5.2
+
+El autor pidió el 22 de diciembre las ejecuciones que la sección 102 dejaba abiertas, antes de publicar la 1.2.0. Se
+hicieron en su PC, en un entorno que pip creó desde `setup.py` (Python 3.14.11, numpy 2.5.5, pandas 3.1.2, scipy
+1.18.1, eppy 0.6.7 y EnergyPlus 25.1), con los cuatro archivos de tests del análisis de sensibilidad (53 tests):
+
+| SALib | Pasan | Fallan | Por qué fallan |
+|---|---|---|---|
+| 1.6.0, la que instala pip | 53 | 0 | |
+| 1.5.2 | 53 | 0 | |
+| 1.5.1 | 44 | 9 | `pandas.unique` de una lista, que pandas 3 rechaza (`SALib.util.extract_group_names`, en el análisis de Sobol) |
+| 1.5.0 | 21 | 32 | Lo mismo, también en `SALib.util.compute_groups_matrix`, en el muestreo de Morris |
+| 1.4.8 | 32 | 21 | `np.NAN` y `ndarray.ptp`, que NumPy 2 no tiene (los análisis de Morris y de Sobol) |
+
+Los fallos son de esas versiones de SALib con NumPy 2 y pandas 3, no de las llamadas de accim, cuyos argumentos acepta
+SALib desde la 1.4.8 (sección 102).
+
+**Qué cambia.** `setup.py` pide `SALib>=1.5.2`, por decisión del autor de ese día (`notes/decisions.md`): es la SALib
+más antigua que funciona en el entorno que pip instala hoy con accim, que es también en el que se prueba accim. SALib
+1.5.2 exige NumPy 2.0 o posterior, así que instalar accim en un entorno con NumPy 1 actualiza también NumPy.
+
+**Test.** El del requisito de `setup.py` (`test_setup_asks_for_the_salib_whose_functions_take_the_arguments_of_accim`,
+de `tests/parametric_and_optimisation/test_sampling_plans.py`) comprueba ahora `>=1.5.2`. Falla con el `setup.py`
+anterior.
+
+**Documentación.** El párrafo de *Sensitivity analysis* de `docs/source/parametric_and_optimisation.rst` y la entrada
+de `CHANGELOG.md` dicen el requisito nuevo y por qué.

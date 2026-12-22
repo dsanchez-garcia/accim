@@ -36,6 +36,32 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-22
+#### [done] `setup.py` asks for SALib 1.5.2 or later (branch `claude/salib-requirement-and-notebook-11`)
+- Context: the entry of `TODO.md` "The version of SALib that `setup.py` asks for: SALib 1.4.8 to 1.5.1 fail with NumPy
+  2 and pandas 3", with the runs of the entry "The sensitivity tests with SALib 1.4.8 to 1.6.0" below and the
+  recommendation of `SALib>=1.5.2`. The author decided it that day ("Sube el requisito": `notes/decisions.md`).
+- Changes:
+  - `setup.py`: `'SALib>=1.5.2'` in the place of `'SALib>=1.4.8'` in `install_requires`, with a comment that says
+    why. SALib 1.5.2 requires NumPy 2.0 or later.
+  - `tests/parametric_and_optimisation/test_sampling_plans.py`:
+    `test_setup_asks_for_the_salib_whose_functions_take_the_arguments_of_accim` checks `>=1.5.2`.
+  - Docs: `docs/source/parametric_and_optimisation.rst` (the paragraph of *Sensitivity analysis* on the version of
+    SALib that accim requires).
+  - `CHANGELOG.md` (*Changed*: the entry of the requirement, with a *Migration* for the environments with NumPy 1),
+    `CAMBIOS_CODIGO_v1.2.0.md` (section 103), `notes/decisions.md` (the decision, and a sentence in point 11 of the
+    verdicts of 2026-12-14 that points to it), `TODO.md` (the entry leaves it).
+- Files: `setup.py`, `tests/parametric_and_optimisation/test_sampling_plans.py`,
+  `docs/source/parametric_and_optimisation.rst`, `CHANGELOG.md`, `CAMBIOS_CODIGO_v1.2.0.md`, `notes/decisions.md`,
+  `TODO.md`, `DEVLOG.md`.
+- Verification (the PC of the author, the environment of drive C of the entries below: Python 3.14.11, numpy 2.5.5,
+  pandas 3.1.2, eppy 0.6.7, EnergyPlus 25.1), on a clone with the files of this entry:
+  - The test of the requirement with the `setup.py` of before and the test of this entry: 1 failed (`assert '>=1.4.8'
+    == '>=1.5.2'`). With the `setup.py` of this entry: it passes with SALib 1.6.0 and with SALib 1.5.2, and fails
+    with SALib 1.5.1 installed (`assert salib.specifier.contains(version('SALib'))`: the installed SALib does not
+    meet the requirement).
+  - `tests/parametric_and_optimisation/test_sampling_plans.py` whole, with SALib 1.6.0: 24 passed.
+  - The whole suite and the docs build were not run for this entry (the docs build, with the last entry of the day).
+
 #### [done] The relative humidity that the hooks read, from their sensor or from the humidity ratio: measured in a year of the model of the article, whose campaign `master` reproduces
 - Context: the entry of `TODO.md` "The relative humidity that the hooks of the ATHB and of the SET read", whose
   effect on the setpoints "was not measured" (2026-12-13). The author agreed on 2026-12-22 to measure it. The

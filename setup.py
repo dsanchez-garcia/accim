@@ -145,10 +145,13 @@ setuptools.setup(
         # besos needs pyehub, which imports pulp.apis.cplex_api and the other
         # pulp.apis.*_api modules that PuLP 4.0 renamed.
         'pulp<4',
+        # SALib 1.5.2 is the oldest SALib that works with NumPy 2 and pandas 3, which pip installs with accim: SALib
+        # 1.4.8 uses np.NAN and ndarray.ptp, which NumPy 2 has not, and SALib 1.5.0 and 1.5.1 give a list to
+        # pandas.unique, which pandas 3 refuses (the tests of the sensitivity analysis fail with them, 2026-12-22).
         # The functions of SALib take every argument that accim.parametric_and_optimisation gives them since SALib
-        # 1.4.8: SALib.sample.sobol is of SALib 1.4.6, and the argument scaled of SALib.analyze.morris.analyze, of
-        # SALib 1.4.8
-        'SALib>=1.4.8',
+        # 1.4.8 (SALib.sample.sobol is of SALib 1.4.6, and the argument scaled of SALib.analyze.morris.analyze, of
+        # SALib 1.4.8). SALib 1.5.2 requires NumPy 2.0 or later
+        'SALib>=1.5.2',
         'seaborn',
         # The YAML files of the comfort standards defined by their data (accim.sim.standards.load_comfort_standards)
         'pyyaml',

@@ -11,6 +11,28 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-22 — `setup.py` asks for SALib 1.5.2 or later
+
+- **Status**: accepted (the author, on 2026-12-22: "Sube el requisito"). It supersedes point 11 of
+  [[#2026-12-14 — The verdicts of the author on the provisional choices of the sensitivity analysis and of its error in loaded sessions|the verdicts of 2026-12-14]],
+  `SALib>=1.4.8`.
+- **Context**: that verdict took the requirement from the code of SALib, not from a run, and left the runs with the
+  oldest and the newest SALib as an entry of `TODO.md`. The author asked for them on 2026-12-22, before the release
+  of 1.2.0. In the environment that pip makes from `setup.py` (SALib 1.6.0, numpy 2.5.5 and pandas 3.1.2, with Python
+  3.14), the 53 tests of the sensitivity analysis pass with SALib 1.6.0 and 1.5.2, and some fail with SALib 1.5.1 and
+  1.5.0, which give a list to `pandas.unique` (pandas 3 refuses it), and with SALib 1.4.8, which uses `np.NAN` and
+  `ndarray.ptp` (NumPy 2 has neither): [[../DEVLOG.md]]. Claude Code (the model Claude Fable 5.2) recommended
+  `SALib>=1.5.2`, the oldest SALib that works where accim is tested and where pip installs it today, and said that it
+  implies NumPy 2.0 or later, which SALib 1.5.2 requires; the other way was to keep `SALib>=1.4.8` and to say in the
+  documentation which SALib NumPy 2 and pandas 3 need.
+- **Decision**: `setup.py` asks for `SALib>=1.5.2`.
+- **Consequences**: pip updates an older SALib when it installs accim, and NumPy 1 with it: accim 1.2.0 is for NumPy
+  2.0 or later (the *Migration* of the entry of `CHANGELOG.md`). The suite of accim is run with NumPy 2 and pandas 3.
+  Read the Docs, whose requirements ask for `numpy<2`, already built the documentation with SALib 1.5.2 and NumPy
+  1.26.4, with a message of pip and no error (the logs of its builds of 2026-12-14), so its builds are not expected
+  to change. The test of the requirement, the paragraph of *Sensitivity analysis* of the documentation of the module
+  and section 103 of `CAMBIOS_CODIGO_v1.2.0.md` say the new requirement, and its entry leaves `TODO.md`.
+
 ## 2026-12-22 — Ruiji Sun confirmed the SET of the causal model, and the validation study of F3 was simulated out of the repository
 
 - **Status**: recorded on 2026-12-22 by Claude Code (the model Claude Fable 5.2) from the messages of the author with
@@ -118,7 +140,9 @@ template]] to add a new entry.
       accim 1.1.0 gave it already, of SALib 1.4.8. That was read in the code of SALib, not run: accim was run with
       SALib 1.5.2 alone. The message offered the runs with SALib 1.4.8 and with the latest release, 1.6.0, each
       installed apart from the Python environment of the server, as something to ask for separately; the author did
-      not ask for them, and they are an entry of `TODO.md`.
+      not ask for them, and they are an entry of `TODO.md`. Superseded on 2026-12-22, once they were run:
+      `SALib>=1.5.2`
+      ([[#2026-12-22 — `setup.py` asks for SALib 1.5.2 or later|the decision of that day]]).
   12. **The error of a session without the problem of besos is a `ValueError`** (point 2 of the entry of the error in
       loaded sessions).
   13. **One text of the error** for the analyses and for the samplings called before `set_problem()` (point 3).

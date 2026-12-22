@@ -1328,9 +1328,12 @@ number of rows, but its Sobol sequence is scrambled: without a ``seed`` it is an
 call, and it is not the plan of accim 1.1.0 for the same ``num_samples`` (which should still be a
 power of 2).
 
-accim requires SALib 1.4.8 or later (``setup.py``), the first version whose functions take every
-argument that accim gives them: ``SALib.sample.sobol`` is of SALib 1.4.6, and the argument ``scaled``
-of its analysis of Morris, of SALib 1.4.8. pip updates an older SALib when it installs accim.
+accim requires SALib 1.5.2 or later (``setup.py``), the oldest SALib that works with NumPy 2 and
+pandas 3, which pip installs with accim: SALib 1.4.8 fails with NumPy 2, and SALib 1.5.0 and 1.5.1,
+with pandas 3. (The functions of SALib take every argument that accim gives them since SALib 1.4.8:
+``SALib.sample.sobol`` is of SALib 1.4.6, and the argument ``scaled`` of its analysis of Morris, of
+SALib 1.4.8.) SALib 1.5.2 requires NumPy 2.0 or later. pip updates an older SALib when it installs
+accim.
 
 Decision support and sessions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

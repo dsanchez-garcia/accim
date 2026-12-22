@@ -824,16 +824,18 @@ def _keywords_of_the_calls_to_salib():
 
 
 def test_setup_asks_for_the_salib_whose_functions_take_the_arguments_of_accim():
-    # setup.py asks for SALib 1.4.8 or later, the first version whose functions take every argument that accim gives
-    # them (read in the repository of SALib, at its tags v1.4.5 to v1.4.8): SALib.sample.sobol is of SALib 1.4.6, and
-    # the argument scaled of SALib.analyze.morris.analyze, of SALib 1.4.8
+    # setup.py asks for SALib 1.5.2 or later, the oldest SALib with which the tests of the sensitivity analysis pass
+    # with NumPy 2 and pandas 3 (run on 2026-12-22: SALib 1.4.8 uses np.NAN and ndarray.ptp, which NumPy 2 has not, and
+    # SALib 1.5.0 and 1.5.1 give a list to pandas.unique, which pandas 3 refuses). The functions of SALib take every
+    # argument that accim gives them since SALib 1.4.8 (read in the repository of SALib, at its tags v1.4.5 to v1.4.8):
+    # SALib.sample.sobol is of SALib 1.4.6, and the argument scaled of SALib.analyze.morris.analyze, of SALib 1.4.8
     install_requires = None
     for node in ast.walk(ast.parse(SETUP_PY.read_text(encoding='utf-8'))):
         if isinstance(node, ast.keyword) and node.arg == 'install_requires':
             install_requires = ast.literal_eval(node.value)
     (salib,) = [requirement for requirement in map(Requirement, install_requires)
                 if requirement.name.lower() == 'salib']
-    assert str(salib.specifier) == '>=1.4.8' and salib.marker is None
+    assert str(salib.specifier) == '>=1.5.2' and salib.marker is None
     # The installed SALib is one of those versions ...
     assert salib.specifier.contains(version('SALib'))
     # ... and its functions take the arguments that the code of accim gives them in its four calls, the argument
