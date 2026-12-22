@@ -268,12 +268,16 @@ python docs/prepare_parametric_notebooks.py export --executed-dir D:\runs_param 
   con las dos carpetas (`--executed-dir` se puede repetir).
 - Necesitan EnergyPlus 25.2. Tiempos del 16/10/2026, con 12 CPU lógicas: los tutoriales sin el 03,
   unos 10 min; `wf1`, 3 min; `wf2`, 6 min; `wf3`, 1-2 min; `wf4`, 7,5 min; `wf5`, 3-3,5 min. El
-  11 (12/12/2026), unos 2 min; necesita además pythermalcomfort (`pip install "accim[comfort]"`).
+  11 (12/12/2026), unos 2 min (el 22/12/2026, ya en modo mixto y con sus figuras, 1,5 min en otro
+  equipo con 12 CPU lógicas); necesita además pythermalcomfort (`pip install "accim[comfort]"`) y,
+  para ejecutarlo con `run`, un núcleo de Jupyter (`pip install ipykernel`).
 - Resultados aleatorios: solo el 11, `wf4` y `wf5` fijan una semilla. 00, 01, 05 y `wf1` (LHS, Sobol y
   Morris) y 07 y 08 (NSGA-II) dan valores nuevos en cada ejecución; en `wf4` y `wf5` cambia el
   orden de las filas (se evalúan en paralelo), y con él los índices y algunos píxeles de sus
   figuras. Para comprobar una regeneración, mira las páginas deterministas: 02, 04, 06, `wf2` y
-  `wf3`, y las dos tablas de resultados del 11, que son las mismas en cada ejecución.
+  `wf3`, y las dos tablas de resultados y las dos figuras del 11, que son las mismas en cada
+  ejecución (su lista de archivos generados no: las carpetas de sus simulaciones, que conserva para
+  las figuras, tienen nombres aleatorios).
 - Antes de cambiar el contenido de `wf1`-`wf5` o de `00`-`10`, lee
   `llm_project_files/HANDOFF_notebooks_claude_code.md` (carpeta local, fuera de git): relaciona los
   notebooks con el artículo. Los notebooks van en inglés, sin rutas personales y con simulaciones

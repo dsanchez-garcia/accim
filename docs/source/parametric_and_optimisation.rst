@@ -484,7 +484,11 @@ either parameters type is the route that the error of the simulation object name
 :doc:`jupyter_notebooks/parametric_and_optimisation_examples/11_set_setpoints_parametric_and_optimization`
 runs two of these studies on a sample model: a parametric simulation of ``'set setpoints'`` with the
 hook, and an optimisation of ``'sun2026 setpoints'`` with the fallback of the EMS, whose objectives are
-the energy and the mean absolute causal TSV of the occupied hours (``SetComfort``, step 5).
+the energy and the mean absolute causal TSV of the occupied hours (``SetComfort``, step 5). The first
+one is in mixed mode, and the notebook draws two weeks of the hourly results of two of its simulations
+(``get_hourly_df_parametric``): the operative temperature of the zones with their heating, cooling and
+ventilation setpoints, the electricity for heating and cooling, and the air changes of the natural
+ventilation. The second one is in full air-conditioning.
 
 The setpoints of the ATHB and of the PMV of a hook
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

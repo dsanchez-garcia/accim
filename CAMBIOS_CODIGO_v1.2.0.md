@@ -5493,3 +5493,39 @@ anterior.
 
 **Documentación.** El párrafo de *Sensitivity analysis* de `docs/source/parametric_and_optimisation.rst` y la entrada
 de `CHANGELOG.md` dicen el requisito nuevo y por qué.
+
+## 104. El cuaderno de las consignas del SET, en modo mixto y con figuras de sus resultados horarios
+
+El autor, con el enlace de la página del cuaderno 11 (sección 96) delante, pidió el 22 de diciembre una figura en la
+que se vieran la temperatura, la calefacción, la refrigeración y las renovaciones de aire, y el modo mixto si hacía
+falta. No cambia código de accim: cambian el cuaderno, su página, su test y los textos que lo describen. Las
+elecciones son de Claude Code y están en `notes/decisions.md`, provisionales.
+
+**Qué cambia en el cuaderno.**
+
+- La Parte 1 (la simulación paramétrica de `'set setpoints'` con el gancho) pasa a modo mixto (`script_type="vrf_mm"`),
+  con los valores por defecto del ACCIS para las ventanas. La Parte 2 (la optimización con el respaldo del EMS) sigue
+  en climatización total, con los mismos resultados: `load_sample_model(full_air_conditioning=True)` deja cerrada la
+  ventilación natural del modelo, como antes para las dos partes.
+- La Parte 1 pide además las salidas horarias de las figuras (la temperatura exterior y, de cada zona, la temperatura
+  operativa, las consignas de calefacción, refrigeración y ventilación, y las renovaciones de su ventilación natural),
+  y conserva las carpetas de sus simulaciones (`keep_dirs=True`, unos 40 MB con el año), de las que
+  `get_hourly_df_parametric` lee las de dos filas del plan.
+- Una función del propio cuaderno, `plot_hourly_week`, dibuja con matplotlib una semana de esas dos filas: tres
+  paneles por fila (temperaturas, electricidad de refrigeración y de calefacción, renovaciones), con el eje de tiempo
+  común. El cuaderno la llama dos veces: la semana del 15 de enero y la del 9 de abril.
+- Los textos de «Reading the result» de la Parte 1 dicen los resultados del modo mixto, y uno nuevo, «Reading the
+  figures», lo que enseñan las figuras.
+
+**Por qué no `plot_hourly_period`.** Esa función del módulo dibuja una sola variable de energía y sombrea las horas
+de otra; el autor pedía ver la calefacción, la refrigeración y las renovaciones.
+
+**Test.** `tests/parametric_and_optimisation/test_set_setpoints_notebook.py` comprueba que la Parte 1 está en modo
+mixto y la 2 en climatización total, que la página tiene las dos figuras y, al ejecutar el código del cuaderno con dos
+días, las salidas horarias de las dos filas (una por zona, sin las copias de las consignas sin tolerancia), que las
+consignas quedan ordenadas (calefacción, ventilación, refrigeración) y los paneles de las figuras. El test ejecuta el
+cuaderno con `MPLBACKEND=Agg`, sin ventanas.
+
+**Documentación.** La página del cuaderno, ejecutada y exportada de nuevo; el párrafo que lo presenta en
+`docs/source/parametric_and_optimisation.rst`; `docs/README.md` (§7.3: el tiempo, el núcleo de Jupyter que hace
+falta para `run`, y qué es determinista en su página) y `CHANGELOG.md`.

@@ -36,6 +36,52 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-22
+#### [done] The notebook of the setpoints of the SET: Part 1 in mixed mode, with two figures of its hourly results (branch `claude/salib-requirement-and-notebook-11`)
+- Context: the entry of `TODO.md` "The notebook of the setpoints of the SET: its page, for the author to read, and
+  what it leaves out". Given the link of the page, the author asked for a figure "en el que se vea temperatura (o pmv,
+  o set), calefacción, refrigeración, y ach", and for mixed mode if it was needed. The choices of the implementation
+  are in `notes/decisions.md` (provisional, pending author).
+- Changes:
+  - `accim/sample_files/jupyter_notebooks/parametric_and_optimisation_examples/11_set_setpoints_parametric_and_optimization.ipynb`
+    (42 cells; 39 before). Part 1 is in mixed mode (`script_type="vrf_mm"`), with the hourly outputs of the figures
+    among its outputs (the outdoor temperature and, of each zone, the operative temperature, the heating, cooling
+    and ventilation setpoints and the air changes of its natural ventilation) and `keep_dirs=True` in its run. Three
+    new cells after its results: the hourly outputs of two rows of the plan, read with `get_hourly_df_parametric`; a
+    function of the notebook, `plot_hourly_week`, which draws a week of them in three panels (the temperatures, the
+    electricity for cooling and for heating, and the air changes), called for the weeks of 15 January and of 9
+    April; and what the figures show. `load_sample_model` takes `full_air_conditioning`, with which Part 2, which
+    stays in full air-conditioning, keeps the natural ventilation of the model closed. The texts of Part 1 say mixed
+    mode and its results.
+  - Its page of the documentation (`docs/source/jupyter_notebooks/parametric_and_optimisation_examples`), run and
+    exported again with `docs/prepare_parametric_notebooks.py`.
+  - `tests/parametric_and_optimisation/test_set_setpoints_notebook.py`: the modes of the two parts, the two figures
+    of the page and, in the run of the code of the notebook with two days, the hourly outputs of the two rows, the
+    order of their setpoints and the panels of the figures. That run sets `MPLBACKEND=Agg`.
+  - Docs: `docs/source/parametric_and_optimisation.rst` (the paragraph that presents the notebook) and
+    `docs/README.md` (section 7.3: its time, the Jupyter kernel that `run` needs, and what is the same in each run).
+  - `CHANGELOG.md` (the entry of the notebook, in *Added*), `CAMBIOS_CODIGO_v1.2.0.md` (section 104),
+    `notes/decisions.md`, `TODO.md` (the status of the entry) and `notes/work-log.md`.
+- Results (the page): in mixed mode, the eight rows need 11,003 to 19,808 kWh of cooling and 30 to 161 kWh of heating
+  in the year (in full air-conditioning, 11,510 to 19,984 kWh and 0 to 146 kWh). A band of the setpoints 2 K higher
+  needs 13 to 19 % less cooling; one 2 K wider, 10 to 13 % less; and 1.0 clo instead of 0.5 clo, about a third more.
+  In the two rows of the figures, the natural ventilation works in 75 and 348 hours of the year, and the system
+  cools in 6,703 and 5,477 hours. The table of the non-dominated solutions of Part 2 is that of the page of before.
+- Files: the notebook and its page; `tests/parametric_and_optimisation/test_set_setpoints_notebook.py`;
+  `docs/source/parametric_and_optimisation.rst`; `docs/README.md`; `CHANGELOG.md`; `CAMBIOS_CODIGO_v1.2.0.md`;
+  `notes/decisions.md`; `TODO.md`; `DEVLOG.md`; `notes/work-log.md`.
+- Verification (the PC of the author, in the environment of its drive C: Windows 11, Python 3.14.11, EnergyPlus
+  25.2, numpy 2.5.5, pandas 3.1.2, eppy 0.6.7, pythermalcomfort 4.9.1; a clone with the files of this entry):
+  - The notebook, run twice with `docs/prepare_parametric_notebooks.py run` (91 s each, without errors): the same
+    tables and the same two figures, byte by byte. The figures were looked at.
+  - `tests/parametric_and_optimisation/test_set_setpoints_notebook.py` and `tests/core/test_docs_notebook_pages.py`:
+    33 passed. The run of the code of the notebook with two days of July takes 76 s.
+  - The docs build (`python -m sphinx -E -b html docs/source docs/_build/html`): build succeeded, 47 warnings, all
+    of them of docstrings and none of the files of the entries of this day. The page of the notebook has its two
+    figures.
+  - The three colours of the figures, with a checker of palettes (the separation of all their pairs for
+    colour-blind readers, and their contrast on white): all its checks pass.
+- Not done: the whole suite was not run.
+
 #### [done] `setup.py` asks for SALib 1.5.2 or later (branch `claude/salib-requirement-and-notebook-11`)
 - Context: the entry of `TODO.md` "The version of SALib that `setup.py` asks for: SALib 1.4.8 to 1.5.1 fail with NumPy
   2 and pandas 3", with the runs of the entry "The sensitivity tests with SALib 1.4.8 to 1.6.0" below and the

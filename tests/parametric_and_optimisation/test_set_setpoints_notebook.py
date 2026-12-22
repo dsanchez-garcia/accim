@@ -8,6 +8,10 @@ optimisation of the causal SET band with the fallback of the EMS ('sun2026 setpo
 constraints of the comfort are readers SetComfort. Its page of the documentation is a copy that was run beforehand
 (docs/prepare_parametric_notebooks.py): Read the Docs does not run the notebooks. The last test runs the code of the
 notebook, as it is but for a run period of two days, in a process of its own.
+
+Since 2026-12-22 (asked by the author), the parametric simulation is in mixed mode, and the notebook draws two
+figures of the hourly results of two rows of its plan (the temperatures, the electricity for heating and cooling
+and the air changes of the natural ventilation of a week); the optimisation stays in full air-conditioning.
 """
 import ast
 import importlib
@@ -55,8 +59,11 @@ if __name__ == '__main__':
     namespace['summary'].to_csv('test_summary.csv', index=False)
     namespace['outputs_optim'].to_csv('test_optimisation.csv', index=False)
     namespace['pareto'].to_csv('test_pareto.csv', index=False)
+    namespace['hourly'].to_csv('test_hourly.csv', index=False)
     names = {key: namespace[key].name for key in ('discomfort', 'in_band', 'at_limit')}
     names['readers_set'] = list(namespace['readers_set']['name'])
+    names['figures'] = {key: [axis.get_title(loc='left') for axis in namespace[key].axes]
+                        for key in ('figure_winter', 'figure_spring')}
     json.dump(names, open('test_names.json', 'w', encoding='utf-8'))
 '''
 
@@ -88,6 +95,14 @@ def test_the_notebook_is_as_those_of_its_folder():
     sources = '\n'.join(source for kind, source in cells if kind == 'code')
     assert 'parameters_type="set setpoints"' in sources and 'parameters_type="sun2026 setpoints"' in sources
     assert '"ems_fallback": True' in sources and 'SetComfort(' in sources and 'hours_at_setpoint_limit' in sources
+    # The first one in mixed mode, with the figures of its hourly results; the second one, in full air-conditioning
+    assert sources.count('script_type="vrf_mm"') == 1 and sources.count('script_type="vrf_ac"') == 1
+    assert sources.index('script_type="vrf_mm"') < sources.index('script_type="vrf_ac"')
+    assert sources.count('load_sample_model(full_air_conditioning=True)') == 1
+    assert 'get_hourly_df_parametric(' in sources and 'def plot_hourly_week(hourly, ' in sources
+    assert sources.count(' = plot_hourly_week(hourly, FIGURE_ROWS, first_day=') == 2
+    # No call that would wait for a window to be closed where the code runs without a notebook (the last test)
+    assert 'plt.show(' not in sources
     # The sample files that it reads are those of its folder
     tree = ast.parse(sources)
     names = {node.targets[0].id: node.value for node in ast.walk(tree)
@@ -155,6 +170,12 @@ def test_the_page_of_the_documentation_is_the_notebook_with_its_outputs():
     assert 'Rows: 12' in text[run['optimisation']] and 'pareto-optimal' in text[run['optimisation']]
     summary = next(number for number, (kind, source) in enumerate(cells) if kind == 'code' and 'summary = ' in source)
     assert 'At limit (h)' in text[summary] and 'Cooling (kWh)' in text[summary]
+    # The hourly results of two rows of the plan, a year of each one, and the two figures of a week of them
+    figures = next(number for number, (kind, source) in enumerate(cells)
+                   if kind == 'code' and 'plot_hourly_week(hourly, ' in source)
+    assert run['parametric'] < summary < figures < run['optimisation']
+    assert 'Hourly rows: 17520' in text[figures]
+    assert len([output for output in outputs[figures] if 'image/png' in output.get('data', {})]) == 2
     pareto = next(number for number, (kind, source) in enumerate(cells) if kind == 'code' and 'pareto = ' in source)
     assert 'HVAC (kWh)' in text[pareto] and 'Mean |TSV|' in text[pareto] and 'In band (%)' in text[pareto]
     # No path of the computer that ran it
@@ -198,9 +219,10 @@ def test_the_notebook_runs_with_a_short_run_period(tmp_path):
     overrides = {'RUN_PERIOD': {'runperiod_begin_month': 7, 'runperiod_begin_day_of_month': 15,
                                 'runperiod_end_month': 7, 'runperiod_end_day_of_month': 16},
                  'PROCESSES': 2}
+    # The figures of the notebook are drawn without a window (the backend of matplotlib for files)
     environment = dict(os.environ, PYTHONPATH=os.pathsep.join(
         [str(REPO)] + [path for path in os.environ.get('PYTHONPATH', '').split(os.pathsep) if path]),
-        PYTHONIOENCODING='utf-8')
+        PYTHONIOENCODING='utf-8', MPLBACKEND='Agg')
 
     run = subprocess.run([sys.executable, 'runner.py', str(NOTEBOOK), json.dumps(overrides)], cwd=tmp_path,
                          env=environment, capture_output=True, text=True, encoding='utf-8', errors='replace')
@@ -229,6 +251,37 @@ def test_the_notebook_runs_with_a_short_run_period(tmp_path):
         for band in (4.0, 6.0):
             # With more clothing, the same setpoints of the SET are lower operative temperatures
             assert cooling[(midpoint, band, 1.0)] > cooling[(midpoint, band, 0.5)]
+    # The hourly results of the two rows of the figures (the 48 hours of each one), with the outputs that the figures
+    # draw, one for each zone, and without the copies of the setpoints without their tolerance
+    hourly = pd.read_csv(tmp_path / 'test_hourly.csv')
+    assert len(hourly) == 2 * 48
+    assert sorted(set(map(tuple, hourly[['set_midpoint', 'set_band', 'set_clo']].to_numpy().tolist()))) == [
+        (23.0, 4.0, 0.5), (25.0, 6.0, 0.5)]
+    for output in ('Zone Operative Temperature', 'Adaptive Cooling Setpoint Temperature_',
+                   'Adaptive Heating Setpoint Temperature_', 'Ventilation Setpoint Temperature_',
+                   'Zone Ventilation Current Density Air Change Rate'):
+        columns = [column for column in hourly.columns if output in column]
+        assert len(columns) == 2 and hourly[columns].notna().all().all(), output
+    assert not [column for column in hourly.columns if 'No Tolerance' in column]
+    for column in ('Environment:Site Outdoor Air Drybulb Temperature [C](Hourly)', 'Cooling:Electricity [J](Hourly)',
+                   'Heating:Electricity [J](Hourly)'):
+        assert hourly[column].notna().all(), column
+    # The setpoints of the thermostats are those of the hook: the heating one below the ventilation one, and this one
+    # below the cooling one, in every hour of both zones
+    for zone in ('Floor_1', 'Floor_2'):
+        heating, ventilation, cooling = (
+            hourly[next(column for column in hourly.columns if output in column and zone in column)]
+            for output in ('Adaptive Heating Setpoint Temperature_', 'Ventilation Setpoint Temperature_',
+                           'Adaptive Cooling Setpoint Temperature_'))
+        assert (heating < ventilation).all() and (ventilation < cooling).all(), zone
+    # The two figures: for each of the two rows, the temperatures, the electricity and the air changes (the run period
+    # has neither of their weeks, so both draw its two days)
+    assert set(names['figures']) == {'figure_winter', 'figure_spring'}
+    for titles in names['figures'].values():
+        assert len(titles) == 6 and titles[:2] == ['SET of 21 to 25 °C', 'SET of 22 to 28 °C']
+        assert all(title.startswith('Cooling, ') and '; heating, ' in title for title in titles[2:4])
+        assert all(title.startswith('Natural ventilation in ') for title in titles[4:])
+    assert names['figures']['figure_winter'] == names['figures']['figure_spring']
     # Part 2: the evaluations of the optimisation of the causal SET band, with the fallback of the EMS, in two
     # processes
     optimisation = pd.read_csv(tmp_path / 'test_optimisation.csv')

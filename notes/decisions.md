@@ -11,6 +11,58 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-22 — The notebook of the setpoints of the SET in mixed mode, with figures of its hourly results: the choices of the implementation
+
+- **Status**: asked by the author on 2026-12-22, once they had the link of the page of the notebook to read it
+  (point 18 of the verdicts of 2026-12-13): "quiero que añadas algún gráfico en el que se vea temperatura (o pmv, o
+  set), calefacción, refrigeración, y ach; si es necesario, cambia el modo a modo mixto". The choices below are those
+  of Claude Code (the model Claude Fable 5.2): **provisional, pending author**.
+- **Context**: tutorial 11 of the examples of the parametric module
+  ([[#2026-12-12 — The notebook of the setpoints of the SET: the choices of the implementation|its choices of 2026-12-12]])
+  ran its two studies in full air-conditioning, and had no figure. The air changes of a model in full
+  air-conditioning are those of its infiltration alone, so the figure that the author asks for needs mixed mode.
+- **Decision**:
+  1. **Part 1, the parametric simulation with the hook, is in mixed mode** (`script_type="vrf_mm"`, the default of
+     the module), with the defaults of the arguments of the ACCIS for it (ventilation control 0, no offset of the
+     ventilation setpoint, and the windows closed with the outdoor air more than 7 K below the heating setpoint or
+     with a wind speed above 6 m/s). The notebook is about the setpoints: its text names the parameters of mixed
+     mode, and leaves them as they are.
+  2. **Part 2, the optimisation with the fallback of the EMS, stays in full air-conditioning**, with its results of
+     before: the author asked for a figure, and mixed mode was needed only where the figure is. The function of the
+     notebook that loads the model, `load_sample_model`, takes `full_air_conditioning=True` to keep the natural
+     ventilation of the model closed, as it did for both parts.
+  3. **The figures are drawn by a function of the notebook, `plot_hourly_week`, with matplotlib**, and not by
+     `plot_hourly_period` of the module, which draws one energy variable and shades the hours of another one: the
+     author asks for the heating, the cooling and the air changes. For each row of the plan, three panels, one over
+     the other, with the time axis in common and no second y-axis: the temperatures (the outdoor air, and the mean
+     of the two zones of the operative temperature and of the heating, cooling and ventilation setpoints), the
+     electricity for cooling and for heating of each hour (the meters `Cooling:Electricity` and
+     `Heating:Electricity`), and the air changes of the natural ventilation (*Zone Ventilation Current Density Air
+     Change Rate*, the mean of the two zones). Of the three that the author allowed, the temperature is the operative
+     one, that of the setpoints of the thermostats; the SET of the zones is an output of the hook only with
+     `method='bisection'`, which Part 1 does not use.
+  4. **Two rows of the plan, both with 0.5 clo**: the lowest and narrowest band of the setpoints (a SET of 21 to
+     25 °C) and the highest and widest one (22 to 28 °C). **Two weeks, each a figure: 15 to 21 January and 9 to 15
+     April**, chosen from the results of the year: the first one has the most heating, and no natural ventilation;
+     the second one has natural ventilation, heating and cooling in both rows. From June to August the windows do
+     not open in the first row, and in 28 hours in the second one: the system cools in almost all the hours.
+  5. **The hourly outputs are read with `get_hourly_df_parametric`**, from the output files of those two
+     simulations, so the run keeps the folders of its simulations (`keep_dirs=True`: some 40 MB with the year). The
+     outputs of the figures are selected with those of the study, without the copies of the setpoints without their
+     tolerance, and only `SETsaturated_<zone>` is a reader, as before.
+  6. **The colours are those of the hourly plots of accim** (`#0072B2` for cooling, `#D55E00` for heating and
+     `#009E73` for ventilation, each one the same in the three panels), which pass the checks of a palette for
+     colour-blind readers on white (the separation of every pair, and the contrast).
+  7. With a run period without those weeks (the quick trial that the notebook suggests, and its test), the figures
+     draw the first days of the run period.
+- **Consequences**: the results of Part 1 are those of mixed mode (its rows need 11,003 to 19,808 kWh of cooling
+  and 30 to 161 kWh of heating in the year; in full air-conditioning, 11,510 to 19,984 kWh and 0 to 146 kWh), and
+  the text of the notebook says what the figures show, among it the little heating that follows some hours of
+  natural ventilation in the week of April. Its page was run and exported again (the table of the non-dominated
+  solutions of Part 2 is that of before), and its test checks the hourly outputs and the figures. The entry of
+  `TODO.md` of the notebook has what is left: the look of the author at the new page, and the options of 2026-12-13
+  that were not asked for.
+
 ## 2026-12-22 — `setup.py` asks for SALib 1.5.2 or later
 
 - **Status**: accepted (the author, on 2026-12-22: "Sube el requisito"). It supersedes point 11 of
