@@ -35,6 +35,150 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 
 ## Entries
 
+### 2026-12-22
+#### [done] The relative humidity that the hooks read, from their sensor or from the humidity ratio: measured in a year of the model of the article, whose campaign `master` reproduces
+- Context: the entry of `TODO.md` "The relative humidity that the hooks of the ATHB and of the SET read", whose
+  effect on the setpoints "was not measured" (2026-12-13). The author agreed on 2026-12-22 to measure it. The
+  recommendation was to do so before the simulations of the validation study, but they had been made on 2026-12-05,
+  out of the repository (`notes/decisions.md`, the entry of 2026-12-22), so it was measured with the model and the
+  weather files of that campaign.
+- What was done (nothing of accim changes): in the environment of the entry below (drive C of the PC of the author, a
+  clone at `3de41ad1`), `tools/indoor_adaptation_study.py` simulated a year of the two cases of the study with a hook
+  (`iii_model`, comfort standard 24, and `i_pmv`, the hook of the PMV), with the model of the campaign (one office
+  zone, the occupants at 1 met and 0.2 m/s, 164 L/s of outdoor air; EnergyPlus 25.1, 6 timesteps per hour, hourly
+  outputs), twice: with accim as it is, and with a variant made for the measurement, out of the repository. The
+  variant is a subclass of `Sun2026SetpointHook` and one of `PmvSetpointHook` that give their hook a controller whose
+  `get('SET_RH_<zone>')` is the relative humidity calculated from the mean humidity ratio of the zone (a new sensor of
+  *Zone Mean Air Humidity Ratio*), its mean air temperature (`SET_MAT_<zone>`) and the outdoor barometric pressure
+  (another sensor), with `p_sat` of pythermalcomfort. Seville in mixed mode and with the windows closed
+  (`--hvac-mode 0`); Guangzhou, Sydney and Montreal in mixed mode: 20 simulations, none with a severe error.
+- Measured, the variant minus accim as it is:
+  - With the windows closed (Seville), nothing changes: the energy of the coils and the electricity of the HVAC
+    system of the year differ by less than 0.001 %, the cooling setpoint of an hour by 0.04 K at most (0.0008 K on
+    average), and the relative humidity that the hook read, averaged in each hour, by 0.02 points on average (1.1 at
+    most).
+  - In mixed mode, the electricity of the HVAC system of the year changes by −0.19 to +0.13 % (Seville, +0.13 and
+    +0.10 % with `iii_model` and `i_pmv`; Guangzhou, −0.06 and −0.08 %; Sydney, +0.06 and −0.13 %; Montreal, +0.02
+    and −0.19 %), the energy of the cooling coils by −1.4 to +0.4 %, and that of the heating coils by −1.8 to −0.01 %
+    where they give more than 20 kWh in the year (by 0.06 to 2.5 kWh where they give less: 17.8, 2.6 and 10.5 kWh in
+    Seville, Guangzhou and Sydney with `iii_model`). The hours with the SET within the causal band change by 0.01
+    points at most, and the ventilation hours by −3 to +10 h. Hour by hour, the cooling setpoint differs by 0.003 to
+    0.03 K on average (0.02 to 0.12 K in the 95th percentile, 0.9 K at most), the heating setpoint by 0.002 to
+    0.006 K (0.28 K at most), and the relative humidity that the hook read by 0.2 to 0.5 points on average (0.6 to
+    2.1 in the 95th percentile, 10 to 19 at most). The windows of the two simulations of each pair do not open in the
+    same timesteps, so their differences are not only those of the reading.
+- `master` reproduces the campaign of the article: the 22 numbers of `indicators.csv` of the ten simulations of accim
+  as it is (the two cases in Seville in both modes, and in the three other locations in mixed mode) are those of the
+  campaign, which the server simulated with the commit `4d39bb71`, eppy 0.5.69 and pythermalcomfort 4.8.1: their
+  largest relative difference is 1.7e-13. Here: `3de41ad1`, eppy 0.6.7, pythermalcomfort 4.9.1, numpy 2.5.5 and
+  pandas 3.1.2.
+- Not done: no decision. Whether the hooks come to read the humidity ratio is for the author to decide after the
+  release (the entry of `TODO.md`, with these numbers and the recommendation of Claude Code: to keep the sensor). The
+  hook of the ATHB was not measured (the study has not its setpoints), nor another model.
+- Files: `TODO.md`, `DEVLOG.md`, `notes/work-log.md`.
+- Verification: the 20 simulations ended without severe errors (their `.err` files). The numbers above are those of
+  two scripts that compare the `indicators.csv` files and the hourly CSV files of each pair, out of the repository
+  with the variant and the results, in the work folder of that PC.
+
+#### [done] The sensitivity tests with SALib 1.4.8 to 1.6.0, in an environment that pip made from `setup.py`
+- Context: the entry of `TODO.md` "The sensitivity analysis with the oldest and the newest SALib that `setup.py`
+  allows (1.4.8 and 1.6.0)" waited for the author to ask for the runs. On 2026-12-22 the author asked for them before
+  the release of 1.2.0 (the recommendation of Claude Code: `setup.py` asks for `SALib>=1.4.8` without an upper bound,
+  accim had been run with SALib 1.5.2 alone, and a clean installation brings the newest one), on their PC, which is
+  not the server, with everything that is simulated on its drive C.
+- What was done: a Python environment on that drive (`py -3.14 -m venv`, and `pip install -e .[comfort] pytest` from a
+  clone of the repository at `3de41ad1`). pip chose SALib 1.6.0, numpy 2.5.5, pandas 3.1.2, scipy 1.18.1, eppy 0.6.7,
+  besos 2.2.3, pythermalcomfort 4.9.1, numba 0.68.1, matplotlib 3.11.2, scikit-learn 1.10.0, PuLP 3.3.2 and
+  Platypus-Opt 1.4.1, with Python 3.14.11; EnergyPlus 25.1 is installed there. Then the four files of the sensitivity
+  analysis (`test_sampling_plans.py`, `test_set_setpoints_sensitivity.py`, `test_sensitivity_analysis_by_epw.py` and
+  `test_mn_filter.py` of `tests/parametric_and_optimisation`: 53 tests, none skipped), with each SALib installed in
+  turn with pip, which changed no other package:
+  - SALib 1.6.0: 53 passed. SALib 1.5.2: 53 passed.
+  - SALib 1.5.1: 9 failed, 44 passed. `TypeError: unique requires a Series, Index, ExtensionArray, np.ndarray or
+    NumpyExtensionArray got list`, in `SALib.util.extract_group_names`, which `SALib.analyze.sobol.analyze` calls: a
+    list given to `pandas.unique`, which pandas 3 refuses.
+  - SALib 1.5.0: 32 failed, 21 passed. The same error, there (6) and in `SALib.util.compute_groups_matrix`, which the
+    sampler of Morris calls (26).
+  - SALib 1.4.8: 21 failed, 32 passed. `module 'numpy' has no attribute 'NAN'` in `SALib.analyze.morris` (15) and
+    `'numpy.ndarray' object has no attribute 'ptp'` in `SALib.analyze.sobol` (6): NumPy 2 has neither.
+  The errors are of those versions of SALib with NumPy 2 and pandas 3, not of the calls of accim.
+- What SALib requires (the metadata of its wheels on PyPI, read that day): 1.5.1, Python 3.9 or later, numpy>=1.20.3
+  and pandas>=2.0; 1.5.2, Python 3.9 or later and numpy>=2.0; 1.6.0, Python 3.10 or later and numpy>=2.0.
+- Not done: `setup.py` does not change. Its requirement is a verdict of the author (2026-12-14), and what it should be
+  now is theirs to decide (the entry of `TODO.md`, P1, with the recommendation: `SALib>=1.5.2`). The four files were
+  not run with NumPy 1 nor with pandas 2, with which SALib 1.4.8 to 1.5.1 are expected to work, and the rest of the
+  suite was not run in that environment.
+- Files: `TODO.md`, `DEVLOG.md`, `notes/work-log.md`.
+- Verification: the logs of the five runs, which are out of the repository (in the work folder of that PC): the
+  totals above are their last lines, and the errors, those of their lines that begin with "E".
+
+#### [done] The full table of the setpoints has JPN Aqilah 2025 (23)
+- Context: the entry of `TODO.md` "The full table of the setpoints lacks JPN Aqilah 2025 (23)". The HTML file and the
+  image of section 4.3 of the detailed use were exports of a spreadsheet of the author, which is not in the
+  repository, without comfort standard 23. The author asked for the spreadsheet to be looked for: it was in a folder
+  of theirs (`full_setpoint_table_accis_v07.xlsx`: the sheet `Equations`, 247 rows, in which the texts of the
+  equations are formulas of the parameters of each row; a copy without formulas of that sheet was what was exported).
+- Changes:
+  - A copy of the spreadsheet, version 08, out of the repository, for the author to keep: eight rows after those of
+    comfort standard 22 (the categories 80 and 90 with comfort modes 0 to 3), written as those of JPN Rijal, with the
+    same formulas. The static setpoints of comfort modes 0 and 1 are "28*" and "20*", with a new footnote ("*:
+    Defaults of the arguments static_cooling_setpoint and static_heating_setpoint, which the user can change"), and
+    their model, "User-defined static setpoints"; those of comfort mode 2, the setpoints of ISO 7730 (25 and 27, 19
+    and 22 °C with the category 80; 24 and 26, 20 and 23 °C with 90); the adaptive setpoints, RMOT*0.38+16.9 plus or
+    minus 2 (80) or 1.5 (90), which comfort mode 3 extends from the applicability limits, 5 and 30 °C. The footnotes
+    go down eight rows. The texts of the static setpoints, of their model and of the footnote are choices of Claude
+    Code.
+  - `docs/source/html_files/full_setpoint_table.html`: the same eight rows, cloned from those of comfort standard 21
+    with their styles, the footnote, and the classes of the rows of the footnotes renumbered.
+  - `docs/source/images/full_table.png`: made again from the HTML file with a browser in headless mode (Microsoft
+    Edge), 1276 x 4376 pixels (that of before, of the author, was 1276 x 4125). The names of the comfort standards
+    and the three first headers are vertical and the empty last column is hidden, as in the image of before, with
+    style rules given to a copy of the HTML file only.
+  - `docs/source/4_detailed use.md` (section 4.3): the note no longer says that the table lacks JPN Aqilah 2025; it
+    says what its static setpoints are.
+  - `CHANGELOG.md` (*Changed*); `TODO.md` (the entry, P3 now, with what is left: the look of the author).
+- Files: `docs/source/html_files/full_setpoint_table.html`, `docs/source/images/full_table.png`,
+  `docs/source/4_detailed use.md`, `CHANGELOG.md`, `TODO.md`, `DEVLOG.md`, `notes/work-log.md`.
+- Verification: the script that wrote the rows reads their numbers again in the code of accim and stops if one
+  differs (`accim.sim.ems.setpoint_lines.SETPOINT_LINES` (23, 0) to (23, 3), `BUILT_IN_BRANCHES[23]` of
+  `accim.sim.ems.program_lines`, `ISO7730_STATIC_SETPOINTS` of `accim.sim.ems.standard_lines` and the defaults of
+  `accim.sim.ems.static_setpoints`); it did not. The new HTML file differs from that of before in the new rows, the
+  footnotes and the heights of the new rows only (`diff`: 112 lines). The image was looked at (its top and its last
+  rows). The docs build was not run.
+- Not done: the spreadsheet and the two scripts (that of the rows and that of the image) are not in the repository;
+  whether they come to it is for the author to say (the entry of `TODO.md`).
+
+#### [done] The decisions of the author on what was pending: no reports to eppy nor to EnergyPlus, the message to Ruiji Sun answered, and [R-01] closed
+- Context: asked which tasks were pending, the author got the eight entries of `TODO.md` and what was pending out of
+  it (accim 1.2.0, not released; the draft of an issue for EnergyPlus; [R-01] and [R-02] of `ROADMAP.md`), then a
+  recommendation for each one, and answered them one by one (`notes/decisions.md`, the three entries of 2026-12-22).
+  The clone of the PC of the author in which this was done was 132 commits behind `origin/master`, and was
+  fast-forwarded to `3de41ad1` first.
+- Changes:
+  - The time that `EpBunch.__repr__` of eppy 0.6 takes is not reported to eppy ("vamos a quitarla, no vamos a
+    contactar"): its entry leaves `TODO.md`, its draft is kept with a note at its top that says that it is not sent,
+    and point 19 of the verdicts of 2026-12-13 says that it is superseded.
+  - The draft of the issue for EnergyPlus on its Pierce SET is not sent either ("tampoco voy a contactar"): the same
+    note at its top. It was not an entry of `TODO.md`.
+  - The message to Ruiji Sun: the author remembered his confirmation and asked for their mail to be read. The message
+    was sent on 2026-11-19 and answered on 2026-12-04: the SET of the model is the column `set` of the database, that
+    is, `set_tmp` of pythermalcomfort. Its entry leaves `TODO.md`; `notes/decisions.md` has the answers and what the
+    author decided with them on 2026-12-05. The validation study was simulated out of the repository, with another
+    design than that of the entry of block F, which has a status that says so.
+  - `ROADMAP.md`: [R-01], the governance of the tracking files, is closed (its exit criterion: "a short usage guide
+    agreed and applied across all four files", which the conventions of `TODO.md` and of this file are since
+    2026-11-09); the first archive cycle of [R-02] is set for the release of accim 1.2.0. With it, `TODO.md` defines
+    the priority `P3`, which its entries used since 2026-11-22 without a definition (a wording of Claude Code, from
+    how they use it).
+  - `notes/questions.md`: what its section *Answered* says of what stays in `TODO.md` for the author.
+- Files: `TODO.md`, `ROADMAP.md`, `notes/decisions.md`, `notes/questions.md`,
+  `notes/BORRADOR_issue_eppy_EpBunch_repr_2026-12-13.md`, `notes/BORRADOR_issue_EnergyPlus_SET_Pierce_2026-11-12.md`,
+  `DEVLOG.md`, `notes/work-log.md`.
+- Verification: no code and no test changes with this entry. The headings that the wiki links of the new text name
+  are in `notes/decisions.md`, each one once.
+- Next step: what waits for the author is in `TODO.md`. Before the release of 1.2.0: their look at the design of the
+  hooks in mixed mode (A4) and at the page of notebook 11, and the requirement of SALib (above).
+
 ### 2026-12-14
 #### [done] The verdicts of the author on the provisional choices of the sensitivity analysis, and `SALib>=1.4.8` in `setup.py` (branch `claude/parametric-set-setpoints`, #12)
 - Context: the two entries of 2026-12-13 of `notes/decisions.md` (the sensitivity analysis that follows the sampling

@@ -7,6 +7,10 @@ created: 2026-11-12
 
 # Draft of an issue for EnergyPlus: the SET of the Pierce two-node model
 
+> **No se envía.** El 22/12/2026 el autor decidió no publicarlo ("tampoco voy a contactar": `notes/decisions.md`, la
+> decisión de ese día). El borrador se conserva como registro de lo medido el 12/11/2026; lo que sigue es el texto de
+> entonces.
+>
 > **Para el autor.** Borrador del issue que pide la decisión del 12/11/2026 sobre los hallazgos A1 y A2 de la
 > autoauditoría (`notes/decisions.md`): lo publica el autor, si lo ve oportuno, en el repositorio de EnergyPlus
 > (NatLabRockies/EnergyPlus, antes NREL/EnergyPlus). El texto del issue está en inglés, listo para pegar, entre las

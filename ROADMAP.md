@@ -21,19 +21,12 @@ Mid- and long-term technical plan.
 
 ## Initiatives
 
-### [R-01] Technical documentation governance
-- Horizon: Q3 2026
-- Objective: Consolidate a stable structure for technical tracking and planning.
-- Scope: Define rules across `DEVLOG.md`, `TODO.md`, `ROADMAP.md`, and `CHANGELOG.md`.
-- Exit criteria: A short usage guide agreed and applied across all four files.
-- Dependencies: none left (the priorities and the format of the references to issues and pull requests were agreed on 2026-11-09, in the conventions of `TODO.md`).
-
 ### [R-02] Historical archiving policy
-- Horizon: Q4 2026
+- Horizon: the release of accim 1.2.0 (the author, on 2026-12-22: the first archive cycle is run with it; it was Q4 2026)
 - Objective: Prevent tracking files from growing without control.
 - Scope: Define archiving frequency (per release or quarter) and folder structure.
 - Exit criteria: First archive cycle executed with a defined template.
-- Dependencies: Finalized documentation workflow structure.
+- Dependencies: none left ([R-01], the governance of the tracking files, was closed on 2026-12-22: `DEVLOG.md`).
 
 ### [R-03] Remove the names of accim 0.x
 - Horizon: Long term (accim 2.0)

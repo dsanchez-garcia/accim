@@ -41,9 +41,13 @@ the questions for the author of the entries of `TODO.md`, which were not questio
 author on 2026-12-13: given the whole list as 22 points with a recommendation for each one, they answered "Sí, todas":
 see
 [[decisions.md#2026-12-13 — The verdicts of the author on the provisional choices of pull request 12 and on the questions of TODO.md|the verdicts of 2026-12-13]].
-What only the author can do stays in `TODO.md`: the page of notebook 11, the issue for eppy, the review of the
-setpoints of the ATHB in mixed mode, the spreadsheet of the full table of the setpoints, and the entries of the
-validation study of block F and of the message to Ruiji Sun.
+What only the author can do stays in `TODO.md`: the page of notebook 11, the review of the setpoints of the ATHB in
+mixed mode, the spreadsheet of the full table of the setpoints, and the entries of the validation study of block F and
+of the message to Ruiji Sun. The issue for eppy was among them until 2026-12-22, when the author decided not to send
+it: see
+[[decisions.md#2026-12-22 — The time that eppy 0.6 takes to write the objects with many fields is not reported to eppy|the decision of that day]].
+The entry of the message to Ruiji Sun left `TODO.md` that day too, since he had answered on 2026-12-04: see
+[[decisions.md#2026-12-22 — Ruiji Sun confirmed the SET of the causal model, and the validation study of F3 was simulated out of the repository|his answers]].
 
 The question of 2026-12-09 on how the models keep the arguments of the hooks of the SET (as the lines of an EMS
 program that nothing runs, `HookArguments`, with a line `set HookArg_<argument> = <number>` for each one: option (a),

@@ -11,6 +11,75 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-22 — Ruiji Sun confirmed the SET of the causal model, and the validation study of F3 was simulated out of the repository
+
+- **Status**: recorded on 2026-12-22 by Claude Code (the model Claude Fable 5.2) from the messages of the author with
+  Ruiji Sun, which the author asked it to read ("mira en mi correo las comunicaciones con ruiji; juraría que ya lo
+  había confirmado"). The decisions are those of the author, of 2026-12-05; no code changes with this entry.
+- **Context**: the entry of `TODO.md` "The message of the author to Ruiji Sun: the SET of the causal model, and the
+  choices of the validation study" waited for his answers, and that of block F, for the choices of the study. The
+  author sent the message on 2026-11-19, with the study as narrowed that day
+  ([[#2026-11-19 — The validation study of F3: no minimum heating setpoint by default, and one case of the causal SET model|the decisions of 2026-11-19]])
+  and four questions, and Ruiji Sun answered on 2026-12-04. The repository did not have the answers.
+- **The answers of Ruiji Sun** (2026-12-04):
+  1. The SET of Sun, Brager & Schiavon (2026) is the column `set` of the ASHRAE Global Thermal Comfort Database II,
+     that is, `set_tmp` of pythermalcomfort: what the decisions of 2026-11-12 took, inferred from the code of the
+     database, is confirmed.
+  2. He agrees with the band as published, without a minimum heating setpoint (decision 1 of 2026-11-19).
+  3. He asked for occupants at 1 met and 0.2 m/s, instead of the 1.06 met and 0.14 m/s of the model, and suggested
+     fewer cases to compare with (one adaptive model instead of two) and fewer locations (Ningbo and Atlanta besides
+     Seville, and not Singapore).
+- **What the author decided with them** (the answer of 2026-12-05), which changes the decisions of 2026-11-19 and of
+  [[#2026-11-24 — The validation study of F3 in mixed mode: the hooks in mixed mode, the PMV setpoints as temperature setpoints, five cases and thirteen locations|2026-11-24]]:
+  1. The causal band is compared with three cases: the PMV setpoints of -0.5 and 0.5, the fixed setpoints of 20 and
+     26 °C and ASHRAE 55 (80 %). The case of EN 16798-1 goes to the supplementary data.
+  2. The occupants are at 1 met and 0.2 m/s in every case, with the clothing insulation of before (it was the
+     activity and the air speed of the model: decision 5 of 2026-11-19).
+  3. The locations are fifteen: Ningbo and Atlanta, besides the thirteen of 2026-11-23.
+  4. Each case is simulated in mixed mode and with the windows closed all the year (it was mixed mode: decision 3 of
+     2026-11-24), with the zone occupied in every hour of the year and a constant exchange of 164 L/s of outdoor air
+     (0.7 air changes per hour).
+  5. The simulations of the present were finished by then, and those of the future scenarios (SSP2-4.5 and SSP5-8.5,
+     2050 and 2080) were running.
+- **Consequences**: the entry of the message leaves `TODO.md`, since its definition of done is met, and the SET of the
+  hooks of accim (`set_tmp`) is that of the model, by its first author. The study was simulated out of this
+  repository, with the files of the article of the author, so the entry of block F of `TODO.md` is behind it: it has
+  a status that says so. What of the study comes to the repository is for the author to say: the script
+  `tools/indoor_adaptation_study.py` is that of 2026-11-24 (five cases, thirteen locations, the occupants of the
+  model, mixed mode).
+
+## 2026-12-22 — The draft of the issue for EnergyPlus on its Pierce SET is not sent either
+
+- **Status**: accepted (the author, on 2026-12-22).
+- **Context**: the decisions of 2026-11-12 left the draft of an issue for the repository of EnergyPlus
+  ([[BORRADOR_issue_EnergyPlus_SET_Pierce_2026-11-12.md]]: the two differences between the code of its Pierce SET and
+  its Engineering Reference, with what was measured by activity level) for the author to post if they saw fit, once
+  the program of the SET of ASHRAE 55 that the code cites was checked. It was not an entry of `TODO.md`. On
+  2026-12-22 Claude Code (the model Claude Fable 5.2) named it to the author among what was pending out of `TODO.md`.
+- **Decision**: the author does not post it ("tampoco voy a contactar"), as the report to eppy of the entry below.
+- **Consequences**: no code changes. The draft is kept as the record of what was measured on 2026-11-12, with a note
+  at its top that says that it is not sent. The documentation still gives the differences between the two SETs by
+  activity level (sections 4.7.6, 4.9.2 and 4.9.3 of the detailed use), and `tests/core/test_pierce_set.py`
+  reproduces them.
+
+## 2026-12-22 — The time that eppy 0.6 takes to write the objects with many fields is not reported to eppy
+
+- **Status**: accepted (the author, on 2026-12-22). It supersedes point 19 of
+  [[#2026-12-13 — The verdicts of the author on the provisional choices of pull request 12 and on the questions of TODO.md|the verdicts of 2026-12-13]],
+  by which the report was for the author to send.
+- **Context**: the draft of the issue ([[BORRADOR_issue_eppy_EpBunch_repr_2026-12-13.md]]) waited for the author since
+  2026-12-13, as an entry of `TODO.md` ("Report to eppy the time that `EpBunch.__repr__` of eppy 0.6 takes to write
+  the objects with many fields"). On 2026-12-22 the author asked Claude Code (the model Claude Fable 5.2) which tasks
+  were pending, and got the eight entries of `TODO.md`, that one among them.
+- **Decision**: the author drops it: "vamos a quitarla, no vamos a contactar". The issue is not sent to the
+  repository of eppy, by the author or by anybody else for them.
+- **Consequences**: the entry leaves `TODO.md`, and no code changes. accim does not wait for an answer of eppy: with
+  eppy 0.6 it writes its models with the table of the units of the fields by default
+  (`accim.sim.accis.units_from_table`: the decision of
+  [[#2026-12-09 — accim writes the models with eppy, and with a table of the units of the fields by default with eppy 0.6|2026-12-09]]),
+  which stays. The draft is kept as the record of what was measured on 2026-12-13, with a note at its top that says
+  that it is not sent. Nobody follows whether a later version of eppy solves it.
+
 ## 2026-12-14 — The verdicts of the author on the provisional choices of the sensitivity analysis and of its error in loaded sessions
 
 - **Status**: accepted (the author, on 2026-12-14). After the fix of the entry of 2026-12-13 below, Claude Code (the
@@ -320,7 +389,8 @@ template]] to add a new entry.
       change in it.
   19. *For the author*: **the time that eppy 0.6 takes to write the objects with many fields is to be reported to
       eppy.** The draft of the issue is [[BORRADOR_issue_eppy_EpBunch_repr_2026-12-13.md]], for the author to send: a
-      message to another project is theirs.
+      message to another project is theirs. Superseded on 2026-12-22: the author decided not to report it
+      ([[#2026-12-22 — The time that eppy 0.6 takes to write the objects with many fields is not reported to eppy|the decision of that day]]).
   20. *For the author*: the review of the design of the setpoints of the ATHB in mixed mode (the entry A4 of
       `TODO.md`), which the author decided on 2026-11-24 and has its test with EnergyPlus.
   21. *For the author*: the rows of comfort standard 23 in the spreadsheet of the full table of the setpoints.

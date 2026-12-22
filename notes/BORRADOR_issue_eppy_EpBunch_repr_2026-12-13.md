@@ -7,6 +7,10 @@ created: 2026-12-13
 
 # Draft of an issue for eppy: the time that `EpBunch.__repr__` takes with the units of the fields
 
+> **No se envía.** El 22/12/2026 el autor decidió no avisar a eppy ("no vamos a contactar": `notes/decisions.md`, la
+> decisión de ese día), y la entrada salió de `TODO.md`. El borrador se conserva como registro de lo medido el
+> 13/12/2026; lo que sigue es el texto de entonces.
+>
 > **Para el autor.** Borrador del issue que el autor decidió enviar el 13/12/2026 (`notes/decisions.md`, los
 > veredictos de ese día; la entrada de `TODO.md` sobre el aviso a eppy): lo publica el autor, si lo ve oportuno, en el
 > repositorio de eppy (santoshphilip/eppy). El texto del issue está en inglés, listo para pegar, entre las dos líneas

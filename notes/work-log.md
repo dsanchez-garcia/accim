@@ -15,6 +15,41 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-22 — What was pending, with the author: two reports dropped, the answers of Ruiji Sun, the table with comfort standard 23, SALib and the relative humidity of the hooks (on `master`, on the PC of the author)
+
+- **Objective**: the author asked which tasks were pending, got the eight entries of [[../TODO.md]] and what was
+  pending out of it, asked for a recommendation for each one and answered them one by one; then for a Python
+  environment on that PC, with every simulation on its drive C.
+- **Affected files**: `TODO.md`, `ROADMAP.md`, `DEVLOG.md`, `CHANGELOG.md`, `docs/source/4_detailed use.md` (the note
+  of section 4.3), `docs/source/html_files/full_setpoint_table.html`, `docs/source/images/full_table.png`,
+  `notes/decisions.md`, `notes/questions.md`, the two drafts of issues of `notes` and `notes/work-log.md`. No code
+  and no test.
+- **Finding or decision**:
+  - The reports to eppy and to EnergyPlus are not sent
+    ([[decisions.md#2026-12-22 — The time that eppy 0.6 takes to write the objects with many fields is not reported to eppy|eppy]],
+    [[decisions.md#2026-12-22 — The draft of the issue for EnergyPlus on its Pierce SET is not sent either|EnergyPlus]]);
+    their drafts are kept, each with a note. [R-01] of [[../ROADMAP.md]] is closed, and the first archive cycle of
+    [R-02] goes with the release of 1.2.0.
+  - The repository was behind the article: Ruiji Sun had answered on 2026-12-04 (the SET of the model is `set_tmp` of
+    pythermalcomfort), and the validation study had been simulated out of the repository, with another design
+    ([[decisions.md#2026-12-22 — Ruiji Sun confirmed the SET of the causal model, and the validation study of F3 was simulated out of the repository|the record]]).
+    The entry of the message leaves [[../TODO.md]]; that of block F has a status that says so.
+  - The full table of the setpoints has comfort standard 23: the spreadsheet of the author was found, and a copy of
+    it, the HTML file and the image have its eight rows.
+  - The sensitivity tests pass with SALib 1.6.0, which pip installs, and with 1.5.2, and fail with 1.4.8, 1.5.0 and
+    1.5.1, which do not work with NumPy 2 or pandas 3. `setup.py` asks for 1.4.8 or later: what it should ask for is
+    an entry of [[../TODO.md]], P1.
+  - Reading the relative humidity of the hooks from the humidity ratio of the zone changes nothing with the windows
+    closed, and the electricity of the HVAC system of a year by −0.19 to +0.13 % in mixed mode (the model of the
+    article in four locations). `master` reproduces the indicators of the campaign of the article in those
+    simulations (a largest relative difference of 1.7e-13).
+- **Validation**: in [[../DEVLOG.md]], the four entries of that day: the logs of the runs with each SALib, the check
+  of the numbers of the new rows against the code of accim, and the 20 simulations of the measurement, none with a
+  severe error. The docs build and the whole suite were not run.
+- **Next step**: for the author, before the release of 1.2.0: the look at the design of the hooks in mixed mode (A4)
+  and at the page of notebook 11, the requirement of SALib, and a look at the new rows of the table. Then the
+  release, with the first archive cycle of [R-02].
+
 ## 2026-12-14 — Pull request 12 merged into `v1.2.0`, and `v1.2.0` into `master`; the branch of the pull request deleted
 
 - **Objective**: The request of the author ("fusiónalo todo en master y limpia la rama"): merge everything into
