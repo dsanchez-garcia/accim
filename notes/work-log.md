@@ -15,6 +15,37 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-23 — Mixed mode: the rule of the windows against candidates, in a year in Seville (a study for the author; on `master`, not committed, on the PC of the author)
+
+- **Objective**: the author said to go on with the pending tasks autonomously; the next entry of [[../TODO.md]] that
+  can go on without the author is "Mixed mode: another rule to switch between the windows and the air conditioning,
+  tried in Seville", whose rule the author chooses: so the comparison, as evidence to choose from.
+- **Affected files**: `tools/mixed_mode_rules.py` and `tests/core/test_mixed_mode_rules_study.py` (new),
+  `tools/README.md`, `tests/core/test_missing_hook.py` (below), `TODO.md`, `DEVLOG.md`, `notes/decisions.md` and this
+  file. Nothing of `accim/`.
+- **Finding or decision**:
+  - With the present rule, a quarter to a half of the hours with cooling of the model of the validation study have
+    outdoor air 2 K cooler than the zone or more, and the coils work with the windows open, since the thermostat
+    keeps its setpoints while they are open. Three changes were tried, one by one and together (16 rules, 92
+    simulations of a year): the thermostat off while the windows are open, a changeover from the cooling to the
+    windows, and a hysteresis below the ventilation setpoint
+    ([[decisions.md#2026-12-23 — Mixed mode: candidates for the rule that switches between the windows and the air conditioning, compared in a year in Seville (no rule chosen)|the record]],
+    provisional: the author chooses).
+  - The changeover saves 8.5 to 32 % of the electricity of the HVAC system of the year in that model; in the sample
+    model, whose surfaces are far warmer than its air, the windows cannot take the place of the coil in most of the
+    changeovers, and it needs a condition on the load.
+  - Found on the way: a test of `tests/core/test_missing_hook.py` (of the fixes of the review of 2026-12-22) ran
+    its simulation with the API inside the process of pytest, after which the first function that numba compiles in
+    a later test stops that process with an access violation: `test_pierce_set.py` did so in the runs of the whole
+    suite of 2026-12-22 and of this day (the review had it as not reproducible; the two files in one process
+    reproduce it). That simulation now runs in a process of its own.
+- **Validation**: in [[../DEVLOG.md]]: the present rule as the script writes it gives the results of the model as
+  accim writes it, column by column, in five simulations of a year; the tests of the script; the two files in one
+  process, after the fix.
+- **Next step**: the author chooses the rule (or none), its parameters, and whether as an option or as the default;
+  then it is written in `accim/sim/ems/program_lines.py` for `vrf_mm` and `ex_mm`, with tests, the golden files and
+  the documentation.
+
 ## 2026-12-23 — The data of the causal comfort zone in the ESO file: the SET, its setpoints and its inputs (on `master`, not committed, on the PC of the author)
 
 - **Objective**: the author asked for "los resultados de SET y SET-setpoints en el .eso", as a pending task that was

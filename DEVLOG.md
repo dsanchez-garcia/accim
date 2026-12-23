@@ -58,6 +58,124 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 - Verification: the two files in one process: an access violation before the change (exit code 139, after 11 tests),
   and 16 passed after it.
 
+#### [done] Mixed mode: the rule that switches between the windows and the air conditioning against candidates, in a year in Seville (a study for the author to choose from; nothing of the package changes; on `master`, not committed)
+- Context: the entry of `TODO.md` "Mixed mode: another rule to switch between the windows and the air conditioning,
+  tried in Seville", left by the author on 2026-12-23 ("which rule to try is not decided"; the author chooses the
+  rule), and the author's "Continua con las tareas pendientes de forma autónoma" of that day. What does not need the
+  author is the comparison: candidates, simulated with the same setpoints as the present rule.
+- The present rule (HVAC mode 2; `APPLY_AST_MIXED_MODE` and `SET_WINDOW_OPERATION` of
+  `accim/sim/ems/program_lines.py`): in each timestep, the windows of an occupied zone are open if its coils had no
+  load in the previous timestep, its operative temperature is above the ventilation setpoint and below the cooling
+  setpoint, and the outdoor air is cooler than the zone (above its minimum, with the wind below its maximum). While
+  they are open, the thermostat keeps the setpoints of the last timestep in which they were closed.
+- What was done: `tools/mixed_mode_rules.py` (new) makes the models of the cases of
+  `tools/indoor_adaptation_study.py` in mixed mode (`vrf_mm`, HVAC mode 2, ventilation control 2), writes a rule in
+  their EMS programs `ApplyAST_<zone>` and `SetWindowOperation_<window>`, requests the outputs of its indicators at
+  timestep frequency, simulates them with the backend of the Python API (the cases with a hook, with the hook that
+  the model keeps), and writes `indicators.csv`. Its rules (`--list`):
+  - `stock`, the model as accim writes it, and `present`, the present rule as the script writes it again;
+  - `refresh` and `off`: while the windows of a zone are open, its thermostat takes the setpoints of the rule in
+    every timestep, or stops (no heating nor cooling);
+  - `off_hyst05` and `off_hyst10`: `off`, and the open windows close 0.5 or 1 K below the ventilation setpoint (they
+    still open above it);
+  - `chg05`, `chg1`, `chg2` and `chg3`: `off`, and a changeover: the windows open although the coil cooled in the
+    previous timestep, if the outdoor air is 0.5, 1, 2 or 3 K cooler than the zone or more; the cooling stops; the
+    zone may be up to 0.5 K above the cooling setpoint for two timesteps, and if the windows cannot keep it below
+    the cooling setpoint afterwards, they close, the cooling comes back and no changeover is tried for six timesteps
+    (an hour); `chg2_lock18`, for eighteen; `chg2_hyst05` and `chg2_hyst10`, with the hysteresis;
+  - `chg2_ach10`, `chg2_ach20` and `chg1_ach10`: the changeover is tried only if 10 or 20 air changes per hour of
+    outdoor air could take the load that the coil had in the previous timestep (the load, by 1206 J/m³K, the
+    difference between the temperatures and the volume of the zone).
+- Simulated (EnergyPlus 25.1, 6 timesteps per hour, a year, the weather file of Seville of the validation study; 92
+  simulations, none failed):
+  - the model of the validation study (that of the article: one office zone, occupied all the hours; with the
+    present rule, its open windows give 34 air changes per hour, the median, 9 to 174 between the 5th and the 95th
+    percentiles, and its mean radiant temperature is 2 K above that of its air while the coil cools, the median)
+    with `iii_model` (the causal band), `ii_en16798` and `i_pmv`: the 16 rules, and four of them again with a
+    minimum outdoor temperature for the windows 8 K below the heating setpoint (`--min-outdoor-temp-offset 8`; 50 K
+    otherwise, as the study: no limit that matters);
+  - the sample model of accim (two zones, occupied some hours of the day; its open windows give 25 air changes per
+    hour, 14 to 138, and its mean radiant temperature is 6 K above that of its air while the coil cools, 9 K in the
+    95th percentile) with `iii_model` and `ii_en16798`: the 16 rules.
+- Measured with the present rule, in the year (`iii_model` / `ii_en16798` / `i_pmv` of the model of the study):
+  - The electricity of the HVAC system: 14,923 / 13,744 / 26,767 kWh (the first and the third are those of the
+    campaign of the article, `indicators.csv` of 2026-12-22). Hours with the cooling coil with load: 2,430 / 1,626 /
+    3,869; with the windows open: 2,016 / 1,754 / 477.
+  - Cooling while the outdoor air is 2 K cooler than the zone or more: 1,033 / 393 / 1,973 h (43, 24 and 51 % of the
+    hours with cooling). The longest run of cooling without a stop: 259.5 h (12 to 23 August) / 35.7 h / 835 h; in
+    the first case, 85.5 h from 1 to 5 October, with the outdoor air between 17.7 and 29.5 °C.
+  - A coil with load while the windows are open (the thermostat keeps its setpoints): cooling 19 / 19.7 / 3.2 h, and
+    heating 2.5 / 7 / 286 h (in the third case, 60 % of the hours with the windows open: the cold air takes the zone
+    below the heating setpoint that the thermostat keeps, and the coil heats, with 52 kW in a timestep of April
+    with 14 °C outdoors; all the heating of the first case, 17.8 kWh, is of timesteps with the windows open).
+  - The windows open 3,704 / 4,703 / 2,354 times.
+  - In the sample model (`iii_model` / `ii_en16798`): 7,236 / 8,392 kWh; cooling 3,274 / 3,889 h, of which 1,406 /
+    2,431 h with the outdoor air 2 K cooler or more; heating with the windows open 12.5 / 89 h.
+- Measured with the candidates, against the present rule (the electricity of the HVAC system of the year):
+  - `refresh`: −0.9 / −0.0 / +0.0 % in the model of the study; it leaves the heating with the windows open (287.7 h
+    with `i_pmv`).
+  - `off`: −1.0 / −0.6 / −8.2 % (sample model: −3.6 / −1.5 %): no timestep with the windows open and a coil with
+    load. The heating coils give 0 / 6.7 / 2,653 kWh (17.8 / 46.1 / 7,346 with the present rule). What the present
+    rule paid with heating shows as cold: the hours of the occupants below the heating limit are 0.2 / 1.2 / 244
+    (0 / 0 / 32 with the present rule; up to 3.7 K below it, for a timestep, in the third case, whose band is 2 K
+    wide and whose windows take the air of the zone to 17 °C in ten minutes with 14 °C outdoors), and 35 h in the
+    sample model with `ii_en16798` (3.5). With the minimum outdoor temperature 8 K below the heating setpoint: 122 h
+    with `i_pmv` (12.7 with the present rule, whose heating coils then give 4,447 kWh).
+  - The hysteresis of 1 K (`off_hyst10`): −4.4 / −4.1 / −10.1 %, and fewer openings of the windows (1,901 / 2,863 /
+    1,652). With the narrow band of `i_pmv`, 1 K below the ventilation setpoint is the heating setpoint.
+  - The changeover at 2 K (`chg2`): −28.1 / −8.5 / −31.8 % (10,733 / 12,572 / 18,262 kWh); cooling 1,210 / 1,178 /
+    1,798 h; the windows open 3,093 / 2,046 / 1,382 h; cooling with the outdoor air 2 K cooler or more, 0.8 / 0.3 /
+    68 h; the longest run of cooling, 36 / 15.5 / 39 h. The hours above the cooling limit by more than 0.05 K: 2.5 /
+    6.3 / 8.7 (0 / 0 / 0.2 with the present rule; 0.2 to 0.3 K at most). With `i_pmv`, 238 of its 490 changeovers
+    are followed by cooling within the hour (the windows cool the zone to the ventilation setpoint, close, and the
+    zone is back at the cooling setpoint in a timestep), and 2 of 185 with the hysteresis of 1 K (`chg2_hyst10`:
+    −29.5 / −11.1 / −33.1 %); none in the other two cases. At 0.5 and 1 K the changeover saves about 2 points more
+    and has more hours above the limit (7.8 / 14.5 / 43 at 0.5 K); at 3 K, 1 to 3 points less.
+  - In the sample model the windows cannot take the place of the coil in many of those changeovers (in a timestep
+    of July with the outdoor air at 20 °C and the opening factor of ventilation control 2 at its minimum, they
+    leave the air of the zone at 26 °C, where the coil kept it at 24.3 °C for an operative temperature of 29.4 °C,
+    with the mean radiant temperature at 34.5 °C): `chg2` saves 17.5 / 29.2 %, but 339 of its 538 changeovers (505
+    of 937) are followed by cooling within the hour, and the hours above the cooling limit are 149 / 171 (24.5 / 32
+    with the present rule), 51 / 48 of them by 0.5 K or more (4 / 2.5), up to 2.2 K. With the lock of three hours:
+    −15.9 / −27.0 %, and 76 / 82 h. With the changeover only for the loads that 10 air changes per hour could take
+    (`chg2_ach10`): −15.2 / −26.6 %, 28 of 212 changeovers (128 of 535) followed by cooling within the hour, 48 /
+    50 h above the limit, and those by 0.5 K or more nearly as with the present rule (4.0 / 2.7 h). In the model of
+    the study that condition changes nothing (`chg2_ach10`: 10,734 / 12,575 / 18,318 kWh).
+- What the numbers say (for the author; `notes/decisions.md`, the entry of this day): the three changes are
+  independent, and each one has its price. The thermostat off while the windows are open ends the coils that work
+  with them open, and shows as cold what the heating paid (a model then needs a minimum outdoor temperature for its
+  windows, or a narrower opening). The changeover is what takes the cooling out of the hours with cooler air
+  outdoors (a quarter to a half of the hours with cooling in these models), and it needs the lock and, in a
+  building whose windows cannot take the place of its coils, a condition on the load. The hysteresis cuts the
+  openings and makes the changeover hold in a narrow band, and it has to stay above the heating setpoint. What makes
+  the changeover fail in the sample model is not the flow of its windows but its surfaces, which are far warmer than
+  its air: its operative temperature needs air that the outdoor air cannot give through them.
+- Not done: no rule is chosen, and nothing of `accim/` changes (the candidates are in the EMS programs of the
+  models of the script). Only Seville, two models, and the VRF systems of accim (`vrf_mm`; with `ex_mm`, whether the
+  HVAC system heated or cooled is read from the load to the setpoints, and a changeover would need its sign). The
+  parameters of the candidates (the difference, the 0.5 K and the two timesteps of the trial, the lock, the air
+  changes) are first guesses, not tuned. The opening factor of ventilation control 2, which is at its minimum when
+  the outdoor air is coldest, was not changed.
+- Files: `tools/mixed_mode_rules.py`, `tools/README.md`, `tests/core/test_mixed_mode_rules_study.py`, `TODO.md`,
+  `notes/decisions.md`, `notes/work-log.md`.
+- Verification:
+  - `present` gives the results of `stock`: every column of the CSV file, in the 52,560 rows, in the five
+    simulations of a year of both rules (121 to 218 columns), and the indicators. In the Erl interpreter of accim
+    (`accim.sim.ems.erl`), the lines of the script give what `APPLY_AST_MIXED_MODE` and `SET_WINDOW_OPERATION` give
+    (the thermostat, the ventilation hours and the opening factor) in 3,840 cases of their inputs.
+  - `tests/core/test_mixed_mode_rules_study.py` (new, 8 tests): that comparison; what each candidate changes, step
+    by step in the interpreter (the thermostat, the hysteresis, the changeover with its trial and its lock, the
+    condition of the load); the rule written in a model; and, with EnergyPlus, three days of November of the sample
+    model (the windows open in 20 days of its year with ventilation control 0, these among them): `present` and
+    `stock` give the same columns, and with `off` no timestep has the windows open and a coil with load. On a
+    mirror of the final tree: 8 passed (the test with EnergyPlus takes about 2.5 min), and 52 passed with
+    `test_missing_hook.py`, `test_indoor_adaptation_study.py` and `test_docs_notebook_pages.py`. The whole suite
+    was run before the script and its test were written (the entry below), with the package as it is now.
+  - A model that is written, read and written again gives results that differ in their last digits (1e-8 K in
+    those three days), so the script reads each model from the same file and writes it again, `stock` too.
+  - The indicators of the script for `iii_model` and `i_pmv` with `stock` are those of the campaign (the
+    electricity of the HVAC system and the ventilation hours of `indicators.csv` of 2026-12-22).
+
 #### [done] The data of the causal comfort zone in the ESO file: the SET of each zone, its setpoints on the scale of the SET, and its inputs as the hook used them (on `master`, not committed)
 - Context: the entry of `TODO.md` "The data of the causal comfort zone in the ESO file: the inputs of the SET, the SET
   and its setpoints on the scale of the SET" (asked by the author on 2026-12-23 and written that day by another

@@ -11,6 +11,58 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-23 — Mixed mode: candidates for the rule that switches between the windows and the air conditioning, compared in a year in Seville (no rule chosen)
+
+- **Status**: evidence for the author, who chooses the rule (the entry of `TODO.md` "Mixed mode: another rule to
+  switch between the windows and the air conditioning, tried in Seville", left by the author on 2026-12-23: "which
+  rule to try is not decided"). The candidates, their parameters and the recommendation below are those of Claude
+  Code (the model Claude Fable 5.2), after the author's "Continua con las tareas pendientes de forma autónoma" of
+  that day: **provisional, pending author**. Nothing of the package changes. The same day, in another session, the
+  author asked for the changeover of (b) below as a new option of mixed mode, and decided that its lock is an
+  option whose length the user gives, not an hour by rule (the two statuses of that entry of `TODO.md` that quote
+  the author): the rest stays open.
+- **Context**: in HVAC mode 2, the windows of an occupied zone open only if its coils had no load in the previous
+  timestep, and while they are open its thermostat keeps the setpoints of the last timestep with them closed
+  (`accim/sim/ems/program_lines.py`). Measured in a year of the model of the validation study in Seville
+  (`DEVLOG.md`, the entry of this day): a quarter to a half of the hours with cooling have outdoor air 2 K cooler
+  than the zone or more, the cooling runs up to 11 days without a stop with the causal band (35 with the setpoints
+  of the PMV), and the coils work with the windows open (cooling, 19 h; heating, 286 h with the setpoints of the
+  PMV).
+- **Decision** (what was tried, not what accim does):
+  1. **Three changes, tried one by one and together**, each one a candidate by itself: (a) what the thermostat of a
+     zone does while its windows are open (it keeps its setpoints, as now; it takes those of the rule in every
+     timestep; or it stops); (b) a changeover from the cooling to the windows when the outdoor air is cooler than
+     the zone by some difference, with the coil stopped while they are open, a trial of two timesteps in which the
+     zone may be 0.5 K above the cooling setpoint, and a lock of an hour after the windows fail to keep the zone
+     below it; (c) a hysteresis below the ventilation setpoint for the open windows. And, for (b), a condition on
+     the load: only if some air changes per hour of outdoor air could take what the coil gave.
+  2. **The candidates are written in the EMS programs of the models of a script of `tools/`**
+     (`tools/mixed_mode_rules.py`), not in `accim/`: the entry leaves the rule, and whether accim takes it as an
+     option or as the default, to the author. The script writes the present rule again in the same way, and its
+     results are those of the model as accim writes it, column by column: the check that the comparison is of the
+     rules and not of the script.
+  3. **Two models**: that of the validation study, in which the author saw the problem, with three of its cases (the
+     causal band, EN 16798-1 and the setpoints of the PMV), and the sample model of accim, as a building of another
+     kind. Seville only, as the entry says.
+  4. **The recommendation of Claude Code**, for the author to take or leave: (a) the thermostat off while the
+     windows are open, since a coil that heats or cools a zone with its windows open is what the present rule does
+     by accident (the thermostat does not stop: it keeps setpoints of another timestep), with a minimum outdoor
+     temperature for the windows that matters (`min_outdoor_temp_offset`), since the heating no longer hides the
+     cold air; (b) the changeover at 2 K, with the lock and with the condition on the load, as an option of mixed
+     mode and not as its default, until it is tried in more climates and models: it is what takes the cooling out
+     of the nights of the hot spells (−28 and −32 % of the electricity of the HVAC system of the year with the
+     causal band and with the setpoints of the PMV, −8.5 % with EN 16798-1), and without the condition on the load
+     it fails in a building as the sample model (the hours above the cooling limit, from 25 to 149); (c) the
+     hysteresis as a parameter of its own, 0 by default, and never below the heating setpoint.
+- **Consequences**: none for the package until the author chooses. Open for the author: which of the three changes
+  accim takes, and whether as options (new arguments of `AddAccis` and `modify_accis`, and new input variables of the
+  EMS) or as the default of HVAC mode 2, which would change the results of every model in mixed mode (and the golden
+  files of `vrf_mm` and `ex_mm`); the parameters (the difference of the changeover, the trial, the lock, the air
+  changes, the hysteresis), which are first guesses; `ex_mm`, where whether the HVAC system heated or cooled is read
+  from the load to the setpoints and a changeover needs its sign; and whether the opening factor of ventilation
+  controls 2 and 3, which is at its minimum when the outdoor air is coldest, stays as it is. The script and its test
+  stay in the repository for the comparison to be made again.
+
 ## 2026-12-23 — The data of the causal comfort zone in the ESO file (the SET, its setpoints and its inputs): the choices of the implementation
 
 - **Status**: asked by the author on 2026-12-23 ("En las tareas pendientes, debe haber una para generar los
