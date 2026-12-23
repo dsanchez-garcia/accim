@@ -26,8 +26,8 @@ CSV_NAMES = [f'Model[CS_INT EN16798[CA_{category}[CM_3[HM_0[VC_X[VO_X[MT_X[MW_X[
 
 @pytest.fixture
 def simulations(tmp_path, monkeypatch):
-    """Two simulations of the DesignBuilder model, with categories 2 and 3, of two hours each; the figures answer
-    only the questions that the GUI answers."""
+    """Two simulations of the DesignBuilder model, with categories 2 and 3, of two hours each; a question of the
+    figures is an error, since the GUI answers none."""
     columns = _outputs(DESIGNBUILDER['building'], DESIGNBUILDER['ems_suffixes'])
     for offset, name in enumerate(CSV_NAMES):
         lines = [','.join(['Date/Time', *columns])]
@@ -38,11 +38,7 @@ def simulations(tmp_path, monkeypatch):
     monkeypatch.setattr(accim.sim.accis, 'load_idf', lambda idf_path: DESIGNBUILDER['building'])
 
     def answer(prompt=''):
-        question = str(prompt).strip()
-        for beginning, value in tasks.FIGURE_ANSWERS.items():
-            if question.startswith(beginning):
-                return value
-        raise AssertionError(f'The figure asked {question!r}')
+        raise AssertionError(f'The figure asked {prompt!r}')
 
     monkeypatch.setattr(builtins, 'input', answer)
     return tmp_path
@@ -69,10 +65,28 @@ def _figure_form(table, figure_type, frequency):
 def test_the_figures_of_the_gui_with_a_real_table(simulations, frequency, figure_type):
     table = _table(frequency)
     arguments = forms.figure_arguments(_figure_form(table, figure_type, frequency))
+    # The figures that other tests may have left open
+    before = set(plt.get_fignums())
+    other = plt.figure()
 
     path = tasks.make_figure(table, arguments)
 
     assert Path(path) == simulations / f'figure_{figure_type}_{frequency}.png' and Path(path).stat().st_size > 0
+    # The figure of the task is closed, and no other
+    assert set(plt.get_fignums()) - before == {other.number}
+    plt.close(other)
+
+
+def test_a_figure_that_fails_is_closed(simulations):
+    table = _table('runperiod')
+    arguments = forms.figure_arguments(_figure_form(table, 'scatter', 'runperiod'))
+    arguments['kwargs']['figname'] = str(simulations / 'missing' / 'figure')
+    before = set(plt.get_fignums())
+
+    with pytest.raises(OSError):
+        tasks.make_figure(table, arguments)
+
+    assert set(plt.get_fignums()) == before
 
 
 def test_scatter_plot_of_a_run_period_table(simulations):
@@ -85,7 +99,7 @@ def test_scatter_plot_of_a_run_period_table(simulations):
                        data_on_x_axis=form['data_on_x_axis'], data_on_y_main_axis=[['Temperature', y_columns]],
                        colorlist_y_main_axis=[['Temperature', ['b', 'r'][:len(y_columns)]]],
                        rows_renaming_dict={'CA_2': 'Category 2', 'CA_3': 'Category 3'},
-                       cols_renaming_dict={'Seville': 'Seville'}, figname='run_period', dpi=50, confirm_graph=True)
+                       cols_renaming_dict={'Seville': 'Seville'}, figname='run_period', dpi=50, show=False)
     plt.close('all')
 
     # One row: a column for each output and simulation, with numbers

@@ -4,7 +4,7 @@
 
 """``python -m accim.gui`` opens the graphical user interface of accim."""
 
-from accim.gui import main
+from accim.gui.app import main
 
 if __name__ == '__main__':
-    main()
+    main(force_exit=True)

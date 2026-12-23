@@ -19,7 +19,14 @@ __all__ = ['main']
 
 
 def main() -> None:
-    """Open the graphical user interface of accim."""
+    """Open the graphical user interface of accim, and wait until its window is closed. A program can call it: if the
+    window is closed while a task runs, and the task does not stop, it returns with a warning. (The command
+    ``accim-gui``, which also calls it, ends then.)"""
+    import os
+    import sys
+
     from accim.gui.app import main as _main
 
-    _main()
+    # The command that pip installs: accim-gui, accim-gui.exe or accim-gui-script.py
+    command = os.path.splitext(os.path.basename(sys.argv[0] if sys.argv else ''))[0].lower()
+    _main(force_exit=command in ('accim-gui', 'accim-gui-script'))
