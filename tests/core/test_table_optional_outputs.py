@@ -49,13 +49,31 @@ ZONE_OUTPUTS = {
     'ATHB_clo': ('clo', [0.6, 0.7], 'ATHB_clo (clo)'),
     'ATHB_met': ('MET', [1.05, 1.07], 'ATHB_met (met)'),
     'ATHB_saturated': ('H', [0.0, 0.5], 'ATHB_saturated (h)'),
-    # The SET of the hooks of the SET is averaged, and their hours at the limits of their range are summed (task A6)
+    # The SET of the hooks of the SET is averaged, and their hours at the limits of their range are summed (task A6);
+    # the setpoints of the SET (since 2026-12-23), averaged
     'SET': ('C', [24.0, 25.0], 'SET (°C)'),
+    'SET Heating Setpoint': ('C', [19.0, 20.0], 'SET Heating Setpoint (°C)'),
+    'SET Cooling Setpoint': ('C', [27.0, 28.5], 'SET Cooling Setpoint (°C)'),
     'SETsaturated': ('H', [0.25, 0.0], 'SETsaturated (h)'),
+    # The inputs of the SET as the hooks of the SET used them (since 2026-12-23): averaged
+    'SET Input Air Temperature': ('C', [24.5, 25.5], 'SET Input Air Temperature (°C)'),
+    'SET Input Mean Radiant Temperature': ('C', [25.0, 27.0], 'SET Input Mean Radiant Temperature (°C)'),
+    'SET Input Air Speed': ('m/s', [0.1, 0.8], 'SET Input Air Speed (m/s)'),
+    'SET Input Relative Humidity': ('%', [45.0, 55.0], 'SET Input Relative Humidity (%)'),
+    'SET Input Metabolic Rate': ('met', [1.0, 1.2], 'SET Input Metabolic Rate (met)'),
+    'SET Input Clothing Insulation': ('clo', [0.5, 1.0], 'SET Input Clothing Insulation (clo)'),
+    'SET Input Posture': ('', [1.0, 2.0], 'SET Input Posture'),
     'Tout_metric': ('C', [15.0, 16.0], ''),
 }
 SUMMED = [output for output, (units, _, _) in ZONE_OUTPUTS.items() if units in ('H', 'KH')]
-WITH_LEVELS = SUMMED + ['ATHB_PMV', 'ATHB_clo', 'ATHB_met', 'SET']
+#: The inputs of the SET that the hooks of the SET report, in the order of the arguments of the function of the SET
+SET_INPUTS = ['SET Input Air Temperature', 'SET Input Mean Radiant Temperature', 'SET Input Air Speed',
+              'SET Input Relative Humidity', 'SET Input Metabolic Rate', 'SET Input Clothing Insulation',
+              'SET Input Posture']
+WITH_LEVELS = (SUMMED + ['ATHB_PMV', 'ATHB_clo', 'ATHB_met', 'SET', 'SET Heating Setpoint', 'SET Cooling Setpoint']
+               + SET_INPUTS[:-1])
+#: The outputs of the hooks of the SET, which a model with the hook of the ATHB has not
+OF_THE_SET = ('SET', 'SET Heating Setpoint', 'SET Cooling Setpoint', 'SETsaturated', *SET_INPUTS)
 LONG_TERM = list(ooc.LONG_TERM_OUTPUTS)
 
 
@@ -98,18 +116,42 @@ def test_the_optional_outputs_are_those_of_accim_sim():
     assert comfort_hooks.zone_outputs('Z')[-1] == f'{comfort_hooks.ATHB_SATURATED}_Z'
     assert comfort_hooks._SUMMED_OUTPUTS == {comfort_hooks.ATHB_SATURATED: 'H'}
     assert ooc.ZONE_OUTPUTS[comfort_hooks.ATHB_SATURATED] == ('ATHB_saturated (h)', False, True)
-    # The SET of the zones of the hook of the SET by bisection (task G3 of the review of 1.2.0), in °C, and the hours of
-    # its setpoints at the limits of their range (task A6), summed: without '_' after SET, so that Table does not take
-    # it for the SET, which it averages
-    assert comfort_hooks.set_zone_outputs('Z') == ['SET_Z', 'SETsaturated_Z'] and comfort_hooks._SET_OUTPUTS == {
-        'SET': 'C'}
+    # The SET of the zones of the hook of the SET (task G3 of the review of 1.2.0; with either method since 2026-12-23),
+    # in °C, the setpoints of the SET (since 2026-12-23), in °C of SET, and the hours of its setpoints at the limits of
+    # their range (task A6), summed: without '_' after SET, so that Table does not take it for the SET, which it
+    # averages
+    assert comfort_hooks.set_zone_outputs('Z') == ['SET_Z', 'SET Heating Setpoint_Z', 'SET Cooling Setpoint_Z',
+                                                   'SETsaturated_Z']
+    assert comfort_hooks._SET_OUTPUTS == {'SET': 'C'}
     assert comfort_hooks._SET_SUMMED_OUTPUTS == {comfort_hooks.SET_SATURATED: 'H'}
     assert ooc.ZONE_OUTPUTS['SET'] == ('SET (°C)', True, True)
     assert ooc.ZONE_OUTPUTS[comfort_hooks.SET_SATURATED] == ('SETsaturated (h)', False, True)
     assert not [prefix for prefix in ooc.averaged_outputs()
                 if prefix.upper() in f'EMS:{comfort_hooks.SET_SATURATED}_Z [H](HOURLY)'.upper()]
+    # The setpoints of the SET keep their names, with their units, and are averaged, with block and building values
+    assert {output: ooc.ZONE_OUTPUTS[output] for output in comfort_hooks.SET_SETPOINT_OUTPUTS} == {
+        'SET Heating Setpoint': ('SET Heating Setpoint (°C)', True, True),
+        'SET Cooling Setpoint': ('SET Cooling Setpoint (°C)', True, True)}
+    for output in comfort_hooks.SET_SETPOINT_OUTPUTS:
+        assert [prefix for prefix in ooc.averaged_outputs() if prefix.upper() in f'EMS:{output}_Z [C](HOURLY)'.upper()]
+    # Their EMS global variables, without spaces, are not the names of other outputs
+    assert not set(comfort_hooks.SET_SETPOINT_OUTPUTS.values()) & set(ooc.ZONE_OUTPUTS)
+    # The inputs of the SET as the hooks of the SET used them (since 2026-12-23), with their units: averaged, with
+    # block and building values but for the posture, a number. Table does not name the relative humidity that every
+    # hook reads in each timestep (HookRH_<zone>), which is not one of them
+    units = {'C': '°C', 'met': 'met', 'clo': 'clo', 'm/s': 'm/s', '%': '%'}
+    assert {output: ooc.ZONE_OUTPUTS[output] for output in comfort_hooks.SET_INPUT_OUTPUTS} == {
+        output: (f'{output} ({units[unit]})' if unit else output, True, bool(unit))
+        for output, (_, unit) in comfort_hooks.SET_INPUT_OUTPUTS.items()}
+    assert list(comfort_hooks.SET_INPUT_OUTPUTS) == SET_INPUTS
+    assert comfort_hooks.set_input_outputs('Z') == [f'{output}_Z' for output in SET_INPUTS]
+    assert 'HookRH' not in ooc.ZONE_OUTPUTS
+    # Their EMS global variables are not the names of other outputs, nor begin as the SET of the zones does
+    variables = [prefix for prefix, _ in comfort_hooks.SET_INPUT_OUTPUTS.values()]
+    assert not set(variables) & set(ooc.ZONE_OUTPUTS) and not [name for name in variables if name.startswith('SET_')]
     # The causal TSV and the occupied hours within its band of comfort standard 24 (task F1 of block F)
-    assert comfort_hooks.sun2026_zone_outputs('Z') == ['SET_Z', 'TSV_causal_Z', 'HoursInCausalBand_Z',
+    assert comfort_hooks.sun2026_zone_outputs('Z') == ['SET_Z', 'TSV_causal_Z', 'SET Heating Setpoint_Z',
+                                                       'SET Cooling Setpoint_Z', 'HoursInCausalBand_Z',
                                                        'SETsaturated_Z']
     assert comfort_hooks._SUN2026_OUTPUTS == {'TSV_causal': ''} and comfort_hooks._SUN2026_HOURS == 'HoursInCausalBand'
     assert ooc.ZONE_OUTPUTS['TSV_causal'] == ('TSV_causal', True, True)
@@ -195,9 +237,9 @@ def test_block_and_building_values(tmp_path, monkeypatch, model):
     # The building values of the hours and degree hours are the sums of the EMS (those of all the zones)
     for name in ooc.LONG_TERM_OUTPUTS.values():
         assert _values(table, f'Building_Total_{name} (summed)') == _values(table, f'Building_{name}')
-    # The regime and the outdoor metric of the zones have none
+    # The regime and the outdoor metric of the zones have none, nor the posture among the inputs of the SET
     assert not [c for c in table.df.columns if c.startswith(('Building_Total_', f'{block}_Total_'))
-                and ('CustomRegime' in c or 'TOUT_METRIC' in c.upper())]
+                and ('CustomRegime' in c or 'TOUT_METRIC' in c.upper() or 'SET Input Posture' in c)]
 
     # Without the excluded zones (the EMS building sums keep them)
     excluded = _table(tmp_path, monkeypatch, model, columns, level_excluded_zones=[zones[1]])
@@ -351,7 +393,7 @@ def test_the_optional_outputs_of_a_simulation(tmp_path, monkeypatch):
     for zone, suffix in (('Block1:Zone1', 'Block1_Zone1'), ('Block1:Zone2', 'Block1_Zone2')):
         for output, (_, _, name) in ZONE_OUTPUTS.items():
             # Not those of the hooks of the SET: the model has the hook of the ATHB
-            if output in ('HoursBelow_m2', 'SET', 'SETsaturated'):
+            if output == 'HoursBelow_m2' or output in OF_THE_SET:
                 continue
             [column] = [c for c in results.columns if c.startswith(f'EMS:{output}_{suffix} [')]
             daily = results[column].groupby(days)

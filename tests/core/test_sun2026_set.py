@@ -244,6 +244,9 @@ def test_the_hook_of_comfort_standard_24_reads_the_people_objects():
         expected[zone] = value
         assert controller.get(f'SET_{zone}') == value
         assert controller.get(f'TSV_causal_{zone}') == pytest.approx(0.11 * value - 2.6, abs=1e-12)
+        # The setpoints of the SET of its comfort mode (since 2026-12-23): in comfort mode 1, the limits of the band
+        assert (controller.get(f'SET_H_SP_{zone}'), controller.get(f'SET_C_SP_{zone}')) == hook.band == (
+            hook.set_heating_setpoint, hook.set_cooling_setpoint)
     assert hook.band[0] <= expected[ZONES[0]] <= hook.band[1] < expected[ZONES[1]]
     assert controller.get(f'HoursInCausalBand_{ZONES[0]}') == pytest.approx(1 / 6)
     assert controller.get(f'HoursInCausalBand_{ZONES[1]}') == 0
@@ -361,6 +364,32 @@ def test_the_hook_of_comfort_standard_24_with_the_fans_that_the_occupants_contro
     # The hook without it reports the SET with the air speed of the People objects
     assert plain_controller.get(f'SET_{ZONES[0]}') == cool_fans
     assert plain_controller.get(f'HoursInCausalBand_{ZONES[0]}') == 0
+    # The inputs of the SET of each zone as the hook used them (since 2026-12-23): the air speed is that with which
+    # its SET was calculated, the still air in the zone that needs no fans and that of the fans in the other one (with
+    # the hook without air_speed_heating, that of the People objects in both); the SET of those outputs, in the order
+    # of the arguments of the function, is that of the zone
+    def reported(values, zone):
+        return [values.get(f'{prefix}_{zone}') for prefix, _ in ch.SET_INPUT_OUTPUTS.values()]
+
+    for zone, (air, radiant) in conditions.items():
+        inputs = reported(controller, zone)
+        speed = 0.1 if zone == ZONES[0] else 1.2
+        assert inputs == [air, radiant, speed, 45.0, MET, 0.5, 1], zone
+        assert ch.standard_effective_temperature(*inputs[:-1], 'sitting') == controller.get(f'SET_{zone}')
+        assert reported(plain_controller, zone) == [air, radiant, 1.2, 45.0, MET, 0.5, 1]
+    # A timestep in which the hook calculates no SET of a zone (an activity level of 0: no occupants to calculate it
+    # for): its SET and the seven inputs keep their values, and the relative humidity that the hook read (HookRH_<zone>)
+    # is that of the timestep; the other zone gets its own
+    before = (controller.get(f'SET_{ZONES[0]}'), reported(controller, ZONES[0]))
+    controller.set(f'SET_Act_{ZONES[0]}', 0.0)
+    for zone in ZONES:
+        controller.set(f'SET_RH_{zone}', 60.0)
+    hook(controller, CALLING_POINT)
+    assert (controller.get(f'SET_{ZONES[0]}'), reported(controller, ZONES[0])) == before
+    assert controller.get(f'HookRH_{ZONES[0]}') == 60.0 and _given(controller, ZONES[0]) is None
+    assert reported(controller, ZONES[1])[3] == 60.0 == controller.get(f'HookRH_{ZONES[1]}')
+    assert ch.standard_effective_temperature(*reported(controller, ZONES[1])[:-1], 'sitting') == controller.get(
+        f'SET_{ZONES[1]}')
 
 
 @needs_idd
@@ -398,13 +427,36 @@ def test_apply_sun2026_setpoints_prepares_the_model(tmp_path):
         # The Pierce model, and the output of its SET
         assert 'Pierce' in [getattr(occupants, f'Thermal_Comfort_Model_{n}_Type') for n in range(1, 8)]
         assert (str(occupants.Name), PIERCE_SET_OUTPUT, 'Timestep') in requested
-        assert ch.sun2026_zone_outputs(zone) == [f'SET_{zone}', f'TSV_causal_{zone}', f'HoursInCausalBand_{zone}',
+        # Its outputs: the SET and the causal TSV of the zone, the setpoints of the SET of its comfort mode (since
+        # 2026-12-23: whose EMS global variables have other names, without spaces), and its hours within the band
+        # and with a setpoint at a limit
+        assert ch.sun2026_zone_outputs(zone) == [f'SET_{zone}', f'TSV_causal_{zone}', f'SET Heating Setpoint_{zone}',
+                                                 f'SET Cooling Setpoint_{zone}', f'HoursInCausalBand_{zone}',
                                                  f'SETsaturated_{zone}']
-        for name, kind, units in zip(ch.sun2026_zone_outputs(zone), ('Averaged', 'Averaged', 'Summed', 'Summed'),
-                                     ('C', '', 'H', 'H')):
+        variables = [f'SET_{zone}', f'TSV_causal_{zone}', f'SET_H_SP_{zone}', f'SET_C_SP_{zone}',
+                     f'HoursInCausalBand_{zone}', f'SETsaturated_{zone}']
+        # And the seven inputs of the SET of the zone as the hook uses them (since 2026-12-23), whose EMS global
+        # variables come after those of the setpoints of the SET; the last variable is the relative humidity that the
+        # hook reads in every timestep (HookRH_<zone>)
+        inputs = [f'{prefix}_{zone}' for prefix, _ in ch.SET_INPUT_OUTPUTS.values()]
+        assert inputs == [f'SETin_{name}_{zone}' for name in ('MAT', 'MRT', 'Vel', 'RH', 'Met', 'Clo', 'Posture')]
+        assert (variables[:4] + inputs + variables[4:] + [f'HookRH_{zone}']
+                in [[str(name) for name in g.fieldvalues[1:]]
+                    for g in idf.idfobjects['EnergyManagementSystem:GlobalVariable']])
+        assert ch.set_input_outputs(zone) == [f'SET Input {name}_{zone}' for name in (
+            'Air Temperature', 'Mean Radiant Temperature', 'Air Speed', 'Relative Humidity', 'Metabolic Rate',
+            'Clothing Insulation', 'Posture')]
+        for name, variable, units in zip(ch.set_input_outputs(zone), inputs, ('C', 'C', 'm/s', '%', 'met', 'clo', '')):
             output = ems_outputs[name]
-            assert (output.Type_of_Data_in_Variable, output.Update_Frequency, output.Units) == (kind, 'ZoneTimestep',
-                                                                                                units)
+            assert (output.EMS_Variable_Name, output.Type_of_Data_in_Variable, output.Update_Frequency,
+                    output.Units) == (variable, 'Averaged', 'ZoneTimestep', units)
+            assert ('*', name, 'Timestep') in requested
+        assert ems_outputs[f'HookRH_{zone}'].EMS_Variable_Name == f'HookRH_{zone}'
+        for name, variable, kind, units in zip(ch.sun2026_zone_outputs(zone), variables,
+                                               ('Averaged',) * 4 + ('Summed', 'Summed'), ('C', '', 'C', 'C', 'H', 'H')):
+            output = ems_outputs[name]
+            assert (output.EMS_Variable_Name, output.Type_of_Data_in_Variable, output.Update_Frequency,
+                    output.Units) == (variable, kind, 'ZoneTimestep', units)
             assert ('*', name, 'Timestep') in requested
     # Once: the model has the objects of the hooks of the SET
     with pytest.raises(ValueError, match='already has the setpoints of the ATHB or of the SET'):
@@ -735,6 +787,25 @@ def test_comfort_standard_24_in_energyplus(tmp_path, monkeypatch, season, begin,
                                               for t in range(len(met))], atol=1e-6)
         tsv = column(f'EMS:TSV_causal_{zone} [').iloc[1:].to_numpy()
         np.testing.assert_allclose(tsv, 0.11 * reported - 2.6, atol=1e-6)
+        # The data of the causal comfort zone in the results (the entry of TODO.md of 2026-12-23): the model reports,
+        # without another function, every input of the SET of the zone as the hook used it, which are the values that
+        # its sensors read (the copies; the metabolic rate, that of the activity level of the People object) and the
+        # posture of that metabolic rate (1, sitting, with 1.06 met)...
+        inputs = [column(f'EMS:{name} [').to_numpy() for name in ch.set_input_outputs(zone)]
+        air, radiant, speed, humidity, used_met, clo, posture = inputs
+        for found, prefix in ((air, 'MAT'), (radiant, 'MRT'), (speed, 'Vel'), (humidity, 'RH'), (clo, 'Clo')):
+            np.testing.assert_allclose(found[1:], copied[prefix], rtol=0, atol=1e-9, err_msg=prefix)
+        np.testing.assert_allclose(used_met[1:], met, rtol=0, atol=1e-9)
+        assert set(posture) == {1.0} and 1.0 < used_met.min() <= used_met.max() <= 1.2
+        # ... and the SET of those outputs alone, in the order of the arguments of the function, is SET_<zone> in
+        # every timestep of the run period, the first one too (measured on 2026-12-23: the same numbers)
+        again = [ch.standard_effective_temperature(*(float(values[t]) for values in inputs[:-1]), 'sitting')
+                 for t in range(len(results))]
+        np.testing.assert_allclose(column(f'EMS:SET_{zone} [').to_numpy(), again, rtol=0, atol=1e-9)
+        # The setpoints of the SET, on their own scale: the limits of the causal band in every timestep, within which
+        # the SET of the zone is in the hours that count as such
+        for name, limit in zip(ch.SET_SETPOINT_OUTPUTS, hook.band):
+            np.testing.assert_allclose(column(f'EMS:{name}_{zone} [C]').to_numpy(), limit, rtol=0, atol=1e-9)
         # The hours at a limit of temperature_range, 10 to 40 °C (task A6): none in these weeks. With the mean radiant
         # temperature of the zone, the air temperature whose SET is the heating setpoint of the SET is below 10 °C in
         # most of the timesteps of both weeks (BELOW_10, measured), within the range of the bisection of the air
@@ -821,6 +892,14 @@ def test_comfort_standard_24_with_the_fans_that_the_occupants_control_in_energyp
         warm = without > hook.band[1]
         assert warm.any() and (~warm).any()
         np.testing.assert_allclose(reported, np.where(warm, with_fans, without), atol=1e-6)
+        # The air speed that the hook reports among the inputs of the SET of the zone (since 2026-12-23) is the one
+        # with which that SET was calculated: the still air, or that of the fans where the zone is warm (the sensor
+        # reads 1.2 m/s in every timestep); and the SET of the reported inputs alone is SET_<zone> in every timestep
+        inputs = [column(f'EMS:{name} [').to_numpy() for name in ch.set_input_outputs(zone)]
+        np.testing.assert_allclose(inputs[2][1:], np.where(warm, 1.2, 0.1), rtol=0, atol=1e-12)
+        again = [ch.standard_effective_temperature(*(float(values[t]) for values in inputs[:-1]), 'sitting')
+                 for t in range(len(results))]
+        np.testing.assert_allclose(column(f'EMS:SET_{zone} [').to_numpy(), again, rtol=0, atol=1e-9)
         # The heating coil of the zone does not work in these days of July
         assert (column(f'{key} VRF INDOOR UNIT DX HEATING COIL:Heating Coil Heating Rate [').to_numpy() == 0).all()
 
@@ -886,8 +965,12 @@ def test_the_fallback_of_the_ems_of_comfort_standard_24(tmp_path):
         assert lines[position + 1:position + 3] == [f'run SetSETFeedback_{zone}', f'run ApplyHookSetpoints_{zone}']
         program = [str(line).strip() for line in
                    building.getobject('EnergyManagementSystem:Program', f'SetSETFeedback_{zone}').fieldvalues[2:]]
-        # Without the SET of EnergyPlus, or with an activity level of 0 (as the hook), it does nothing
-        assert program[:4] == [f'if HookSetpoints_{zone} == 0', f'if SET_Pierce_{zone} > 0 && SET_Act_{zone} > 0',
+        # Without a hook, the outputs of the setpoints of the SET (since 2026-12-23), those of its estimates. Without
+        # the SET of EnergyPlus, or with an activity level of 0 (as the hook), it does nothing else
+        assert program[:6] == [f'if HookSetpoints_{zone} == 0',
+                               f'set SET_H_SP_{zone} = {hook.set_heating_setpoint!r}',
+                               f'set SET_C_SP_{zone} = {hook.set_cooling_setpoint!r}',
+                               f'if SET_Pierce_{zone} > 0 && SET_Act_{zone} > 0',
                                f'set EstimateAHST = {zone}_OpT+({hook.set_heating_setpoint!r}-SET_Pierce_{zone})/1.0',
                                f'set EstimateACST = {zone}_OpT+({hook.set_cooling_setpoint!r}-SET_Pierce_{zone})/1.0']
         assert f'set HookAHST_{zone} = HookAHST_{zone}+0.5*(EstimateAHST-HookAHST_{zone})' in program
@@ -922,16 +1005,18 @@ def test_the_fallback_of_the_ems_does_nothing_where_a_hook_ran():
     from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
 
     programs = {'SetSETFeedback_Z': sf.program_lines('Z', 19.09, 28.18, (19.09, 28.18), 0.5, 1.0, (10.0, 40.0), 0.11,
-                                                     -2.6, activity='SET_Act_Z'),
+                                                     -2.6, activity='SET_Act_Z', setpoints=('SET_H_SP_Z', 'SET_C_SP_Z')),
                 'ApplyHookSetpoints_Z': hs.program_lines('Z')}
     erl = ErlProgramSet(programs, global_variables=set().union(*variables_in_programs(programs).values()))
     erl.strict = True
 
     def timestep(flag, activity, pierce=24.0, operative=25.0):
+        # The setpoints of the SET as a hook with other numbers would have left them
         for name, value in dict(HookSetpoints_Z=flag, HookAHST_Z=20.0, HookACST_Z=27.0, SET_Pierce_Z=pierce,
                                 SET_Act_Z=activity, Z_OpT=operative, Occ_count_Z=1.0, ZoneTimeStep=0.25,
                                 SETsaturated_Z=0.25, HoursInCausalBand_Z=0.25, SET_Z=23.0, TSV_causal_Z=0.0,
-                                AHST=18.0, ACST=26.0, AHSTtol=0.0, ACSTtol=0.0, SetpointAcc=10.0).items():
+                                AHST=18.0, ACST=26.0, AHSTtol=0.0, ACSTtol=0.0, SetpointAcc=10.0,
+                                SET_H_SP_Z=1.0, SET_C_SP_Z=2.0).items():
             erl.set(name, value)
         erl.run('SetSETFeedback_Z')
         flag = erl.get('HookSetpoints_Z')
@@ -945,15 +1030,27 @@ def test_the_fallback_of_the_ems_does_nothing_where_a_hook_ran():
                                                  27.0 + 0.5 * (25.0 + 28.18 - 24.0 - 27.0)))
     assert applied == pytest.approx(given, abs=0.051) and reset == 0
     assert erl.get('SET_Z') == 24.0 and erl.get('HoursInCausalBand_Z') == 0.25
+    # And it sets the outputs of the setpoints of the SET to those of its estimates (since 2026-12-23)
+    assert (erl.get('SET_H_SP_Z'), erl.get('SET_C_SP_Z')) == (19.09, 28.18)
     # A hook that gave no setpoints (-1): the feedback does nothing, and the setpoints and outputs are those of the
-    # ACCIS and of the hook; ApplyHookSetpoints_<zone> sets the flag back to 0
+    # ACCIS and of the hook (the setpoints of the SET too); ApplyHookSetpoints_<zone> sets the flag back to 0
     flag, given, applied, reset = timestep(-1.0, 110.7)
     assert (flag, given, applied, reset) == (-1, (20.0, 27.0), (18.0, 26.0), 0)
     assert (erl.get('SET_Z'), erl.get('SETsaturated_Z'), erl.get('HoursInCausalBand_Z')) == (23.0, 0.25, 0.25)
-    # An activity level of 0, without a hook: no setpoints of the feedback, no hours (summed), the SET kept (A5)
+    assert (erl.get('SET_H_SP_Z'), erl.get('SET_C_SP_Z')) == (1.0, 2.0)
+    # An activity level of 0, without a hook: no setpoints of the feedback, no hours (summed), the SET kept (A5); the
+    # outputs of the setpoints of the SET are still its numbers (they are averaged)
     flag, given, applied, reset = timestep(0.0, 0.0)
     assert (flag, given, applied, reset) == (0, (20.0, 27.0), (18.0, 26.0), 0)
     assert (erl.get('SET_Z'), erl.get('SETsaturated_Z'), erl.get('HoursInCausalBand_Z')) == (23.0, 0.0, 0.0)
+    assert (erl.get('SET_H_SP_Z'), erl.get('SET_C_SP_Z')) == (19.09, 28.18)
+    # Without the argument (the models prepared before 2026-12-23, which have not those outputs), the program has
+    # not those two lines, and is otherwise the same
+    with_outputs = programs['SetSETFeedback_Z']
+    without = sf.program_lines('Z', 19.09, 28.18, (19.09, 28.18), 0.5, 1.0, (10.0, 40.0), 0.11, -2.6,
+                               activity='SET_Act_Z')
+    assert with_outputs[1:3] == ['set SET_H_SP_Z = 19.09', 'set SET_C_SP_Z = 28.18']
+    assert with_outputs[:1] + with_outputs[3:] == without
 
 
 def test_the_hooks_of_the_set_mark_the_zones_without_setpoints(monkeypatch):

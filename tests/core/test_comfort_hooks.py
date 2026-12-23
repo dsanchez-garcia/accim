@@ -98,6 +98,14 @@ def _given(controller, zone):
     return controller.get(f'HookAHST_{zone}'), controller.get(f'HookACST_{zone}')
 
 
+def _set_inputs(controller, zone):
+    """The inputs of the SET of a zone that a hook of the SET set in a controller (the EMS global variables of
+    accim.sim.comfort_hooks.SET_INPUT_OUTPUTS), in the order of the arguments of standard_effective_temperature: the
+    air temperature, the mean radiant temperature, the air speed, the relative humidity, the metabolic rate, the
+    clothing insulation and the posture (1 or 2); None for those that it did not set."""
+    return [controller.get(f'{prefix}_{zone}') for prefix, _ in ch.SET_INPUT_OUTPUTS.values()]
+
+
 def test_the_hook_sets_the_setpoints_and_the_outputs():
     pythermalcomfort_models()
     hook = ch.AthbSetpointHook(ZONES, athb_cooling_setpoint=0.7, athb_heating_setpoint=-0.7, met=1.2, air_speed=0.15)
@@ -819,6 +827,14 @@ def test_the_pmv_hook_sets_the_setpoints_and_its_outputs():
     assert controller.get('HookPMV_Block1_Zone1') == ch.fanger_pmv(25.5, 26.5, ch.relative_air_speed(0.1, 1.1), 55.0,
                                                                     1.1, 0.5)
     assert controller.get('SET_Block1_Zone1') is None
+    # Nor the outputs of the setpoints of the SET, which are of the hooks of the SET (the setpoints of this one are
+    # those of the PMV)
+    assert not [name for name in controller.values if name.startswith(('SET_H_SP', 'SET_C_SP'))]
+    # Nor the inputs of its index as it used them, but for the relative humidity that every hook reports
+    assert sorted(name for name in controller.values if name.startswith('HOOK') and 'PMV' not in name) == [
+        'HOOKACST_BLOCK1_ZONE1', 'HOOKAHST_BLOCK1_ZONE1', 'HOOKRH_BLOCK1_ZONE1', 'HOOKRH_BLOCK1_ZONE2',
+        'HOOKSETPOINTS_BLOCK1_ZONE1', 'HOOKSETPOINTS_BLOCK1_ZONE2']
+    assert _set_inputs(controller, 'Block1_Zone1') == [None] * 7
     assert controller.get('HookPMVsaturated_Block1_Zone1') == 0.0
     # With the inputs of the People objects (the default)
     people = ch.PmvSetpointHook(['Block1_Zone1'])
@@ -891,6 +907,9 @@ def test_apply_pmv_hook_setpoints_prepares_the_model(tmp_path, script_type):
         assert ('*', f'HookPMV_{zone}', 'Hourly') in requested
         assert (hook.keys[zone], 'Zone Mean Radiant Temperature', 'Hourly') in requested
         assert f'SET_{zone}' not in ems_outputs
+        assert not [name for name in ems_outputs if name.startswith(('SET Heating', 'SET Cooling', 'SET Input'))]
+        assert [name for name in ems_outputs if name.startswith('Hook') and 'PMV' not in name
+                and name.endswith(zone)] == [f'HookRH_{zone}']
         assert (_program_lines(idf, f'ApplyHookVST_{zone}') is not None) == (script_type == 'vrf_mm')
     # The hooks of the SET and of the ATHB would set the same thermostats
     with pytest.raises(ValueError, match='already has the setpoints of the ATHB or of the SET'):
@@ -1284,11 +1303,81 @@ def test_the_set_hook_sets_the_setpoints_of_its_table():
     controller = _Controller({'SET_RH_Block1_Zone1': 55.0, 'SET_RH_Block1_Zone2': 35.5})
     hook(controller, 'ENDOFZONETIMESTEPBEFOREZONEREPORTING')
     assert _given(controller, 'Block1_Zone1') is None
+    # Nothing is set out of its calling point: not the outputs of the setpoints of the SET either
+    assert controller.values == {'SET_RH_BLOCK1_ZONE1': 55.0, 'SET_RH_BLOCK1_ZONE2': 35.5}
     hook(controller, CALLING_POINT)
     for zone, humidity in {'Block1_Zone1': 55.0, 'Block1_Zone2': 35.5}.items():
         heating, cooling = hook.setpoints_of_humidity(humidity)
         assert _given(controller, zone) == (heating, cooling)
         assert hook.setpoints[zone] == (heating, cooling)
+        # The setpoints of the SET of the hook, the numbers with which it was made (the outputs SET Heating
+        # Setpoint_<zone> and SET Cooling Setpoint_<zone>, since 2026-12-23)
+        assert (controller.get(f'SET_H_SP_{zone}'), controller.get(f'SET_C_SP_{zone}')) == (20.5, 26.5)
+        # Without the temperatures of the zone, no SET of the zone, and none of its inputs
+        assert controller.get(f'SET_{zone}') is None
+        assert _set_inputs(controller, zone) == [None] * 7
+    # With the mean air and radiant temperatures of a zone, its SET, also with the table (since 2026-12-23): with the
+    # mean radiant temperature of the zone, though the setpoints are those of a mean radiant temperature equal to
+    # the air temperature
+    controller = _Controller({'SET_RH_Block1_Zone1': 55.0, 'SET_MAT_Block1_Zone1': 25.5, 'SET_MRT_Block1_Zone1': 26.5,
+                              'SET_RH_Block1_Zone2': 35.5, 'SET_MAT_Block1_Zone2': 22.0})
+    hook(controller, CALLING_POINT)
+    assert controller.get('SET_Block1_Zone1') == ch.standard_effective_temperature(25.5, 26.5, 0.2, 55.0, 1.2, 0.7,
+                                                                                    'sitting')
+    assert controller.get('SET_Block1_Zone1') == hook.zone_set(25.5, 26.5, 55.0)
+    assert controller.get('SET_Block1_Zone2') is None
+    assert _given(controller, 'Block1_Zone2') == hook.setpoints_of_humidity(35.5)
+    # And the inputs of that SET as the hook used them (since 2026-12-23): the temperatures that its sensors read, the
+    # numbers of the occupants of the hook and their posture (1, sitting), with the relative humidity that it read.
+    # The SET of those outputs, in the order of the arguments of the function, is that of the zone
+    inputs = _set_inputs(controller, 'Block1_Zone1')
+    assert list(ch.SET_INPUT_OUTPUTS.values()) == [
+        ('SETin_MAT', 'C'), ('SETin_MRT', 'C'), ('SETin_Vel', 'm/s'), ('SETin_RH', '%'), ('SETin_Met', 'met'),
+        ('SETin_Clo', 'clo'), ('SETin_Posture', '')]
+    assert ch.set_input_outputs('Z') == [f'SET Input {name}_Z' for name in (
+        'Air Temperature', 'Mean Radiant Temperature', 'Air Speed', 'Relative Humidity', 'Metabolic Rate',
+        'Clothing Insulation', 'Posture')] == [f'{output}_Z' for output in ch.SET_INPUT_OUTPUTS]
+    assert inputs == [25.5, 26.5, 0.2, 55.0, 1.2, 0.7, 1]
+    assert ch.standard_effective_temperature(*inputs[:-1], {1: 'sitting', 2: 'standing'}[inputs[-1]]) == (
+        controller.get('SET_Block1_Zone1'))
+    # The zone without its SET has none of them: the relative humidity that the hook read in the timestep is another
+    # output, that of every hook (HookRH_<zone>)
+    assert _set_inputs(controller, 'Block1_Zone2') == [None] * 7 and controller.get('HookRH_Block1_Zone2') == 35.5
+    # Standing above 1.2 met, without a posture given: 2
+    standing = ch.SetSetpointHook(['Block1_Zone1'], set_cooling_setpoint=26.5, set_heating_setpoint=20.5, met=1.5,
+                                  clo=0.7, air_speed=0.2)
+    standing(controller, CALLING_POINT)
+    assert standing.position == 'standing' and controller.get('SETin_Posture_Block1_Zone1') == 2
+    assert controller.get('SET_Block1_Zone1') == ch.standard_effective_temperature(25.5, 26.5, 0.2, 55.0, 1.5, 0.7,
+                                                                                    'standing')
+    # In a timestep in which the hook calculates no SET of a zone (here, without its air temperature; in a
+    # simulation, with an activity level of 0), the SET that the model reports keeps its value, and so do its seven
+    # inputs, the relative humidity among them, though the hook has read another one (HookRH_<zone>, which is that of
+    # each timestep): the SET of the reported inputs is still the reported SET (the review of 2026-12-23, which found
+    # that it was not while the relative humidity of the inputs was HookRH_<zone>)
+    hook(controller, CALLING_POINT)
+    before = (controller.get('SET_Block1_Zone1'), _set_inputs(controller, 'Block1_Zone1'))
+    assert before[1] == [25.5, 26.5, 0.2, 55.0, 1.2, 0.7, 1]
+    controller.set('SET_MAT_Block1_Zone1', None)
+    controller.set('SET_RH_Block1_Zone1', 70.0)
+    hook(controller, CALLING_POINT)
+    assert (controller.get('SET_Block1_Zone1'), _set_inputs(controller, 'Block1_Zone1')) == before
+    assert controller.get('HookRH_Block1_Zone1') == 70.0
+    assert _given(controller, 'Block1_Zone1') == hook.setpoints_of_humidity(70.0)
+    # In a timestep in which the hook gives no setpoints of the operative temperature (without the relative humidity
+    # of a zone), the setpoints of the SET are still its numbers: they are averaged outputs
+    warmup = _Controller({})
+    hook(warmup, CALLING_POINT)
+    for zone in ZONES:
+        assert _given(warmup, zone) is None and warmup.get(f'HookSetpoints_{zone}') == -1
+        assert (warmup.get(f'SET_H_SP_{zone}'), warmup.get(f'SET_C_SP_{zone}')) == (20.5, 26.5)
+        assert warmup.get(f'SET_{zone}') is None
+        # The inputs of the SET keep their values in the timesteps without it (none here), as the SET does; the
+        # relative humidity that the hook read is 0 (none)
+        assert _set_inputs(warmup, zone) == [None] * 7 and warmup.get(f'HookRH_{zone}') == 0.0
+    # The prefixes of those variables are those of the outputs of the models (apply_set_setpoints)
+    assert hook._setpoint_variables == ('SET_H_SP', 'SET_C_SP') == tuple(ch.SET_SETPOINT_OUTPUTS.values())
+    assert list(ch.SET_SETPOINT_OUTPUTS) == ['SET Heating Setpoint', 'SET Cooling Setpoint']
     assert hook.runs_before_programs
     with pytest.raises(RuntimeError, match='must run before the EMS programs'):
         hook(_Controller({'SET_RH_Block1_Zone1': 55.0}, after_programs=[hook]), CALLING_POINT)
@@ -1348,8 +1437,14 @@ def test_the_set_hook_by_bisection(monkeypatch):
     assert controller.get('SET_Block1_Zone1') == ch.standard_effective_temperature(25.5, 26.5, 0.1, 55.0, 1.1, 0.5,
                                                                                     'sitting')
     assert controller.get('SET_Block1_Zone2') is None
+    # The setpoints of the SET of the hook, in both zones
+    for zone in ZONES:
+        assert (controller.get(f'SET_H_SP_{zone}'), controller.get(f'SET_C_SP_{zone}')) == (21.0, 27.0)
+    # The inputs of the SET of the zone, as with the table
+    assert _set_inputs(controller, 'Block1_Zone1') == [25.5, 26.5, 0.1, 55.0, 1.1, 0.5, 1]
     # prepare() calls the SET with numbers and with arrays of two values, as the bisection does (also with the mean
-    # radiant temperature of the zone, a number, task F1); not with the table
+    # radiant temperature of the zone, a number, task F1); with the table, with numbers only: the SET of each zone,
+    # which the hook calculates in the callbacks with either method (since 2026-12-23; nothing, before)
     table = ch.SetSetpointHook(['Z'], set_cooling_setpoint=27.0, set_heating_setpoint=21.0, met=1.1, clo=0.5,
                                air_speed=0.1)
     calls = []
@@ -1357,8 +1452,9 @@ def test_the_set_hook_by_bisection(monkeypatch):
     hook.prepare()
     assert calls == [(), (2,), (2,)]
     calls.clear()
+    table.saturated_hours = {'Z': 1.0}
     table.prepare()
-    assert calls == []
+    assert calls == [()] and table.saturated_hours == {}
     copy = pickle.loads(pickle.dumps(hook))
     assert copy.method == 'bisection' and copy.table is None
 
@@ -1458,15 +1554,17 @@ def test_apply_set_setpoints_prepares_the_model(tmp_path):
     assert isinstance(hook, ch.SetSetpointHook) and sorted(hook.zones) == ZONES and hook.method == 'table'
     assert hook.keys == {'Block1_Zone1': 'Block1:Zone1', 'Block1_Zone2': 'Block1:Zone2'}
     # The sensors and the variables of the setpoints of the hook (one global variable object for each zone,
-    # accim.sim.ems.hook_setpoints), and the hours of its setpoints at the limits of their range (task A6) and the
-    # relative humidity that the hook reads (HookRH_<zone>, for check 4 of verify_accim_simulation), in another one
-    # for each zone, with their outputs: no output of the SET with the table; and that of the program that tells that
-    # the hook is missing (WarnMissingHook)
+    # accim.sim.ems.hook_setpoints), and, in another one for each zone, with their outputs: the SET of the zone and
+    # the setpoints of the SET (with the table too, since 2026-12-23; no output of the SET with it, before), the hours
+    # of its setpoints at the limits of their range (task A6), the seven inputs of the SET as the hook uses them
+    # (since 2026-12-23) and the relative humidity that the hook reads in every timestep (HookRH_<zone>, for check 4
+    # of verify_accim_simulation); and that of the program that tells that the hook is missing (WarnMissingHook)
     counts['EnergyManagementSystem:GlobalVariable'] += 2 * len(ZONES) + 1
-    counts['EnergyManagementSystem:OutputVariable'] += 2 * len(ZONES)
+    counts['EnergyManagementSystem:OutputVariable'] += 12 * len(ZONES)
     assert {kind: len(idf.idfobjects[kind]) for kind in counts} == counts
     sensors = {s.Name: s for s in idf.idfobjects['EnergyManagementSystem:Sensor']}
-    ems_outputs = {o.Name for o in idf.idfobjects['EnergyManagementSystem:OutputVariable']}
+    ems_outputs = {o.Name: o for o in idf.idfobjects['EnergyManagementSystem:OutputVariable']}
+    declared = [[str(name) for name in g.fieldvalues[1:]] for g in idf.idfobjects['EnergyManagementSystem:GlobalVariable']]
     # The outputs of EnergyPlus of the SET of each zone, at the frequency of the outputs of the ACCIS of the model
     requested = {(o.Key_Value, o.Variable_Name, o.Reporting_Frequency) for o in idf.idfobjects['Output:Variable']}
     for zone in ZONES:
@@ -1477,10 +1575,25 @@ def test_apply_set_setpoints_prepares_the_model(tmp_path):
             assert (sensor.OutputVariable_or_OutputMeter_Index_Key_Name,
                     sensor.OutputVariable_or_OutputMeter_Name) == (key, variable)
             assert (key, variable, 'Hourly') in requested
-        assert f'SET_{zone}' not in ems_outputs
-        assert f'SETsaturated_{zone}' in ems_outputs and ('*', f'SETsaturated_{zone}', 'Hourly') in requested
-        assert f'HookRH_{zone}' in ems_outputs and ('*', f'HookRH_{zone}', 'Hourly') in requested
-    assert ch.set_zone_outputs('Z') == ['SET_Z', 'SETsaturated_Z']
+        # The outputs of the zone, in their order: its SET, the setpoints of the SET and the seven inputs of its SET
+        # as the hook uses them (whose EMS global variables have other names, without spaces), its hours with a
+        # setpoint at a limit, and the relative humidity that the hook reads in every timestep
+        assert ch.set_zone_outputs(zone) == [f'SET_{zone}', f'SET Heating Setpoint_{zone}',
+                                             f'SET Cooling Setpoint_{zone}', f'SETsaturated_{zone}']
+        names = (ch.set_zone_outputs(zone)[:3] + ch.set_input_outputs(zone)
+                 + [f'SETsaturated_{zone}', f'HookRH_{zone}'])
+        assert [name for name in ems_outputs if name in names] == names
+        variables = ([f'SET_{zone}', f'SET_H_SP_{zone}', f'SET_C_SP_{zone}']
+                     + [f'{prefix}_{zone}' for prefix, _ in ch.SET_INPUT_OUTPUTS.values()]
+                     + [f'SETsaturated_{zone}', f'HookRH_{zone}'])
+        assert variables in declared
+        for name, variable, kind, units in zip(names, variables, ('Averaged',) * 10 + ('Summed', 'Averaged'),
+                                               ('C', 'C', 'C', 'C', 'C', 'm/s', '%', 'met', 'clo', '', 'H', '%')):
+            output = ems_outputs[name]
+            assert (output.EMS_Variable_Name, output.Type_of_Data_in_Variable, output.Units,
+                    output.Update_Frequency) == (variable, kind, units, 'ZoneTimestep')
+            assert ('*', name, 'Hourly') in requested
+    assert ch.set_zone_outputs('Z') == ['SET_Z', 'SET Heating Setpoint_Z', 'SET Cooling Setpoint_Z', 'SETsaturated_Z']
     # The ATHB and the SET would set the same thermostats
     with pytest.raises(ValueError, match='already has the setpoints of the ATHB or of the SET'):
         ch.apply_athb_setpoints(idf)
@@ -1505,6 +1618,17 @@ def test_apply_set_setpoints_prepares_the_model(tmp_path):
         assert (saturated.Type_of_Data_in_Variable, saturated.Units) == ('Summed', 'H')
         assert f'SETsaturated_{zone}' in declared and ('*', f'SETsaturated_{zone}', 'Timestep') in requested
         assert (hook.keys[zone], 'Zone Mean Radiant Temperature', 'Timestep') in requested
+        # The setpoints of the SET, as with the table
+        for name, variable in ((f'SET Heating Setpoint_{zone}', f'SET_H_SP_{zone}'),
+                               (f'SET Cooling Setpoint_{zone}', f'SET_C_SP_{zone}')):
+            assert variable in declared and ems_outputs[name].EMS_Variable_Name == variable
+            assert ('*', name, 'Timestep') in requested
+        # And the inputs of the SET as the hook uses them
+        for name, (prefix, units) in zip(ch.set_input_outputs(zone), ch.SET_INPUT_OUTPUTS.values()):
+            variable = f'{prefix}_{zone}'
+            assert variable in declared and (ems_outputs[name].EMS_Variable_Name, ems_outputs[name].Units) == (
+                variable, units)
+            assert ('*', name, 'Timestep') in requested
 
 
 @needs_energyplus
@@ -1519,8 +1643,8 @@ def test_the_set_setpoints_in_energyplus(tmp_path, monkeypatch):
     _remove_athb_hook(idf, athb.zones)
     hook = ch.apply_set_setpoints(idf, set_cooling_setpoint=27, set_heating_setpoint=21, met=1.1, clo=0.5,
                                   air_speed=0.1)
-    # The relative humidity that the sensor of the hook reads, copied by a program
-    _copy_sensors(idf, 'SET', ('RH',))
+    # The values that the sensors of the hook read, copied by a program
+    _copy_sensors(idf, 'SET')
     idf.save()
     shutil.copy(EPW, model.parent / 'Seville.epw')
     with warnings.catch_warnings():
@@ -1552,6 +1676,28 @@ def test_the_set_setpoints_in_energyplus(tmp_path, monkeypatch):
                                    atol=1e-4)
         np.testing.assert_allclose(column(f'ACST_SCH_{zone}:Schedule Value').iloc[1:].to_numpy(), cooling - 0.1,
                                    atol=1e-4)
+        # The SET of the zone, also with the table (since 2026-12-23): that of the mean air and radiant temperatures
+        # and of the humidity that its sensors read, with the inputs of the occupants of the hook (the SET of numbers
+        # that the hook calculates in the callbacks: run_simulation prepares it for that, as with the bisection)
+        air, radiant = (column(f'EMS:Copy{name}_{zone} [').iloc[1:].to_numpy() for name in ('MAT', 'MRT'))
+        reported = column(f'EMS:SET_{zone} [').iloc[1:].to_numpy()
+        np.testing.assert_allclose(reported, hook.zone_set(air, radiant, humidity.iloc[1:].to_numpy()), atol=1e-6)
+        assert 15 < reported.min() < reported.max() < 35
+        # And the setpoints of the SET, the two numbers of the hook, in every timestep of the run period (the first
+        # one too, in which the hook gives no setpoints of the operative temperature)
+        for name, value in (('SET Heating Setpoint', 21.0), ('SET Cooling Setpoint', 27.0)):
+            assert set(column(f'EMS:{name}_{zone} [C]')) == {value}
+        # The inputs of that SET as the hook used them (since 2026-12-23): the temperatures and the humidity that
+        # its sensors read, the numbers of the occupants of the hook and their posture (1, sitting, with 1.1 met); the
+        # SET of those outputs alone is SET_<zone>, in every timestep of the run period
+        inputs = [column(f'EMS:{name} [').to_numpy() for name in ch.set_input_outputs(zone)]
+        for found, copy in zip((inputs[0], inputs[1], inputs[3]), ('MAT', 'MRT', 'RH')):
+            np.testing.assert_allclose(found[1:], column(f'EMS:Copy{copy}_{zone} [').iloc[1:].to_numpy(), rtol=0,
+                                       atol=1e-9)
+        assert [set(values) for values in (inputs[2], inputs[4], inputs[5], inputs[6])] == [{0.1}, {1.1}, {0.5}, {1.0}]
+        again = [ch.standard_effective_temperature(*(float(values[t]) for values in inputs[:-1]), 'sitting')
+                 for t in range(len(results))]
+        np.testing.assert_allclose(column(f'EMS:SET_{zone} [').to_numpy(), again, rtol=0, atol=1e-9)
 
 
 @needs_energyplus
@@ -1616,6 +1762,14 @@ def test_the_set_setpoints_by_bisection_in_energyplus(tmp_path, monkeypatch):
         # next row, whose sensors read the values of the end of the timestep
         difference = np.abs(found[f'SET_{zone}'].shift(1).iloc[1:].to_numpy() - reported)
         assert np.median(difference) < 0.05, np.median(difference)
+        # The setpoints of the SET of the hook, in every timestep (since 2026-12-23)
+        for name, value in (('SET Heating Setpoint', 21.0), ('SET Cooling Setpoint', 27.0)):
+            assert set(column(f'EMS:{name}_{zone} [C]')) == {value}
+        # And the SET of the inputs that the hook reports, alone, is SET_<zone> in every timestep
+        inputs = [column(f'EMS:{name} [').to_numpy() for name in ch.set_input_outputs(zone)]
+        again = [ch.standard_effective_temperature(*(float(values[t]) for values in inputs[:-1]), 'sitting')
+                 for t in range(len(results))]
+        np.testing.assert_allclose(column(f'EMS:SET_{zone} [').to_numpy(), again, rtol=0, atol=1e-9)
 
 
 class _ConstantHook:

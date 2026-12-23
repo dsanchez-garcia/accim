@@ -21,9 +21,15 @@ of the ATHB add EMS outputs to the zones (``<output>_<zone>``, with the EMS suff
 - :func:`accim.sim.comfort_hooks.apply_athb_setpoints`: the ATHB_PMV and the adapted clothing insulation and metabolic
   rate of each zone, ``ATHB_PMV_<zone>``, ``ATHB_clo_<zone>`` (clo) and ``ATHB_met_<zone>`` (met), averaged, and the
   hours in which a setpoint was at a limit of its range, ``ATHB_saturated_<zone>`` (h), summed (task H4);
-- :func:`accim.sim.comfort_hooks.apply_set_setpoints` with ``method='bisection'``: the standard effective temperature of
-  each zone, ``SET_<zone>`` (°C), averaged; and, with either method, the hours in which a setpoint was at a limit of
-  its range, ``SETsaturated_<zone>`` (h), summed (task A6);
+- :func:`accim.sim.comfort_hooks.apply_set_setpoints`: the standard effective temperature of each zone, ``SET_<zone>``
+  (°C; with either method since 2026-12-23, and with ``method='bisection'`` only before), and the setpoints of the SET
+  of its hook, ``SET Heating Setpoint_<zone>`` and ``SET Cooling Setpoint_<zone>`` (°C of SET, since 2026-12-23),
+  averaged; the hours in which a setpoint was at a limit of its range, ``SETsaturated_<zone>`` (h), summed (task
+  A6); and, since 2026-12-23, the inputs of that SET as the hook used them, averaged
+  (:func:`accim.sim.comfort_hooks.set_input_outputs`): ``SET Input Air Temperature_<zone>`` and ``SET Input Mean
+  Radiant Temperature_<zone>`` (°C), ``SET Input Air Speed_<zone>`` (m/s), ``SET Input Relative Humidity_<zone>`` (%),
+  ``SET Input Metabolic Rate_<zone>`` (met), ``SET Input Clothing Insulation_<zone>`` (clo) and ``SET Input
+  Posture_<zone>`` (1, sitting; 2, standing);
 - :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints` (comfort standard 24, task F1): also the causal TSV of each
   zone, ``TSV_causal_<zone>``, averaged, and its occupied hours with the SET within the band of TSV,
   ``HoursInCausalBand_<zone>`` (h), summed;
@@ -63,7 +69,19 @@ ZONE_OUTPUTS = {
     'ATHB_met': ('ATHB_met (met)', True, True),
     'ATHB_saturated': ('ATHB_saturated (h)', False, True),
     'SET': ('SET (°C)', True, True),
+    # The setpoints of the SET of the hooks (accim.sim.comfort_hooks.SET_SETPOINT_OUTPUTS): no name contains 'SET (°C)'
+    'SET Heating Setpoint': ('SET Heating Setpoint (°C)', True, True),
+    'SET Cooling Setpoint': ('SET Cooling Setpoint (°C)', True, True),
     'SETsaturated': ('SETsaturated (h)', False, True),
+    # The inputs of the SET of the hooks of the SET as they used them (accim.sim.comfort_hooks.SET_INPUT_OUTPUTS);
+    # the posture is a number of each zone, without block and building values
+    'SET Input Air Temperature': ('SET Input Air Temperature (°C)', True, True),
+    'SET Input Mean Radiant Temperature': ('SET Input Mean Radiant Temperature (°C)', True, True),
+    'SET Input Air Speed': ('SET Input Air Speed (m/s)', True, True),
+    'SET Input Relative Humidity': ('SET Input Relative Humidity (%)', True, True),
+    'SET Input Metabolic Rate': ('SET Input Metabolic Rate (met)', True, True),
+    'SET Input Clothing Insulation': ('SET Input Clothing Insulation (clo)', True, True),
+    'SET Input Posture': ('SET Input Posture', True, False),
     'TSV_causal': ('TSV_causal', True, True),
     'HoursInCausalBand': ('HoursInCausalBand (h)', False, True),
     'T_rm_in': ('T_rm_in (°C)', True, True),

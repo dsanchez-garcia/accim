@@ -5529,3 +5529,79 @@ cuaderno con `MPLBACKEND=Agg`, sin ventanas.
 **Documentación.** La página del cuaderno, ejecutada y exportada de nuevo; el párrafo que lo presenta en
 `docs/source/parametric_and_optimisation.rst`; `docs/README.md` (§7.3: el tiempo, el núcleo de Jupyter que hace
 falta para `run`, y qué es determinista en su página) y `CHANGELOG.md`.
+
+## 105. Los datos de la zona de confort causal en el archivo ESO: el SET, sus consignas y sus entradas
+
+El autor pidió el 23 de diciembre ver en el archivo ESO de una simulación todo lo de la zona de confort causal
+(estándar de confort 24): las variables con las que se calcula el SET, el SET y las consignas del SET en su propia
+escala, no solo como temperaturas operativas (la entrada de `TODO.md` de ese día). Las elecciones son de Claude Code
+y están en `notes/decisions.md`, provisionales.
+
+**Qué había.** Los modelos de las consignas basadas en el PMV sacan el índice de cada zona y sus consignas
+(`PMV_<zona>`, `PMV Heating Setpoint_<zona>`). Los de los ganchos del SET sacaban el SET de cada zona solo con
+`method='bisection'` (o sea, con el estándar 24), nunca las consignas del SET, y de las entradas del SET solo la
+humedad relativa que leyó el gancho (`HookRH_<zona>`). El resto había que reconstruirlo: la temperatura del aire es la
+del paso anterior y la radiante la del propio paso, así que las salidas de EnergyPlus de una fila no son las entradas
+del SET de esa fila; el met, el clo y la velocidad salían de los horarios de los objetos People, que pide otra
+función (`add_people_input_outputs`), o de los argumentos del gancho.
+
+**Qué cambia** (`accim/sim/comfort_hooks.py`; los modelos de `apply_set_setpoints` y `apply_sun2026_setpoints`, y por
+tanto los IDF de salida del estándar 24 de `AddAccis`):
+
+- `SET_<zona>` (°C) sale también con la tabla de consignas (`method='table'`, el método por defecto y el de
+  `'set setpoints'` en el módulo paramétrico): el gancho calcula un SET por zona y paso en los callbacks (unos 30 µs),
+  con la temperatura radiante media de la zona. `SetSetpointHook.prepare()` calcula ahora un SET también con la
+  tabla, antes de cargar la biblioteca de la API de EnergyPlus.
+- `SET Heating Setpoint_<zona>` y `SET Cooling Setpoint_<zona>` (°C de SET; `SET_SETPOINT_OUTPUTS`, variables
+  `SET_H_SP_<zona>` y `SET_C_SP_<zona>`): las consignas del SET del gancho, los mismos dos números en cada paso. En
+  el estándar 24, las de su modo de confort (los límites de la banda causal en el modo 1).
+- `SET Input Air Temperature_<zona>`, `SET Input Mean Radiant Temperature_<zona>` (°C), `SET Input Air
+  Speed_<zona>` (m/s), `SET Input Relative Humidity_<zona>` (%), `SET Input Metabolic Rate_<zona>` (met), `SET Input
+  Clothing Insulation_<zona>` (clo) y `SET Input Posture_<zona>` (1 sentado, 2 de pie): las siete entradas del SET
+  de la zona tal como las usó el gancho (`SET_INPUT_OUTPUTS`; variables `SETin_MAT_<zona>`... `SETin_Posture_<zona>`).
+  `set_input_outputs(zona)` da sus nombres en el orden de los argumentos de `standard_effective_temperature()`, que
+  con las salidas de un paso devuelve `SET_<zona>`. Con `air_speed_heating`, la velocidad es la de las dos con la que
+  se calculó el SET de la zona en ese paso. El gancho las fija a la vez que `SET_<zona>` y solo entonces: en los
+  pasos en que no calcula SET (actividad 0, por ejemplo) las siete se quedan como estaban, igual que `SET_<zona>`, y
+  valen 0 hasta el primer SET de cada entorno.
+- Con el respaldo del EMS (`accim/sim/ems/set_feedback.py`), el programa `SetSETFeedback_<zona>` fija las consignas
+  del SET cuando no corre ningún gancho; las entradas no, porque son las del gancho (el SET del respaldo es el del
+  modelo Pierce de EnergyPlus). Sin gancho y sin respaldo, todo vale 0, como las demás salidas de un gancho.
+- `Table` (`accim/data/postprocessing/optional_output_columns.py`) las promedia y las nombra
+  `<zona>_SET Heating Setpoint (°C)`, `<zona>_SET Input Air Temperature (°C)`..., con valores de bloque y de
+  edificio (menos la postura).
+- La comprobación 4 de `verify_accim_simulation` (`accim/utils/verification.py`) las recalcula con el gancho que
+  guarda el modelo, en las zonas que puede recalcular: `Check4_SET_H_SP`, `Check4_SET_C_SP`, `Check4_SETin_MAT`...
+  `Check4_SETin_Posture`, y `Check4_SET` también con la tabla. Como antes, una zona cuyo gancho lee los ocupantes de
+  los objetos People solo se comprueba si el modelo saca los horarios de esos objetos a frecuencia de paso de tiempo
+  (`add_people_input_outputs`).
+
+**La humedad de las entradas no es `HookRH_<zona>`.** La primera versión de este cambio daba por humedad del SET la
+salida `HookRH_<zona>` (la que lee el gancho en cada paso) y llamaba a las otras seis `HookMAT_<zona>`... Una
+revisión independiente encontró el fallo: donde el gancho no calcula SET, `SET_<zona>` y las otras entradas se
+quedaban congeladas pero `HookRH_<zona>` seguía cambiando, y el SET recalculado se iba hasta 1,1 K del que sacaba el
+modelo. Por eso la humedad del SET es una salida más de la familia y `HookRH_<zona>` queda como estaba.
+
+**Qué no cambia.** Las consignas y los resultados de las simulaciones son los mismos: solo hay salidas nuevas. Los
+ganchos del PMV y del ATHB siguen sacando su índice, sin consignas ni entradas. Los modelos preparados antes
+funcionan igual: el gancho fija variables que no declaran, y `modify_set_setpoints` reescribe sus programas del
+respaldo sin las líneas nuevas. El cuaderno 11 no cambia; su página se ha ejecutado de nuevo porque cambia el
+número de salidas que imprime.
+
+**A frecuencia horaria.** Las salidas son medias de la hora, y el SET de las medias no es la media del SET: en las
+pruebas se alejó hasta 0,1 K (0,28 K en modo mixto, cuando las ventanas abren y cierran, y 1,4 K con
+`air_speed_heating`, en las horas con las dos velocidades). A frecuencia de paso de tiempo coincide exactamente:
+el mismo número en los 432 pasos de cada zona de seis simulaciones de tres días, entre ellas una con actividad 0
+de 20 a 7 h.
+
+**Lo que cuesta.** Con la tabla de consignas el gancho no calculaba ningún SET durante la simulación y ahora calcula
+el de cada zona en cada paso (unos 30 µs cada uno), y los modelos tienen diez salidas más por zona en cada
+frecuencia (nueve por bisección, que ya sacaba `SET_<zona>`). Medido el 23 de diciembre con el modelo de ejemplo de
+dos zonas en Sevilla (EnergyPlus 25.1, un año a 6 pasos por hora, salidas horarias, tabla de consignas, tres veces
+con cada código): las 110 columnas que ya tenían los resultados son iguales, dígito a dígito, en sus 8.760 horas; el
+año tarda de 62 a 64 s (antes, de 55 a 57 s), el archivo ESO ocupa 20,6 MB (17,4 MB) y el CSV 14,7 MB (12,4 MB).
+
+**Verificación.** La suite completa con el código final: 3.237 tests pasados y 6 omitidos (por el entorno de ese
+PC), ninguno fallido; uno de los cuatro procesos de `tests/core` terminó con un *access violation* en
+`test_pierce_set.py`, que no es de este cambio (`DEVLOG.md`, la entrada de ese día: un test de otro archivo simulaba
+con la API dentro del proceso de pytest; corregido). La documentación compila con los mismos 52 avisos que `master`.

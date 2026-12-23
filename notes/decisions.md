@@ -11,6 +11,88 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-23 — The data of the causal comfort zone in the ESO file (the SET, its setpoints and its inputs): the choices of the implementation
+
+- **Status**: asked by the author on 2026-12-23 ("En las tareas pendientes, debe haber una para generar los
+  resultados de SET y SET-setpoints en el .eso; aplícalo"), with the entry of `TODO.md` that another session wrote
+  that day from what the author asked there ("The data of the causal comfort zone in the ESO file: the inputs of the
+  SET, the SET and its setpoints on the scale of the SET"). The choices below are those of Claude Code (the model
+  Claude Fable 5.2): **provisional, pending author**.
+- **Context**: the models of the setpoints based on the PMV report the index of each zone and its setpoints
+  (`PMV_<zone>`, `PMV Heating Setpoint_<zone>`...). Those of the hooks of the SET reported the SET of each zone only
+  with `method='bisection'` (so with comfort standard 24), never the setpoints of the SET, which were in the results
+  only as the operative temperatures of the thermostats, and of the inputs of the SET only the relative humidity that
+  the hook read (`HookRH_<zone>`): the other inputs had to be put together from outputs of EnergyPlus of two rows
+  (the air temperature of the row before, the mean radiant temperature of the row), from the schedules of the People
+  objects, which another function requests (`add_people_input_outputs`), and from the arguments of the hook. The
+  figures of notebook 11 drew the operative temperature because of it (choice 3 of
+  [[#2026-12-22 — The notebook of the setpoints of the SET in mixed mode, with figures of its hourly results: the choices of the implementation|the entry of 2026-12-22]]).
+  The entry was not in `TODO.md` when the work began: the first part (the SET and its setpoints) was done on the
+  reading of the request alone, as what the models of the PMV do; the entry, written while it was being done, added
+  the inputs.
+- **Decision**:
+  1. **The outputs are those of the models of both functions of the SET**, `apply_set_setpoints` and
+     `apply_sun2026_setpoints` (and so of the output IDFs of comfort standard 24 of `AddAccis`), always, without an
+     argument and without another function: the entry asks for them in the models of comfort standard 24, and both
+     functions make the same hook.
+  2. **`SET_<zone>` with the table of the setpoints too** (`method='table'`, the default of `apply_set_setpoints`
+     and that of `'set setpoints'` in the parametric module): the hook calculates one SET of numbers for each zone
+     and timestep in the callbacks (about 30 µs), with the mean radiant temperature of the zone, as it did by
+     bisection, and `prepare()` calculates a SET with the table too, before the library of the API of EnergyPlus is
+     loaded. Until now the table calculated no SET in the callbacks, which was its reason when the SET of
+     pythermalcomfort stopped the process there (2026-11-10); since `prepare()` (the same month) it does not. What
+     it costs: a hook with the table that is given as an object to a simulation in another process now imports
+     pythermalcomfort there (some 2 s; the hook made from the arguments that the model keeps did already).
+  3. **The setpoints of the SET are `SET Heating Setpoint_<zone>` and `SET Cooling Setpoint_<zone>`** (°C of SET,
+     averaged; the EMS global variables `SET_H_SP_<zone>` and `SET_C_SP_<zone>`), named as those of the setpoints
+     based on the PMV. They are the numbers of the hook (`set_heating_setpoint` and `set_cooling_setpoint`; with
+     comfort standard 24, those of its comfort mode), which it sets in every timestep in which it runs, also in
+     those in which it gives no setpoints of the operative temperature: they are averaged outputs. They have no
+     copies without the tolerance: the tolerance of the ACCIS is on the operative temperature.
+  4. **With the fallback of the EMS, its program sets the setpoints of the SET** (in every timestep without a hook),
+     and not the inputs, which are those of the hook: the SET of the fallback is that of the Pierce model of
+     EnergyPlus. Without a hook and without the fallback, all of them are 0, as the other outputs of a hook.
+  5. **The inputs of the SET as the hook used them are seven outputs of their own, set with `SET_<zone>`**: `SET
+     Input Air Temperature_<zone>`, `SET Input Mean Radiant Temperature_<zone>` (°C), `SET Input Air Speed_<zone>`
+     (m/s), `SET Input Relative Humidity_<zone>` (%), `SET Input Metabolic Rate_<zone>` (met), `SET Input Clothing
+     Insulation_<zone>` (clo) and `SET Input Posture_<zone>` (1 for sitting and 2 for standing), in the order of the
+     arguments of `standard_effective_temperature` (the EMS global variables `SETin_MAT_<zone>`...
+     `SETin_Posture_<zone>`). They are the values with which `SET_<zone>` is calculated: the temperatures and the
+     humidity that the sensors read, the occupants of the hook or of the People object, and, with
+     `air_speed_heating`, the air speed of the two with which the SET of the zone was calculated. The hook sets them
+     in the timesteps in which it calculates the SET and in no other, so they keep their values with it (and are 0
+     until the first one of each environment), and `standard_effective_temperature` of the outputs of a timestep is
+     `SET_<zone>` in every timestep (`set_input_outputs` gives their names). The first version of this change took
+     `HookRH_<zone>`, the relative humidity that the hook reads in every timestep, for that of the inputs, and named
+     the other six after it (`HookMAT_<zone>`...): an independent review of that version found that, where the hook
+     calculates no SET (an activity level of 0 at night), `HookRH_<zone>` went on changing and the SET of the
+     outputs was up to 1.1 K away from `SET_<zone>`; so the relative humidity of the inputs is one of the seven, and
+     their names say that they are those of the SET.
+  6. **`Table` names them** `<zone>_SET Heating Setpoint (°C)`, `<zone>_SET Cooling Setpoint (°C)`, `<zone>_SET
+     Input Air Temperature (°C)`... (their names with their units), averages them, and gives them block and building
+     values, but for the posture. `HookRH_<zone>` stays as it was (`Table` does not name it).
+  7. **Check 4 of `verify_accim_simulation` calculates them again**, in the zones that it can calculate again:
+     `Check4_SET_H_SP` and `Check4_SET_C_SP` (named after their EMS variables, since the names of their outputs have
+     spaces), in the timesteps in which the hook ran, and `Check4_SETin_MAT`... `Check4_SETin_Posture`, in those in
+     which it calculated the SET; and `Check4_SET` also with the table. As before, a zone whose hook reads the
+     occupants from the People objects is checked only with the outputs of their schedules at timestep frequency
+     (`add_people_input_outputs`), which the models do not request by themselves (verdict 9 of 2026-12-13): the
+     review asked whether the new outputs were checked in a model of comfort standard 24 as it is prepared, and
+     they are not, for that rule.
+  8. **Not the hooks of the PMV and of the ATHB**, which report their index (`HookPMV_<zone>`, `ATHB_PMV_<zone>`) and
+     not its setpoints nor its inputs (that of the ATHB, its adapted clothing insulation and metabolic rate): the
+     entry is about the SET.
+  9. **The models prepared before are not changed**: the hook sets variables that they do not report, and
+     `modify_set_setpoints` writes their programs of the feedback without the new lines.
+  10. **Notebook 11 is not changed**: its figures still draw the operative temperature and its setpoints; its page
+      was run again because the number of the outputs that it prints changes.
+- **Consequences**: the models of both functions have nine outputs more for each zone at each of their frequencies
+  (ten with the table of `apply_set_setpoints`), so their ESO files are larger, and the golden files of the two
+  configurations of comfort standard 24 (`b23` and `b24`) were written again. The setpoints and the results of the
+  simulations do not change. The hook with the table calculates the SET in the callbacks. [[../DEVLOG.md]] has what
+  was measured; [[../TODO.md]] keeps the entry, with what is left: the verdict of the author on these choices (the
+  names above all, which the users will see), and whether the hooks of the PMV and of the ATHB get the same.
+
 ## 2026-12-22 — The notebook of the setpoints of the SET in mixed mode, with figures of its hourly results: the choices of the implementation
 
 - **Status**: asked by the author on 2026-12-22, once they had the link of the page of the notebook to read it

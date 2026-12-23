@@ -15,6 +15,34 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-23 — The data of the causal comfort zone in the ESO file: the SET, its setpoints and its inputs (on `master`, not committed, on the PC of the author)
+
+- **Objective**: the author asked for "los resultados de SET y SET-setpoints en el .eso", as a pending task that was
+  not in [[../TODO.md]] yet; another session wrote it there meanwhile ("The data of the causal comfort zone in the ESO
+  file: the inputs of the SET, the SET and its setpoints on the scale of the SET"), and the author said to go on
+  with the pending tasks autonomously.
+- **Affected files**: `accim/sim/comfort_hooks.py`, `accim/sim/ems/set_feedback.py`, `accim/utils/verification.py`,
+  `accim/data/postprocessing/optional_output_columns.py`; six test files of `tests/core` and of
+  `tests/parametric_and_optimisation`; two golden files (`b23`, `b24`); `docs/source/4_detailed use.md` (4.7.5, 4.9.2,
+  4.9.3), `docs/source/parametric_and_optimisation.rst` and the page of notebook 11; `CHANGELOG.md`,
+  `CAMBIOS_CODIGO_v1.2.0.md` (section 105), `DEVLOG.md`, `TODO.md`, `notes/decisions.md` and this file.
+- **Finding or decision**:
+  - The models of `apply_set_setpoints` and `apply_sun2026_setpoints` report, for each zone, the SET (with the table
+    of the setpoints too), the setpoints of the SET on its scale (`SET Heating Setpoint_<zone>`, `SET Cooling
+    Setpoint_<zone>`) and the seven inputs of the SET as the hook used them (`SET Input Air Temperature_<zone>`...),
+    without another function; `Table` names them and check 4 calculates them again
+    ([[decisions.md#2026-12-23 — The data of the causal comfort zone in the ESO file (the SET, its setpoints and its inputs): the choices of the implementation|the choices]],
+    provisional). No other result of a simulation changes.
+  - An independent review of the first version found that the relative humidity of the inputs cannot be
+    `HookRH_<zone>`, which changes in the timesteps in which the hook calculates no SET: the inputs are seven
+    outputs of their own, set with the SET.
+- **Validation**: in [[../DEVLOG.md]]: the SET of the reported inputs is `SET_<zone>`, the same number, in every
+  timestep of six simulations (the nights without activity among them); a year before and after with the same
+  results; the tests of the hooks and the whole suite; the review.
+- **Next step**: the verdict of the author on the names and the other choices; then the next entries of
+  [[../TODO.md]] that can go on without the author (the rule of mixed mode, as a comparison for the author to
+  choose from).
+
 ## 2026-12-23 — Pull request 13 merged into master, and the first run of the tests on GitHub
 
 - **Objective**: the author said to commit and push the fixes of the review, chose a pull request straight into

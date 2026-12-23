@@ -365,7 +365,14 @@ pythermalcomfort and gives them to the ACCIS in each timestep, so these studies 
                                               'set_band': (2.0, 8.0)})        # K of SET
 - The outputs of the hook are EMS outputs, which the readers and the objectives can take as the other
   variables: ``SETsaturated_<zone>`` (the hours with a setpoint at a limit of its range),
-  ``SET_<zone>`` (comfort standard 24, and ``'set setpoints'`` with ``method='bisection'``) and, with
+  ``SET_<zone>`` (the SET of each zone; with the table of ``'set setpoints'`` too, since 2026-12-23),
+  ``SET Heating Setpoint_<zone>`` and ``SET Cooling Setpoint_<zone>`` (the setpoints of the SET of each
+  simulation, °C of SET, since 2026-12-23: with them and ``SET_<zone>`` among the outputs of a study,
+  the hourly results of a simulation show the SET of each zone within its band), the inputs of that SET
+  as the hook used them (``SET Input Air Temperature_<zone>``, ``SET Input Mean Radiant
+  Temperature_<zone>``, ``SET Input Air Speed_<zone>``, ``SET Input Relative Humidity_<zone>``, ``SET
+  Input Metabolic Rate_<zone>``, ``SET Input Clothing Insulation_<zone>`` and ``SET Input
+  Posture_<zone>``, since 2026-12-23: section 4.9.2 of :doc:`4_detailed use`) and, with
   comfort standard 24, ``TSV_causal_<zone>`` and ``HoursInCausalBand_<zone>`` (the occupied hours with
   the SET within the band). The reducers ``hours_in_causal_band``, ``mean_causal_tsv`` and
   ``hours_at_setpoint_limit`` read them, and the reader ``SetComfort`` makes the objectives and the
@@ -413,7 +420,10 @@ bisection in each timestep, also in those of the design days of the sizing; and 
 simulated day. With the sample model of two zones in Seville (EnergyPlus 25.1, hourly outputs; measured
 on 2026-12-10 with Python 3.14 on Windows), a year took 61 to 64 s with ``'set setpoints'`` (with its
 default method, the table of the setpoints) and about 2 min with ``'sun2026 setpoints'``, against 34 s
-with EnergyPlus alone; two days of July took 11 to 12 s and 17 s, against 2.2 s. Until that day,
+with EnergyPlus alone; two days of July took 11 to 12 s and 17 s, against 2.2 s (since 2026-12-23,
+the hook of ``'set setpoints'`` also calculates the SET of each zone in each timestep with its table,
+and reports its inputs: some 7 s more in a year of a model with two zones and 6 timesteps per hour,
+section 4.9.2 of :doc:`4_detailed use`). Until that day,
 ``'sun2026 setpoints'`` took 7 min 30 s and 50 s: accim calculated each SET with ``set_tmp`` of
 pythermalcomfort, and it now calls the function of its two-node model, which gives the same SET
 (*The function of the SET*, in section 4.9.2 of :doc:`4_detailed use`). In a parametric simulation of

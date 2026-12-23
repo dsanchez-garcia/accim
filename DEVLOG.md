@@ -35,6 +35,114 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 
 ## Entries
 
+### 2026-12-23
+#### [done] The data of the causal comfort zone in the ESO file: the SET of each zone, its setpoints on the scale of the SET, and its inputs as the hook used them (on `master`, not committed)
+- Context: the entry of `TODO.md` "The data of the causal comfort zone in the ESO file: the inputs of the SET, the SET
+  and its setpoints on the scale of the SET" (asked by the author on 2026-12-23 and written that day by another
+  session, while this one was already on its first part: the author had asked here for "los resultados de SET y
+  SET-setpoints en el .eso"). The choices of the implementation are in `notes/decisions.md` (provisional, pending
+  author).
+- Changes:
+  - `accim/sim/comfort_hooks.py`. The models of `apply_set_setpoints` and `apply_sun2026_setpoints` (so the output
+    IDFs of comfort standard 24 of `AddAccis`) get, for each zone and at the frequencies of their other outputs:
+    `SET_<zone>` with the table of the setpoints too (until now, with `method='bisection'` only); the setpoints of
+    the SET, `SET Heating Setpoint_<zone>` and `SET Cooling Setpoint_<zone>` (`SET_SETPOINT_OUTPUTS`, the EMS global
+    variables `SET_H_SP_<zone>` and `SET_C_SP_<zone>`); and the seven inputs of the SET as the hook used them, `SET
+    Input Air Temperature`, `SET Input Mean Radiant Temperature`, `SET Input Air Speed`, `SET Input Relative
+    Humidity`, `SET Input Metabolic Rate`, `SET Input Clothing Insulation` and `SET Input Posture_<zone>`
+    (`SET_INPUT_OUTPUTS`, the variables `SETin_MAT_<zone>`... `SETin_Posture_<zone>`; `set_input_outputs`).
+    `_add_hook_objects` takes the outputs whose name is not that of their variable (`named`). `SetSetpointHook` sets
+    the setpoints of the SET in every call, and calculates the SET of each zone with either method, setting its seven
+    inputs with it and in no other timestep (`_set_with_its_inputs`, with `_occupant_set_and_air_speed`, which also
+    gives the air speed of that SET with `air_speed_heating`); its `prepare()` calculates a SET with the table too.
+    `PmvSetpointHook` reports none of it (`_setpoint_variables`, `_reports_inputs`). `_kept_feedback` writes the lines
+    of the setpoints of the SET in the models that declare their variables only.
+  - `accim/sim/ems/set_feedback.py`: `program_lines(..., setpoints=...)` and
+    `set_set_feedback_code(..., setpoint_prefixes=...)`: the program of the feedback sets the outputs of the setpoints
+    of the SET in every timestep without a hook.
+  - `accim/data/postprocessing/optional_output_columns.py`: the names of the new outputs in `Table`.
+  - `accim/utils/verification.py`: check 4 compares the new outputs (`Check4_SET_H_SP`, `Check4_SET_C_SP`,
+    `Check4_SETin_MAT`... `Check4_SETin_Posture`), by the name of the output of each variable; the setpoints of the
+    SET, in the timesteps in which the hook ran.
+  - Tests: `tests/core/test_comfort_hooks.py`, `test_sun2026_set.py`, `test_set_fallback.py`,
+    `test_table_optional_outputs.py`, `test_verify_hook_setpoints.py` and
+    `tests/parametric_and_optimisation/test_set_fallback_parameters.py`. New: the hook with a fake controller (the
+    setpoints of the SET, the SET with the table, the inputs, the air speed with `air_speed_heating`, a timestep
+    without the SET of a zone, the hook of the PMV without them); the models (their objects, in their order); the
+    simulations (the SET again from the reported inputs, in the CSV file and in the ESO file, also in a model with
+    no activity of the occupants at night; the setpoints of the SET with the hook and with the fallback alone; a
+    model prepared before, whose feedback keeps its lines); check 4 with a setpoint of the SET that is not that of
+    the hook.
+  - The golden files of the two configurations of comfort standard 24 (`b23_vrf_ac_sun2026` and
+    `b24_vrf_mm_sun2026_arguments`), written again: 548 and 1,644 lines added, none removed or changed.
+  - Docs: `docs/source/4_detailed use.md` (4.7.5, 4.9.2 and 4.9.3) and `docs/source/parametric_and_optimisation.rst`;
+    the page of notebook 11, run and exported again (its code is the same; it prints the number of the outputs).
+  - `CHANGELOG.md` (*Added*), `CAMBIOS_CODIGO_v1.2.0.md` (section 105), `notes/decisions.md`, `TODO.md`,
+    `notes/work-log.md`.
+- Results (EnergyPlus 25.1, pythermalcomfort 4.9.1, the sample model of two zones in Seville, 6 timesteps per hour):
+  - The SET of the reported inputs alone (`standard_effective_temperature` of `set_input_outputs`) is `SET_<zone>`,
+    the same number, in the 432 timesteps of each zone of six simulations of three days: the table with the numbers
+    of the hook (July); comfort standard 24 in July and in January; with fans of 1.2 m/s and `air_speed_heating=0.1`
+    (the air speed reported is 0.1 or 1.2 m/s); in mixed mode (April); and with an activity level of 0 from 20 to 7
+    h (July), in whose nights the SET and its inputs keep the values of the last timestep with occupants (197 of the
+    432 timesteps of each zone have the SET of the timestep before, and in 198 the relative humidity of the inputs
+    is not that which the hook read in the timestep). From the CSV file and from the ESO file. At hourly frequency
+    (the means of the hour) it is up to 0.02 K away in July, 0.10 K in January, 0.28 K in mixed mode and 1.37 K with
+    `air_speed_heating`.
+  - The independent review of the first version (a second reader that had not written the code, with its own
+    experiments: 66 tool calls) confirmed that the results do not change (models prepared with the code of before
+    and simulated with both codes: the same outputs; the fallback with and without the hook; the hooks pickled),
+    and found one defect: that version took `HookRH_<zone>` for the relative humidity of the inputs, which goes on
+    changing where the hook calculates no SET, so the SET of the outputs was up to 1.1 K away from `SET_<zone>` in
+    the nights of a model without activity (132 of 288 timesteps), and −43 °C in the first timestep of a model with
+    the dynamic clothing model (all at 0 but that humidity). The inputs are since then seven outputs of their own,
+    set with the SET. It also measured that `prepare()` of a hook with the table loaded in a new process takes 1.8 s
+    (0 before: it imports pythermalcomfort), and noted that check 4 does not check a model of comfort standard 24
+    as it is prepared (without the outputs of the schedules of its People objects), which is the rule of before.
+  - A year with the table of the setpoints (the sample model in Seville, 6 timesteps per hour, hourly outputs),
+    with the code of `3c9809f4` and with this one, one simulation at a time, three times each, in turns: the 110
+    columns that the results had are the same in its 8,760 hours, digit by digit, and the model has 20 more (ten for
+    each zone); 64.4, 62.3 and 62.7 s against 56.0, 57.1 and 54.6 s; the ESO file, 20.58 MB against 17.38 MB, and the
+    CSV file, 14.73 against 12.43 MB. One SET of the zone takes 32 µs (53 µs with `air_speed_heating`).
+  - In a parametric study of `'set setpoints'` (the high-performance sample model, a week of April in mixed mode,
+    two rows of the plan of notebook 11), the outputs are selected as any other and the hourly results have them:
+    the setpoints of the SET of each row (21 and 25 °C; 22 and 28 °C) and the SET of the zones within them (20.9 to
+    25.0 °C, and 22.1 to 28.1 °C).
+  - Notebook 11, run again with the final code (161 s, no error) and its page exported: the same two figures, byte
+    by byte, as with the code of before; the same tables of the parametric study and the same table of the
+    non-dominated solutions of the optimisation (the ten rows with the same numbers: the same twelve evaluations);
+    "Variables available" is 190 (170 before), and the numbers of the outputs in the list of those of the causal
+    model move with them. The five first rows of the results of the optimisation that the notebook prints are
+    others in each run, with the code of before too: the table has the evaluations of each worker process together
+    (`_build_full_optimisation_outputs_df` reads the log of each one), and which process takes each evaluation
+    changes from run to run.
+- Files: those above.
+- Verification (the PC of the author, in the environment of its drive C: Windows 11, Python 3.14.11, EnergyPlus
+  25.1 and 25.2, numpy 2.5.5, pandas 3.1.2, eppy 0.6.7, pythermalcomfort 4.9.1; mirrors of the working tree):
+  - The 14 test files of the hooks of the SET, of their fallback, of `Table`, of check 4 and of their parameters
+    (`tests/core/test_comfort_hooks.py`, `test_hook_arguments.py`, `test_sun2026_add_accis.py`, `test_sun2026_set.py`,
+    `test_verify_hook_setpoints.py`, `test_set_fallback.py`, `test_people_set_inputs.py`,
+    `test_table_optional_outputs.py`, `test_indoor_adaptation.py`, `test_set_function.py` and, of the parametric
+    module, `test_set_setpoints_parameters.py`, `test_set_fallback_parameters.py`, `test_set_comfort_objectives.py`
+    and `test_set_setpoints_notebook.py`): 253 passed, with EnergyPlus. `tests/core/test_golden_master.py` with
+    `--update-golden`: only the two files above changed.
+  - The whole suite with the final code (a mirror of the working tree on drive C; Python 3.14.11, EnergyPlus 25.1):
+    `tests/parametric_and_optimisation`, in two processes: 443 and 434, **877 passed**. `tests/core`, in four
+    processes: 819 passed; 459 passed and 1 skipped; 567 passed; and one that ended with an access violation after
+    276 passed and 5 skipped, in `test_pierce_set.py` (a file that this entry does not change: the entry above, a
+    test of another file that simulated inside the process of pytest), after which that file alone gave 6 passed and
+    the 15 files that the process had left, 233 passed. **In all, 3,237 passed and 6 skipped**, none failed: the
+    skipped ones need eppy 0.5.69 (1), a name that cp1252 cannot write (1), and pyfwg with the Future Weather
+    Generator, which that PC has not (4).
+  - The docs build (`python -m sphinx -E -b html docs/source docs/_build/html`, on that mirror): build succeeded,
+    52 warnings, the same 52 lines as the build of `master` of the morning of that day on the same PC (docstrings of
+    other modules; none of the files of this entry).
+- Not done: nothing is committed. The hooks of the PMV and of the ATHB report their index as before, and neither its
+  setpoints on its scale nor its inputs (a question for the author, `notes/decisions.md`). Check 4 does not check a
+  model of comfort standard 24 as it is prepared, without the outputs of the schedules of its People objects (the
+  rule of before, which the review asked about). The names of the outputs and the SET with the table of the
+  setpoints by default are provisional choices, for the author.
+
 ### 2026-12-22
 #### [done] The notebook of the setpoints of the SET: Part 1 in mixed mode, with two figures of its hourly results (branch `claude/salib-requirement-and-notebook-11`)
 - Context: the entry of `TODO.md` "The notebook of the setpoints of the SET: its page, for the author to read, and
