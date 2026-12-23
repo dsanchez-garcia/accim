@@ -1,0 +1,68 @@
+# The tests that need no EnergyPlus installation, and the build of the distribution, on each push and pull request.
+#
+# Written on 2026-12-22. On Windows with Python 3.14 (the environment in which the whole suite is run by hand) the
+# same commands pass (2,352 passed in 49 min on 2026-12-22); the other jobs are informative (continue-on-error) until
+# they are seen to pass: Linux, where the suite has not been run since the tests stopped looking for EnergyPlus in
+# C:/EnergyPlusVx-y-z, and Python 3.9, the oldest version that setup.py accepts, which nobody tests.
+name: tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the distribution and install it
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build the sdist and the wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+      - name: Install the wheel in a clean environment and import it from another folder
+        run: |
+          python -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/python" -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/clean/bin/python" -c "import accim, accim.sim, accim.run, accim.data; print(accim.__version__)"
+
+  tests:
+    name: Tests without EnergyPlus (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.informative }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, python: '3.14', informative: false}
+          - {os: ubuntu-latest, python: '3.12', informative: true}
+          - {os: windows-latest, python: '3.9', informative: true}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: setup.py
+      - name: Install accim, with the dependencies of the comfort hooks, and pytest
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[comfort]" pytest
+      - name: Check that every file compiles
+        run: python -m compileall -q accim tests
+      - name: Run the tests that need no EnergyPlus installation
+        env:
+          MPLBACKEND: Agg
+        run: python -m pytest -m "not energyplus" -q

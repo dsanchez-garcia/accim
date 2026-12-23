@@ -9,13 +9,6 @@ myst-parser
 # Pygments lexer 'ipython3' of the code cells of the notebooks
 ipython
 
-# --- Dependencias del paquete accim (de setup.py) ---
-# Sphinx necesita importarlas para leer los docstrings del código
-scikit-learn
-eppy>=0.5.63
-pycountry
-matplotlib<=3.7
-numpy<2.0.0
-pandas
-datapackage
-unidecode
+# Las dependencias del paquete accim, que Sphinx necesita importar para leer los docstrings del código, las instala
+# `pip install .` (.readthedocs.yaml) con las versiones de setup.py: no se repiten aquí, donde sus límites antiguos
+# (numpy<2, matplotlib<=3.7) contradecían a los de setup.py

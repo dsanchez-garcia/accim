@@ -12,12 +12,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from accim.energyplus import idd_path
 from accim.sim import accis, apmv
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE_IDF = (REPO / 'accim' / 'sample_files' / 'jupyter_notebooks' / 'parametric_and_optimisation_examples'
               / 'OSM_TestResidentialUnit_v01_onlygeometry_SchNatVent_v2520.idf')
-IDD_25_2 = Path('C:/EnergyPlusV25-2-0/Energy+.idd')
+IDD_25_2 = Path(idd_path('25.2'))
 SIZING_FLAGS = ('Do_Zone_Sizing_Calculation', 'Do_System_Sizing_Calculation', 'Do_Plant_Sizing_Calculation')
 ADD_ACCIS_ARGS = dict(supply_air_temp_input_method='temperature difference', output_type='simplified',
                       output_frequencies=['hourly'], setpoint_type='temperature', verbose=False)

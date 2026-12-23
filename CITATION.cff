@@ -1,0 +1,75 @@
+cff-version: 1.2.0
+message: "If you use accim, please cite the article below."
+title: "accim: Adaptive-Comfort-Control-Implemented Model"
+type: software
+authors:
+  - family-names: "Sánchez-García"
+    given-names: "Daniel"
+repository-code: "https://github.com/dsanchez-garcia/accim"
+url: "https://accim.readthedocs.io/"
+license: GPL-3.0-or-later
+doi: 10.5281/zenodo.8086988
+preferred-citation:
+  type: article
+  title: "accim: a Python library for adaptive setpoint temperatures in building performance simulations"
+  authors:
+    - family-names: "Sánchez-García"
+      given-names: "Daniel"
+    - family-names: "Bienvenido-Huertas"
+      given-names: "David"
+    - family-names: "O'Brien"
+      given-names: "William"
+  journal: "Journal of Building Performance Simulation"
+  year: 2025
+  start: 1
+  end: 13
+  doi: 10.1080/19401493.2025.2472305
+references:
+  - type: article
+    title: "Computational approach to extend the air-conditioning usage to adaptive comfort: Adaptive-Comfort-Control-Implementation Script"
+    authors:
+      - family-names: "Sánchez-García"
+        given-names: "Daniel"
+      - family-names: "Bienvenido-Huertas"
+        given-names: "David"
+      - family-names: "Rubio-Bellido"
+        given-names: "Carlos"
+    journal: "Automation in Construction"
+    volume: 131
+    year: 2021
+    start: 103900
+    doi: 10.1016/j.autcon.2021.103900
+  - type: article
+    title: "A detailed view of the Adaptive-Comfort-Control-Implementation Script (ACCIS): The capabilities of the automation system for adaptive setpoint temperatures in building energy models"
+    authors:
+      - family-names: "Sánchez-García"
+        given-names: "Daniel"
+      - family-names: "Martínez-Crespo"
+        given-names: "Jorge"
+      - family-names: "Ruiz-Rivas Hernando"
+        given-names: "Ulpiano"
+      - family-names: "Alonso"
+        given-names: "Carmen"
+    journal: "Energy and Buildings"
+    volume: 288
+    year: 2023
+    start: 113019
+    doi: 10.1016/j.enbuild.2023.113019
+  - type: article
+    title: "A methodological framework and computational tool for adaptive predicted mean vote setpoints in EnergyPlus building simulations"
+    authors:
+      - family-names: "Sánchez-García"
+        given-names: "Daniel"
+      - family-names: "Bienvenido-Huertas"
+        given-names: "David"
+      - family-names: "Cerezo-Narváez"
+        given-names: "Alberto"
+      - family-names: "Delgado Guerrero"
+        given-names: "Mc."
+      - family-names: "Sánchez Ramos"
+        given-names: "José"
+    journal: "Journal of Building Engineering"
+    volume: 119
+    year: 2026
+    start: 115273
+    doi: 10.1016/j.jobe.2026.115273

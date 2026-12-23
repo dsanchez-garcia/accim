@@ -12,6 +12,7 @@ import pytest
 
 import accim
 import accim.utils
+from accim.energyplus import idd_path
 from accim.utils import get_idd_path_from_ep_version
 
 REPO = Path(__file__).resolve().parents[2]
@@ -49,9 +50,11 @@ def test_accim_sim_does_not_import_besos():
 
 
 def test_get_idd_path_from_ep_version_accepts_the_old_argument_name():
-    assert get_idd_path_from_ep_version('25.1') == 'C:/EnergyPlusV25-1-0/Energy+.idd'
+    # The IDD of the installation, or that of the default folder of the installer of each operating system
+    assert get_idd_path_from_ep_version('25.1') == idd_path('25.1')
+    assert get_idd_path_from_ep_version('25.1').endswith('/Energy+.idd')
     with pytest.warns(DeprecationWarning, match='EnergyPlus_version -> energyplus_version'):
-        assert get_idd_path_from_ep_version(EnergyPlus_version='26.2') == 'C:/EnergyPlusV26-2-0/Energy+.idd'
+        assert get_idd_path_from_ep_version(EnergyPlus_version='26.2') == idd_path('26.2')
 
 
 def test_subpackages_are_attributes_of_accim():
