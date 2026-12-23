@@ -20,6 +20,38 @@ accim.parametric\_and\_optimisation.analysis module
    :show-inheritance:
    :undoc-members:
 
+accim.parametric\_and\_optimisation.categories module
+-----------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.categories
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.parametric\_and\_optimisation.checkpoints module
+------------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.checkpoints
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.parametric\_and\_optimisation.comparison module
+-----------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.comparison
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.parametric\_and\_optimisation.csv\_filter module
+------------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.csv_filter
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.parametric\_and\_optimisation.file\_cleanup module
 --------------------------------------------------------
 
@@ -28,10 +60,26 @@ accim.parametric\_and\_optimisation.file\_cleanup module
    :show-inheritance:
    :undoc-members:
 
+accim.parametric\_and\_optimisation.hourly module
+-------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.hourly
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.parametric\_and\_optimisation.hourly\_plotting module
 -----------------------------------------------------------
 
 .. automodule:: accim.parametric_and_optimisation.hourly_plotting
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.parametric\_and\_optimisation.idf\_outputs module
+-------------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.idf_outputs
    :members:
    :show-inheritance:
    :undoc-members:
@@ -56,6 +104,14 @@ accim.parametric\_and\_optimisation.objectives module
 -----------------------------------------------------
 
 .. automodule:: accim.parametric_and_optimisation.objectives
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.parametric\_and\_optimisation.optimisation module
+-------------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.optimisation
    :members:
    :show-inheritance:
    :undoc-members:
@@ -100,6 +156,22 @@ accim.parametric\_and\_optimisation.plotting module
    :show-inheritance:
    :undoc-members:
 
+accim.parametric\_and\_optimisation.preflight module
+----------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.preflight
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.parametric\_and\_optimisation.sampling module
+---------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.sampling
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.parametric\_and\_optimisation.sampling\_plans module
 ----------------------------------------------------------
 
@@ -116,10 +188,26 @@ accim.parametric\_and\_optimisation.set\_setpoints module
    :show-inheritance:
    :undoc-members:
 
+accim.parametric\_and\_optimisation.summary module
+--------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.summary
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.parametric\_and\_optimisation.utils module
 ------------------------------------------------
 
 .. automodule:: accim.parametric_and_optimisation.utils
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.parametric\_and\_optimisation.worker module
+-------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.worker
    :members:
    :show-inheritance:
    :undoc-members:

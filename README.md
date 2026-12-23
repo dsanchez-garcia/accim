@@ -116,8 +116,8 @@ Once you run this code, you will be asked to enter some information at the termi
         make_outputs_dataframe=bool, # True to keep a DataFrame with the Output:Variable objects in the attribute df_outputs. For instance: make_outputs_dataframe=False,
         outputs_dataframe=pandas Dataframe,
         energyplus_version=str, # '9.1', '9.2', '9.3', '9.4', '9.5', '9.6', '22.1', '22.2', '23.1', '23.2', '24.1', '24.2', '25.1', '25.2', '26.1', '26.2' or 'auto'. For instance: energyplus_version='auto',
-        setpoint_type=str, # 'temperature' or 'temp', or 'pmv'. For instance: setpoint_type='temp',
-        comfort_standard=list, # it is the Comfort Standard. Can be any integer from 0 to 23, or 99, or 100 or more for those registered (accim.sim.load_comfort_standards). For instance: comfort_standard=[0, 1, 2, 3],
+        setpoint_type=str, # 'temperature' or 'temp', or 'pmv' (with 'vrf_ac' and 'vrf_mm' only). For instance: setpoint_type='temp',
+        comfort_standard=list, # it is the Comfort Standard. Can be any integer from 0 to 24, or 99, or 100 or more for those registered (accim.sim.load_comfort_standards). For instance: comfort_standard=[0, 1, 2, 3],
         category=list, # it is the Category. Can be 1, 2, 3, 80, 85 or 90. For instance: category=[3, 80],
         comfort_mode=list, # it is Comfort Mode. Can be 0, 1, 2 or 3. For instance: comfort_mode=[0, 3],
         setpoint_accuracy=float, # it is the accuracy of the setpoint temperatures
@@ -156,6 +156,11 @@ https://github.com/dsanchez-garcia/accim/blob/master/accim/sample_files/jupyter_
 
 To run it on your computer, copy the folder `jupyter_notebooks/rename_epw_files` of the sample files to a working folder (see section 2.1.1).
 
+The function `rename_epw_files` copies the EPW files of the working folder with the names `Country_City_Scenario-Year` or `Country_City_Present`. It asks for confirmation unless `confirm_renaming` and `confirm_deletion` are given:
+
+    from accim.data.preprocessing import rename_epw_files
+    rename_epw_files(confirm_renaming=True, confirm_deletion=False)
+
 ### 2.2.3 Running simulations
 
 You can see a Jupyter Notebook in the link below:  
@@ -170,7 +175,12 @@ The function `run_ep` (`runEp` before accim 1.0.0) runs each IDF of the working 
 
 With `backend='api'`, the EMS programs of the output IDFs run in Python through the Python API of EnergyPlus (EnergyPlus 24.2 or later), with the same results as the EMS of EnergyPlus; Python functions can then read and change the variables of the programs during the simulation (`accim.sim.energyplus_api`). See https://accim.readthedocs.io/en/master/4_detailed%20use.html#python-api-backend
 
-    results = run.run_ep(only_accim_idfs=True, confirm=True, processes=2, backend='api')
+    from accim.run import run
+
+    if __name__ == '__main__':
+        results = run.run_ep(only_accim_idfs=True, confirm=True, processes=2, backend='api')
+
+The processes of these simulations import the script, so it needs `if __name__ == '__main__':`, unless `processes=0`, which runs the simulations one after another. The default backend does not need it.
 
 Since accim 1.1.0, `estimate_results_size` gives the size of the results of the simulations of the IDFs and EPWs of the working folder before running them, estimated from the outputs of the IDFs in a few seconds, or measured in a simulation with `simulate=True`. See https://accim.readthedocs.io/en/master/4_detailed%20use.html#running-simulations
 
@@ -188,7 +198,31 @@ Since accim 1.0.0, the tables can be saved to resume the session later without r
 
 ### 2.2.5 Full example: from preparation of the input IDFs and EPWs, to simulation and data analysis and visualization
 
-You can see a Jupyter Notebook in the link below:  
+The whole chain in one script, to run in a folder with the IDF and the EPW files. It asks nothing, and it needs no `if __name__ == '__main__':`:
+
+    from accim.sim import accis
+    from accim.run import run_ep
+    from accim.data.postprocessing.main import Table
+
+    # 1. The output IDFs: VRF systems with the setpoints of EN 16798-1, category II, static (0) and adaptive (3)
+    accis.AddAccis(
+        script_type='vrf_ac', supply_air_temp_input_method='temperature difference', output_type='standard',
+        output_frequencies=['hourly'], keep_existing_outputs=False, energyplus_version='auto',
+        setpoint_type='temperature', comfort_standard=[1], category=[2], comfort_mode=[0, 3], hvac_mode=[0],
+        confirm=True, verbose=False)
+
+    # 2. The simulations of each output IDF with each EPW of the folder
+    run_ep(confirm=True)
+
+    # 3. The table of the run period, for the building
+    table = Table(source_frequency='hourly', frequency='runperiod', frequency_agg_func='sum', standard_outputs=True,
+                  level=['building'], level_agg_func=['sum'], split_epw_names=True, verbose=False)
+    print(table.df[['ComfMod', 'Building_Total_Cooling Energy Demand (kWh/m2) (summed)',
+                    'Building_Total_Heating Energy Demand (kWh/m2) (summed)']])
+
+With the sample model `TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf` and the weather file of Seville of the sample files, named `Spain_Seville_Present.epw`, it takes about a minute with EnergyPlus 25.1 and prints a cooling and a heating demand of 218.0 and 24.8 kWh/m2 with the static setpoints (`CM_0`), and of 92.6 and 12.2 kWh/m2 with the adaptive ones (`CM_3`).
+
+You can also see a Jupyter Notebook in the link below:  
 https://github.com/dsanchez-garcia/accim/blob/master/accim/sample_files/jupyter_notebooks/full_example_IBPSA/full_example_IBPSA.ipynb
 
 This Notebook was used in the IBPSA webinar (although for accim version 0.7.1), which you can watch at the following YouTube link:

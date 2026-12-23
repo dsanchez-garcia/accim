@@ -25,12 +25,10 @@ modified, runs the notebook there and writes ``<name>_executed.ipynb`` in the wo
 for the working folder (``D:\\runs``, for instance): EnergyPlus fails when the path of an output
 file is longer than 260 characters, and the names of the output files of accim are long.
 
-Some functions of accim ask questions: ``AddAccis()`` when arguments are missing,
-``rename_epw_files()``, and the figures of ``Table`` when the rows and columns are not renamed
-with arguments. ``run`` answers them with the answers in ``ANSWERS``, which are the ones the
-notebooks explain, and prints each question followed by its answer, as if it was typed. If a
-notebook asks more questions than there are answers, or fewer, ``run`` reports it.
-``rename_epw_files()`` also needs access to OpenStreetMap, and the package geopy.
+``AddAccis()`` asks questions when arguments are missing (the other functions of the notebooks ask nothing with
+their arguments). ``run`` answers them with the answers in ``ANSWERS``, which are the ones the notebooks explain, and
+prints each question followed by its answer, as if it was typed. If a notebook asks more questions than there are
+answers, or fewer, ``run`` reports it. ``rename_epw_files()`` needs access to OpenStreetMap, and the package geopy.
 
 ``export`` takes the latest executed copy of each notebook (``--executed-dir`` can be repeated)
 and writes it to the documentation, cleaned as in ``prepare_parametric_notebooks.py``: the paths
@@ -103,20 +101,6 @@ ANSWERS = {
     'using_addAccis': {
         'accis.AddAccis()': _ADDACCIS_SHORT,
         "output_type='custom'": ['keep', _CUSTOM_OUTPUTS, 'keep', _CUSTOM_OUTPUTS],
-    },
-    'using_rename_epw_files': {
-        'rename_epw_files(\n    confirm_deletion=False,\n)': ['0 1', 'Aberdeen', 'London', '', 'y'],
-        'rename_city_dict=rename_city_dict': ['', '', 'y'],
-    },
-    'using_Table': {
-        "'WIP_scatterplot_RMOT'": ['n'],
-        "'WIP_scatterplot_adap_vs_stat'": ['n', 'n'],
-    },
-    'full_example_IBPSA': {
-        'rename_epw_files(': ['', ''],
-    },
-    'research_paper_case_study': {
-        'rename_epw_files(': ['', ''],
     },
 }
 

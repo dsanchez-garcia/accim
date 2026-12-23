@@ -52,10 +52,34 @@ accim.data.postprocessing.setpoint\_hours module
    :show-inheritance:
    :undoc-members:
 
+accim.data.postprocessing.simulation\_csv module
+------------------------------------------------
+
+.. automodule:: accim.data.postprocessing.simulation_csv
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.data.postprocessing.table\_stages module
+----------------------------------------------
+
+.. automodule:: accim.data.postprocessing.table_stages
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.data.postprocessing.utils module
 --------------------------------------
 
 .. automodule:: accim.data.postprocessing.utils
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.data.postprocessing.zone\_geometry module
+-----------------------------------------------
+
+.. automodule:: accim.data.postprocessing.zone_geometry
    :members:
    :show-inheritance:
    :undoc-members:

@@ -2,7 +2,7 @@ Filtered copies of simulation output CSVs
 =========================================
 
 ``ParametricSimulation`` and ``OptimisationSimulation`` inherit
-:meth:`~accim.parametric_and_optimisation.main.SimulationBase.filter_simulation_output_csvs`.
+:meth:`~accim.parametric_and_optimisation.csv_filter.CsvFilterMixin.filter_simulation_output_csvs`.
 This method takes simulations that have already run and writes a copy of each
 hourly EnergyPlus CSV (``eplusout.csv``) that contains only the selected
 columns.

@@ -42,8 +42,8 @@ optimisation starts, or instead of giving wrong values per m2 (see 9.3).
 `verification` and `workspace`), but all its functions can still be imported from `accim.utils`, as before
 (for instance, `from accim.utils import reduce_runtime`).
 
-The classes `rename_epw_files` and `Table` keep their names: PEP 8 allows the names of functions for the classes
-that are used mainly as functions, such as `rename_epw_files`.
+The class `Table` and `rename_epw_files` keep their names. `rename_epw_files` was a class whose constructor renamed
+the files; since accim 1.2.0 it is a function (see section 9.5).
 
 The internal modules of `accim.sim` (`accim_Main`, `accim_Base`, `accim_Base_EMS`, `accim_VRFsystem`,
 `accim_VRFsystem_EMS`, `accim_ExistingHVAC`, `accim_ExistingHVAC_EMS`, `accim_IDFgeneration`, `setAST_models`,
@@ -483,3 +483,81 @@ that 1.1.0 fixes; some change the output IDFs or the results:
 - **The backup ideal loads air systems** (`existing_hvac_ideal_loads_backup=True`) have NodeLists of their own for
   the inlet and exhaust nodes of the zones, and are not added to the models whose AirflowNetwork simulates the air
   distribution system, nor to the zones of the RoomAir model AirflowNetwork.
+
+## 9.5 From accim 1.1.0 to accim 1.2.0
+
+The functions that prepare the files, run the simulations and read their results no longer ask questions, so they run
+unattended; `AddAccis` still asks for the arguments that it does not get. In a script written for accim 1.1.0, change:
+
+- **The answers to the questions**, which are now arguments or errors. A script that scripted these answers (by
+  replacing `input()`, or in the standard input) must give the arguments instead:
+
+  | Function | Question of accim 1.1.0 | accim 1.2.0 |
+  | :--- | :--- | :--- |
+  | `rename_epw_files` | The files to amend, and their cities | `amendments={'<file>': '<city>'}` |
+  | | The files to exclude | `exclusions=['<file>']` |
+  | | Whether to rename the files and to delete the original ones | `confirm_renaming` and `confirm_deletion` (it still asks if they are not given) |
+  | `run_ep`, `estimate_results_size` | The EnergyPlus version | `energyplus_version='auto'` if it is not given |
+  | | Whether to run only the output IDFs of accim | `only_accim_idfs=True` if it is not given |
+  | `run_ep` | Whether to proceed | `confirm=True` (it still asks if it is not given) |
+  | `Table` | The zones to exclude | `level_excluded_zones` (none if it is not given) |
+  | | The blocks and their zones | `block_zone_hierarchy` (an error without it, if the names of the zones do not give their blocks) |
+  | The figures of `Table` | New names for the rows and columns of subplots | `rows_renaming_dict` and `cols_renaming_dict` (they keep their names if they are not given) |
+  | | Whether to proceed | None: `confirm_graph` is no longer used |
+  | `wrangled_table` and the figures of `Table` | Another variable, category or baseline, if one was not valid | A `ValueError` with the valid ones |
+
+- **`rename_epw_files`** is a function, which returns the paths of the files written, instead of a class. Its argument
+  `filelist` is now `epw_files` (the old name works, with a warning), and an empty list means no files, not all those of
+  the folder. It no longer overwrites files, unless `overwrite=True`. `give_address_ssl` and `give_address_openssl` are
+  deprecated names of `give_address`.
+- **The errors of the frequencies of `Table`**: a `source_frequency` or `frequency` that is not valid is a `ValueError`
+  (before, a `KeyError`).
+- **The energy per floor area of `Table`** (kWh/m2, Wh/m2) obtained with accim 0.5.0 to 1.1.0 is twice the real one: halve
+  it, or make the tables again with accim 1.2.0 from the same CSV files (section 4.7). The energy in kWh or Wh, and the
+  results of `accim.parametric_and_optimisation`, are not affected.
+- **The other values of `Table` that change**: the energy of the tables made from CSV files that are not hourly, the tables
+  of the models that simulate their sizing periods (`sizing_periods=True` keeps their rows), the outputs with intensive
+  units, such as the air changes per hour, and the values of the schedules, which are averaged over time and not added up,
+  and the electricity of the whole building per floor area without `'building'` in `level`. The months of the tables made
+  from monthly outputs are their numbers (`'01'`) instead of their names.
+- **`morph_epws`** returns the paths of the future EPW files and does not move the original ones. With
+  `delete_morphing_files=False`, it stops if the folder for the other files of the tool already exists.
+- **`run_ep`** runs all the simulations even if some fail, and then raises a `RuntimeError` that names those that failed.
+  With `backend='api'`, the call must be under `if __name__ == '__main__':`, or have `processes=0` (section 4.9). It no longer
+  creates the folder `multi_runs`, and `remove_files()` keeps the `.eio` files.
+- **`verify_accim_simulation`**: an empty table means that all the checks passed only if its `attrs['compared']` is `True`.
+- **`AddAccis`** raises a `ValueError` if its arguments give no output IDF (before, it ended without an error), and with
+  `setpoint_type='pmv'` and `script_type` `'ex_ac'` or `'ex_mm'`.
+- **`load_idf(path, energyplus_version)`** raises a `ValueError` if the version is not that of the file.
+- **`modify_accis`** keeps every argument that is not given (before, only the comfort standard, the category, the comfort
+  mode, the HVAC mode and the ventilation control; the others went back to their defaults in every call). A script that
+  relied on a second call to reset them must now give them. The combination of comfort standard, category and comfort mode
+  that a zone would have is checked: one without setpoints is a `ValueError` (section 4.2.1).
+- **The zones were sized without setpoints** with the outdoor metrics that the EMS calculates: comfort standards 9 (IND IMAC
+  R 7DRM) and 23 (JPN Aqilah 2025, with a weather file), and the custom model with a metric other than PMOT, RMOT and the
+  monthly mean. If the systems of such a model are autosized, generate its output IDFs and simulate them again: the
+  capacities, and with them the energy, change.
+- **The zone and window names that the EMS cannot use** are a `ValueError` of `AddAccis`: an occupied zone whose name begins
+  with a digit, or two that differ only in characters that are not letters or digits. Rename them in the model.
+- **A model prepared for the setpoints of a hook** (section 4.9) that EnergyPlus runs without the hook writes a severe error
+  with code 404 in its `.err` file; prepare the models again to have it.
+- **`Table` and the zones with multipliers**: the block and building values count each zone as many times as its
+  multiplier, and the energy of the HVAC system of such a zone is given for one zone (section 4.7), so their tables change.
+- **`Table` warns when it cannot check the floor areas** of a CSV file (no `.eio` file nor IDF of the simulation beside
+  it): `halved_floor_areas=True` or `False` says which they are.
+
+And in the scripts that use `accim.parametric_and_optimisation`:
+
+- **`sampling_full_factorial(level)`** takes the levels of each range from its minimum to its maximum, both included, and
+  `level` must be 2 or more. Before, the maximum was never simulated: 3 levels of a range from 0 to 1 were 0, 1/3 and 2/3,
+  and now they are 0, 0.5 and 1. The plans change, and so do the results of the studies made with it.
+- **The failed simulations** do not stop `run_parametric_simulation()` or `run_optimisation()`: their rows have empty outputs
+  and the error in the column `simulation_error`, which the results only have if some simulation failed. Leave them out
+  before the analysis (`results[results['simulation_error'].isna()]`), or use `stop_at_first_failure=True` to stop at the
+  first one, as before. A `RuntimeError` is raised if all of them fail.
+- **`set_problem(minimize_outputs=[..., None])`**: in an optimisation, the outputs with `None` are reported and are not
+  objectives (before, they were maximised).
+- **`run_clustering()`** returns the table with the column `Cluster_ID` and does not change the stored results: use the table
+  that it returns.
+- **`set_building_floor_area()`** counts the multipliers of the zones and of the zone groups, so the kWh/m2 of the models
+  with multipliers go down.
