@@ -36,6 +36,28 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-23
+#### [done] The access violation that stopped a part of the suite in `test_pierce_set.py`: a test that simulated with the API inside the process of pytest (on `master`, not committed)
+- Context: in the run of the whole suite for the entry below (the data of the causal comfort zone), one of the four
+  processes of `tests/core` ended with `Windows fatal exception: access violation` in
+  `test_pierce_set.py::test_the_term_of_the_activity_of_the_convective_coefficient_is_the_difference`, after 276
+  tests passed and 5 skipped, inside a function that numba compiles. The same had happened in the run of the final
+  tree of the review of 2026-12-22 (`notes/code-review-2026-12-22.md`: "281 passed in the fourth, which then ended
+  with an access violation"), which had it as not reproducible, since the file passes alone.
+- Found: it is reproducible, and it is not of that file. `tests/core/test_missing_hook.py` and
+  `tests/core/test_pierce_set.py` in one process of pytest end with the access violation (in `set_tmp` of
+  pythermalcomfort, at `two_nodes_gagge`). `test_the_simulation_with_the_hook_has_no_severe_error`, a test of the
+  fixes of that review (finding ROB-11), called `run_simulation` in the process of pytest: the library of the API of
+  EnergyPlus stays loaded there, and the first function that numba compiles or loads in a later test stops the
+  process (the known conflict of `accim.sim.energyplus_api.prepare_hooks`, which the other tests avoid by simulating
+  in a process of their own; the entry of 2026-11-18 on the difference between the backends had the same with a
+  test of `run_ep`). Both files are in the same process of the four of the suite, in that order.
+- Changes: that test simulates in a process of its own (`run_simulations(..., processes=1)`), as the others. No
+  other test of `tests/` simulates with the API inside the process of pytest (searched: the other calls with
+  `processes=0` are of the EMS backend, of a runner replaced by the test, or inside scripts of new processes).
+- Files: `tests/core/test_missing_hook.py`.
+- Verification: the two files in one process: an access violation before the change (exit code 139, after 11 tests),
+  and 16 passed after it.
+
 #### [done] The data of the causal comfort zone in the ESO file: the SET of each zone, its setpoints on the scale of the SET, and its inputs as the hook used them (on `master`, not committed)
 - Context: the entry of `TODO.md` "The data of the causal comfort zone in the ESO file: the inputs of the SET, the SET
   and its setpoints on the scale of the SET" (asked by the author on 2026-12-23 and written that day by another

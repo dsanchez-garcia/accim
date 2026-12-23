@@ -566,6 +566,9 @@ commit, so an intermediate commit may not pass the tests of the others:
     (the test compiles a copy of the two-node model of pythermalcomfort; the file was not changed). That file,
     run alone three times, passed each time (6 tests), so the crash is not reproducible, and the 15 files that the
     process had left were run after it: 256 passed and 1 skipped, with the two below.
+    (Corrected on 2026-12-23: the crash is reproducible and is not of that file. `test_missing_hook.py`, in the same
+    process, simulated with the API inside the process of pytest in a test of these fixes; that test now simulates in
+    a process of its own: `DEVLOG.md`, the entry of that day.)
   - The one failure was of these changes: `test_printed_messages.py` asks that every text that accim prints can be
     written in the code page of Windows, and a new message had a letter that cp1252 lacks. Fixed, and run again
     with `test_model_encoding.py`, which reads that message.
