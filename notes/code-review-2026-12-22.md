@@ -1,0 +1,895 @@
+---
+title: Whole-package review of 2026-12-22
+type: review
+tags: [review, quality, record]
+created: 2026-12-22
+---
+
+# Whole-package review of 2026-12-22
+
+A record of what was reviewed, how, with what result, and what was left out, so that the next review can start
+from here instead of repeating it.
+
+- **Commit reviewed**: `e5fbd295` (master = origin/master, clean tree). Every `path:line` below refers to it.
+- **Asked by the author**: a complete review of accim and what can be improved; then, in particular,
+  `accim/data` (the EPW handling, the tables and the figures), without the constraint of keeping its way of use.
+- **Environment of the measurements**: Windows 11, Python 3.14.11, pandas 3.1.2, NumPy 2.5.5, eppy 0.6.7,
+  besos 2.2.3, pythermalcomfort 4.9.1, SALib 1.6.0; EnergyPlus 8.9, 9.0.1, 9.4, 9.6, 25.1, 25.2, 26.1, 26.2.
+- **Nothing was changed** in the package, the tests or the documentation during the review. The fixes that
+  followed it, on the same day and after it, are in section 7, and each finding that they close is marked
+  **Fixed** in section 3.
+
+## How to use this record
+
+1. Before reviewing again, run `git diff --stat e5fbd295..HEAD -- accim tests docs setup.py` and review only
+   what changed, plus what section 6 lists as not covered.
+2. A finding is closed by the commit that fixes it: write the commit beside its identifier here (or delete the
+   line) instead of opening a new list.
+3. Evidence of each finding:
+   - **M** measured: reproduced in this review (the experiment is named).
+   - **R** read: the cited lines were read by the reviewer who signs the record.
+   - **D** delegated: reported by one of the eight delegated reading passes, with the lines; not checked again.
+   - **S** suspected: follows from the code, needs a run to confirm (the run is named).
+
+## 1. Earlier reviews, and what they covered
+
+| Record | Scope | Findings |
+| --- | --- | --- |
+| `notes/attachments/revision_v1.2.0_hallazgos.json` (2026-11) | The proposals of accim 1.2.0, by four reviewers: E1, E2, D1, D2, C2 (preview, verification, long-term discomfort); B1, B2, B5, A3 (outdoor metric, custom regimes, setpoint limits, aPMV coefficients); B3, B4, C1, E4 (registry of comfort standards, JPN Aqilah 2025, morphing with pyfwg); A4, A6 (hooks of the ATHB and of the SET) | 45, each with its fix, plus the lists `verified_correct` and `not_assessed` |
+| `notes/attachments/autoauditoria_sesion2_v1.2.0.json` (2026-11) | The second block of 1.2.0, by three reviewers: G1, G3, E-F1, F1 (hooks, Pierce SET); F2, F3, H3, H4 (drift limiter, indoor adaptation); G2, G4, G5, H1, H2, H5, H6 (preview, custom model) | 26 |
+| `notes/PROPUESTAS_MEJORAS_post_1.1.0_v01..v04.md` | The proposals themselves | — |
+| `notes/branch-reviews.md` | The branches and archived tags against `v1.0.0` | — |
+
+Those reviews checked the **new code of 1.2.0 against its sources** (equations, coefficients, EnergyPlus
+behaviour). They did not look at the code inherited from 0.x (`Table`, `rename_epw_files`, the flow of
+`AddAccis`, the VRF script), at the structure of `accim/parametric_and_optimisation`, at the packaging, the test
+infrastructure, the documentation as a whole or the repository. This review covers that ground and does **not**
+repeat the scientific checks of the new features: for those, the two JSON files remain the record.
+
+Overlaps found: RES-13 (the rounding) is their B5 finding, fixed then only in `ApplySetpointLimits`; ROB-11
+(a model prepared for a hook and simulated without it) is their F1 finding, fixed for `run_ep(backend='ems')`
+only; the banner `v1.1.0` (PKG-01) is their B1 finding.
+
+## 2. Coverage
+
+| Area | Files | Depth | Evidence |
+| --- | --- | --- | --- |
+| Generation core of `accim/sim` | `accis.py`, `arguments.py`, `build.py`, `generation.py`, `model.py`, `prompts.py`, `targets.py`, `windows.py`, `outputs.py`, `people.py`, `schedule_files.py`, `standards.py`, `hvac/*`, `accis_single_idf*.py`, `apmv_setpoints.py`, `chile_funcs.py`, `constants.py`, `energyplus.py`, `_deprecation.py`, `lists.py` | Read in full (27 files); `preview.py`, `results_size.py`, `hvac/vrf_data.py` for structure only | D, plus M and R where marked |
+| EMS generation | `accim/sim/ems/*` (18 files), `standards.py` | Read; `setpoint_lines.py` 1800-2110 and 2670-2890 only through statistics; `drift_limiter.py` lightly | D, plus M and R |
+| Hooks, PMV, API backend, run | `comfort_hooks.py`, `pmv_index.py`, `apmv.py`, `energyplus_api/*`, `run/*`, `energyplus.py` | Read in full | D, plus M and R |
+| Parametric: `main.py` | 14,607 lines | Mapped in full with `ast`; read about 60 % (the list of the ranges not read is in section 6) | D, plus R |
+| Parametric: the other modules | `parameters.py`, `funcs_for_besos/*`, `objectives.py`, `utils.py`, `patches.py`, `mn_filter.py`, `set_setpoints.py`, `params_dicts.py`, `file_cleanup.py`, `optimisation_progress.py`, `sampling_plans.py`, `_pareto.py`, `_besos_compat.py`; `plotting.py`, `hourly_plotting.py`, `analysis.py` | The first group read (`parameters.py` 30 % plus an AST cross-check); the plotting and analysis modules 25 to 50 % | D, plus R |
+| `accim/data` | `preprocessing.py`, `morphing.py` (both read line by line by the signing reviewer); `postprocessing/main.py` (lines 505-1590 by the signing reviewer, the rest by a delegated pass); the other modules of `postprocessing` | Read | R and M, plus D |
+| `accim/utils` | `verification.py`, `outputs.py`, `people.py`, `editing.py`, `session.py`, `versions.py`, `accim_args.py`, `workspace.py`; `ems_code.py` for structure only | Read | D |
+| GUI | `gui/app.py`, `gui/forms.py`, `gui/tasks.py`: during the review, `app.py` 280-2385 and `forms.py` 345-2147 were only searched; read in full afterwards (section 7.11) | Read | D |
+| Tests | READMEs, conftests, the golden master, about 25 files read in part, the rest by `ast` statistics | Structure | D, plus M |
+| Packaging and release | `setup.py`, `MANIFEST.in`, `packaging/*`, the `.bat` files, `.readthedocs.yaml`, `docs/requirements.txt` | Read; no distribution was built | R and D, plus M |
+| Documentation | `README.md`, pages 1 to 3 against the code; `4_detailed use.md` only its first 60 lines and statistics; links; notebooks (deprecated names, duplicates) | Partial | D, plus M |
+| Tracking files | Headers, samples and statistics of `DEVLOG.md`, `CHANGELOG.md`, `CAMBIOS_CODIGO_*`, `notes/*` | Statistics | D |
+| Whole package, mechanically | `ast` metrics of the 114 files; pylint 4.2.1 with 60 selected checks (387 messages, read one by one for the error class) | Complete | M |
+
+Mechanical checks that found nothing, so that they are not repeated: every file of `accim/` parses with the
+grammar of Python 3.9; no API removed in pandas 3, NumPy 2 or matplotlib 3.9 is used (the `cm.get_cmap` of
+`plotting.py:2379` is a guarded fallback); the 14 `no-name-in-module` and 8 `undefined-all-variable` messages
+of pylint come from the lazy `__getattr__` of `accim.utils` and `accim.sim`, and are not defects.
+
+## 3. Findings
+
+### 3.1 Results that are wrong or can be wrong
+
+- **RES-01 (M) — Fixed (section 7.1). The floor area and the air volume of the zones are reported at half their
+  value, and `Table` divides the energy by them: its kWh/m2 are twice the real ones.** `accim/sim/ems/program_lines.py:639-640`
+  (`set ZoneFloorArea_{zone} = ZFA_{zone}/2`, in the code since 2022-01-08), `accim/data/postprocessing/main.py:1434-1469`.
+  - In the 236 zone outputs of the test run of this review (EnergyPlus 25.1 and 26.2), `EMS:Zone Floor Area_<zone>`
+    is 0.5 times the floor area of the `eio` file, in the rows of the run period too.
+  - The sample model (`TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V940/V960/V2510`) with `AddAccis` and
+    EnergyPlus 9.4, 9.6 and 25.1: 15.05 and 18.10 m2 against 30.10 and 36.20 m2.
+  - A minimal model without accim (`1ZoneUncontrolled.idf` plus an EMS output of the internal variable) gives the
+    area and the volume of the `eio` in the eight installed versions, so EnergyPlus does not double them there.
+  - `Table` with and without `normalised_energy_units` on one simulation: the building totals are divided by
+    33.149 m2; the model has 66.30 m2.
+  - `CHANGELOG.md:326` ([0.8.2]) gives the example itself: 5136.95 kWh became 341.38 kWh/m2 for a zone of 30.10 m2.
+  - Explained after the review (section 7.1): it does not depend on the EnergyPlus version. The two outputs were
+    declared as summed when the division was written (2022-01-08, `e6448020`), so the hourly value of the sample
+    model, which had 2 timesteps per hour, was twice the area; `06b17344` (2022-12-14, "0.5.0 - Outputs updated")
+    declared them as averaged and kept the division. The sample CSV files of the `Table` notebook were simulated
+    before that commit, which is why they hold the whole area (and why their daily, monthly and run period values
+    in `z_other_CSVs` of the history are 24, 744 and 8760 times the area). accim 0.5.0 to 1.1.0 are affected.
+  - The tests of `Table` use those CSV files, so none failed.
+- **RES-02 (R) — Fixed (7.3). `[W]` is renamed `(Wh)` whatever the frequency of the CSV files.** `main.py:1413-1417`. It is right
+  only for hourly files added up; with timestep files the coil demand and the electricity of the building are N
+  times too high (6 with 10-minute timesteps) while the VRF consumption in J is right, and with daily, monthly or
+  run period files they are 24, about 730 or 8760 times too low (D for the factors).
+- **RES-03 (D, replayed with pandas) — Fixed for `wrangled_table` (7.3). Comparisons and figures of `Table` select the columns by substring.**
+  `main.py:2627-2636`, `3066-3139`. With `CM_0`, `CM_0.1`, `CM_1` and `CM_1.1`, `reshaping='unstack'` leaves out
+  `CM_0.1` and stores the value of `CM_1.1` under `1-(CM_1/CM_0)`.
+- **RES-04 (R for `Table`, D for the rest) — Fixed in `Table` (7.3). Neither `Table` nor the parametric module tells the environments of a
+  CSV file apart.**
+  `main.py:875-897`; `parametric_and_optimisation/main.py:12774`; `hourly_plotting.py:813`. A model that simulates
+  its sizing periods gets the rows of its design days in the totals. The sample model of `AddAccis` does not
+  simulate them; the three sample models of the parametric examples do (16 notebooks set the flag by hand).
+  `accim.utils.outputs.read_csv_outputs` already separates them.
+- **RES-05 (R, D) — Fixed (7.3, 7.12). Aggregation and units are decided by name.** `frequency_agg_func` is applied to every column
+  that is not in a hand-written list, so `[ach]` outputs are added up over time (`main.py:861-870`); with
+  `level=None` the electricity of the whole building is not divided by the area but is renamed `(kWh/m2)`
+  (`main.py:1466`, `1503`); `.sum(axis=1)` without `min_count` gives 0 where an output is missing.
+- **RES-06 (R) — Fixed (7.7). The plots of the parametric module take the parameters whose names contain "heating", "cooling",
+  "energy"... for energy.** `plotting.py:338-340`, `analysis.py:1695`. 31 of the 79 parameter names match; a
+  published page shows `adaptive_coefficient_cooling (kWh/m2)` (D for the page).
+- **RES-07 (R) — Fixed (7.7). The options of the parameters are rounded to 2 decimals.** `parametric_and_optimisation/main.py:6669-6671`:
+  `custom_slope` 0.534 runs as 0.53.
+- **RES-08 (R) — Fixed (7.7). The full factorial sampling never simulates the upper bound.** `main.py:7328`; besos
+  `sampling.py:147` returns `fullfact(...) / level`.
+- **RES-09 (D) — Fixed (7.7). The wrong model is simulated when the name of an IDF contains that of another.** `main.py:9382`.
+- **RES-10 (D) — Fixed (7.7). In the results tables of the parametric module:** repeated cases are added up twice
+  (`main.py:12186`); `get_monthly_df()` reuses the hourly table of an earlier run (`12474`);
+  `apply_category_mapping()` overwrites the results pickle with the last table (`7712`); `minimize_outputs=None`
+  is maximised by besos and minimised by `_pareto.py:68` (`7167`); `PPD Weighted Hours` is averaged (`12061`).
+- **RES-11 (R) — Fixed (7.7). `run_clustering` replaces the results in memory with their Pareto subset.** `analysis.py:2497`, `2524`.
+- **RES-12 (R, D) — Fixed: it is an error (7.5). `ex_ac` and `ex_mm` with `setpoint_type='pmv'` get no Fanger thermostats.** `sim/build.py:82-88`:
+  the output is named `[CS_PMV[...` and runs with the default inputs of the EMS (not simulated).
+- **RES-13 (R) — Left to the author (7.5). Rounding.** `sim/ems/setpoint_lines.py:3091`: a cooling setpoint already on the grid is lowered a
+  step (1e-4 K with the default accuracy, a whole step with a coarse one); full air-conditioning applies the
+  setpoint without rounding (`program_lines.py:973`, D). Known as finding B5 of the earlier review.
+- **RES-14 (S, then M) — Confirmed and fixed (7.15). Sizing with an outdoor metric calculated by the EMS.** `sim/ems/outdoor_metric.py:238`: the state
+  is first set at `BeginNewEnvironment`, so the setpoints may be unset during the sizing periods. To confirm:
+  comfort standard 9, comfort mode 3, and compare the sizing loads of the `eio` with those of standard 10.
+- **RES-15 (S) — Checked, not changed: see `comfort-standards-check-2026-12-22.md` (7.10). Comfort standards to check against their sources:** the limits of GB/T 50785
+  (`program_lines.py:316-326`) are applied to the outdoor mean; standards 3, 4, 5 and 21 read the PMOT. This
+  comes from the recollection of the reader, not from the texts.
+- **RES-16 (D) — One part fixed, the other is a guard, now documented (7.5, 7.15).** `sim/pmv_index.py:1311` turns a heating setpoint of 0 or more into 0; `sim/apmv.py:622` selects
+  the program of a zone by substring (`Office` finds `Open_Office`); `pmv_index.py:1524` repeats a loop.
+- **RES-17 (D, replayed) — Fixed (7.3). `Table.time_plot` reads the dates as day/month.** `main.py:4327`; EnergyPlus writes
+  month/day.
+- **RES-18 (D) — Fixed on the side of `Table` (7.3). `split_epw_names` and the names that `morph_epws` writes do not agree.** `main.py:1559`:
+  `Seville_ssp245_2050` becomes country `Seville`, city `ssp245`.
+- **RES-19 (D) — Fixed for the hourly tables (7.7).** `hourly_plotting.py:490-498` assumes hourly data from 1 January of a year without 29 February.
+- **RES-20 (D) — Fixed; the pooled plans warn (7.7).** `analysis.py:2580` runs the robustness analysis with the first model only; the sensitivity
+  analysis pools the plans of several EPW or IDF files (`1903-1922`); `_sum_floor_area` (`699`) ignores the zone
+  multipliers.
+- **RES-21 (D) — Fixed (7.7).** `patches.py:596`: with `processes=1`, an evaluation answered from the cache of besos gets the
+  additional outputs of the previous candidate.
+
+### 3.2 Crashes, runs that never end, lost files
+
+- **ROB-01 (M) — Fixed (7.6). On Windows, a script that calls `run_ep()` at its top level, without `if __name__ == '__main__':`,
+  never ends.** `run/run.py:276` calls `runIDFs` of eppy, which makes a `multiprocessing.Pool`; each worker
+  imports the script again and dies, and the pool refills them for ever. Here: 6,022 workers, 28 MB of
+  tracebacks and no simulation in 2 h 50 min. Neither the README nor the documentation mentions the guard. What
+  removes the cause: threads that launch EnergyPlus as subprocesses, as `run/results_size.py` already does.
+- **ROB-02 (M) — Fixed for `run_ep`, `Table` and `rename_epw_files` (7.3, 7.4, 7.6); `AddAccis` keeps its prompts. An argument left at `None` means "ask with `input()`".** `run_ep(only_accim_idfs=True, confirm=True)`
+  waits for the EnergyPlus version (`run/run.py:103-112`); `rename_epw_files` asks twice whatever its arguments
+  (`data/preprocessing.py:579`, `625`); `Table` at `main.py:1163`, `1322`, `2625`... The package has 42 calls to
+  `input()` (24 in `Table`), so none of this runs unattended.
+- **ROB-03 (M) — Fixed (7.4). `rename_epw_files` stops with `KeyError: 'EPW_year'`** for a file with a scenario and no year
+  (`Aberdeen_RCP85.epw`): `preprocessing.py:344` comes before the default of `349`.
+- **ROB-04 (M) — Fixed (7.5). A model in UTF-8 with an accent or an ñ in a name stops `AddAccis` with `UnicodeEncodeError` when
+  it saves,** after all the processing (`sim/accis.py:1635`; eppy reads ISO-8859-2 and writes latin-1). In
+  cp1252, ñ fails and the accented vowels do not.
+- **ROB-05 (M) — Fixed (7.5). A combination that is not valid gives no output and no error.** `AddAccis(comfort_standard=[2],
+  category=[1], ...)` prints "the total number of output IDFs is going to be 0" and returns
+  (`sim/generation.py:233-238`).
+- **ROB-06 (D) — Fixed but for a worker of platypus that dies (7.7). One simulation that fails stops a parametric study and discards the finished ones.**
+  `parametric_and_optimisation/main.py:10300`; in the optimisation, `8459` and `11085` (the checkpoint is off by
+  default).
+- **ROB-07 (R) — Fixed (7.4, 7.6, 7.7). Deletions wider than what the call made.** `analysis.py:2589-2593` and `main.py:11163-11178`
+  remove every `BESOS_Output*` folder of `out_dir`; `main.py:5876`, `5954` remove `available_outputs` of the
+  working folder; `run/run.py:329-342` removes every file with `[` in its name and another extension;
+  `data/morphing.py:330`, `382` remove a folder named like the EPW that was there before, and `334` moves the
+  original EPW files without a `try/finally`.
+- **ROB-08 (R) — Fixed (7.6). `read_eso_using_readvarseso` writes, and by default deletes, `<name>.csv` beside the ESO file,**
+  which is the CSV file of the simulation (`utils/outputs.py:474`, `501`).
+- **ROB-09 (R) — Fixed (7.6). pythermalcomfort will remove `limit_inputs` of `set_tmp` in 4.11 or 5.0,** and accim gives it
+  (`sim/comfort_hooks.py:1018`) with `pythermalcomfort>=4.8` and no upper bound.
+- **ROB-10 (D) — Fixed, with DES-09 (7.6).** The default backend does not use `ACCIM_ENERGYPLUS_DIR` for the executable (`run/run.py:94`).
+- **ROB-11 (D) — Fixed: a severe error, not a fatal one (7.15).** A model prepared for a hook, run with plain EnergyPlus, EP-Launch or DesignBuilder, runs with
+  the setpoints of its comfort standard and exit code 0 (`comfort_hooks.py:1724`). Partly known (F1).
+- **ROB-12 (D) — Fixed (7.6).** With `backend='api'`, a worker that crashes loses the batch, and a simulation that stops leaves
+  a truncated CSV under the normal name (`energyplus_api/runner.py:367`, `217`).
+- **ROB-13 (D, then M) — Fixed: it is an error (7.15).** EMS names: a zone whose name begins with a digit, and two zones that are the same after
+  `sanitize_ems_name` (`sim/targets.py:23`, `sim/ems/objects.py:221`).
+- **ROB-14 (D) — Fixed (7.5).** An `energyplus_version` given by the user is not compared with that of the file
+  (`sim/accis.py:229-231`).
+- **ROB-15 (D) — Fixed (7.15).** `modify_accis` resets the arguments that are not given to their defaults, and does not check the
+  combination that results (`sim/accis.py:1793`).
+- **ROB-16 (D) — It warns; the removal stays (7.15).** The VRF script removes 11 object types from the whole model (`sim/hvac/vrf.py:203`); with
+  `'pmv'` it names a schedule that only the models of DesignBuilder have (`vrf.py:96`).
+- **ROB-17 (D) — Fixed (7.6).** `verify_accim_simulation` says "All checks passed" when nothing could be compared
+  (`utils/verification.py:371`).
+- **ROB-18 (D) — Fixed (7.7).** Parametric module: resuming after the results folder is moved simulates nothing and rewrites
+  the checkpoint (`main.py:10105`); `warnings.filterwarnings('ignore')` stays for the session (`main.py:493`);
+  `keep_sim_files='non-dominated'` deletes nothing with `processes=1` (`11156`).
+- **ROB-19 (R) — Fixed (7.4). `rename_epw_files`, besides ROB-03:** without a network it stops instead of asking (only
+  `SSLError` is caught, `preprocessing.py:429-445`); the third fallback imports pyOpenSSL, which is not a
+  dependency (`155`); an EPW whose name has no word of its address gets an empty city (`418-419`); one request to
+  Nominatim for each file, without the second between requests that its policy asks for, and without a cache for
+  the files of one place (`402`); the copies overwrite (`645`).
+- **ROB-20 (D) — Fixed (7.11).** GUI: closing the window kills the running task without asking (`gui/app.py:2645`).
+
+### 3.3 Design and maintainability
+
+- **DES-01 (M) — `Table.__init__` and the parametric `main.py` split (7.3, 7.18). Size.** 114 files, 88,264 lines, 29 % of them docstrings. 2,286 functions: 116 longer than 100
+  lines, 50 longer than 200. `Table.__init__` has 1,478 lines (complexity 356); `compare_simulation_instances`,
+  996; `SimulationBase`, 10,727 lines and 151 methods; `AddAccis.__init__`, 75 parameters; 39 functions have more
+  than 20 parameters.
+- **DES-02 (M) — The silent handlers of the parametric module removed (7.18); the rest left. Errors and messages.** 85 `except Exception` or broader, 29 of them with an empty body (46 in
+  `parametric_and_optimisation/main.py`); 437 calls to `print` and 5 to `logging`; `os.chdir` in three modules.
+- **DES-03 (R) The working folder is a hidden argument** of `AddAccis`, `run_ep`, `Table`, `rename_epw_files`
+  and `morph_epws`, and the arguments of a simulation travel in its file name (`[CS_...[CA_...`), which `Table`
+  parses back (`main.py:610-624`, `1533`).
+- **DES-04 (D) — The disagreement fixed, not the five definitions (7.7). One parameter, five definitions:** `sim/ems/inputs.py`, `params_dicts.py`, `parameters.py` (75
+  classes of about 52 lines for 488 lines of code), `funcs_for_besos/*`, `gui/forms.py:283`. The valid
+  categories and comfort modes of each standard are in four places, and `sim/ems/setast.py:50,55` disagrees with
+  the other two for standards 6 and 11.
+- **DES-05 (D) `SETPOINT_LINES`:** 99 keys and 2,833 lines of Erl for 76 distinct bodies and 38 shapes; each
+  coefficient is written 10 to 48 times. Standards 1, 2, 3, 7 to 12, 15, 16, 21 and 23 would fit
+  `ComfortStandardDefinition` with five additions (named in the report of the reader).
+- **DES-06 (D) — The version is checked (7.18); replacing besos is the author's plan. besos:** nine patches, global to the process, without a check of its version; about 25 symbols
+  and 1.3k of its 5.9k lines are used. Estimate for [R-06]: two to three weeks.
+- **DES-07 (D) Hooks:** four hooks on two engines, and `air_speed` is the relative speed in one and that of the
+  zone in another (`comfort_hooks.py:538`, `3232`).
+- **DES-08 (M, D) — The placeholders written (7.18); the history in the docstrings left. Docstrings carry the history of the project** ("finding E4-1 of the review", dates, decisions)
+  in 13 modules; `parametric_and_optimisation/main.py` has 323 placeholder lines ("Argument used by `X`.").
+- **DES-09 (D) — Fixed (7.6).** EnergyPlus is located in three ways (`energyplus.py:70`, `utils/versions.py:90`,
+  `utils/outputs.py:441`); the patches of eppy are skipped without a message with another eppy (`accis.py:273`).
+- **Split plans** for `Table.__init__` (12 steps) and for `parametric_and_optimisation/main.py` (8 steps, each a
+  move) were written by the readers; they are in section 5.
+
+### 3.4 Performance
+
+- **PERF-01 (D)** The hooks invert their index by bisection, 8 to 13 evaluations for each zone and timestep
+  (`comfort_hooks.py:494`). A warm start from the setpoint of the previous timestep, one compiled function for
+  all the zones, or a table filled as it is used, would give about ten times.
+- **PERF-02 (D, measured on synthetic tables) — Fixed (7.3, 7.12).** `Table`: a loop over the rows that changes nothing with pandas 3
+  (`main.py:1590`, 1.5 s for each simulation-year); `.agg('['.join, axis=1)` in every figure; every column is
+  read before the unwanted ones are dropped (`762`).
+- **PERF-03 (D) — The writing fixed; the three parses left (7.15).** `AddAccis` parses each input IDF three times and writes the whole model for each output;
+  `getobject` is linear and is called inside the loops over zones and windows.
+- **PERF-04 (M) — A measurement, nothing to fix.** `import accim` and `import accim.sim` load nothing; `from accim.sim import accis`, 0.8 s;
+  `import accim.parametric_and_optimisation`, 4.2 s and 2,855 modules (besos).
+- **PERF-05 (D)** 5 to 8 MB for each annual simulation of a parametric study, with nothing removed by default.
+
+### 3.5 Packaging, tests and continuous integration
+
+- **PKG-01 (R) — Fixed but for the version (7.8).** No `pyproject.toml`; `setup.py` imports accim; `__version__` is still `'1.1.0'` on master, whose
+  metadata are no longer those of 1.1.0 (`1.2.0.dev0` would say so); the only classifier of operating system is
+  Windows, and none of Python version.
+- **PKG-02 (D) — Left to the author; the workflow tries 3.9 as informative (7.8).** `python_requires='>=3.9'` is not tested: the suite runs on 3.14, and on 3.9 and 3.10 pip installs
+  pandas 2.x. `pip install accim[comfort]` installs nothing there, without a message.
+- **PKG-03 (D) — `requests` declared; the rest is not a defect (7.8).** Every user installs 128 distributions (688 MB); 51 (258 MB) are enough without the parametric
+  module. `datapackage` is imported by no file; `requests` is imported and not declared; besos has no version.
+- **PKG-04 (M) — Changed, not seen to build there (7.8).** Read the Docs builds with Python 3.9 and `numpy<2.0.0`: pip reports "salib 1.5.2 requires
+  numpy>=2.0, but you have numpy 1.26.4" and the build passes (47 warnings) because SALib is imported inside
+  functions.
+- **PKG-05 (D) — Left to the author (the panel of Read the Docs).** The default documentation is that of master under the title of 1.1.0; `stable` is off.
+- **TEST-01 (M) — Fixed; the workflow has not run on GitHub (7.8).** No workflow in the repository. pytest collects 2,589 tests from `tests/core` and
+  `tests/parametric_and_optimisation`; the eleven numbered files (82 tests) are left out by their names, by
+  design; there is no marker to leave out the slow ones.
+- **TEST-02 (D) — Fixed (7.8).** `pytest` alone, at the root, stops with five collection errors (the workflow scripts run at
+  import); `tests/parametric_and_optimisation/pytest.ini` has the section header of `setup.cfg`.
+- **TEST-03 (D) — The literal paths fixed (7.14); the rest is by design.** 23 files look for `C:/EnergyPlusV...` literally (the 8 failures of the Linux run); 315
+  `monkeypatch.setattr` and 16 patches of `main._run_single_evaluation_worker` tie the tests to the layout of
+  `main.py`; three tests parse `install_requires` out of `setup.py`.
+- **TEST-04 (M) — Fixed: tests that simulate (7.1, 7.12).** The fixtures of `Table` are the CSV files of 2023, which is why RES-01 fails no test.
+- The proposal of a CI (jobs, triggers, what to change first) is in section 5.
+
+### 3.6 Documentation, process and repository
+
+- **DOC-01 (M) — Fixed: a tested script in the README (7.8).** The example of the quick tutorial works as written (10 IDFs in 7.3 s, 599 lines printed). The
+  README has no example that runs: its "longer version" is a template with types. No page goes from an IDF to a
+  result in one script.
+- **DOC-02 (M, D) — Left to the author.** `4_detailed use.md` is one page of 433 KB (65,100 words); `CHANGELOG.md` has 212 KB under
+  `[Unreleased]`, with bullets of 1,400 characters on average; the API reference is 104 `automodule` pages.
+- **DOC-03 (D) — Fixed (7.8).** `README.md:120` says comfort standards 0 to 23 (there is a 24); its table of notebooks lacks two.
+- **DOC-04 (M) — The files added (7.8, 7.14); the settings of GitHub are the author's.** GitHub: no issue ever opened, no branch protection, community profile 42 % (no CONTRIBUTING,
+  CITATION.cff, templates).
+- **PROC-01 (D) — Left to the author.** Each change is written in five or six files: the last 30 commits carry 1.01 MB of log text for
+  0.61 MB of code and 0.80 MB of tests.
+- **PROC-02 (D) — Left to the author.** `.github/copilot-instructions.md` sends the assistants to `AGENTS_v2.md`, which is a generic
+  guide to building LLM agents; both maintainer guides are dated with accim 0.8.2.
+- **REPO-01 (M) — Left to the author.** The history weighs 4.35 GB (old `dist/*.tar.gz`, 3.1 GB uncompressed; simulation results,
+  2.2 GB) for 165 MB at HEAD.
+- **REPO-02 (D) — Left to the author.** 44.4 MB of exact duplicates in the tree (26 %); 54 tracked paths with spaces; `accim/misc`,
+  `to_be_hold/`, two `reinstall_*.bat` and `README.rst` are not used.
+- **REPO-03 (D) — Left to the author.** The public repository holds summaries of private correspondence, the design of a study not yet
+  published and personal paths, in `notes/`, `DEVLOG.md`, `TODO.md` and one page of the manual. The author judges
+  what stays.
+
+## 4. What is done well, to keep
+
+- The lazy imports (`import accim` loads nothing), the frozen dataclasses of the arguments, and the errors that
+  give the value and the valid choices in the modules written for 1.x.
+- `accim.sim.ems.inputs` as the only path to read and write the inputs; `erl.py`, with which the tests run the
+  generated EMS code without EnergyPlus; the golden master of the output IDFs.
+- The newer modules of `accim/data/postprocessing` (`long_term_discomfort`, `indoor_adaptation`,
+  `setpoint_hours`) and `accim.utils.outputs.read_csv_outputs`: pure functions, units and environments read
+  from the headers. They are the model for the rest of `accim/data`.
+- The checkpoints of the parametric runs (atomic writes, digests of the IDF and EPW files), `_pareto.py`,
+  `mn_filter.py`, `sampling_plans.py`.
+- The notebook pipeline of the documentation (sources without outputs, executed copies made by scripts; 27 of 27
+  with the same code, no errors, no personal paths), and no broken link among 92 links and 223 references.
+- The tests: no network, seeded random numbers, `tmp_path`, optional dependencies skipped.
+
+## 5. Proposals written during the review
+
+- **`accim/data` with another way of use** (the author accepted that it changes):
+  - No `input()` and no working folder in the library: paths in, tables and figures out, errors raised before
+    any file is read. The questions stay in a thin layer for the console and the GUI.
+  - One reader of the results (`read_csv_outputs` extended): header parsed once into a catalogue (key, variable,
+    unit, frequency), dates as datetimes, environments explicit. The unit decides the aggregation (sum for J,
+    mean for W, C, % and ach) and the conversion (W to Wh by the hours of the row).
+  - The arguments of each simulation from a small file written beside the IDF, and from its name only as a
+    fallback; the floor areas from the `eio` file or the geometry.
+  - `Table` as a thin adapter over those functions for one version, so that the golden tables of
+    `tests/core/golden/table` keep pinning the numbers while the code moves.
+  - EPW files: `plan_epw_names(paths)` (no files written, no questions; one geocoder, with a cache by
+    coordinates and the pause of Nominatim), `apply_epw_names(plan, output_dir=...)`, and `morph_epws` on copies
+    in a temporary folder, returning the paths that it wrote.
+- **Split of `Table.__init__`** (by today's lines): validate (545-605, 1115, 1533, 1589); find the CSV files
+  (667-693); read one simulation (754-823); aggregate (826-924); concatenate and check the rows (925-1030); the
+  map of zones (1110-1240); totals (1243-1405); units (1409-1513); the fields of the simulation (1516-1570);
+  dates (1572-1630); order and names (1724-1890); varying columns (1901-1959); indicators (1976-1987).
+- **Split of `parametric_and_optimisation/main.py`**, each step a move with a re-export: `comparison.py`
+  (669-3137), `csv_filter.py` (13381-13865), `checkpoints.py` (8678-9298), `idf_outputs.py`, `hourly.py`
+  (11929-13379), `categories.py`, `summary.py`, `preflight.py`, `sampling.py`, `worker.py`; then merge the twin
+  methods. Before it: a test of the names that other files import from `main`.
+- **CI**: on each push, a lint of the syntax errors, the tests without EnergyPlus on Windows and Linux with the
+  lowest and the highest Python, the build of both distributions with an install in a clean environment, and
+  the documentation; nightly, the tests with EnergyPlus 25.1 to 26.2 on Windows. First: a root pytest
+  configuration with `testpaths` and markers, and one helper to find EnergyPlus in the tests.
+- **Tracking files** ([R-02]): one log for each change (`DEVLOG.md`, 15 lines an entry), the CHANGELOG written
+  at the release, the files cut at each tag into an archive, and budgets checked by a test.
+
+## 6. Not covered
+
+- **Not run**: the numbered integration tests, the full-workflow scripts, a build of the distributions, the
+  Sphinx build, the GUI, the notebooks, the hooks in EnergyPlus, Java and the Future Weather Generator, the
+  network of `rename_epw_files`.
+- **The test run of the review** (`tests/core` and `tests/parametric_and_optimisation` at `e5fbd295`, Python 3.14,
+  pandas 3.1.2, matplotlib 3.11.2, pythermalcomfort 4.9.1): 2,575 passed, 9 failed and 5 skipped in 5 h 23 min
+  (about 3 h of them lost to the runaway processes of ROB-01, which ran beside it). The 9 failures do not come
+  from accim's results but from the versions of its dependencies, where the tests take warnings as errors:
+  2 of `test_set_function.py` (the `DeprecationWarning` of `limit_inputs`, ROB-09); 1 of
+  `test_outputs_with_schedule.py` (pandas 3.1 deprecates `inplace=True`, which `accim.utils.outputs.read_csv_outputs`
+  used: 15 uses in the package); 6 of `test_plotting_parametric_new_methods.py` (matplotlib 3.11 leaves a closed
+  figure without the canvas of its backend, and the test asked that canvas for a renderer). Section 7.2.
+- **Not read**: `parametric_and_optimisation/main.py` 794-3137, 3762-3800, 3938-4187, 4451-5439, 5489-5561,
+  5771-5805, 5960-6487, 7483-7532, 7836-8436, 9738-9907, 11628-11707, 13213-13460, 13651-13865; about 70 % of
+  `parameters.py`, 75 % of `plotting.py`, 65 % of `hourly_plotting.py`, half of `analysis.py`;
+  `utils/ems_code.py`; the bodies of most tests (the GUI was read in full after the review, section 7.11);
+  `4_detailed use.md` after its line 60, and the parametric pages, against the code.
+- **Not checked**: the equations of the comfort standards against their sources (RES-15 is a doubt, not a
+  finding); EnergyPlus 22.x to 24.x for RES-01; macOS and Linux; paths longer than 260 characters; the
+  consequences in EnergyPlus of the findings marked D in 3.1 and 3.2.
+- The findings marked **D** rest on one reading each. Before fixing one, read its lines again.
+
+## 7. Fixes after the review
+
+Committed on 2026-12-23 in the branch `claude/review-fixes-2026-12-22`, on `e5fbd295`, in one commit for each
+area and one for these notes; the series was tested as a whole at its end (7.9), in mirrors of the working tree on
+another drive, not commit by commit, so an intermediate commit may not pass the tests of the others:
+
+| Commit | Area | Sections |
+|---|---|---|
+| `439cb47b` | `accim/sim` and the golden master | 7.1, 7.5, 7.15, 7.17 |
+| `e697bbe4` | `accim/data`: `Table` and the EPW files | 7.1, 7.3, 7.4, 7.12, 7.13, 7.16 |
+| `e92bd609` | `accim/run`, `accim/utils`, the API backend | 7.2, 7.6, 7.13, 7.16 |
+| `945ba7af` | `accim/parametric_and_optimisation` | 7.2, 7.7, 7.18 |
+| `68dbbe1a` | `accim/gui` | 7.11, 7.13 |
+| `af7eea05` | packaging, the workflow, the tests that looked for `C:/` | 7.8, 7.14 |
+| `4fb66bfa` | the documentation and the pages of the notebooks | 7.8, 7.19 |
+| the one after them | `CHANGELOG.md` and `notes/` | all |
+
+### 7.1 RES-01, the floor area and the air volume (2026-12-22)
+
+- **Cause** (see RES-01): a division by 2 that made up for a summed output with 2 timesteps per hour, kept when
+  the output became an average. Found with the history of the repository: the 590 CSV files with the column that
+  were ever committed (full area until December 2022, half from May 2023 on, with the same EMS line), the code
+  at nine dates, and the two commits named in RES-01. No EnergyPlus version is involved, so the experiment with
+  22.x to 24.x that the review asked for is not needed.
+- **Fix**: `accim/sim/ems/program_lines.py` (`SET_GEO_VAR` without the division); the golden master of the output
+  IDFs written again (31 of its 33 files, 1,824 lines, all of them the two lines of `SetGeoVar<zone>`; checked
+  line by line).
+- **Earlier results**: the new module `accim/data/postprocessing/zone_geometry.py` reads the table
+  `Zone Information` of an `eio` file and finds whether the CSV file of a simulation holds the halves, from its
+  `eio` file or else from the text of its IDF. `Table` uses it for each CSV file, multiplies the halved outputs by
+  2 with one warning that names the files, and keeps what it found in `geometry_checks`;
+  `Table(halved_floor_areas=True)` is for the CSV files that have neither file beside them.
+  `accim.run.remove_files()` keeps the `.eio` files.
+- **Tests**: `tests/core/test_zone_geometry.py` (38 tests: the programs run with the rules of the EMS, the `eio`
+  reader, the IDF text, the check with and without each file, `Table`, and one simulation of the sample model
+  with EnergyPlus 25.1 whose outputs at four frequencies are compared with the `eio` file);
+  `tests/core/test_run_removefiles.py` changed for the `.eio` files.
+- **Not affected**: the energy in kWh or Wh, and `accim.parametric_and_optimisation`, which takes the floor area
+  from the floors of the IDF (`analysis.py`, `_sum_floor_area`).
+- **Left to do**: the executed copies of the notebooks that show energy per floor area from simulations of accim
+  0.5.0 or later (`full_example_IBPSA`, `research_paper_case_study`) show twice the real values until they are
+  executed again; the relative comparisons in them (savings in %) do not change.
+
+### 7.2 The failures of the test run of the review (2026-12-22)
+
+- pandas 3.1: `inplace=True` removed from `accim/utils/outputs.py` (three uses) and from
+  `accim/parametric_and_optimisation/analysis.py` (`_convert_energy_columns`, which keeps renaming in place);
+  those of `accim/data/postprocessing/main.py` go with the redesign of `Table`.
+- matplotlib 3.11: `tests/parametric_and_optimisation/test_plotting_parametric_new_methods.py` gives the closed
+  figure an Agg canvas before measuring its texts.
+- ROB-09 (`limit_inputs`): with the fixes of `accim/run` (section 7.3, when written).
+
+### 7.3 `Table` (2026-12-22)
+
+- **Structure** (DES-01, the split of section 5): `Table.__init__` went from 1,478 lines to about 200 that call
+  stages. `accim/data/postprocessing/simulation_csv.py` (new) finds the CSV files, reads the fields of their
+  names, and gives the rows of one frequency of a file with the hours that each row lasts, and aggregates them;
+  `accim/data/postprocessing/table_stages.py` (new) has the zones and the names of the columns (the helpers that
+  were at the top of `main.py`, moved as they were), the totals of each zone, the values of the blocks and of the
+  building, the units and the names. `main.py` went from 4,550 to about 3,050 lines. The golden tables of the
+  sample results are the same column by column except the four columns of the air changes per hour.
+- **Fixed**: RES-02 (the outputs in W times the hours of each row, at any frequency of the files), RES-04 (the
+  sizing periods left out, told apart with the `eio` file or, without it, as the environments of one day that are
+  not the last one; `sizing_periods=True` keeps them), RES-05 (the intensive units and the schedule values are
+  averaged; the electricity of the whole building is divided by the floor area whatever `level` is; **not** changed:
+  the sums over the zones still give 0 where every output is missing), RES-03 (`wrangled_table(reshaping='unstack')`
+  finds the columns by value column and category), RES-17 (`time_plot` reads month/day), RES-18 (the names of the
+  EPW files are read as far as they can be), ROB-02 for `Table` (no `input()` is left in `main.py`: 24 calls became
+  errors that name the valid choices, or defaults), PERF-02 in part (the loop over the rows of the dates is gone).
+- **New arguments**: `path` (the folder of the CSV files), `sizing_periods`, `verbose`, `halved_floor_areas`;
+  `idf_path=None` takes the IDF beside the first CSV file; the figures return their figure and take `show` and
+  `figname=None`.
+- **Tests**: `tests/core/test_simulation_csv.py` (34), `tests/core/test_table_arguments.py` (28),
+  `tests/core/test_table_pivot.py` (three tests rewritten for the errors that replace the questions, one new for
+  RES-03). With the other tests of `Table`, of the indicators and of the GUI: 477 passed.
+- **Left**: the arguments of each simulation still come from the name of its CSV file (DES-03); the floor areas of
+  the simulations without the EMS outputs (the setpoints based on the PMV) are not taken from the `eio` file yet;
+  the plotting methods (1,750 lines) were changed only where they asked questions, saved or read dates.
+
+### 7.4 The EPW files: names and morphing (2026-12-22, delegated and checked)
+
+- Written by a delegated worker with the design of section 5; the signing reviewer read the new module in full,
+  the new `rename_epw_files` and the file operations of `morph_epws`, and ran its tests in another mirror
+  (155 passed, 4 skipped for lack of Java and pyfwg; **the real Future Weather Generator was not run**).
+- `accim/data/epw_names.py` (new): `plan_epw_names()` (no files written, no questions; the location from the
+  values given, the coordinates through a geocoder that is an argument, the `LOCATION` line or the file name; one
+  request for each place, one a second at most; the errors of the network are notes) and `apply_epw_names()`
+  (everything checked before any file is written, copies staged under temporary names, originals deleted only when
+  asked and after every copy). `rename_epw_files` is a function over them (it was a class of one constructor of 428
+  lines), asks only for the two confirmations that are not given, and takes `amendments` and `exclusions` where
+  it asked. The three `give_address*` classes are one function.
+- `morph_epws` works on copies in a temporary folder that it removes in a `finally`, moves and deletes nothing of
+  the user, takes `output_dir` and returns the paths written.
+- The GUI calls the new functions and answers no questions (`RENAME_EPWS_ANSWERS` is gone).
+- `split_epw_name` reads back the names that both write, also the future files of an EPW already renamed
+  (`Spain_Seville_Present_ssp245_2050`), with a test for each.
+- **Left**: the pages and notebooks that show the questions of `rename_epw_files` (`using_rename_epw_files`,
+  `full_example_IBPSA`, `research_paper_case_study`, their scripted answers in `docs/prepare_howto_notebooks.py`,
+  sections 4.5 and 4.5.1 of the detailed use, the migration guide) and `api/accim.data.rst`.
+
+### 7.5 The generation of the models, `accim/sim` (2026-12-22)
+
+- ROB-05: `accim.sim.generation.check_combinations()` raises when the arguments give no output IDF and warns of
+  the comfort standards left without any, with the categories and comfort modes that each has (`valid_values()`).
+- ROB-04: `accim.sim.accis.save_models_with_their_bytes()` makes eppy save with the encoding with which it reads
+  (ISO-8859-2), so the names that are not ASCII keep the bytes of the file read, in UTF-8 or in the code page of
+  Windows; it applies to every model that eppy saves in the session. `tests/core/test_model_encoding.py`
+  (9 passed; one simulates the design days of a model in UTF-8 with EnergyPlus 25.1).
+- ROB-14: `load_idf` refuses a version that is not that of the `Version` object of the file.
+- RES-12: `setpoint_type='pmv'` with `ex_ac` or `ex_mm` is a `ValueError`. Read again before fixing: only
+  `accim/sim/hvac/vrf.py` adds the Fanger thermostats.
+- **RES-13 left**: the strict rounding of the cooling setpoints is a recorded decision (`notes/decisions.md`, and
+  finding B5 of the review of 1.2.0, which kept the IDFs of 1.1.0 and fixed only the limits); making a cooling
+  setpoint that is already on the grid keep its value would change every output IDF and the last digits of the
+  results. The author decides.
+- Tests: `test_generation.py` (3 new), `test_addaccis_arguments.py` (2 new), `test_load_idf_versions.py` (1 new),
+  `test_model_encoding.py` (new); with `test_energyplus_versions.py`, 99 passed.
+- **Not done** of 3.1 and 3.2 for `accim/sim`: RES-14, RES-15 (they need simulations or the texts of the standards),
+  RES-16, ROB-11, ROB-13, ROB-15, ROB-16 (findings of one delegated reading, not read again).
+
+### 7.6 Running the simulations: `accim/run` and the utilities (2026-12-22, delegated and checked)
+
+- Written by a delegated worker; the signing reviewer read the new runner and the new `run_ep`, added the warning
+  of the simulations without a CSV file, and ran the tests again in another mirror (the result is in 7.9).
+- ROB-01: with the default backend, threads launch EnergyPlus as subprocesses (`accim/run/_simulations.py`, new),
+  each in a temporary folder of its own with its copy of the model; no other Python process is started. A test runs
+  a script without the `__main__` guard as a subprocess, with a timeout. With `backend='api'`, such a script gets an
+  error that explains it. A simulation that fails does not stop the others; `multi_runs` is no longer made.
+- ROB-02 for `run_ep`: only the confirmation is asked. ROB-10 and DES-09: one way to find EnergyPlus
+  (`find_energyplus`) in `run_ep`, `utils/versions.py` and `utils/outputs.py`. ROB-09: `limit_inputs` is given only
+  to the versions of pythermalcomfort whose default needs it (the same SET with 4.8.1 and 4.9.1 in one check).
+  ROB-08: `read_eso_using_readvarseso` works in a temporary folder. ROB-17: `verify_accim_simulation` says when it
+  compared nothing. ROB-12: a process of the API backend that crashes fails only its simulation.
+- ROB-07, the rest: `print_available_outputs_mod` removes only what its test simulation wrote in a folder that
+  was there before.
+- **Found and left**: with an accent in the path of the working folder, EnergyPlus 25.1 ends with exit code 0 and
+  ReadVarsESO writes no CSV file (plain EnergyPlus does the same); `run_ep` now warns of the simulations that end
+  without their CSV file. `limit_inputs=False` is still in three test files (`test_comfort_hooks.py`,
+  `test_pierce_set.py`, `test_sun2026_set.py`), which will fail when pythermalcomfort removes the argument.
+
+### 7.7 The parametric module (2026-12-22, delegated and checked)
+
+- Written by a delegated worker, who confirmed each finding with a failing test first (57 of its 60 new tests fail
+  with the code of `e5fbd295`); the signing reviewer read the new full factorial plan, the change of the options
+  and the multipliers of the floor area, and ran the whole folder again (7.9).
+- Fixed: RES-07 (the options are simulated with the value given), RES-08 (`sampling_full_factorial` includes both
+  ends of each range; `level` of 2 or more), RES-09, RES-10 (five parts), RES-11, RES-06, RES-19 (for the hourly
+  tables; `compute_hourly_indicators` reading CSV files still assumes 1 January), RES-20 (the robustness analysis
+  uses the model of each solution; the floor area counts the multipliers; the pooled sensitivity plans warn),
+  RES-21, ROB-06 (the failures are recorded in `simulation_error`; `stop_at_first_failure`), ROB-07 for the
+  module, ROB-18 (three parts).
+- DES-04, read again and confirmed: `get_valid_param_combinations()` gave as valid the comfort modes 0 and 1 of
+  CHN Yang (6) and 0 of IND Dhaka (11), which have no setpoint lines (EnergyPlus stops in the first timestep);
+  it now keeps the comfort modes with setpoints, and a test compares it with `accim.sim.generation.valid_values()`
+  for the comfort standards 1 to 23. `MODULAR_COMFORT_MODES` of `sim/ems/setast.py` still lists them, so that the
+  EMS text of the models does not change (their branches set no setpoint).
+- **Not covered**: a worker process of platypus that dies still stops an optimisation, and so does a parallel
+  batch whose pool keeps dying; `get_output_df` still ignores new filters when an hourly table of the same results
+  exists; a failure that depends on the order of two test files (`10_test_outputs_preflight.py` before
+  `test_outputs_with_schedule.py`) was there before.
+- **Behaviour that changes results**: the full factorial plans, the kWh/m2 of the models with zone multipliers
+  (they go down), the sums of hours that were averaged, and what `minimize_outputs=None` optimises.
+
+### 7.8 Packaging, tests and continuous integration (2026-12-22)
+
+- `pyproject.toml` (new): the build system (setuptools) and the configuration of pytest (`testpaths`), so that
+  `pytest` alone at the root runs `tests/core` and `tests/parametric_and_optimisation` (TEST-02: 2,861 tests
+  collected, no collection error). The metadata stay in `setup.py`, which three tests read; it no longer imports
+  accim (the version is read from `accim/__init__.py`), so an isolated build works: a wheel was built with
+  `pip wheel` on drive C (119 files, 4.5 MB, no tests and no sample files in it).
+- `tests/conftest.py` (new): the marker `energyplus`, given to every test whose `skipif` names EnergyPlus;
+  `pytest -m "not energyplus"` runs the 2,356 tests that need no installation (TEST-01).
+  `tests/parametric_and_optimisation/pytest.ini`, whose section header was not that of pytest, is removed.
+- `.github/workflows/tests.yml` (new): the build of the distribution and its install in a clean environment, and
+  the tests without EnergyPlus on Windows with Python 3.14 (required) and on Linux with 3.12 and Windows with 3.9
+  (informative). **It has not run on GitHub**: it will run at the first push.
+- `setup.py`: `requests` declared (PKG-03). `datapackage` stays: accim does not import it, but besos needs it
+  (`ROADMAP.md`, R-06), so that part of PKG-03 was not a defect.
+- `CITATION.cff` (new, from the citation section of the README) and `README.md` (the comfort standards go to 24:
+  DOC-03).
+- PKG-04: `.readthedocs.yaml` asks for Python 3.12 (it was 3.9, where pip left the environment in conflict: SALib
+  1.5.2 needs NumPy 2), and `docs/requirements.txt` has only the packages of Sphinx (its old pins, `numpy<2` and
+  `matplotlib<=3.7`, contradicted `setup.py`). **Not seen to build on Read the Docs**; a local build with the same
+  packages is in 7.9.
+- **Left to the author**: the version on master (`1.1.0`), the classifiers of operating system and Python, the
+  minimum Python (PKG-01, PKG-02), the versions that Read the Docs shows (PKG-05), the guides for assistants (PROC-02), the rewrite of the history
+  (REPO-01), the unused files (REPO-02) and what of `notes/` stays public (REPO-03).
+
+### 7.9 The whole suite on the final tree, and the builds (2026-12-23)
+
+- **Before the fixes** (`e5fbd295`, section 6): 2,575 passed, 9 failed, 5 skipped.
+- **The final tree** (a mirror of the working tree made at 03:39 of 2026-12-23, after the last change of the
+  workers; Python 3.14.11, pandas 3.1.2, NumPy 2.5.5, matplotlib 3.11.2, pythermalcomfort 4.9.1, eppy 0.6.7,
+  numba 0.68.1; EnergyPlus 9.4, 9.6, 25.1, 25.2, 26.1 and 26.2 installed): 3,232 tests are collected, 2,355 of `tests/core` and 877 of
+  `tests/parametric_and_optimisation`; 547 of them need an EnergyPlus installation (the marker `energyplus`).
+  - `tests/parametric_and_optimisation`, in two processes: **877 passed** (33 min).
+  - `tests/core`, in four processes (1 h 21 min): 818 passed and 1 failed; 453 passed and 1 skipped; 567 passed;
+    and 281 passed in the fourth, which then ended with an access violation of Windows inside the function that
+    numba compiles in `test_pierce_set.py::test_the_term_of_the_activity_of_the_convective_coefficient_is_the_difference`
+    (the test compiles a copy of the two-node model of pythermalcomfort; the file was not changed). That file,
+    run alone three times, passed each time (6 tests), so the crash is not reproducible, and the 15 files that the
+    process had left were run after it: 256 passed and 1 skipped, with the two below.
+  - The one failure was of these changes: `test_printed_messages.py` asks that every text that accim prints can be
+    written in the code page of Windows, and a new message had a letter that cp1252 lacks. Fixed, and run again
+    with `test_model_encoding.py`, which reads that message.
+  - **In all: 3,230 passed and 2 skipped** (one needs eppy 0.5.69; one is a name that cp1252 cannot write), none
+    failed, with one test run again after its fix and one crash of the interpreter that did not happen again.
+  - Each process had its share of the files, so the order in which the files share an interpreter was not that of
+    one run of the whole folder: `pytest` alone at the root was last run whole before these fixes.
+- **The run without EnergyPlus** (`-m "not energyplus"`, what the workflow of GitHub runs), on the tree of 22:20
+  of 2026-12-22: 2,352 passed and 4 skipped in 49 min. It was not repeated on the final tree as such: its tests
+  are among those above.
+- **The wheel**: built from the final tree in an isolated environment (`pip wheel . --no-deps`): 131 files, with
+  the 14 new modules, without tests or sample files.
+- **The documentation**: Sphinx 9.2.0 builds it from the final tree, with the 26 pages of the notebooks executed
+  again (7.19), without errors; its 52 warnings are all of the format of docstrings (41 were known in October
+  2026), none of a page, a link or a table of contents.
+- **Not run**: the workflow on GitHub, and the build on Read the Docs, which will run at the first push; the tests
+  on Linux and macOS; the eleven numbered test files of the parametric module (two workers ran 01 to 04, 06, 10
+  and 11: 75 passed); the real Future Weather Generator. The requests to OpenStreetMap were made once, by the
+  notebook of 7.19.
+
+### 7.10 The comfort standards against their sources (2026-12-22, delegated; no code changed)
+
+- A delegated reader built, from the code, the table of what accim implements for the comfort standards 0 to 22,
+  and looked for each published model; the result, item by item and with the kind of evidence of each one (the
+  source itself, a second-hand quotation, or only the extract of a search result), is
+  `notes/comfort-standards-check-2026-12-22.md`. Most publishers refused automated reading: only Manu et al. 2016
+  (7, 8), Pérez-Fargallo et al. 2018 (21) and the thesis of Rupp (15, 16) were read at their source.
+- **Differences that it reports, for the author to judge with the texts**: GB/T 50785 (4, 5): the limits of 18/28
+  and 16/30 °C are of the indoor operative temperature, and accim applies them to the outdoor mean, with a 30-day
+  mean where the standard has a 7-day weighted one (with the weather of Seville, the cooling setpoint of comfort
+  standard 4 goes above those limits for some 3,000 hours); CHL Pérez-Fargallo (21): the table of the paper ends at
+  an outdoor mean of 12 °C and accim uses 20, and the paper has another line below 6.5 °C; JPN Rijal (3) and BRA
+  Rupp (15, 16): the outdoor metric; AUS (13, 14): the static heating setpoint until noon where the code says
+  midnight; ESP CTE (0): the hours and the months of the setpoints.
+- Nothing of this was changed: the equations of the models are the author's, the evidence for several is
+  second-hand, and each change would alter the results of the studies made with them. The note lists what to read
+  first.
+
+### 7.11 The graphical user interface (2026-12-22, delegated and checked)
+
+- A delegated worker read `accim/gui/app.py` (2,668 lines), `forms.py` (2,147), `tasks.py`, `__init__.py` and
+  `__main__.py` in full, against the present code of what they call, so the GUI is no longer "partial" in the
+  coverage of section 2. The signing reviewer read the code that ends the processes of a stopped task: it takes
+  only the descendants of the process of the window (EnergyPlus, its programs and Python) that were not there
+  before the task.
+- ROB-20, measured before fixing: closing the window did not stop the simulations (with the default backend, the
+  four simulations of the test still ran without a window). Closing now asks, and a yes stops the task and its
+  simulations.
+- Also fixed: errors that left the window busy or deaf to later tasks, or that went only to the console; dialogs
+  taller than the screen; the simulations that fail without an error are told in a dialog; the selection of the
+  files of the lists is kept after each task; `pmv` with the existing HVAC systems and arguments without output
+  IDFs are refused in the form with what is valid. New fields: `block_zone_hierarchy`, `halved_floor_areas` and
+  `sizing_periods` of `Table`; `output_dir` and `overwrite` of the renaming. `FIGURE_ANSWERS` is gone.
+- Tests: `tests/core/test_gui.py` (17 new functions) and `tests/core/test_table_figures.py`: 206 passed in the
+  mirror of the worker; 26 of the 28 new or extended tests fail with the GUI of `e5fbd295`.
+- **Found and left**: the `\r` of the progress bars of tqdm is not interpreted in the log (`app.py`, near 2644);
+  the mouse wheel does not scroll on Linux (`app.py:161`); with `pmv`, the disabled fields of the form are still
+  parsed; the question of the tab of the ACCIS does not say when existing output IDFs would be overwritten;
+  closing during a simulation of the API backend can leave `accim_api_*` folders in the temporary folder; the new
+  fields were not looked at on screen.
+
+### 7.12 `Table`, the parts left in 7.3 (2026-12-22, delegated and checked)
+
+- The floor areas and air volumes that a simulation does not report (the setpoints based on the PMV, the
+  simplified outputs) come from its `eio` file, for the occupied zones with outputs in the file
+  (`zone_geometry.add_missing_geometry`); the zones come from the IDF beside the CSV file or from the model of
+  `idf_path`. One test simulates the simplified outputs and the aPMV setpoints with EnergyPlus 25.1.
+- RES-05, the rest: every sum over zones uses `min_count=1` (no value, not 0, when all its outputs are missing).
+- PERF-02, the rest: the joins of several variables are vectorised (3.9 s to 0.015 s for three columns and 35,040
+  rows, identical result); the columns are chosen from the header and read with `usecols` only when they are less
+  than about a third of the file (with more, `usecols` was slower than reading everything: 0.43 s to 0.31 s for a
+  file of 388 columns, no gain for the 100 columns of a standard simulation).
+- The schedules of the setpoints are standard outputs again: `'_Sch'` of the list (since `d4cae994`, accim 0.2.5)
+  never matched the capitals of EnergyPlus. The golden tables gained four columns (111 to 115), and no other
+  column changed.
+- Tests: 322 passed in the mirror of the signing reviewer (the tests of `Table`, of the indicators and of the
+  figures of the GUI), after making two figure tests independent of the figures that other tests leave open.
+- DES-03 stays open, with a proposal: `AddAccis` would write `<output IDF>.accim.json` beside each output IDF (the
+  version, the typed fields of the combination, the other arguments that the names cannot hold, the zone of each
+  EMS suffix and a hash of the IDF), and `Table` would read it, with the names as a fallback.
+
+### 7.13 An independent review of the changes of 7.4 and 7.6, and its fixes (2026-12-22)
+
+A reviewer that had not written the code, and was told only what the changes were meant to do, tested
+`accim/run`, `accim/utils`, `accim/sim/energyplus_api` and the EPW modules as they stood at 23:00 (its scripts
+are not in the repository). It reported eight groups of defects, several of them regressions against `e5fbd295`;
+each went back to the worker that had written the code, with the instruction of a test that fails without the fix.
+
+- **EPW files** (fixed; 127 passed and 4 skipped in the mirror of the signing reviewer):
+  `apply_epw_names(overwrite=True, delete_originals=True)` could delete the copy that it had just written when
+  `output_dir` was the folder of the EPW files written in another way (a junction, a mapped drive), because the
+  paths were compared as text; the files are compared now (`os.path.samefile`, and the identity of the folder for
+  the files that do not exist yet), also in `morph_epws`. The country of the new names is written in ASCII
+  (`Turkiye`, `Cote-d'Ivoire`): EnergyPlus writes no CSV file for a simulation whose EPW has a name that is not
+  ASCII.
+- **Running the simulations** (fixed by the worker of 7.6; each fix undone in turn makes a test fail, except
+  ending only the direct process, which the job object covers):
+  - with an accent in the temporary folder of the system (a user name such as `José García`), no simulation wrote
+    its CSV file: the copies of the models were there, and ReadVarsESO does not find `in.rvi` in such a path (a
+    regression of 7.6; before, they were in `multi_runs`, in the working folder). They are in a folder of the
+    working folder that the call makes and removes. An accent in the working folder itself, or in the name of a
+    file, still gives no CSV file (EnergyPlus's own limit), with the warning;
+  - EnergyPlus ran detached from the console and only `energyplus.exe` was ended: closing the console left the
+    simulations running without a window, Ctrl+C with `processes=0` was raised when the simulation ended (54 s for
+    6 s), and ReadVarsESO went on after an interruption. The subprocesses are in a job object of Windows that the
+    system ends with Python (`accim/run/_process_tree.py`, new; a session of their own and `killpg` elsewhere,
+    **not tried on Linux nor macOS**), their output goes to a file, and `processes=0` runs in a thread;
+  - `read_eso_using_readvarseso` returned 255 columns at most (ReadVarsESO without `unlimited`; it was so at
+    `e5fbd295` too), and `verify_accim_simulation` then skipped checks and said "All checks passed";
+  - a process of the API backend that crashed left its folder, with the `.err` file, in the temporary folder; a
+    simulation that failed kept the CSV files of an earlier run; the IDD was set before EnergyPlus was looked for;
+    `sys.stdin = None` gave another error than the one with the advice; three tests could not fail.
+  The signing reviewer read `_process_tree.py`; the tests in a mirror of the whole tree are in 7.9.
+- **The graphical user interface** (a second independent reviewer, on the changes of 7.11; fixed by the worker
+  of 7.11, 219 passed in its mirror, and each fix undone in turn makes a test fail): closing the window did not
+  end ReadVarsESO nor ExpandObjects, which EnergyPlus launches through `cmd.exe` (the search went by the names of
+  the programs); it could end processes that the task had not started (a parent number that Windows gives to
+  another process, and the descendants of a child older than the task); the window stayed busy for ever when the
+  folder from which it was opened was gone (a regression of 7.11: the end message was sent after `os.chdir`);
+  `accim.gui.main()` ended the Python of the program that called it with `os._exit`; a session of an earlier
+  version kept the present values of the window in the fields that it lacks. `accim.gui.tasks.TaskProcesses`
+  (new) takes the new children of the window that run a program of the tasks, with all their descendants, checks
+  the creation time of each process against that of its parent, and ends a process only while its number is still
+  its own; the signing reviewer read that class and the functions that list and end the processes on Windows.
+  **Not tested**: the searches of Linux (`/proc`) and macOS (`ps`), and closing during a real parametric study.
+
+### 7.14 The tests that looked for EnergyPlus in `C:/`, and the files of the repository (2026-12-23)
+
+- TEST-03: the test files that had the folder of EnergyPlus written in them (`C:/EnergyPlusV25-1-0/...`) take it
+  from `accim.energyplus.idd_path()` or `find_energyplus()`, as the other 43 already did, so they are skipped, and
+  not failed, where EnergyPlus is elsewhere or missing: `test_addaccis_setast`, `test_apmv_calling_managers`,
+  `test_apmv_defaults`, `test_generation`, `test_preview`, `test_sizing`, `test_utils_package`,
+  `test_vrf_ideal_loads`, `test_objectives`, `test_predef_wrapper_baseline` (each run in a process of its own:
+  175 passed), and `test_energyplus_versions` (56 passed), whose tests of the IDD of each version compared it with
+  the folder of Windows and now compare it with the folder of the installer of each operating system
+  (`default_energyplus_folder`): they were the failures of the run on Linux. The patches of `main._run_single_evaluation_worker` and the tests that read `setup.py` are by
+  design, and stay.
+- DOC-04: `.github/ISSUE_TEMPLATE/bug_report.yml` and `feature_request.yml` (the versions, the script and the
+  messages of EnergyPlus that a report needs), besides `CONTRIBUTING.md` and `CITATION.cff` of 7.8.
+
+### 7.15 The rest of `accim/sim` (2026-12-22 and 23)
+
+By the signing reviewer, after 7.5:
+- ROB-13, measured first (a zone `1stBlock:Zone1` stops EnergyPlus 25.1 with "Invalid variable name entered"):
+  `AccimModel._check_ems_names()` raises for the occupied zones whose names begin with a digit or are the same
+  once made valid for the EMS, and `_add_window` for the windows that begin with a digit
+  (`tests/core/test_ems_names.py`).
+- ROB-04, again: the codec of 7.5 (ISO-8859-2) could not write a character that it lacks, such as the `ñ` of a
+  name given in Python, which eppy saved in latin-1; the codec `accim-idf` falls back to latin-1 for those.
+- RES-16, the part of `apmv.py`: `change_adaptive_coeff` finds the program of a zone by its whole name.
+
+By a delegated worker (its tests run file by file in its mirror; the whole folder is in 7.9):
+- **RES-14 was a real defect.** EnergyPlus runs the zone sizing calculations before the EMS program that begins
+  the outdoor metrics calculated by the EMS (`InitOutdoorMetric`), so the daily means had no value and the design
+  days were sized without setpoints: a zone of the sample model with comfort standard 9 got 7782 W of cooling and
+  0 W of heating, where comfort standards 2 and 10 give 4444/1627 W and 4574/1471 W. During the zone sizing
+  calculations the metric is now PMOT (4478/1565 W). It affects comfort standards 9 and 23 (with a weather file)
+  and the custom model, and its regimes, with a calculated metric; the setpoints of the run period were right.
+  `tests/core/test_outdoor_metric_sizing.py` simulates it. Golden files `b01` and `b03` have the new lines only.
+- ROB-15: `modify_accis` keeps every argument that is not given, also in the models of 0.x, and checks the
+  comfort standard, category and comfort mode that each zone would have. The first call after `add_accis_to_idf`
+  gives the same model as before (golden file `s02`: its second call now keeps 7 values).
+- ROB-11: a model prepared for a hook and run without it writes a severe error with code 404 once in each
+  environment (the new program `WarnMissingHook`), instead of simulating without setpoints in silence; it is not
+  fatal because the test simulations of the parametric module run those models without the hook on purpose.
+- ROB-16: the VRF script warns of the HVAC objects that the zones without a VRF system lose and of the removed
+  objects that others refer to; the schedule of the Fanger thermostats is added if missing (golden file `s08`).
+- RES-16, the part of `pmv_index.py`: the 0 for a heating setpoint of the index of 0 or more is a guard (the
+  cooling one mirrors it): documented, pinned by a test, and with a warning when it acts; a loop ran twice.
+- PERF-03: writing was about 70 % of the time of `AddAccis`; the text of the objects that do not change between
+  output IDFs is reused (12 IDFs: 17.6 s to 7.4 s of CPU, identical files). The three parses of each input IDF
+  (about 14 %) and `getobject` (about 1 %) stay.
+- ROB-05, again: `check_combinations` of 7.5 raised a misleading error for comfort standard 24 with comfort mode
+  2 and no `set_offset`; the earlier warning is back.
+- **To check by the author**: the results kept of simulations with comfort standard 9, or with a calculated
+  metric of the custom model, and autosized systems, carry the sizing defect.
+
+### 7.16 An independent review of `Table` (7.3 and 7.12), and its fixes (2026-12-23)
+
+A reviewer that had not written the code compared the new `Table` with that of `e5fbd295` on real and made-up
+files (identical, but for the announced changes, in two annual simulations with 18 sets of arguments and in 60
+made-up cases), and simulated what the tests did not have. Its main finding was a wrong assumption of 7.3.
+
+- **The CSV file that the models of AddAccis leave is not that of ReadVarsESO.** With `Output CSV` in
+  `OutputControl:Files`, EnergyPlus 9.4 or later writes the file itself, and that one stays although `run_ep`
+  also runs ReadVarsESO (measured with 9.4 and 25.1; `ReadVarsESO.exe` run by hand on the same ESO files gives
+  the other layout). Its rows are in the order of their dates: the design days are among the days of the run
+  period; where both have a value for the same date and output, that of the run period replaces that of the
+  design day (checked against the ESO file: 35.17 C at 15:00 of 15 July, that of the run period, not the 38.2 C
+  of the design day); the "month" and the "run period" of a design day stay in the row of its last timestep; a
+  file with the outputs of the days only has ` 01/15  24:00:00`, not ` 01/15`; one with those of the months or of
+  the run periods only has a row for each month (` March`), not `simdays=65`. `simulation_csv` of 7.3 read the
+  layout of ReadVarsESO only: with design days and a run period of ten days of March it gave the table of the
+  September design day; daily files gave a 24th of their energy; a file of run periods, the 744 hours of the
+  month of its row; a run period through the end of the year, wrong hours.
+- **Fix** (the signing reviewer): `read_simulation_csv` assigns each row to an environment of the `eio` file by
+  its dates (`read_environments()`, new): in the order of ReadVarsESO if the days of the file are those of the
+  environments one after the other, and by date otherwise; without the `eio` file, from the rows (blocks of rows
+  that follow each other; those of one whole day are design days; a block from 1 January and another to 31
+  December are one run period). The values of the months and of the run periods are taken only from the rows that
+  end one within their environment, so those that a design day leaves on a day of the run period are left out.
+  The hours of a row are a constant of its frequency, the days of its month in the environment, or the days of the
+  environment, counted from the rows or taken from the dates of the `eio` file. What cannot be found out is told
+  (`SimulationRows.notes`, `Table.csv_notes` and a warning), and dates that are not read are an error.
+- **Checked**: against the run period of the ESO file of 15 simulations (two EnergyPlus versions; hourly,
+  timestep, daily, monthly and run period outputs; with and without design days, inside and outside the run
+  period; a run period through the end of the year), in both layouts and with and without the `eio` file: every
+  value and every hour right, except, without the `eio` file, the files with the outputs of the months or of the
+  run periods only, which cannot be right and say so. `tests/core/test_simulation_csv_native.py` (57 tests: files
+  written as both programs write them, and one simulation with EnergyPlus 25.1 compared with its ESO file); on
+  the same files the reader of 7.3 gives 96,000 Wh for 24,000, 6,500 for 156,000 and 74,400 for 876,000.
+- **Also fixed** (a delegated worker, checked): the floor areas on the word of the IDF (the IDF counts only if
+  it declares the outputs as averaged, as accim 0.3.0 to 0.4.1 had the division with summed outputs, and if it is
+  not newer than the CSV file; a warning names the files that could not be checked); the zones with multipliers
+  (the sums, means and floor areas of the blocks and of the building count each zone as many times as the model
+  says, and the energy of the HVAC system of such a zone, which EnergyPlus gives for all the zones that it stands
+  for, is given for one: measured with multipliers of 1, 2 and 6); a block whose name is the end of another's;
+  `block_zone_hierarchy` with zones that are not occupied; `time_plot` of the tables of days and months; two
+  tests that could not fail. The means over months of different lengths are weighted with their hours.
+- **The other reader**: `accim.utils.outputs.read_csv_outputs`, which `verify_accim_simulation` uses on the CSV
+  file beside the ESO file, took the last rows that followed each other for the run period: in a file of
+  EnergyPlus with a run period of March and design days, those of the September design day. It takes the
+  rows of the last run period with the same logic (`simulation_csv.run_period_rows()`, new), and leaves out the
+  values of the months and of the run periods that a design day leaves among them: on six real simulations, the
+  same rows from the file of EnergyPlus and from that of ReadVarsESO.
+- **Left**: without the `eio` file, a design day on the eve of the run period, or on the day after it, is taken
+  for a part of it; the building values of
+  `long_term_indicators` and of `indoor_adaptation_indicators` count each zone once; multi-year run periods
+  cannot be read from the file of EnergyPlus, whose dates have no year.
+
+### 7.17 An independent review of `accim/sim` (7.1, 7.5, 7.15), and its fixes (2026-12-23)
+
+A reviewer that had not written the code tested the twelve claims of the changes of `accim/sim` with EnergyPlus.
+**Found sound**: the faster writing of 7.15 (923 output IDFs byte-identical with and without it, in four
+EnergyPlus versions, over `zone_arguments`, the drift limiter, the long-term discomfort, the limits, comfort
+standards 9, 23, 24 and those defined by their data, regimes, the PMV and names that are not ASCII); RES-14 (only
+the four new lines differ, the outputs of the run period are identical over seven days, and the design loads go
+from 7782/0 W to 4478/1565 W); the program of the missing hook (one severe error without the hook, none with
+it); the floor areas (36.20 and 30.10 m2, as the `eio` file); `modify_accis` on new models, output IDFs and a
+model of 0.x. **Found wrong**, and fixed:
+
+- ROB-04 (the signing reviewer's own change of 7.5 and 7.15): eppy takes the byte 0x85 for a line break and 0xA0
+  for a blank, which in a file in UTF-8 are parts of letters (`Å`, `ą`, Cyrillic, Chinese; a final `à`). A model
+  with such names was read as another one. At `e5fbd295` it then stopped when it was saved; with the encoding that
+  keeps the bytes it was written broken (the name of the zone 0 of 114 times, and 26 to 42 severe errors of
+  EnergyPlus). `load_idf` and `run_ep` now stop at such a file, with its lines (`lines_that_eppy_misreads`,
+  `check_that_eppy_reads`). And a model saved to a text file object keeps its text. **Left**: reading the models
+  with their real encoding (decoding them in accim and giving eppy the text) would let those models be used, and
+  would make the names in Python those that the user types; today a name given in Python does not match one read
+  from a file in UTF-8, and must be given as accim lists it.
+- ROB-05 (7.5): `check_combinations` let through a number that is not a comfort standard (no output IDF, no
+  message), and blamed the categories when the cause was the tolerance or the ventilation control. It names the
+  cause; comfort mode 2 of comfort standard 24 without `set_offset` stays a warning, as its tests have it.
+- ROB-13 (7.15): the check of the names ran in every flow, also in that of the setpoints based on the PMV, whose
+  EMS names only end with the name of the zone, so a model with a zone `1Block:Zone1` that EnergyPlus completes
+  was refused; and it looked for a leading digit only, while `_Block1:Zone1` or `Área1:Zone1` give names that
+  begin with an underscore, which EnergyPlus refuses in the programs (measured with 25.1). It is made in the flows
+  of the ACCIS only, and asks for a first letter without an accent. The sensors of the zones without occupants of
+  `add_building_averages` (the same at `e5fbd295`) get valid names.
+- ROB-15 (7.15): `modify_accis` refused a zone that keeps a comfort standard defined by its data and not loaded
+  in the session; and a zone given on purpose the values of a new model was taken for a new one in the next call
+  (a line `set InputsGiven = 1` marks it now).
+  Tests of the worker, file by file: the golden master (38, no file changed), `test_ems_names` (10),
+  `test_modifyaccis_setast` (14), `test_zone_arguments` (34), `test_missing_hook` (10), `test_existing_hvac` (44)
+  and five more files.
+- **Known and left**: the warning of ROB-16 names a node list where EnergyPlus stops for the air loop left
+  without zones; the values that other code than `modify_accis` gives to the inputs of a zone (the setters of
+  the parametric module) are not marked as given.
+
+### 7.18 The parametric module: the split, the hardening and an independent review (2026-12-22 and 23)
+
+- **The split** (DES-01, the plan of section 5; a delegated worker): `main.py` went from 14,920 lines to 3,657;
+  the code went, as it was, to `comparison`, `idf_outputs`, `hourly`, `optimisation`, `checkpoints`, `sampling`,
+  `preflight`, `summary`, `categories`, `csv_filter` and `worker`, whose classes are bases of `SimulationBase`.
+  The source, signature, docstring and globals of every function were compared with the original (1,180
+  comparisons, no difference); every name is still imported from `main` (`test_main_public_names.py`, 82
+  names); a parametric run and an NSGA-II run with EnergyPlus gave the same results in both trees, and each
+  version resumes the checkpoint of the other.
+- **An independent review of 7.7 and of the split** found the split sound (no method in two bases, every name of
+  `main` there, each module imports alone, the runs with two processes work) and six defects of 7.7, all fixed by
+  the worker, each with a test that fails without the fix:
+  a failed simulation wrote its checkpoint over that of another study in the same folder, and the next resume
+  ran that other plan (a regression of 7.7); the additional outputs of failed candidates were `pd.NA`, so their
+  columns were not numbers and `normalize_outputs` left them in J; `run_optimisation(processes=1)` with
+  additional outputs ended in a `ValueError` when a failed candidate was in the final population; the fix of the
+  comfort modes without setpoints (DES-04, 7.7) had not reached `drop_invalid_param_combinations`, which had a
+  table of its own (the test checked the function that nothing called); options with the noise of the floats were
+  dropped as not valid since they are not rounded (RES-07, 7.7); and the dates of the hourly tables began on
+  1 January unless `start_date=None` was given, which only the test did (RES-19, 7.7).
+- **Hardening** (the same worker): a pool that breaks keeps every finished simulation (the test that failed by
+  chance is deterministic); `get_output_df` applies the filters of each call (it was "not covered" in 7.7); the
+  25 broad handlers with an empty body of the module are gone (DES-02: warnings, one error, or the narrow
+  exception with a comment; one of them swallowed the error of its own check); besos is checked against 2.2.3,
+  the only version in the records of the project (DES-06); the 307 placeholder docstrings ("Argument used by
+  `X`.") say what each argument is (DES-08).
+- The whole folder, on the files of the tree: 877 passed (1 h 13 min) in the mirror of the worker; the run of
+  the signing reviewer is in 7.9.
+- **Left**: `checkpoint_every_batch=True` without a resume still writes over the checkpoint of the folder; a
+  simulation that always kills its process can still make the unfinished ones of its batch count as failed; the
+  other broad handlers (about 40, with a body) stay; a checkpoint moved between Windows and Linux simulates
+  everything again (`basename` does not split the paths of the other system).
+
+### 7.19 The pages of the notebooks, executed again (2026-12-23)
+
+- With `docs/prepare_howto_notebooks.py` and `docs/prepare_parametric_notebooks.py`, in a mirror of the working
+  tree on drive C, with the requests to the internet blocked: `using_addAccis`, `using_runEp`, `using_Table`,
+  `full_example_IBPSA`, `research_paper_case_study` (33 min), `using_apmv_setpoints`, `using_epmv_setpoints`,
+  `using_comfort_standard_registry`, and the 17 notebooks of the parametric module (00 to 11, wf1 to wf5). No
+  cell with an error, every scripted answer used, the figures in place, no personal path; 25 pages of
+  `docs/source/jupyter_notebooks` were written again by `export`, and one more below.
+- **RES-01 from end to end**: in the tables of `research_paper_case_study`, with the same simulations, the
+  cooling demand of the first row goes from 421.761113 kWh/m2 in the page published before to 210.880557 kWh/m2,
+  exactly half, and so the others.
+- `using_Table` gives `halved_floor_areas=False` to its tables, with a note: its sample CSV files are of before
+  accim 0.5.0, have the real floor areas and no `eio` file, so `Table` would warn that it cannot check them.
+- `using_rename_epw_files`, later the same day, once the author said to run it (it asks OpenStreetMap for the
+  places of the coordinates of its three EPW files): no error, and its page shows the function of 7.4 instead of
+  the questions of the class of before. It is also the first run of the new code against the real geocoder: the
+  three addresses came back, and the names are `United-Kingdom_Aberdeen_Present`, `United-Kingdom_London_Present`
+  and `Brazil_Ponta-Grossa_RCP26-2100`; with `rename_city_dict` and `country_to_city_dict`, only the file that
+  they do not name is looked up.
+- **Not executed**: `using_morph_epws` (it needs Java and the Future Weather Generator). The author can run it with
+  the commands of `docs/README.md`, section 7.2.
+- Seen in passing, as before these changes: notebook 06 prints "simulation_summary could not be updated for
+  parametric: unhashable type: 'list'" (`build_simulation_summary` with a plan of several IDFs and EPWs).
+- `docs/source/api`: written again with `sphinx.ext.apidoc` for the eleven new modules of the parametric module;
+  two references of the pages to methods that moved point to their new classes (`CsvFilterMixin`,
+  `SamplingMixin`).

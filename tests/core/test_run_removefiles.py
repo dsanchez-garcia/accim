@@ -24,11 +24,12 @@ KEPT = [
     'Spain_Seville_Present.epw',
     f'{SIMULATION}.csv',
     f'{SIMULATION}.eso',
+    # Since accim 1.2.0: Table checks the floor areas of the CSV files with those of the eio files
+    f'{SIMULATION}.eio',
 ]
 
 DELETED = [
     f'{SIMULATION}.audit',
-    f'{SIMULATION}.eio',
     f'{SIMULATION}.end',
     f'{SIMULATION}.err',
     f'{SIMULATION}.mtr',

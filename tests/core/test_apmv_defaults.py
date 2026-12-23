@@ -13,12 +13,13 @@ from pathlib import Path
 
 import pytest
 
+from accim.energyplus import idd_path
 from accim.sim.apmv import apply_apmv_setpoints
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE_IDF = (REPO / 'accim' / 'sample_files' / 'jupyter_notebooks' / 'parametric_and_optimisation_examples'
               / 'OSM_TestResidentialUnit_v01_onlygeometry_SchNatVent_v2520.idf')
-IDD_25_2 = Path('C:/EnergyPlusV25-2-0/Energy+.idd')
+IDD_25_2 = Path(idd_path('25.2'))
 
 
 def test_default_setpoints_and_cooling_season():

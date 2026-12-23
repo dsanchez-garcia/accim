@@ -12,6 +12,14 @@ Subpackages
 Submodules
 ----------
 
+accim.data.epw\_names module
+----------------------------
+
+.. automodule:: accim.data.epw_names
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.data.morphing module
 --------------------------
 

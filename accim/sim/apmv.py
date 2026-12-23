@@ -587,7 +587,8 @@ def add_vrf_system(
     from accim.sim.outputs import enable_sizing_calculations
     from accim.sim.people import set_comfort_models
 
-    model = AccimModel(building, 'vrf_ac', 'pmv', verbose=verbose)
+    # The EMS names of the setpoints based on the PMV end with the name of the zone: it can begin with a digit
+    model = AccimModel(building, 'vrf_ac', 'pmv', verbose=verbose, ems_names_begin_with_zone=False)
     set_comfort_models(model)
     vrf.add_vrf_system(model, supply_air_temp_input_method, vrf_eer=vrf_eer, vrf_cop=vrf_cop,
                        vrf_availability_schedule=vrf_availability_schedule)
@@ -617,9 +618,10 @@ def change_adaptive_coeff(building: IDF, df_arguments: pd.DataFrame):
     for i in df_arguments.index:
         zonename = df_arguments.loc[i, 'underscore_zonename']
 
-        # Find the specific program for this zone/space
+        # The program of this zone or space, by its whole name: the name of a zone can be part of that of another
+        # ('Block1_Zone1' in 'Block1_Zone10'), whose program would be changed instead
         program = [p for p in building.idfobjects['EnergyManagementSystem:Program']
-                   if 'set_zone_input_data' in p.Name and zonename.lower() in p.Name.lower()]
+                   if p.Name.lower() == f'set_zone_input_data_{zonename}'.lower()]
 
         if program:
             # Update the lines corresponding to adaptive coefficients (the EMS variables keep the names of accim 0.x)

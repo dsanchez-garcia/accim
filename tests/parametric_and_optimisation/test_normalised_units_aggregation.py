@@ -438,9 +438,9 @@ def test_the_start_date_read_from_the_csv_files_gets_its_year_from_the_length_of
     assert hourly['datetime'].iloc[-1] == pd.Timestamp(f'{year + 1}-01-01 00:00')
 
 
-def test_hourly_methods_keep_their_default_start_date():
+def test_hourly_methods_read_the_start_date_from_the_files_by_default():
     for name in ('get_hourly_df', 'get_output_df', 'get_daily_df', 'get_monthly_df', 'get_runperiod_df'):
-        assert inspect.signature(getattr(ParametricSimulation, name)).parameters['start_date'].default == '2024-01-01 01'
+        assert inspect.signature(getattr(ParametricSimulation, name)).parameters['start_date'].default is None
         assert inspect.signature(getattr(OptimisationSimulation, name)).parameters['start_date'].default is None
     assert inspect.signature(expand_to_hourly_dataframe).parameters['start_date'].default == '2024-01-01 01'
 
@@ -482,3 +482,25 @@ def test_labels_at_the_start_of_each_interval_and_daily_or_monthly_values_are_gr
     period_column = PERIOD_COLUMN[frequency]
     assert table[period_column].astype(str).tolist() == expected_periods
     assert table[HEATING].tolist() == expected_sums
+
+
+@pytest.mark.parametrize('values, repeated, reason', [
+    ([3.6e8, pd.NA], False, 'its values are not all numbers'),
+    ([3.6e8, 7.2e8], True, 'several columns have this name'),
+])
+def test_the_energy_columns_that_are_not_normalised_are_told(values, repeated, reason):
+    sim = ParametricSimulation(buildings=None, epws=['Seville.epw'], parameters_type=None, bypass_add_accis=True)
+    sim.building_floor_area = 100.0
+    table = pd.DataFrame({'Heating:Electricity': [3.6e8, 7.2e8], 'Cooling:Electricity': values,
+                          'Zone Air Temperature [C]': [20.0, 21.0]})
+    if repeated:
+        table = pd.concat([table, table[['Cooling:Electricity']]], axis=1)
+    sim.outputs_param_simulation = table
+
+    with pytest.warns(UserWarning, match='does not convert these energy columns') as caught:
+        sim.normalize_outputs(df_types=['parametric'])
+
+    said = str(caught[0].message)
+    assert f"'Cooling:Electricity' ({reason})" in said and 'Heating' not in said and 'Temperature' not in said
+    assert sim.outputs_param_simulation['Heating:Electricity_kWh/m2'].tolist() == [1.0, 2.0]
+    assert 'Cooling:Electricity' in sim.outputs_param_simulation.columns

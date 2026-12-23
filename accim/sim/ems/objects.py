@@ -8,6 +8,7 @@ from accim.sim.ems.programs import add_program, zone_variables
 from accim.sim.ems.static_setpoints import set_static_setpoint_variables
 from accim.sim.hvac.schedules import DESIGN_DAY_SCHEDULE, add_design_day_schedule
 from accim.sim.model import AccimModel
+from accim.sim.targets import begins_as_ems_name, sanitize_ems_name
 
 __all__ = [
     'ZONE_OUTPUT_VARIABLES',
@@ -328,7 +329,7 @@ def add_building_averages(model: AccimModel) -> None:
         # One sensor per zone: that of the zone if the model has it (the names of EMS objects are
         # case-insensitive), or a new one
         sensors = list(idf.idfobjects['EnergyManagementSystem:Sensor'])
-        all_names = {s.Name.upper() for s in sensors}
+        all_names = {str(s.Name).upper() for s in sensors} | {str(name).upper() for name in names}
         zone_sensors = {}
         for sensor in sensors:
             if sensor.OutputVariable_or_OutputMeter_Name.lower() == output.lower():
@@ -339,10 +340,14 @@ def add_building_averages(model: AccimModel) -> None:
             if sensor is not None:
                 model.log(f'Not added - {sensor} Sensor')
             else:
-                sensor = f'{zone}_{suffix}'
-                if sensor.upper() in all_names:
-                    raise ValueError(f'The EMS sensor {sensor} of the building average of {output} has the name of '
-                                     f'another EMS sensor of the model.')
+                # The zones without occupants, whose names nothing has checked: a valid name, and another number if an
+                # EMS variable has it ('SPACE5-1' and 'SPACE5_1', for instance)
+                base = sanitize_ems_name(zone)
+                base = f'{base if begins_as_ems_name(base) else "Z" + base}_{suffix}'
+                sensor, number = base, 1
+                while sensor.upper() in all_names:
+                    number += 1
+                    sensor = f'{base}_{number}'
                 idf.newidfobject('EnergyManagementSystem:Sensor', Name=sensor,
                                  OutputVariable_or_OutputMeter_Index_Key_Name=zone_orig,
                                  OutputVariable_or_OutputMeter_Name=output)

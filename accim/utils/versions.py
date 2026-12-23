@@ -13,6 +13,7 @@ from typing import Optional
 
 from accim._deprecation import accepts_legacy_kwargs
 from accim.constants import SUPPORTED_ENERGYPLUS_VERSIONS
+from accim.energyplus import find_energyplus, idd_path
 
 __all__ = [
     'get_idd_path_from_ep_version',
@@ -22,18 +23,17 @@ __all__ = [
 
 @accepts_legacy_kwargs({'EnergyPlus_version': 'energyplus_version'})
 def get_idd_path_from_ep_version(energyplus_version: str) -> str:
-    """The path of the IDD file of an EnergyPlus version in its default folder in Windows.
+    """The path of the IDD file of an EnergyPlus version, that of :func:`accim.energyplus.idd_path`.
 
     :param energyplus_version: The EnergyPlus version, such as '25.1'. (Its name was EnergyPlus_version before
         accim 1.0.0.)
     :return: The path, for instance 'C:/EnergyPlusV25-1-0/Energy+.idd', or 'not-supported' if accim does not support
-        the version. :func:`accim.energyplus.idd_path` also finds the installations in other folders.
+        the version.
     """
     version = str(energyplus_version).lower()
     if version not in SUPPORTED_ENERGYPLUS_VERSIONS:
         return 'not-supported'
-    major, minor = version.split('.')
-    return f'C:/EnergyPlusV{major}-{minor}-0/Energy+.idd'
+    return idd_path(version)
 
 
 def update_idf_version(
@@ -87,13 +87,16 @@ def update_idf_version(
         target_parts.append('0')
     target_str = "-".join(target_parts)
 
-    ep_dir = rf"C:\EnergyPlusV{target_str}"
+    # The versions whose third number is not 0, such as 9.0.1, are only in the folder of their installer
+    installation = find_energyplus('.'.join(target_parts[:2]), required=False) if target_parts[2] == '0' else None
+    ep_dir = str(installation) if installation is not None else rf"C:\EnergyPlusV{target_str}"
     updater_dir = os.path.join(ep_dir, "PreProcess", "IDFVersionUpdater")
 
     if not os.path.exists(updater_dir):
         raise FileNotFoundError(
             f"Could not find the updater directory: {updater_dir}\n"
-            f"Please ensure EnergyPlus {ep_version_target} is installed on the C: drive."
+            f"Please ensure EnergyPlus {ep_version_target} is installed on the C: drive, or set the "
+            f"environment variable ACCIM_ENERGYPLUS_DIR to the folder where it is installed."
         )
 
     # =========================================================================

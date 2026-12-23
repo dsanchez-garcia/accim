@@ -428,16 +428,14 @@ def test_run_ep_runs_in_the_current_process_with_0_processes(run_folder, monkeyp
                         lambda jobs, processes=2: calls.append(processes) or ['results'])
     assert run.run_ep(only_accim_idfs=True, confirm=True, processes=0, backend='api') == ['results']
     assert calls == [0]
-    # With the EMS backend, eppy runs each simulation in the current process instead of a pool of processes
+    # With the EMS backend too (accim.run._simulations.run_all)
     ran = []
-    monkeypatch.setattr(run, 'runIDFs', lambda runs, processes: ran.append(('pool', processes)))
-    monkeypatch.setattr(run, '_run_idfs_in_this_process', lambda runs: ran.append(('current', len(runs))))
-    monkeypatch.setattr(run, 'IDF', lambda idf, epw: SimpleNamespace(
-        idfname=str(run_folder / idf), idfobjects={'version': [SimpleNamespace(Version_Identifier='25.1')]}))
+    monkeypatch.setattr(run, 'run_all', lambda simulations, total, processes: ran.append((total, processes)))
+    monkeypatch.setattr(run, 'find_energyplus', lambda version: run_folder)
     monkeypatch.setattr(run, 'get_iddfile_from_idfs', lambda names: None)
     run.run_ep(only_accim_idfs=True, confirm=True, processes=0, energyplus_version='auto')
     run.run_ep(only_accim_idfs=True, confirm=True, processes=2, energyplus_version='auto')
-    assert ran == [('current', 1), ('pool', 2)]
+    assert ran == [(1, 0), (1, 2)]
 
 
 _IN_THIS_PROCESS = """
@@ -475,7 +473,7 @@ def test_both_backends_run_in_the_current_process(tmp_path, monkeypatch):
     api = subprocess.run([sys.executable, '-c', _IN_THIS_PROCESS, str(model), str(folder / 'weather.epw'),
                           str(tmp_path / 'api')], capture_output=True, text=True, cwd=str(REPO))
     assert api.returncode == 0, api.stderr[-3000:]
-    # The EMS of EnergyPlus through eppy, in this process
+    # The EMS of EnergyPlus, one simulation after the other
     monkeypatch.chdir(folder)
     run.run_ep(only_accim_idfs=True, confirm=True, processes=0, energyplus_version='auto')
     ems_results = pd.read_csv(folder / 'model[CS_INT EN16798[X[weather.csv')

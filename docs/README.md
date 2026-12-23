@@ -32,11 +32,12 @@ Revisada el 19/10/2026, con accim 0.8.2.
 - Cada push a `master` compila en Read the Docs (proyecto `accim`) las versiones `master` y
   `latest`, con lo que haya en el repositorio; tarda 4-5 minutos. No hay vistas previas de los pull
   requests: lo que se ve es lo que está en `master` o en una etiqueta.
-- Entorno (`.readthedocs.yaml`): Ubuntu 22.04 y Python 3.9. Instala accim desde el repositorio
-  (`pip install .`) y `docs/requirements.txt`. `conf.py` importa accim para leer la versión
+- Entorno (`.readthedocs.yaml`): Ubuntu 22.04 y Python 3.12 (3.9 hasta el 22/12/2026; el cambio no se
+  ha visto compilar aún en Read the Docs). Instala accim desde el repositorio (`pip install .`), con
+  sus dependencias, y `docs/requirements.txt`. `conf.py` importa accim para leer la versión
   (`accim.__version__`, que sale en los títulos) y los docstrings. Formatos: HTML, PDF y EPUB.
-- `docs/requirements.txt` es solo para Read the Docs (Python 3.9, `numpy<2`, `matplotlib<=3.7`): no
-  lo instales en tu Python.
+- `docs/requirements.txt` tiene solo los paquetes de Sphinx (hasta el 22/12/2026 fijaba `numpy<2` y
+  `matplotlib<=3.7`, que contradecían a `setup.py`: SALib 1.5.2 pide NumPy 2).
 - Versiones: `latest` (la de por defecto) y `master` siguen la rama `master`; las etiquetas `v0.7.5`
   a `v1.1.0` están activas, cada una con su HTML, PDF y EPUB, y aparecen en el menú de Read the Docs
   (abajo a la derecha de cada página). `stable` está desactivada: `/en/stable/` da 404.

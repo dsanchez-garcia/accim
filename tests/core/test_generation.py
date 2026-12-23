@@ -13,19 +13,22 @@ from pathlib import Path
 
 import pytest
 
+from accim.energyplus import idd_path
 from accim.sim.generation import (
     Combination,
     GenerationArguments,
     OutputIdfs,
+    check_combinations,
     combinations,
     output_name,
     set_combination,
+    valid_values,
 )
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE_IDF = (REPO / 'accim' / 'sample_files' / 'sample IDFs' / 'input_IDFs'
               / 'TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf')
-IDD_25_1 = Path('C:/EnergyPlusV25-1-0/Energy+.idd')
+IDD_25_1 = Path(idd_path('25.1'))
 
 
 def _air_conditioned(**kwargs):
@@ -40,6 +43,88 @@ def test_only_the_categories_of_each_comfort_standard_give_output_idfs():
     args = _air_conditioned(comfort_standard=[1, 2], category=[1, 80], comfort_mode=[3])
 
     assert [_key(c) for c in combinations(args)] == [(1, 1, 3, 0, None), (2, 80, 3, 0, None)]
+
+
+def test_the_categories_and_comfort_modes_of_a_comfort_standard():
+    # INT ASHRAE55 (2): the acceptability of 80 and 90 %; INT EN16798 (1): the categories 1 to 3
+    assert valid_values(2) == ([80, 90], [0, 1, 2, 3])
+    assert valid_values(1)[0] == [1, 2, 3]
+    # CHN GBT50785 Cold (4) only has setpoints for the comfort mode 3
+    assert valid_values(4) == ([1, 2], [3])
+
+
+def test_arguments_that_give_no_output_idf_are_an_error():
+    # The categories of INT ASHRAE55 are 80 and 90: before, AddAccis said that the number of output IDFs was going
+    # to be 0, and ended
+    args = _air_conditioned(comfort_standard=[2], category=[1], comfort_mode=[3])
+    combos = list(combinations(args))
+    assert combos == []
+
+    with pytest.raises(ValueError, match=r'No output IDF can be generated with comfort_standard=\[2\]: comfort '
+                                         r'standard 2 = INT ASHRAE55 has the categories \[80, 90\] and the comfort '
+                                         r'modes \[0, 1, 2, 3\], and category=\[1\] and comfort_mode=\[3\]\.'):
+        check_combinations(args, combos)
+
+
+@pytest.mark.parametrize('arguments, reason', [
+    # A number that is not that of a comfort standard was left out without a word
+    (dict(comfort_standard=[999]), r'\[999\] is not the number of a comfort standard'),
+    (dict(comfort_standard=[]), r'comfort_standard is an empty list'),
+    # The cause is not the category, which is valid
+    (dict(setpoint_tolerance_start=0.5, setpoint_tolerance_end=0.1),
+     r'setpoint_tolerance_start=0.5, setpoint_tolerance_end=0.1 and setpoint_tolerance_step=0.1 give no tolerance'),
+    (dict(hvac_mode=[1], ventilation_control=[2, 3]),
+     r'hvac_mode=\[1\] has natural ventilation only \(HVAC mode 1\), whose ventilation controls are 0 and 1, and '
+     r'ventilation_control=\[2, 3\]'),
+    (dict(hvac_mode=[2], ventilation_control=[0], max_wind_speed=[]), r'max_wind_speed is an empty list'),
+])
+def test_the_error_says_why_no_output_idf_can_be_generated(arguments, reason):
+    values = dict(comfort_standard=[1], category=[1], comfort_mode=[3])
+    values.update(arguments)
+    mixed_mode = 'hvac_mode' in values
+    args = GenerationArguments(**values) if mixed_mode else GenerationArguments.air_conditioned(**values)
+    combos = list(combinations(args))
+    assert combos == []
+
+    with pytest.raises(ValueError, match=r'No output IDF can be generated with comfort_standard=.*: ' + reason) as error:
+        check_combinations(args, combos)
+    # And not the categories of a comfort standard that has them
+    assert ('has the categories' in str(error.value)) is False
+
+
+def test_comfort_mode_2_of_comfort_standard_24_without_its_offset_is_told_by_the_combinations():
+    args = _air_conditioned(comfort_standard=[24], category=[80], comfort_mode=[2])
+    with pytest.warns(UserWarning, match='need set_offset'):
+        combos = list(combinations(args))
+    assert combos == []
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        check_combinations(args, combos)
+
+
+def test_a_comfort_standard_without_output_idfs_among_others_is_a_warning():
+    args = _air_conditioned(comfort_standard=[1, 2], category=[1], comfort_mode=[3])
+    combos = list(combinations(args))
+    assert [_key(c) for c in combos] == [(1, 1, 3, 0, None)]
+
+    with pytest.warns(UserWarning, match=r'No output IDF is generated for some of comfort_standard=\[1, 2\]: '
+                                         r'comfort standard 2 = INT ASHRAE55 has the categories \[80, 90\] and the '
+                                         r'comfort modes \[0, 1, 2, 3\], and category=\[1\] and '
+                                         r'comfort_mode=\[3\]\.'):
+        check_combinations(args, combos)
+    # A number that is not that of a comfort standard, among others that are
+    args = _air_conditioned(comfort_standard=[1, 999], category=[1], comfort_mode=[3])
+    with pytest.warns(UserWarning, match=r'\[999\] is not the number of a comfort standard'):
+        check_combinations(args, list(combinations(args)))
+    # Nothing to tell when every comfort standard gives output IDFs, nor with the setpoints based on the PMV
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        args = _air_conditioned(comfort_standard=[1, 2], category=[1, 80], comfort_mode=[3])
+        check_combinations(args, list(combinations(args)))
+        check_combinations(args, list(combinations(args, setpoint_type='pmv')), setpoint_type='pmv')
+        args = _air_conditioned(comfort_standard=[0], category=[1], comfort_mode=[3])
+        check_combinations(args, list(combinations(args)))
 
 
 def test_comfort_standard_0_has_no_category_or_comfort_mode():

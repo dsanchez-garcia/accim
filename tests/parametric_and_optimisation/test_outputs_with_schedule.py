@@ -218,6 +218,12 @@ def test_the_test_simulation_says_why_its_outputs_cannot_be_listed(tmp_path, mon
     assert available.variablereaderlist == [['BLOCK1:ZONE1', 'Zone Mean Air Temperature', 'Hourly'],
                                             ['BLOCK1:ZONE1', 'Zone Air Relative Humidity', 'Daily']]
     assert available.meterreaderlist == [] and not (tmp_path / 'available_outputs').exists()
+    # A folder that was there before keeps what it had: only the files of the test simulation are removed (before,
+    # the whole folder)
+    (tmp_path / 'results' / 'kept').mkdir(parents=True)
+    (tmp_path / 'results' / 'notes.txt').write_text('of the user')
+    print_available_outputs_mod(building, out_dir='results')
+    assert sorted(path.name for path in (tmp_path / 'results').iterdir()) == ['kept', 'notes.txt']
 
     # Those of one that it does not read: the error says why (until 2026-12-12, AttributeError: 'NoneType' object has
     # no attribute 'keys'), and the files of the test simulation stay
@@ -370,7 +376,9 @@ def test_a_study_whose_model_keeps_a_scheduled_output_that_besos_cannot_read_say
     assert _schedules(study.buildings[0]) == ['On']
     with pytest.raises(RuntimeError) as error:
         _run_study(study, tmp_path / 'results_scheduled')
-    message = str(error.value)
+    # Every simulation fails: the error of the study has that of the first one
+    message = str(error.value.__cause__)
+    assert str(error.value).startswith('All the simulations (2) failed.') and message in str(error.value)
     assert message.startswith('The results of the simulation cannot be read: besos could not read the ESO file of the '
                               'simulation (')
     assert 'Zone Mean Air Temperature [C] !Daily [Value,Min,Hour,Minute,Max,Hour,Minute],ON. That line' in message

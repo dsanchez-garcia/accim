@@ -487,8 +487,20 @@ def _simulation_ids(df: pd.DataFrame) -> pd.Series:
     raise KeyError("The hourly dataframe needs an 'hour' or 'datetime' column to identify simulations.")
 
 
-def _calendar(n_hours: int) -> pd.DataFrame:
-    """Month, day of year and hour of day for each hourly record of a non-leap year (hour-ending records)."""
+def _calendar(n_hours: int, data: Optional[pd.DataFrame] = None) -> pd.DataFrame:
+    """Month, day of year and hour of day for each hourly record (hour-ending records).
+
+    They are those of the column ``datetime`` of ``data``, a long hourly dataframe whose first rows are those of a
+    simulation, if its first ``n_hours`` values are consecutive hours; otherwise, those of a non-leap year from 1
+    January. A series whose first value is at midnight has the start of each hour, not its end.
+    """
+    if data is not None and 'datetime' in data.columns and len(data) >= n_hours > 0:
+        times = pd.DatetimeIndex(pd.to_datetime(data['datetime'].iloc[:n_hours]))
+        if (np.diff(times.to_numpy()) == np.timedelta64(1, 'h')).all():
+            if times[0] != times[0].normalize():
+                times = times - pd.Timedelta(hours=1)
+            return pd.DataFrame({'month': times.month, 'day_of_year': times.day_of_year, 'hour_of_day': times.hour,
+                                 'timestamp': times})
     h = np.arange(n_hours)
     hours_per_year = 8760
     doy = (h % hours_per_year) // 24 + 1
@@ -997,7 +1009,7 @@ class HourlyPlottingMixin:
         def indicators_of(frame: pd.DataFrame, epw_value, area) -> dict:
             out = {}
             n = len(frame)
-            cal = _calendar(n)
+            cal = _calendar(n, frame)
             if occupied is None:
                 mask = np.ones(n, bool)
             elif callable(occupied):
@@ -1396,9 +1408,10 @@ class HourlyPlottingMixin:
                     ax.grid(False)
                     ax.set_yticks([0, 6, 12, 18, 23])
                     if n_days >= 365:
-                        starts = np.cumsum((0,) + MONTH_DAYS[:-1]) + 1
-                        ax.set_xticks(starts)
-                        ax.set_xticklabels(MONTH_INITIALS)
+                        cal = _calendar(n_days * 24, data)
+                        starts = np.flatnonzero((cal['timestamp'].dt.day == 1) & (cal['hour_of_day'] == 0))
+                        ax.set_xticks(starts // 24 + 1)
+                        ax.set_xticklabels([MONTH_INITIALS[month - 1] for month in cal['month'].iloc[starts]])
                     if unit == '°C':
                         stat, text = float(np.nanmean(vals)), f'mean {np.nanmean(vals):.1f} °C'
                     elif unit.startswith('kWh'):
@@ -1567,17 +1580,21 @@ class HourlyPlottingMixin:
         clab, cols = self._hp_cases(data, frame, col, col_labels, col_order, 'plot_hourly_period')
         area = self._hp_floor_area(data.iloc[:1], floor_area)
         area = float(area.iloc[0]) if isinstance(area, pd.Series) else area
-        calendar = _calendar(int(frame.groupby('_sim')['_h'].max().max()) + 1)
+        calendar = _calendar(int(frame.groupby('_sim')['_h'].max().max()) + 1, data)
         windows = {}
         for c in cols:
             st = start.get(c) if isinstance(start, dict) else start
             if st is not None:
                 if isinstance(st, str):
                     mm, dd = (int(x) for x in st.split('-'))
-                    doy = int(np.sum(MONTH_DAYS[:mm - 1]) + dd)
+                    of_day = (calendar['month'] == mm) & (calendar['timestamp'].dt.day == dd)
                 else:
-                    doy = int(st)
-                windows[c] = (24 * (doy - 1), f'from {st}')
+                    of_day = calendar['day_of_year'] == int(st)
+                if not of_day.any():
+                    raise ValueError(f'plot_hourly_period: the simulations have no hours of the day {st!r}: they go '
+                                     f"from {calendar['timestamp'].iloc[0]:%m-%d} to "
+                                     f"{calendar['timestamp'].iloc[-1]:%m-%d}.")
+                windows[c] = (int(np.flatnonzero(of_day)[0]), f'from {st}')
                 continue
             if select is None:
                 raise ValueError('plot_hourly_period: give start or select.')
@@ -2822,7 +2839,7 @@ class HourlyPlottingMixin:
                                data_filter_on_empty, 'plot_monthly_distributions')
         frame, units, labels = self._hp_frame(data, {'v': variable}, zone_aggregation, energy_unit, False, None,
                                               'plot_monthly_distributions')
-        cal = _calendar(int(frame['_h'].max()) + 1)
+        cal = _calendar(int(frame['_h'].max()) + 1, data)
         frame['month'] = cal['month'].to_numpy()[frame['_h'].to_numpy()]
         plab, panels = self._hp_cases(data, frame, panel, panel_labels, panel_order, 'plot_monthly_distributions')
         clab, comps = self._hp_cases(data, frame, compare_by, compare_labels, compare_order,

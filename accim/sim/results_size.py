@@ -150,7 +150,8 @@ class SimulationSize:
 
     @property
     def kept(self) -> float:
-        """The files that :func:`accim.run.remove_files` keeps: the ESO and CSV files."""
+        """The files that :func:`accim.run.remove_files` keeps: the ESO and CSV files (it also keeps the EIO file, of
+        some tens of kilobytes, which is not counted here)."""
         return self.eso + self.csv
 
     @property

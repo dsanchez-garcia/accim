@@ -935,7 +935,7 @@ shows the other methods for output objects, for example to find and remove dupli
 **The m-n filter (custom model).** Independent ranges of the slope ``custom_slope`` and the
 intercept ``custom_intercept`` include many pairs that no published adaptive model has, such as a high slope with a
 high intercept.
-:meth:`~accim.parametric_and_optimisation.main.SimulationBase.set_mn_filter` restricts them to the
+:meth:`~accim.parametric_and_optimisation.sampling.SamplingMixin.set_mn_filter` restricts them to the
 band of the 56 linear adaptive models collected by Yao et al. (2022): the slope of the models is
 regressed on their intercept, and two lines parallel to the regression line bound the band. With
 the filter set, ``sampling_lhs`` draws the pairs inside the band; the other plans drop the pairs
@@ -976,7 +976,8 @@ compared with the same parameter values.
      - compare discrete alternatives, such as comfort models and categories
    * - ``sampling_full_factorial(level)``
      - ranges
-     - ``level`` values of each range, all combinations
+     - ``level`` values of each range (2 or more), evenly spaced from its minimum to its maximum, both
+       included; all combinations
      - regular grid of continuous parameters
    * - ``sampling_lhs(num_samples)``
      - ranges
@@ -1022,7 +1023,7 @@ Optimisation: the objectives
 In an optimisation, the parameters are usually ranges, and the readers of step 3 are the
 objectives. :meth:`~accim.parametric_and_optimisation.main.SimulationBase.set_problem` says whether
 each objective is minimised (``True``) or maximised (``False``), and which outputs are only
-reported:
+reported, those of ``add_outputs``:
 
 .. code-block:: python
 
@@ -1031,6 +1032,9 @@ reported:
     reported = [MeterReader(key_name=name, frequency='Hourly', func=sum_results, name=name)
                 for name in ['Heating:Electricity', 'Cooling:Electricity']]
     optim.set_problem(minimize_outputs=[True, True], add_outputs=reported)
+
+``None`` in ``minimize_outputs`` also makes an output of step 3 one that is only reported, and not an
+objective (``minimize_outputs=[True, None]``); at least one of them must be an objective.
 
 ``constraints`` and ``constraint_bounds`` are passed to the besos ``EPProblem``. An evaluation that
 meets the constraints dominates any that does not (as the algorithms of platypus compare them), so
@@ -1172,6 +1176,22 @@ and JSON). ``load_outputs_parametric`` and ``load_outputs_optimisation`` load it
 session, so the results can be analysed without simulating again (their sensitivity analysis also
 needs the parameters of the study in that session: see *Sensitivity analysis* below).
 
+**Failed simulations.** A simulation that fails does not stop the study: its row has empty outputs and
+the error in the column ``simulation_error``, which the results only have if some simulation failed,
+and a warning at the end says how many failed. In an optimisation, the algorithm takes that candidate
+for one much worse than the others. A ``RuntimeError`` is raised if all the simulations fail.
+``stop_at_first_failure=True`` raises the error of the first one instead (and the simulations of its
+batch are lost). After correcting the cause, the same call of ``run_parametric_simulation`` with
+``resume_from_checkpoint=True`` simulates only those that failed. To leave them out of the analysis:
+
+.. code-block:: python
+
+    if 'simulation_error' in results.columns:
+        results = results[results['simulation_error'].isna()]
+
+``run_sensitivity_analysis`` needs the outputs of all the rows of the plan, so it refuses the results
+with failed simulations.
+
 **Optimisation.** The algorithm runs separately for each weather file (and each model).
 ``evaluations`` stops it, but NSGA-II completes the current generation first, so it can simulate
 more cases; ``estimate_optimisation_sims`` gives the number before running. The results include
@@ -1214,7 +1234,8 @@ Energy per floor area
 
 :meth:`~accim.parametric_and_optimisation.analysis.AnalysisMixin.normalize_outputs` converts the
 energy columns from J to kWh/m², in place. The plotting methods also accept
-``normalize_per_m2=True``, which normalises only the plotted values: use one or the other.
+``normalize_per_m2=True``, which normalises only the plotted values: use one or the other. The floor
+area counts the multipliers of the zones and of the zone groups, as the meters of EnergyPlus do.
 
 Plots of the table of results
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1342,7 +1363,8 @@ accim.
 Decision support and sessions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- ``run_clustering`` groups the solutions into families (KMeans) by parameters or by objectives.
+- ``run_clustering`` groups the solutions into families (KMeans) by parameters or by objectives, and
+  returns them in a table with the column ``Cluster_ID``; the stored results do not change.
 - ``run_robustness_analysis`` simulates chosen solutions again with other weather files. It needs a
   session with the model, outputs and parameters of the study.
 - ``merge`` and ``merge_all`` join the results of several sessions, and ``compare_with`` checks

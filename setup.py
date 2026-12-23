@@ -1,7 +1,7 @@
+import re
 import setuptools
 from os import path
 # from setuptools.command.install import install
-import accim
 
 
 # class PostInstallCommand(install):
@@ -82,6 +82,11 @@ this_directory = path.abspath(path.dirname(__file__))
 with open(path.join(this_directory, 'README.md'), encoding='utf-8') as f:
     long_description = f.read()
 
+# The version, read from accim/__init__.py without importing accim: the package is not on the path of an isolated
+# build (pyproject.toml), and importing it would need its dependencies before they are installed
+with open(path.join(this_directory, 'accim', '__init__.py'), encoding='utf-8') as f:
+    VERSION = re.search(r"^__version__ = '([^']+)'", f.read(), re.MULTILINE).group(1)
+
 # The example files (accim/sample_files: notebooks, IDFs, EPWs, CSVs...) are
 # NOT shipped with the core 'accim' distribution. They are published as a
 # separate distribution, 'accim-samples', built by
@@ -96,7 +101,7 @@ TEST_PACKAGES = ['tests', 'tests.*']
 
 setuptools.setup(
     name='accim',
-    version=accim.__version__,
+    version=VERSION,
     description='Transforms PMV-based into adaptive setpoint temperature EnergyPlus building energy models',
     long_description=long_description,
     long_description_content_type='text/markdown',
@@ -134,6 +139,8 @@ setuptools.setup(
         'eppy>=0.5.63',
         'pycountry',
         'geopy',
+        # accim.data.epw_names.give_address asks OpenStreetMap with requests when geopy cannot reach it
+        'requests',
         'matplotlib',
         'numpy',
         'pandas',
@@ -159,7 +166,7 @@ setuptools.setup(
         # 'glob'
         ],
     extras_require={
-        'samples': [f'{SAMPLES_DIST_NAME}=={accim.__version__}'],
+        'samples': [f'{SAMPLES_DIST_NAME}=={VERSION}'],
         # The future weather files with pyfwg (accim.data.morphing.morph_epws(engine='pyfwg')), and the typical
         # meteorological years and EPW files of pyweatherfiles
         'weather': ['pyfwg>=0.4.0', 'pyweatherfiles'],

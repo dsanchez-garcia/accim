@@ -1,0 +1,54 @@
+name: Bug report
+description: Something in accim fails, or gives a result that looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. The versions and a script that shows the problem are what helps most to find it.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what you expected
+      description: The error message in full (the traceback), or the result that looks wrong and the one you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: script
+    attributes:
+      label: The script
+      description: >-
+        The shortest script that shows the problem, with the arguments of `AddAccis()`, `run_ep()`, `Table()` or the
+        function that fails. If it needs an IDF or an EPW file, attach them (as a zip), or say which sample file of
+        accim shows it.
+      render: python
+    validations:
+      required: true
+  - type: input
+    id: accim
+    attributes:
+      label: accim version
+      description: The output of `python -c "import accim; print(accim.__version__)"`
+    validations:
+      required: true
+  - type: input
+    id: energyplus
+    attributes:
+      label: EnergyPlus version
+      placeholder: "25.1"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and Python version
+      placeholder: Windows 11, Python 3.12
+    validations:
+      required: true
+  - type: textarea
+    id: energyplus_err
+    attributes:
+      label: The messages of EnergyPlus
+      description: >-
+        If a simulation fails, the last lines of its `.err` file (`<IDF>[<EPW>.err`, beside the IDF), which say why.
+      render: text

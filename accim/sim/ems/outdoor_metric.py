@@ -156,6 +156,9 @@ _ATG_WEIGHTS = (1, 0.8, 0.4, 0.2)
 _ATG_DIVISOR = 2.4
 #: The first of the global variables of the programs, which identifies their EnergyManagementSystem:GlobalVariable
 _FIRST_GLOBAL_VARIABLE = 'Tout_metric'
+#: The EMS variable that InitOutdoorMetric sets to 1 at the beginning of each environment: the zone sizing
+#: calculations run before it, so the variables of the programs have no value in them
+_STARTED_VARIABLE = 'OutdoorStarted'
 #: The EMS output variable of the metric of the zone that runs last (as the comfort temperature of the whole model)
 _OUTPUT = 'Tout_metric'
 #: The metrics whose programs begin with the values of the weather file, or with PMOT without it: rmot_alpha,
@@ -334,10 +337,23 @@ def zone_program_lines(zone: str, ring: int, initial_running_mean: Optional[floa
               'set Tout_metric = (OutdoorMidRange+'
               + '+'.join(f'{_weight(w)}Tmid_{k}' for k, w in enumerate(_ATG_WEIGHTS[1:], 1)) + f')/{_ATG_DIVISOR}',
               'else', 'set Tout_metric = PMOT', 'endif',
+              # In the zone sizing calculations, EnergyPlus runs the programs before InitOutdoorMetric, and the daily
+              # means have no value (finding RES-14 of the review of 2026-12-22: the systems were sized without
+              # setpoints): PMOT, the mean of the design day, with which all the daily means of a design day would be.
+              # The condition is not true without the value, and the lines of ELSE run
+              f'if {_STARTED_VARIABLE} == 1', f'set {_STARTED_VARIABLE} = 1',
+              'elseif (CustAST_metric > 1) && (CustAST_metric <> 6)', 'set Tout_metric = PMOT', 'endif',
               f'set {OUTPUT_PREFIX}{zone} = Tout_metric']
     # The outdoor metric of the regimes with their own (accim.sim.ems.custom_regimes)
     for number, spec in sorted((regime_metrics or {}).items()):
         lines += _regime_metric_lines(number, zone, spec, ring, monthly_means, mid_range_sensor)
+    calculated = [number for number, (code, _, _) in sorted((regime_metrics or {}).items())
+                  if code in _NEEDS_INITIAL_VALUES]
+    if calculated:
+        # As that of the zone, in the zone sizing calculations
+        lines += [f'if {_STARTED_VARIABLE} == 1', f'set {_STARTED_VARIABLE} = 1', 'else']
+        lines += [f'set {regime_metric_variable(number, zone)} = PMOT' for number in calculated]
+        lines.append('endif')
     return lines
 
 
@@ -437,7 +453,7 @@ def init_program_lines(zones: Sequence[str], ring: int = _MIN_RING_DAYS,
     :param regime_metrics: The outdoor metrics of the regimes of each zone with their own (see
         :func:`zone_program_lines`), ``{zone: {regime: (code, alpha, days)}}``; None for none.
     """
-    lines = (['set OutdoorInit = -1', 'set OutdoorDayClosed = 0', 'set OutdoorSum = 0', 'set OutdoorHours = 0']
+    lines = ([f'set {_STARTED_VARIABLE} = 1', 'set OutdoorInit = -1', 'set OutdoorDayClosed = 0', 'set OutdoorSum = 0', 'set OutdoorHours = 0']
              + [f'set Tday_{k} = 0' for k in range(1, ring + 1)]
              + [f'set Tmid_{k} = 0' for k in range(1, len(_ATG_WEIGHTS))])
     for zone in zones:
@@ -451,7 +467,7 @@ def global_variables(ring: int, zones: Sequence[str],
                      regime_metrics: Optional[Mapping[str, Mapping[int, tuple]]] = None) -> List[str]:
     """The EMS global variables of the programs (the inputs of the zones included, and the outdoor metrics of the
     regimes with their own, ``{zone: {regime: (code, alpha, days)}}``)."""
-    names = [_FIRST_GLOBAL_VARIABLE, *INPUTS, 'OutdoorInit', 'OutdoorDayClosed', 'OutdoorSum', 'OutdoorHours',
+    names = [_FIRST_GLOBAL_VARIABLE, *INPUTS, _STARTED_VARIABLE, 'OutdoorInit', 'OutdoorDayClosed', 'OutdoorSum', 'OutdoorHours',
              'OutdoorMax', 'OutdoorMin', 'OutdoorMonthlyMean']
     names += [f'Tday_{k}' for k in range(1, ring + 1)] + [f'Tmid_{k}' for k in range(1, len(_ATG_WEIGHTS))]
     for zone in zones:

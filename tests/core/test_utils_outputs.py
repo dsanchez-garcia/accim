@@ -190,10 +190,71 @@ def test_the_run_period_of_a_simulation_with_its_sizing_periods(tmp_path):
     assert len(csv) == (len(DESIGN_DAYS) + 75) * 144
     np.testing.assert_array_equal(data['Timestep'].iloc[:, 0].to_numpy(),
                                   csv[f'{TEMPERATURE}(TimeStep)'].to_numpy()[-75 * 144:])
-    # The dates alone take the winter design day, the day before, for the first day of the run period; the first
-    # date and time of the ESO file tells them apart
+    # The dates alone take the winter design day, the day before, for the first day of the run period; the eio
+    # file of the simulation, beside the CSV file, or the first date and time of the ESO file, tell them apart
     assert _eso_run_period_start(str(eso)) == ' 01/16  00:10:00'
-    assert len(read_csv_outputs(str(tmp_path / 'out' / 'run.csv'))['data']['Timestep']) == 76 * 144
+    kept_csv = str(tmp_path / 'out' / 'run.csv')
+    assert len(read_csv_outputs(kept_csv)['data']['Timestep']) == 75 * 144
+    (tmp_path / 'out' / 'run.eio').rename(tmp_path / 'out' / 'run.eio.away')
+    assert len(read_csv_outputs(kept_csv)['data']['Timestep']) == 76 * 144
+    assert len(read_csv_outputs(kept_csv, run_period_start=' 01/16  00:10:00')['data']['Timestep']) == 75 * 144
+    (tmp_path / 'out' / 'run.eio.away').rename(tmp_path / 'out' / 'run.eio')
     all_rows = read_eso_using_readvarseso(eso_file_path=str(eso), eplus_install_dir=str(_energyplus()),
                                           only_run_period=False)['data']
     assert len(all_rows['Timestep']) == (len(DESIGN_DAYS) + 75) * 144
+
+
+@pytest.mark.skipif(_energyplus() is None, reason='needs EnergyPlus 25.1')
+@pytest.mark.parametrize('folder', ['run', 'año 1', 'd' * 100 + '/' + 'e' * 80])
+def test_the_files_next_to_the_eso_file_are_not_changed(tmp_path, folder):
+    folder = tmp_path / folder
+    folder.mkdir(parents=True)
+    eso = folder / 'run.eso'
+    eso.write_text('Program Version,EnergyPlus, Version 25.1.0-68a4a7c774, YMD=2026.12.22 21:03\n'
+                   '1,5,Environment Title[],Latitude[deg],Longitude[deg],Time Zone[],Elevation[m]\n'
+                   '2,8,Day of Simulation[],Month[],Day of Month[],DST Indicator[1=yes 0=no],Hour[],StartMinute[],'
+                   'EndMinute[],DayType\n'
+                   '3,5,Cumulative Day of Simulation[],Month[],Day of Month[],DST Indicator[1=yes 0=no],DayType  '
+                   '! When Daily Report Variables Requested\n'
+                   '4,2,Cumulative Days of Simulation[],Month[]  ! When Monthly Report Variables Requested\n'
+                   '5,1,Cumulative Days of Simulation[] ! When Run Period Report Variables Requested\n'
+                   '6,1,Calendar Year of Simulation[] ! When Annual Report Variables Requested\n'
+                   '7,1,Environment,Site Outdoor Air Drybulb Temperature [C] !Hourly\n'
+                   'End of Data Dictionary\n1,RUN PERIOD 1,37.42,-5.88,1.00,34.00\n'
+                   '2,1, 7, 1, 0, 1, 0.00,60.00,Tuesday\n7,21.5\n2,1, 7, 1, 0, 2, 0.00,60.00,Tuesday\n7,20.5\n'
+                   'End of Data\n Number of Records Written=           4\n')
+    others = {'run.csv': 'that of the simulation', 'temp_readvars.rvi': 'mine', 'readvars.audit': 'mine'}
+    for name, text in others.items():
+        (folder / name).write_text(text)
+    for cleanup in (True, False):
+        data = read_eso_using_readvarseso(str(eso), eplus_install_dir=str(_energyplus()), cleanup=cleanup)['data']
+        assert data['Hourly'].iloc[:, 0].tolist() == [21.5, 20.5]
+        assert {path.name: path.read_text() for path in folder.iterdir() if path != eso} == others
+    # The CSV file is kept if it is asked for and there is none
+    (folder / 'run.csv').unlink()
+    read_eso_using_readvarseso(str(eso), eplus_install_dir=str(_energyplus()))
+    assert not (folder / 'run.csv').exists()
+    read_eso_using_readvarseso(str(eso), eplus_install_dir=str(_energyplus()), cleanup=False)
+    assert len(pd.read_csv(folder / 'run.csv')) == 2
+
+
+@pytest.mark.skipif(_energyplus() is None, reason='needs EnergyPlus 25.1')
+def test_more_outputs_than_255(tmp_path):
+    outputs = range(7, 407)
+    dictionary = ''.join(f'{number},1,ZONE{number},Zone Operative Temperature [C] !Hourly\n' for number in outputs)
+    values = ''.join(f'{number},{number / 10}\n' for number in outputs)
+    (tmp_path / 'run.eso').write_text(
+        'Program Version,EnergyPlus, Version 25.1.0-68a4a7c774, YMD=2026.12.22 21:03\n'
+        '1,5,Environment Title[],Latitude[deg],Longitude[deg],Time Zone[],Elevation[m]\n'
+        '2,8,Day of Simulation[],Month[],Day of Month[],DST Indicator[1=yes 0=no],Hour[],StartMinute[],EndMinute[],'
+        'DayType\n'
+        '3,5,Cumulative Day of Simulation[],Month[],Day of Month[],DST Indicator[1=yes 0=no],DayType  '
+        '! When Daily Report Variables Requested\n'
+        '4,2,Cumulative Days of Simulation[],Month[]  ! When Monthly Report Variables Requested\n'
+        '5,1,Cumulative Days of Simulation[] ! When Run Period Report Variables Requested\n'
+        '6,1,Calendar Year of Simulation[] ! When Annual Report Variables Requested\n'
+        f'{dictionary}End of Data Dictionary\n1,RUN PERIOD 1,37.42,-5.88,1.00,34.00\n'
+        f'2,1, 7, 1, 0, 1, 0.00,60.00,Tuesday\n{values}End of Data\n Number of Records Written=         401\n')
+    data = read_eso_using_readvarseso(str(tmp_path / 'run.eso'), eplus_install_dir=str(_energyplus()))['data']
+    assert data['Hourly'].shape == (1, 400)
+    assert data['Hourly'].iloc[0, -1] == pytest.approx(40.6)

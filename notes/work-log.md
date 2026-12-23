@@ -15,6 +15,74 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-22 and 23 — The fixes of the review, from the floor area on; in the branch `claude/review-fixes-2026-12-22`
+
+- **Objective**: the author said to fix everything that the review found, beginning with the floor area, to go on
+  without waiting for answers, and to use as many workers as needed.
+- **Affected files**: 167 files of the working tree changed (about 12,400 lines added and 21,000 removed) and 41 new ones.
+  Section 7 of [[code-review-2026-12-22.md]] has each fix with its files, its tests and what was left; the
+  entries are under `[Unreleased]` of `CHANGELOG.md`, and what changes for the user in section 9.5 of the
+  migration guide. By area: `accim/sim` (the floor area, the combinations without output IDFs, the encoding of
+  the models, the EMS names, `modify_accis`, the sizing with calculated outdoor metrics, the missing hook, the
+  faster writing); `accim/data` (`Table` cut into stages, with a reader of the CSV files of both EnergyPlus and
+  ReadVarsESO; the names of the EPW files in two steps; the morphing on copies); `accim/run` (threads that launch
+  EnergyPlus, process trees that end with the call); `accim/gui`; `accim/parametric_and_optimisation`
+  (`main.py` split into eleven modules, the study-integrity fixes); packaging, a workflow of GitHub, the
+  documentation and 26 notebook pages executed again.
+- **Finding or decision**:
+  - RES-01 does not depend on EnergyPlus: the programs divided the floor area by 2 to make up for a summed output
+    of January 2022, and accim 0.5.0 made the output an average and kept the division, so accim 0.5.0 to 1.1.0
+    report half the area and the energy per floor area of `Table` was twice the real one. Seen from end to end in
+    `research_paper_case_study`: 421.76 kWh/m2 in the page of before, 210.88 kWh/m2 now, with the same simulations.
+  - RES-14 was a real defect too: with the outdoor metrics that the EMS calculates (comfort standards 9 and 23,
+    the custom model), the zones were sized without setpoints (7782 W of cooling for 4478 W).
+  - Each area was then given to a reviewer that had not written it. All five found defects, several of them
+    regressions of the fixes: the worst, in the reader of the CSV files of `Table` (it took the layout of
+    ReadVarsESO, and `run_ep` leaves the file that EnergyPlus writes itself, in the order of the dates), in the
+    runner (no CSV file with an accent in the temporary folder; EnergyPlus left running after the console
+    closed) and in the checkpoints of the parametric studies. All were fixed, each with a test.
+  - Decisions taken without the author, to be confirmed: `remove_files()` keeps the `.eio` files; `Table` corrects
+    the halved areas when the evidence is beside the CSV files and warns when it cannot check them; `Table` counts
+    the zones with multipliers as many times; `modify_accis` keeps the arguments that are not given; the zone
+    names that the EMS cannot use, and the models with bytes that eppy misreads, are errors.
+  - Left to the author: the version number, the rounding of the cooling setpoints (RES-13, a recorded decision),
+    the differences of some comfort standards with their sources ([[comfort-standards-check-2026-12-22.md]]),
+    the history and the unused files of the repository, and what of `notes/` stays public.
+- **Validation**: on drive C, in mirrors of the working tree. The final tree: 3,232 tests, 3,230 passed and 2
+  skipped (877 of the parametric module and 2,353 of the core), with one test run again after its fix and one
+  crash of the interpreter inside numba that did not happen again in three runs (section 7.9). The wheel builds
+  in isolation; Sphinx builds the documentation with no warning of a page. Not run: the workflow on GitHub, Read
+  the Docs, Linux and macOS, the Future Weather Generator.
+- **Next step**: the author reviews the branch (eight commits on `e5fbd295`, one for each area: the table at the
+  beginning of section 7 of the record) and merges it into master, where the workflow of GitHub and Read the Docs
+  will run for the first time with it; the notebook `using_morph_epws` is executed again where there is Java and
+  the Future Weather Generator; the results kept of simulations with comfort standard 9 and autosized systems are
+  simulated again.
+
+## 2026-12-22 — Whole-package review at `e5fbd295`, and its record
+
+- **Objective**: the author asked for a complete review of accim and what can be improved, `accim/data` in
+  particular and without the constraint of keeping its way of use, and for a record of what was reviewed, so that
+  it is not reviewed again.
+- **Affected files**: `notes/code-review-2026-12-22.md` (new), `notes/README.md`, `notes/work-log.md`. No code,
+  no test, no page of the documentation.
+- **Finding or decision**: the record is [[code-review-2026-12-22.md]]: the coverage by area, the findings with
+  their evidence (measured, read, delegated or suspected), what is done well, the proposals and what was not
+  covered. The earlier reviews (`attachments/revision_v1.2.0_hallazgos.json`,
+  `attachments/autoauditoria_sesion2_v1.2.0.json`) checked the new code of 1.2.0 against its sources; this one
+  covers the inherited code, the structure, the packaging, the tests and the documentation. Its first finding
+  (RES-01): the EMS outputs `Zone Floor Area_<zone>` and `Zone Air Volume_<zone>` are half the values of the
+  `eio` file with EnergyPlus 9.4, 9.6, 25.1 and 26.2, so the kWh/m2 of `Table` are twice the real ones. Nothing
+  was decided or fixed: the findings wait for the author.
+- **Validation**: the experiments named in the record, all in `C:\accim_work` (the floor area in 236 zone
+  outputs and in three EnergyPlus versions, `Table` with and without the areas, `run_ep` from a script without
+  the `__main__` guard, `rename_epw_files`, a model in UTF-8, a combination that is not valid) and the build log
+  of Read the Docs. The test run of `tests/core` and `tests/parametric_and_optimisation` ended later: 2,575
+  passed, 9 failed, 5 skipped in 5 h 23 min; the 9 failures come from the versions of pandas, matplotlib and
+  pythermalcomfort of that environment (section 6 of the record).
+- **Next step**: the author says which findings to fix first. RES-01 needs one run of the sample model with
+  EnergyPlus 22.x to 24.x, which are not installed on that PC.
+
 ## 2026-12-22 — What was pending, with the author: two reports dropped, the answers of Ruiji Sun, the table with comfort standard 23, SALib 1.5.2, the relative humidity of the hooks and the figures of notebook 11 (branch `claude/salib-requirement-and-notebook-11`, on the PC of the author)
 
 - **Objective**: the author asked which tasks were pending, got the eight entries of [[../TODO.md]] and what was

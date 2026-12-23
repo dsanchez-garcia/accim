@@ -9,20 +9,39 @@ import os
 import shutil
 import tempfile
 import warnings
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
-from accim.energyplus import read_idf_version
+from accim.energyplus import csv_output_names, read_idf_version, remove_files_in_use
 from accim.sim.energyplus_api.controller import ErlController, Hook
 from accim.sim.energyplus_api.idf import prepare_for_api
 from accim.sim.energyplus_api.runtime import load_energyplus_api
 
-__all__ = ['SimulationResult', 'finish_hooks', 'kept_hooks', 'keeps_a_hook', 'prepare_hooks', 'run_simulation',
-           'run_simulations']
+__all__ = ['SimulationResult', 'check_main_guard', 'finish_hooks', 'kept_hooks', 'keeps_a_hook', 'prepare_hooks',
+           'run_simulation', 'run_simulations']
 
 PathLike = Union[str, os.PathLike]
+#: What to do when the processes of the simulations cannot import the script that starts them
+_MAIN_GUARD = ("Each simulation runs in a new Python process, which imports the script that starts it: put the call "
+               "under \"if __name__ == '__main__':\", or run the simulations one after the other in the current process "
+               "with processes=0.")
+#: In the process of a simulation of :func:`run_simulations`, the folder where it runs, which the process that waits for
+#: it makes and removes: if the simulation ends its process, its files are not lost
+_GIVEN_RUN_FOLDER: Optional[str] = None
+
+
+def check_main_guard() -> None:
+    """Raise an error in a process of ``multiprocessing`` that is importing the script that started it: a script that
+    runs simulations at its top level would run them again in each process.
+
+    :raises RuntimeError: In such a process, while it imports the script.
+    """
+    # The attribute with which multiprocessing refuses to start other processes there
+    if getattr(multiprocessing.current_process(), '_inheriting', False):
+        raise RuntimeError(f'The simulations cannot be run while a new process imports the script. {_MAIN_GUARD}')
 
 
 def finish_hooks(hooks: Sequence[Hook]) -> None:
@@ -58,6 +77,8 @@ class SimulationResult:
     :ivar exit_code: The exit code of EnergyPlus (0 if the simulation ended without fatal errors).
     :ivar environments: The number of environments (sizing periods and run periods) simulated.
     :ivar error: The error that stopped the simulation, as text, if any.
+    :ivar wrote_csv: Whether a simulation without errors wrote the CSV file of its outputs; None if it is not known,
+        or if the file is not asked for.
     """
 
     idf: str
@@ -68,6 +89,7 @@ class SimulationResult:
     environments: int = 0
     error: Optional[str] = None
     output_suffix: str = 'C'
+    wrote_csv: Optional[bool] = None
 
     @property
     def success(self) -> bool:
@@ -140,6 +162,9 @@ def run_simulation(
     :param verbose: True to print the messages of EnergyPlus.
     :param raise_errors: True to raise an error if the EMS programs fail or EnergyPlus ends with a fatal
         error; False to return it in the result.
+        The CSV files of a simulation that fails, which can be incomplete, are not written in the output folder, and those
+        that a simulation of before left there with the same names are removed; its other files (.err, .eso...) are
+        written.
     :param idf_writer: How eppy writes the copy of the model that EnergyPlus simulates (since accim 1.2.0):
         'eppy_units_table' (the default), with the units of the fields read from a table, which with eppy 0.6 writes
         the same file in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is.
@@ -181,7 +206,8 @@ def run_simulation(
     output_directory.mkdir(parents=True, exist_ok=True)
     output_prefix = output_prefix if output_prefix is not None else idf.stem
 
-    with tempfile.TemporaryDirectory(prefix='accim_api_') as folder:
+    folder = _GIVEN_RUN_FOLDER or _new_run_folder(output_directory)
+    try:
         # Each simulation runs in its own folder (ExpandObjects and ReadVarsESO write files with fixed names
         # there), and then its output files are moved to the output directory
         model_file = Path(folder) / 'model' / 'in.idf'
@@ -214,13 +240,22 @@ def run_simulation(
         finally:
             os.chdir(working_directory)
             api.state_manager.delete_state(state)
-        for file in run_folder.iterdir():
-            if file.is_file():
-                shutil.move(str(file), str(output_directory / file.name))
+        failed = controller.error is not None or exit_code != 0
+        [csv_file, *_] = csv_output_names(output_prefix, output_suffix)
+        wrote_csv = (run_folder / csv_file).is_file() if readvars and not failed else None
+        _move_outputs(run_folder, output_directory, output_prefix, output_suffix, failed)
+    finally:
+        if _GIVEN_RUN_FOLDER is None:
+            remove_files_in_use([folder])
     finish_hooks([*before_programs, *after_programs])
 
     result = SimulationResult(str(idf), None if epw is None else str(Path(epw).resolve()), str(output_directory),
-                              output_prefix, exit_code, controller.environments, output_suffix=output_suffix)
+                              output_prefix, exit_code, controller.environments, output_suffix=output_suffix,
+                              wrote_csv=wrote_csv)
+    if wrote_csv is False:
+        from accim.run._simulations import MissingCsvWarning, missing_csv_message
+
+        warnings.warn(missing_csv_message([output_prefix], 1), MissingCsvWarning, stacklevel=2)
     if controller.error is not None:
         result.error = f'{type(controller.error).__name__}: {controller.error}'
         if raise_errors:
@@ -231,6 +266,25 @@ def run_simulation(
         if raise_errors:
             raise RuntimeError(f'The simulation of {idf.name} failed: {result.error}')
     return result
+
+
+def _new_run_folder(output_directory: Path) -> str:
+    """A new folder where a simulation runs: in that of the temporary files, or, if its path has characters that are
+    not ASCII, with which ReadVarsESO opens no file (the name of the user, for instance), in the output folder."""
+    return tempfile.mkdtemp(prefix='accim_api_', dir=None if tempfile.gettempdir().isascii() else output_directory)
+
+
+def _move_outputs(run_folder: Path, output_directory: Path, prefix: str, suffix: str, failed: bool) -> None:
+    """Move the output files of a simulation to its output folder. If it failed, its CSV files, which can be
+    incomplete, are not moved, and those of a simulation of before are removed: they would be read as its results."""
+    for file in run_folder.iterdir() if run_folder.is_dir() else ():
+        if file.is_file() and not (failed and file.suffix.lower() == '.csv'):
+            shutil.move(str(file), str(output_directory / file.name))
+    if failed:
+        left = remove_files_in_use(output_directory / name for name in csv_output_names(prefix, suffix))
+        if left:
+            warnings.warn(f'The simulation {prefix} failed, and these CSV files, which are not its results, could not '
+                          f'be removed: {", ".join(left)}', RuntimeWarning, stacklevel=2)
 
 
 def kept_hooks(idf: PathLike) -> List[Hook]:
@@ -284,18 +338,70 @@ def warn_without_setpoint_hook(idfs: Iterable[PathLike], before_programs: Sequen
 
 
 def _run_job(job: Tuple[str, Optional[str], Mapping]) -> SimulationResult:
+    from accim.run._simulations import MissingCsvWarning
     from accim.sim.ems.hook_setpoints import MissingHookWarning
 
     idf, epw, kwargs = job
     try:
         with warnings.catch_warnings():
-            # run_simulations has warned of the models without their hook, once for all of them
+            # run_simulations warns of the models without their hook and of the simulations without their CSV files,
+            # once for all of them
             warnings.simplefilter('ignore', MissingHookWarning)
+            warnings.simplefilter('ignore', MissingCsvWarning)
             return run_simulation(idf, epw, raise_errors=False, **kwargs)
     except Exception as error:  # noqa: BLE001 (the error is returned with the result)
-        return SimulationResult(str(idf), epw, str(kwargs.get('output_directory') or Path(idf).parent),
-                                str(kwargs.get('output_prefix') or Path(idf).stem), -1,
-                                error=f'{type(error).__name__}: {error}')
+        directory = str(kwargs.get('output_directory') or Path(idf).parent)
+        prefix, suffix = str(kwargs.get('output_prefix') or Path(idf).stem), str(kwargs.get('output_suffix') or 'C')
+        # As in _move_outputs: those of a simulation of before are not the results of this one
+        remove_files_in_use(os.path.join(directory, name) for name in csv_output_names(prefix, suffix))
+        return SimulationResult(str(idf), epw, directory, prefix, -1, error=f'{type(error).__name__}: {error}',
+                                output_suffix=suffix)
+
+
+def _start_process(folder: str) -> None:
+    """Prepare the process of a simulation: it runs in the folder given, where an empty file tells the process that
+    waits for it that it has begun."""
+    global _GIVEN_RUN_FOLDER
+    _GIVEN_RUN_FOLDER = folder
+    (Path(folder) / 'started').touch()
+
+
+def _run_job_in_new_process(job: Tuple[str, Optional[str], Mapping]) -> SimulationResult:
+    """Run a simulation in a process of its own, since a process can only load the API of one EnergyPlus version, and
+    an error inside the library of EnergyPlus can end the process. The files that it has written then, but for the CSV
+    files, are moved to the output folder.
+
+    :raises RuntimeError: If the process ends before it begins the simulation, as it does when it cannot import the
+        script that started it.
+    """
+    idf, epw, kwargs = job
+    output_directory = Path(kwargs.get('output_directory') or Path(idf).parent).resolve()
+    prefix, suffix = str(kwargs.get('output_prefix') or Path(idf).stem), str(kwargs.get('output_suffix') or 'C')
+    result = SimulationResult(idf, epw, str(output_directory), prefix, -1, output_suffix=suffix)
+    try:
+        output_directory.mkdir(parents=True, exist_ok=True)
+        folder = _new_run_folder(output_directory)
+    except OSError as error:
+        result.error = f'{type(error).__name__}: {error}'
+        return result
+    try:
+        executor = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context('spawn'),
+                                       initializer=_start_process, initargs=(folder,))
+        with executor:
+            try:
+                return executor.submit(_run_job, job).result()
+            except BrokenProcessPool as error:
+                if not os.path.exists(os.path.join(folder, 'started')):
+                    raise RuntimeError('The process of a simulation ended before the simulation, when it imported the '
+                                       f'script (its error is above). {_MAIN_GUARD}') from error
+        _move_outputs(Path(folder) / 'output', output_directory, prefix, suffix, failed=True)
+    finally:
+        remove_files_in_use([folder])
+    result.error = ('The process of the simulation ended without a result: EnergyPlus or a hook stopped it, or a hook '
+                    'could not be imported in it (its error, if any, is above)')
+    if os.path.isfile(result.err_file):
+        result.error += f'; see {result.err_file}'
+    return result
 
 
 def run_simulations(
@@ -304,6 +410,10 @@ def run_simulations(
     **kwargs,
 ) -> List[SimulationResult]:
     """Run simulations with the Python API of EnergyPlus, each one in its own process.
+
+    Each process imports the script that calls this function, so the call must be under
+    ``if __name__ == '__main__':``, unless ``processes`` is 0. A simulation whose process ends without a result does
+    not stop the others.
 
     :param jobs: (IDF, EPW) or (IDF, EPW, arguments of :func:`run_simulation`) of each simulation.
     :param processes: The number of simulations that run at the same time, each one in a new process; 0 runs them one
@@ -322,10 +432,13 @@ def run_simulations(
         keep are all made before the first simulation, which loads the library of the API.
     :return: The results, in the order of the jobs. The simulations that fail have an ``error``.
     :raises ValueError: If ``processes`` is negative.
+    :raises RuntimeError: If the processes cannot import the script that calls this function, which has the call
+        without ``if __name__ == '__main__':``.
     """
     if isinstance(processes, bool) or not isinstance(processes, int) or processes < 0:
         raise ValueError(f'processes must be an integer: the number of simulations that run at the same time, or 0 to '
                          f'run them in the current process, not {processes!r}.')
+    check_main_guard()
     prepared = []
     for job in jobs:
         idf, epw = str(job[0]), (None if job[1] is None else str(job[1]))
@@ -357,16 +470,21 @@ def run_simulations(
         prepare_hooks([hook for hooks in made.values() for hook in hooks or ()])
         results = [_run_job(job) for job in prepared]
     else:
-        context = multiprocessing.get_context('spawn')
-        try:
-            # A new process for each simulation, since a process can only load the API of one EnergyPlus version
-            executor = ProcessPoolExecutor(max_workers=processes, mp_context=context, max_tasks_per_child=1)
-        except TypeError:  # Python 3.10 and earlier
-            executor = ProcessPoolExecutor(max_workers=processes, mp_context=context)
-        with executor:
-            results = list(executor.map(_run_job, prepared))
+        # Each thread waits for the process of a simulation
+        with ThreadPoolExecutor(max_workers=processes) as threads:
+            futures = [threads.submit(_run_job_in_new_process, job) for job in prepared]
+            try:
+                results = [future.result() for future in futures]
+            except BaseException:
+                threads.shutdown(wait=False, cancel_futures=True)
+                raise
     failed = [r for r in results if not r.success]
     if failed:
         warnings.warn(f'{len(failed)} of {len(results)} simulations failed: '
                       + '; '.join(f'{Path(r.idf).name}: {r.error}' for r in failed[:5]), RuntimeWarning, stacklevel=2)
+    without_csv = [r.output_prefix for r in results if r.success and r.wrote_csv is False]
+    if without_csv:
+        from accim.run._simulations import MissingCsvWarning, missing_csv_message
+
+        warnings.warn(missing_csv_message(without_csv, len(results)), MissingCsvWarning, stacklevel=2)
     return results

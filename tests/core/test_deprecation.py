@@ -177,6 +177,23 @@ def test_change_adaptive_coeff_accepts_the_columns_of_accim_0x():
     assert program.Program_Line_2 == 'set adap_coeff_heating_Zone1_People = -0.2'
 
 
+def test_change_adaptive_coeff_changes_the_program_of_each_zone_only():
+    # The name of a zone can be part of that of another one ('Block1_Zone1' in 'Block1_Zone10'): before, the program
+    # was found by the names that contain that of the zone, and the first one was changed, so the coefficients of
+    # 'Block1_Zone1' went to the program of 'Block1_Zone10' when it came first
+    programs = [SimpleNamespace(Name=f'set_zone_input_data_{zone}', Program_Line_1='', Program_Line_2='')
+                for zone in ('Block1_Zone10', 'Block1_Zone1')]
+    building = SimpleNamespace(idfobjects={'EnergyManagementSystem:Program': programs})
+    df = pd.DataFrame({'adaptive_coefficient_cooling': [0.3], 'adaptive_coefficient_heating': [-0.2],
+                       'underscore_zonename': ['Block1_Zone1']}, index=['Block1:Zone1'])
+
+    apmv.change_adaptive_coeff(building, df)
+
+    assert programs[0].Program_Line_1 == '' and programs[0].Program_Line_2 == ''
+    assert programs[1].Program_Line_1 == 'set adap_coeff_cooling_Block1_Zone1 = 0.3'
+    assert programs[1].Program_Line_2 == 'set adap_coeff_heating_Block1_Zone1 = -0.2'
+
+
 def test_accepts_legacy_kwargs_only_renames_the_arguments_of_the_function():
     @accepts_legacy_kwargs({'oldName': 'new_name', 'otherOld': 'other_new'})
     def function(new_name=0):

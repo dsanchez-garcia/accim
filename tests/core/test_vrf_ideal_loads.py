@@ -10,12 +10,13 @@ from pathlib import Path
 
 import pytest
 
+from accim.energyplus import idd_path
 from accim.sim import accis, apmv
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE_IDF = (REPO / 'accim' / 'sample_files' / 'sample IDFs' / 'input_IDFs'
               / 'TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf')
-IDD_25_1 = Path('C:/EnergyPlusV25-1-0/Energy+.idd')
+IDD_25_1 = Path(idd_path('25.1'))
 IDEAL_LOADS = 'ZoneHVAC:IdealLoadsAirSystem'
 ADD_ACCIS_ARGS = dict(supply_air_temp_input_method='temperature difference', output_type='simplified',
                       output_frequencies=['hourly'], setpoint_type='temperature', verbose=False)

@@ -1,0 +1,23 @@
+name: Feature request
+description: A comfort model, an HVAC system, an output or another feature that accim lacks
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you need
+      description: What you want to do with accim, and what stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Sources
+      description: >-
+        For a comfort model or a standard, the publication with its equations and limits (title, authors, DOI), and
+        the building types and climates where it applies.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do meanwhile
+      description: The workaround, if there is one (for instance, the custom model of `AddAccis()`).

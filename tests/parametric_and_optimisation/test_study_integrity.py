@@ -1,0 +1,514 @@
+"""Tests of what a parametric study simulates and of what its tables of results keep.
+
+They pin that the values of the parameters and the plan are those asked for, that each task gets its own model, that
+the tables of results are not mixed, replaced or added up twice, that the parameters are never taken for energy, and
+that the calls only delete the files that they made. No simulation is run.
+"""
+import os
+import shutil
+import warnings
+from types import SimpleNamespace
+
+import matplotlib
+import numpy as np
+import pandas as pd
+import pytest
+
+matplotlib.use('Agg')
+
+import accim.parametric_and_optimisation.main as main_module
+from accim.parametric_and_optimisation import params_dicts
+from accim.parametric_and_optimisation.hourly_plotting import _calendar
+from accim.parametric_and_optimisation.main import OptimisationSimulation, ParametricSimulation
+
+# After accim, which makes besos importable in the recent versions of Python
+from besos.objectives import MeterReader
+from besos.parameters import CategoryParameter, Parameter, RangeParameter
+from besos.problem import Problem
+
+from .test_analysis_floor_area import DummySimulation, make_idf, obj
+from .test_normalisation_multi_idf import _DummyProblem, _fake_building, _new_parametric
+from .test_parametric_batch_checkpoint import _fake_worker, _make_lightweight_parametric
+
+
+# ------------------------------------------------------------------------------------- the parameters and the plan
+
+def test_the_options_of_the_parameters_are_not_rounded():
+    sim = _new_parametric()
+
+    sim.set_parameters(accis_params_dict={'custom_slope': [0.534, 0.3125], 'comfort_standard': [1, 2]})
+
+    options = {p.value_descriptors[0].name: p.value_descriptors[0].options for p in sim.parameters_list}
+    assert options == {'custom_slope': [0.534, 0.3125], 'comfort_standard': [1.0, 2.0]}
+
+
+def _ranges_session(*descriptors):
+    sim = _new_parametric()
+    sim.epws = ['Seville.epw']
+    sim.problem = Problem([Parameter(value_descriptors=d) for d in descriptors], ['out'])
+    sim.descriptors_has_range = True
+    return sim
+
+
+def test_the_full_factorial_plan_goes_from_the_minimum_to_the_maximum():
+    sim = _ranges_session(RangeParameter(0.1, 0.7, name='a'), RangeParameter(10, 20, name='b'))
+
+    sim.sampling_full_factorial(level=3)
+
+    plan = sim.parameters_values_df
+    assert plan['a'].tolist() == pytest.approx([0.1, 0.4, 0.7] * 3)
+    assert plan['b'].tolist() == [10.0] * 3 + [15.0] * 3 + [20.0] * 3
+    assert plan['a'].max() == 0.7
+
+
+def test_the_full_factorial_plan_has_each_option_of_a_category_once():
+    sim = _ranges_session(RangeParameter(0, 1, name='a'), CategoryParameter(options=['x', 'y', 'z'], name='c'))
+
+    sim.sampling_full_factorial(level=2)
+
+    assert list(zip(sim.parameters_values_df['a'], sim.parameters_values_df['c'])) == [
+        (0.0, 'x'), (1.0, 'x'), (0.0, 'y'), (1.0, 'y'), (0.0, 'z'), (1.0, 'z')]
+
+
+@pytest.mark.parametrize('level', [1, 0, 2.5, True, None])
+def test_the_full_factorial_plan_needs_two_levels(level):
+    with pytest.raises(ValueError, match='2 or more'):
+        _ranges_session(RangeParameter(0, 1, name='a')).sampling_full_factorial(level=level)
+
+
+# ---------------------------------------------------------------------------------------- the model of each task
+
+def test_each_task_gets_the_backup_of_its_own_idf(tmp_path, monkeypatch):
+    models = {}
+
+    def worker(*args, **kwargs):
+        models[args[3]] = os.path.basename(args[0])
+        return _fake_worker(*args, **kwargs)
+
+    monkeypatch.setattr(main_module, '_run_single_evaluation_worker', worker)
+    monkeypatch.setattr(pd.DataFrame, 'to_excel', lambda self, *args, **kwargs: None, raising=False)
+    names = ['new_office_v2', 'office_v2', 'office', 'office_pre_parametric']
+
+    def building(name):
+        def savecopy(path):
+            with open(path, 'w', encoding='utf-8') as file:
+                file.write('Version,9.6;\n')
+        return SimpleNamespace(idfname=f'{name}.idf', savecopy=savecopy, idfobjects={})
+
+    sim = _make_lightweight_parametric()
+    sim.buildings = [building(name) for name in names]
+    sim.building = sim.buildings[0]
+    sim.parameters_values_df = pd.DataFrame({'x': [1] * 4, 'idf': names})
+
+    sim.run_parametric_simulation(out_dir=str(tmp_path), processes=1, keep_dirs=False)
+
+    assert set(models) == set(names)
+    for name in names:
+        assert models[name].startswith(f'accim_idf_backup_{name}_pre_parametric_2'), (name, models[name])
+
+
+# ------------------------------------------------------------------------------------------ the tables of results
+
+ENERGY = 'Heating:Electricity [J](Hourly)'
+
+
+def _hourly(xs, values, days=1):
+    hours = 24 * days
+    return pd.concat([pd.DataFrame({
+        'x': x, 'epw': 'Seville', 'hour': np.arange(1, hours + 1),
+        'datetime': pd.date_range('2023-01-31 01:00', periods=hours, freq='h'), ENERGY: value,
+    }) for x, value in zip(xs, values)], ignore_index=True)
+
+
+def _session_with_hourly(xs, values, **kwargs):
+    sim = _new_parametric()
+    sim.parameters_list = [SimpleNamespace(name='x')]
+    sim.outputs_param_simulation_hourly = _hourly(xs, values, **kwargs)
+    return sim
+
+
+def test_the_repeated_cases_are_not_added_up():
+    sim = _session_with_hourly([1, 1, 2], [1.0, 1.0, 5.0], days=2)
+
+    monthly = sim.get_monthly_df()
+    total = sim.get_runperiod_df()
+
+    # As in the table of results, one row for each repetition
+    assert monthly[['x', ENERGY]].to_numpy().tolist() == [[1, 24.0], [1, 24.0], [1, 24.0], [1, 24.0],
+                                                          [2, 120.0], [2, 120.0]]
+    assert monthly['month'].astype(str).tolist() == ['2023-01', '2023-02'] * 3
+    assert total[['x', ENERGY]].to_numpy().tolist() == [[1, 48.0], [1, 48.0], [2, 240.0]]
+    assert list(total.columns) == ['x', 'epw', ENERGY]
+
+
+def test_the_numbers_of_hours_are_added_up_and_the_ppd_is_averaged():
+    columns = {
+        'Z1:PPD Weighted Hours [H](Hourly)': 'sum',
+        'Block1_Zone1_PPD Weighted Hours (h)': 'sum',
+        'Facility Time Not Comfortable Rate [hr](Hourly)': 'sum',
+        'Generated Electricity [J](Hourly)': 'sum',
+        'Generated Electricity [kWh/m2](Hourly)': 'sum',
+        'Z1:Zone Thermal Comfort Fanger Model PPD [%](Hourly)': 'mean',
+        'Zone Operative Temperature [C](Hourly)': 'mean',
+        'Cooling Rate [W](Hourly)': 'mean',
+    }
+
+    assert ParametricSimulation._build_default_aggregation_map(list(columns)) == columns
+
+
+def test_a_new_run_discards_the_hourly_table_of_the_previous_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(main_module, '_run_single_evaluation_worker', _fake_worker)
+    monkeypatch.setattr(pd.DataFrame, 'to_excel', lambda self, *args, **kwargs: None, raising=False)
+    sim = _make_lightweight_parametric()
+    sim.outputs_param_simulation_hourly = _hourly([1], [1.0])
+    sim.get_monthly_df()
+    sim.parameters_values_df = pd.DataFrame({'x': [7]})
+
+    sim.run_parametric_simulation(out_dir=str(tmp_path), processes=1)
+
+    assert sim.outputs_param_simulation_hourly is None and sim.outputs_param_simulation_monthly is None
+    with pytest.raises(ValueError):
+        sim.get_monthly_df()
+
+
+def test_loading_results_discards_the_hourly_table_unless_it_is_loaded_too(tmp_path):
+    results, hourly = tmp_path / 'results.csv', tmp_path / 'hourly.pkl'
+    pd.DataFrame({'x': [7], 'epw': 'Seville', 'energy': [1.0]}).to_csv(results, index=False)
+    _hourly([7], [2.0]).to_pickle(hourly)
+
+    for arguments, expected in (({}, None), ({'hourly_pickle_path': str(hourly)}, 7)):
+        sim = _make_lightweight_parametric()
+        sim.outputs_param_simulation_hourly = _hourly([1], [1.0])
+        sim.get_monthly_df()
+        sim.load_outputs_parametric(csv_path=str(results), **arguments)
+        assert sim.outputs_param_simulation_monthly is None
+        if expected is None:
+            assert sim.outputs_param_simulation_hourly is None
+        else:
+            assert sim.outputs_param_simulation_hourly['x'].unique().tolist() == [expected]
+
+
+def test_the_optimisation_results_discard_the_hourly_table_of_the_previous_ones():
+    sim = OptimisationSimulation(buildings=None, epws=['Seville.epw'], parameters_type=None, bypass_add_accis=True)
+    sim.problem = _DummyProblem(['x'], ['energy'])
+    sim.outputs_optimisation_hourly = _hourly([1], [1.0])
+
+    sim._set_optimisation_outputs(pd.DataFrame({'x': [2], 'energy': [1.0], 'pareto-optimal': [True]}))
+
+    assert sim.outputs_optimisation_hourly is None
+
+
+def test_the_category_mapping_keeps_the_results_in_their_file(tmp_path):
+    sim = _session_with_hourly([1], [1.0])
+    sim.outputs_param_simulation = pd.DataFrame({'x': [1], 'epw': 'Seville', 'energy': [3.0]})
+    sim.outputs_param_simulation_filepath = str(tmp_path / 'results.csv')
+    pickle_path = tmp_path / 'results.pkl'
+    sim.outputs_param_simulation.to_pickle(pickle_path)
+    sim.set_category_mapping(epw_mapping_rules={'climate': {'warm': ['Seville']}})
+
+    sim.apply_category_mapping()
+
+    stored = pd.read_pickle(pickle_path)
+    assert stored['energy'].tolist() == [3.0] and stored['climate'].tolist() == ['warm']
+    assert 'datetime' not in stored.columns
+
+
+def test_the_clustering_does_not_change_the_stored_results(tmp_path):
+    sim = OptimisationSimulation(buildings=None, epws=['Seville.epw'], parameters_type=None, bypass_add_accis=True)
+    sim.problem = _DummyProblem(['x'], ['energy'])
+    sim.last_run_type = 'optimisation'
+    sim.outputs_optimisation = pd.DataFrame({'x': np.arange(6.0), 'energy': np.arange(6.0), 'epw': 'Seville',
+                                             'pareto-optimal': [True] * 4 + [False] * 2})
+    before = sim.outputs_optimisation.copy()
+
+    clusters = sim.run_clustering(n_clusters=2, out_dir=str(tmp_path))
+
+    assert len(clusters) == 4 and clusters['Cluster_ID'].nunique() == 2
+    pd.testing.assert_frame_equal(sim.outputs_optimisation, before)
+
+    # The simulations that failed have no objectives to cluster
+    sim.outputs_optimisation = before.assign(energy=[*range(5), np.nan], simulation_error=[None] * 5 + ['ValueError'])
+    clusters = sim.run_clustering(n_clusters=2, cluster_by='objectives', pareto_only=False, out_dir=str(tmp_path))
+    assert clusters.index.tolist() == [0, 1, 2, 3, 4]
+
+
+def test_a_resume_after_moving_the_results_folder(tmp_path, monkeypatch):
+    calls = []
+
+    def worker(*args, **kwargs):
+        calls.append(args[10]['x'])
+        return _fake_worker(*args, **kwargs)
+
+    monkeypatch.setattr(main_module, '_run_single_evaluation_worker', worker)
+    monkeypatch.setattr(pd.DataFrame, 'to_excel', lambda self, *args, **kwargs: None, raising=False)
+
+    def run(out_dir, **kwargs):
+        sim = _make_lightweight_parametric()
+        sim.parameters_values_df = pd.DataFrame({'x': [1, 2, 3]})
+        return sim.run_parametric_simulation(out_dir=str(out_dir), processes=1, batch_size=1, **kwargs)
+
+    run(tmp_path / 'a', checkpoint_every_batch=True)
+    (tmp_path / 'a').rename(tmp_path / 'b')
+    calls.clear()
+    assert run(tmp_path / 'b', resume_from_checkpoint=True)['energy'].tolist() == [10.0, 20.0, 30.0]
+    assert calls == []
+
+    # A batch that was lost is simulated again
+    batches = [path for path in (tmp_path / 'b').rglob('*batch_00002*.pkl')]
+    assert len(batches) == 1
+    batches[0].unlink()
+    with pytest.warns(UserWarning, match='missing batch pickle'):
+        results = run(tmp_path / 'b', resume_from_checkpoint=True)
+    assert results['energy'].tolist() == [10.0, 20.0, 30.0]
+    assert calls == [2]
+
+
+# ------------------------------------------------------------------------------- the outputs that are only shown
+
+def _optimisation_session():
+    sim = OptimisationSimulation(buildings=None, epws=['Seville.epw'], parameters_type=None, bypass_add_accis=True)
+    sim.parameters_list = [Parameter(value_descriptors=RangeParameter(0, 1, name='x'))]
+    sim.sim_outputs = [MeterReader('Heating:Electricity', name='heating'),
+                       MeterReader('Cooling:Electricity', name='cooling')]
+    return sim
+
+
+def test_an_output_that_is_neither_minimised_nor_maximised_is_not_an_objective():
+    sim = _optimisation_session()
+
+    sim.set_problem(minimize_outputs=[None, False])
+
+    assert sim.problem.names('outputs') == ['cooling'] and sim.problem.minimize_outputs == [False]
+    assert [reader.name for reader in sim.problem.add_outputs] == ['heating']
+    assert [spec['key_name'] for spec in sim._serialize_problem_outputs()] == ['Cooling:Electricity']
+
+
+def test_an_optimisation_needs_an_objective():
+    with pytest.raises(ValueError, match='no objective'):
+        _optimisation_session().set_problem(minimize_outputs=[None, None])
+
+
+def test_a_parametric_study_reports_all_its_outputs():
+    sim = _new_parametric()
+    sim.parameters_list = [Parameter(value_descriptors=RangeParameter(0, 1, name='x'))]
+    sim.sim_outputs = _optimisation_session().sim_outputs
+
+    sim.set_problem(minimize_outputs=[None, None])
+
+    assert sim.problem.names('outputs') == ['heating', 'cooling']
+
+
+# ------------------------------------------------------------------------------------ parameters are never energy
+
+@pytest.mark.parametrize('attribute', ['accim', 'problem', 'attrs'])
+def test_the_parameters_are_never_energy(attribute):
+    name = 'adaptive_coefficient_cooling' if attribute == 'accim' else 'Heating system Gas share'
+    sim = _new_parametric()
+    sim.building_floor_area = 100.0
+    df = pd.DataFrame({name: [0.5, 1.0], 'Heating:Electricity': [3.6e8, 7.2e8], 'epw': 'Seville'})
+    if attribute == 'problem':
+        sim.problem = _DummyProblem([name], ['Heating:Electricity'])
+    elif attribute == 'attrs':
+        df.attrs['parameters_names'] = [name]
+
+    plotted, units = sim._normalise_plot_columns(
+        df.copy(), [name, 'Heating:Electricity'], normalize_per_m2=True, df_source='parametric')
+
+    assert units == {name: None, 'Heating:Electricity': 'kWh/m2'}
+    assert plotted[name].tolist() == [0.5, 1.0]
+    assert plotted['Heating:Electricity'].tolist() == [1.0, 2.0]
+
+    sim.outputs_param_simulation = df
+    sim.normalize_outputs(df_types=['parametric'])
+    assert sim.outputs_param_simulation[name].tolist() == [0.5, 1.0]
+    assert sim.outputs_param_simulation['Heating:Electricity_kWh/m2'].tolist() == [1.0, 2.0]
+
+
+def test_the_summary_of_the_results_takes_no_parameter_of_accim_for_energy():
+    sim = _new_parametric()
+    sim.outputs_param_simulation = pd.DataFrame(
+        {**{name: [1.0] for name in params_dicts.all_params}, 'custom_regime_1_cooling_offset': [1.0],
+         'Heating:Electricity': [1.0]})
+
+    assert sim.build_simulation_summary(df_source='parametric')['energy_columns'] == ['Heating:Electricity']
+
+
+# --------------------------------------------------------------------------------------- the files of other calls
+
+def _write_rdd_mdd(folder):
+    os.makedirs(folder, exist_ok=True)
+    for name in ('eplusout.rdd', 'eplusout.mdd', 'eplusout.eso'):
+        with open(os.path.join(folder, name), 'w', encoding='utf-8') as file:
+            file.write('new')
+
+
+@pytest.mark.parametrize('existing', [True, False])
+def test_the_discovery_of_the_outputs_keeps_the_files_that_were_there(tmp_path, monkeypatch, existing):
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / 'available_outputs'
+    if existing:
+        (folder / 'notes').mkdir(parents=True)
+        (folder / 'notes' / 'mine.txt').write_text('mine', encoding='utf-8')
+        (folder / 'mine.csv').write_text('mine', encoding='utf-8')
+        (folder / 'eplusout.rdd').write_text('old', encoding='utf-8')
+    monkeypatch.setattr('besos.eplus_funcs.run_building', lambda *args, **kwargs: _write_rdd_mdd(kwargs['out_dir']))
+    monkeypatch.setattr(main_module, 'get_rdd_file_as_df', lambda out_dir: pd.DataFrame(
+        {'key_value': ['*'], 'variable_name': [open(f'{out_dir}/eplusout.rdd').read()], 'frequency': ['hourly']}))
+    monkeypatch.setattr(main_module, 'get_mdd_file_as_df', lambda out_dir: pd.DataFrame(
+        {'meter_name': ['Heating:Electricity'], 'frequency': ['hourly']}))
+    sim = _new_parametric()
+    sim.buildings = [_fake_building('office_a.idf')]
+    monkeypatch.setattr(sim, '_prepare_reduced_testsim_building',
+                        lambda **kwargs: (sim.buildings[0], None), raising=False)
+    monkeypatch.setattr(sim, '_ensure_output_variable_dictionary_for_building', lambda **kwargs: None, raising=False)
+    monkeypatch.setattr(main_module, '_outputs_without_schedule', lambda building: warnings.catch_warnings())
+
+    outputs = sim.discover_available_outputs(prefer='rdd_mdd', refresh=True)
+
+    assert outputs['variables']['variable_name'].tolist() == ['new']
+    if existing:
+        assert (folder / 'mine.csv').exists() and (folder / 'notes' / 'mine.txt').exists()
+        assert not (folder / 'eplusout.eso').exists()
+    else:
+        assert not folder.exists()
+
+
+def test_the_default_discovery_of_the_outputs_keeps_the_files_that_were_there(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / 'available_outputs'
+    folder.mkdir()
+    (folder / 'mine.csv').write_text('mine', encoding='utf-8')
+
+    def list_outputs(building, out_dir, keep_out_dir, idf_writer):
+        _write_rdd_mdd(out_dir)
+        if not keep_out_dir:
+            shutil.rmtree(out_dir)
+        return SimpleNamespace(meterreaderlist=[], variablereaderlist=[])
+
+    monkeypatch.setattr(main_module, 'print_available_outputs_mod', list_outputs)
+    sim = _new_parametric()
+    sim.buildings = [_fake_building('office_a.idf')]
+    monkeypatch.setattr(sim, '_prepare_reduced_testsim_building',
+                        lambda **kwargs: (sim.buildings[0], None), raising=False)
+
+    sim.discover_available_outputs(refresh=True)
+
+    assert [path.name for path in folder.iterdir()] == ['mine.csv']
+
+
+# ------------------------------------------------------------------------ robustness, sensitivity and floor areas
+
+def _robustness_session(monkeypatch):
+    def set_evaluator(self, epw, out_dir, building=None):
+        os.makedirs(os.path.join(out_dir, 'BESOS_Output'), exist_ok=True)
+        factor = {'office_a': 1.0, 'office_b': 10.0}[self._get_floor_area_idf_name(building or self.building, 0)]
+
+        def df_apply(df, keep_input, keep_dirs):
+            return df.assign(**{'Heating:Electricity': factor * df['x'] * 3.6e6, 'Cooling:Electricity': 0.0})
+        return SimpleNamespace(df_apply=df_apply)
+
+    monkeypatch.setattr(ParametricSimulation, 'set_evaluator', set_evaluator)
+    sim = _new_parametric()
+    sim.buildings = [_fake_building('office_a.idf'), _fake_building('office_b.idf')]
+    sim.building = sim.buildings[0]
+    sim.problem = _DummyProblem(['x'], ['Heating:Electricity', 'Cooling:Electricity'])
+    sim.last_run_type = 'parametric'
+    return sim
+
+
+def test_the_robustness_analysis_simulates_each_solution_with_its_model(tmp_path, monkeypatch):
+    earlier = tmp_path / 'BESOS_Output_12'
+    earlier.mkdir()
+    (earlier / 'eplusout.csv').write_text('result', encoding='utf-8')
+    sim = _robustness_session(monkeypatch)
+    solutions = pd.DataFrame({'x': [1.0, 1.0, 2.0], 'idf': ['office_a', 'office_b', 'office_b']})
+
+    robustness = sim.run_robustness_analysis(solutions, ['Oslo.epw'], out_dir=str(tmp_path))
+
+    assert robustness[['Solution_ID', 'idf', 'Total_Energy_kWh']].to_numpy().tolist() == [
+        ['Sol_0', 'office_a', 1.0], ['Sol_1', 'office_b', 10.0], ['Sol_2', 'office_b', 20.0]]
+    # The folder of the evaluators is deleted, and that of an earlier run is not
+    assert (earlier / 'eplusout.csv').exists() and not (tmp_path / 'BESOS_Output').exists()
+
+    with pytest.raises(ValueError, match=r"not loaded: \['office_z'\]"):
+        sim.run_robustness_analysis(solutions.assign(idf='office_z'), ['Oslo.epw'], out_dir=str(tmp_path))
+
+
+def test_the_sensitivity_analysis_warns_about_the_results_of_several_cases(monkeypatch):
+    from SALib.sample import morris
+
+    plan = {'num_vars': 2, 'names': ['x', 'y'], 'bounds': [[0, 1], [0, 1]]}
+    samples = pd.DataFrame(morris.sample(plan, 4, seed=1), columns=['x', 'y'])
+    sim = _new_parametric()
+    sim.last_run_type = 'parametric'
+    sim.problem = _DummyProblem(['x', 'y'], ['energy'])
+    monkeypatch.setattr(sim, '_get_salib_problem', lambda: plan, raising=False)
+    cases = [samples.assign(epw=epw, idf='a', energy=samples['x']) for epw in ('Oslo', 'Seville')]
+
+    sim.outputs_param_simulation = pd.concat(cases, ignore_index=True)
+    with pytest.warns(UserWarning, match=r"several values of \['epw'\]"):
+        sim.run_sensitivity_analysis(method='morris')
+
+    sim.outputs_param_simulation = cases[0]
+    with warnings.catch_warnings():
+        warnings.filterwarnings('error', message='.*several values.*')
+        sim.run_sensitivity_analysis(method='morris')
+
+
+@pytest.mark.parametrize('mode, expected', [('all', 20.0 + 60.0 + 30.0), ('list', 60.0)])
+def test_the_floor_area_has_the_multipliers_of_the_zones(mode, expected):
+    idf = make_idf('a.idf', zones=['Z1', 'Z2', 'Z3'], floors={'Z1': 20.0, 'Z2': 10.0, 'Z3': 10.0})
+    idf.idfobjects['ZONE'] = [obj(Name='Z1', Multiplier=''), obj(Name='Z2', Multiplier=2),
+                              obj(Name='Z3', Multiplier=1)]
+    idf.idfobjects['ZONELIST'] = [obj(Name='Floors', Zone_1_Name='Z2', Zone_2_Name='Z3')]
+    idf.idfobjects['ZONEGROUP'] = [obj(Name='Group', Zone_List_Name='Floors', Zone_List_Multiplier=3)]
+
+    area = DummySimulation([idf]).set_building_floor_area(mode=mode, zones_list=['Z2'] if mode == 'list' else None)
+
+    assert area == pytest.approx(expected)
+
+
+# ------------------------------------------------------------------------------------ the calendar of the hours
+
+def test_the_calendar_of_the_hours_is_that_of_the_simulations():
+    leap = pd.DataFrame({'datetime': pd.date_range('2024-01-01 01:00', periods=8784, freq='h')})
+    summer = pd.DataFrame({'datetime': pd.date_range('2023-07-01 01:00', periods=48, freq='h')})
+
+    calendar = _calendar(8784, leap)
+    assert calendar['month'].iloc[-1] == 12 and calendar['day_of_year'].iloc[-1] == 366
+    assert (calendar['month'] == 2).sum() == 29 * 24
+    assert _calendar(48, summer)['month'].unique().tolist() == [7]
+    assert _calendar(48, summer)['hour_of_day'].tolist() == list(range(24)) * 2
+    # Without times, those of a standard year
+    assert _calendar(8760)[['month', 'day_of_year', 'hour_of_day']].iloc[-1].tolist() == [12, 365, 23]
+
+
+def test_the_warning_filters_of_a_simulation_end_with_it(monkeypatch):
+    monkeypatch.setattr('accim.utils.get_building', lambda path: (_ for _ in ()).throw(ValueError('no model')))
+    before = list(warnings.filters)
+
+    with pytest.raises(ValueError, match='no model'):
+        main_module._run_single_evaluation_worker('a.idf', 'a.epw', 'a', 'a', '.', ['x'], ['y'], [], [], [], {'x': 1},
+                                                  False, True, None, 'keep')
+
+    assert warnings.filters == before
+
+
+def test_the_valid_combinations_have_only_the_comfort_modes_with_setpoints():
+    # CHN Yang (6) has setpoints for the comfort modes 2 and 3 only, and IND Dhaka (11) for 1, 2 and 3: before, their
+    # other comfort modes were given as valid, and EnergyPlus stopped in the first timestep of their simulations
+    from accim.parametric_and_optimisation.funcs_for_besos import param_accis
+    from accim.sim.ems.setast import has_setpoints
+    from accim.sim.generation import valid_values
+
+    valid = param_accis.get_valid_param_combinations()
+
+    assert valid[6] == [[80, 90], [2, 3]]
+    assert valid[11] == [[80, 90], [1, 2, 3]]
+    assert valid[1] == [[1, 2, 3], [0, 1, 2, 3]] and valid[0] == [['n/a'], ['n/a']]
+    for comfort_standard, (categories, comfort_modes) in valid.items():
+        if comfort_standard in range(1, 24):
+            assert comfort_modes and all(has_setpoints(comfort_standard, mode) for mode in comfort_modes)
+            # As AddAccis, which generates no output IDF for the others
+            assert [categories, comfort_modes] == list(valid_values(comfort_standard)), comfort_standard
+

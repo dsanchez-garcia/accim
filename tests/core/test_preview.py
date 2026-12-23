@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from accim.energyplus import find_energyplus
+from accim.energyplus import find_energyplus, idd_path
 from accim.sim.preview import (
     ENERGYPLUS_CEN15251_ALPHA,
     compute_setpoints,
@@ -75,7 +75,7 @@ def _temperatures(seed=1):
 #: The daily averages of each month of the .stat files of the tests (made up, far from those of Seville in winter)
 STAT_MEANS = [12.3, 14.6, 16.2, 18.4, 21.7, 25.9, 28.8, 28.4, 25.1, 20.6, 15.8, 12.9]
 #: The .stat file of the weather file of Golden (Colorado) of EnergyPlus 25.1, and its line 'Daily Avg'
-GOLDEN_STAT = Path('C:/EnergyPlusV25-1-0/WeatherData/USA_CO_Golden-NREL.724666_TMY3.stat')
+GOLDEN_STAT = Path(idd_path('25.1')).parent / 'WeatherData' / 'USA_CO_Golden-NREL.724666_TMY3.stat'
 GOLDEN_MEANS = [1.1, -1.3, 3.2, 8.4, 13.1, 18.8, 20.8, 21.5, 17.0, 9.4, 2.6, 1.8]
 
 

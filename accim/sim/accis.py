@@ -12,7 +12,9 @@ The ACCIS is an EnergyManagementSystem script that applies adaptive setpoint tem
   arguments of that model.
 """
 
+import codecs
 import functools
+import io
 import math
 import os
 import re
@@ -61,6 +63,7 @@ from accim.sim.ems.drift_limiter import INPUTS as DRIFT_INPUTS
 from accim.sim.ems.drift_limiter import DRIFT_MODES, WINDOW_WARNING
 from accim.sim.ems.drift_limiter import check_drift_arguments, check_window_width, drift_inputs, set_drift_limiter_code
 from accim.sim.ems.inputs import (
+    INPUT_VARIABLES,
     check_zone_arguments,
     input_programs,
     input_values,
@@ -121,9 +124,12 @@ from accim.sim.ems.static_setpoints import (
     has_static_setpoints,
 )
 from accim.sim.generation import (
+    NO_VENTILATION,
     GenerationArguments,
     OutputIdfs,
+    check_combinations,
     combinations,
+    generates_output_idf,
     hook_setpoints_arguments,
     hook_zone_arguments_errors,
     output_name,
@@ -137,9 +143,9 @@ from accim.sim.results_size import SIZE_COLUMNS, SimulationSize, estimate_simula
 from accim.sim.standards import COMFORT_STANDARDS, HOOK_COMFORT_STANDARDS, definition_of, hook_comfort_standard_error
 from accim.sim.targets import resolve_targets
 
-__all__ = ['AddAccis', 'IDF_WRITERS', 'active_idf_writer', 'add_accis_to_idf', 'addAccis', 'check_idf_writer',
-           'gen_outputs_df', 'load_idf', 'modify_accis', 'numbers_as_text', 'numbers_with_all_digits',
-           'units_from_table']
+__all__ = ['AddAccis', 'IDF_ENCODING', 'IDF_WRITERS', 'active_idf_writer', 'add_accis_to_idf', 'addAccis',
+           'check_idf_writer', 'check_that_eppy_reads', 'gen_outputs_df', 'lines_that_eppy_misreads', 'load_idf', 'modify_accis', 'numbers_as_text',
+           'numbers_with_all_digits', 'save_models_with_their_bytes', 'units_from_table']
 
 Number = Union[int, float]
 
@@ -210,6 +216,67 @@ def _amend_designbuilder_version(path: Union[str, os.PathLike]) -> None:
             file.write(data.replace(b'Version, 9.4.0.002', b'Version, 9.4'))
 
 
+def lines_that_eppy_misreads(path: Union[str, os.PathLike]) -> List[str]:
+    """The lines of an IDF file that eppy does not read as they are, each with its number.
+
+    eppy reads the files as ISO-8859-2, cuts their text into lines and strips their fields with the methods of
+    Python, for which two of the characters of that encoding are a line break (the byte 0x85) and a blank (0xA0). In a
+    file in UTF-8 those bytes are parts of letters: 'Å' has the first one (as many Polish, Cyrillic and Chinese
+    letters), and 'à' ends with the second one. A line with the first byte is cut in two wherever it is (in a comment
+    too, whose end becomes text of the model), and a name that ends with the second one loses it: the model that eppy
+    holds, and writes, is another one.
+
+    :param path: The IDF file.
+    :return: Those lines as 'line <number>: <text>'; an empty list if there are none.
+    """
+    with open(path, 'rb') as file:
+        data = file.read()
+    if b'\x85' not in data and b'\xa0' not in data:
+        return []
+
+    def text_of(line: bytes) -> str:
+        try:
+            return line.decode('utf-8').strip()
+        except UnicodeDecodeError:
+            return line.decode('cp1252', errors='replace').strip()
+
+    def cut_by_strip(field: bytes) -> bool:
+        # The last byte of a letter of UTF-8 at the end of a field
+        field = field.strip(b' \t\r')
+        if not field.endswith(b'\xa0'):
+            return False
+        try:
+            field.decode('utf-8')
+        except UnicodeDecodeError:
+            return False
+        return True
+
+    found = []
+    for number, line in enumerate(data.split(b'\n'), 1):
+        if b'\x85' in line or (b'\xa0' in line and any(cut_by_strip(field) for field in
+                                                      re.split(rb'[,;]', line.split(b'!', 1)[0]))):
+            found.append(f'line {number}: {text_of(line)}')
+    return found
+
+
+def check_that_eppy_reads(path: Union[str, os.PathLike]) -> None:
+    """Raise an error for an IDF file with lines that eppy does not read as they are
+    (:func:`lines_that_eppy_misreads`), instead of working on another model than that of the file.
+
+    :raises ValueError: With those lines.
+    """
+    lines = lines_that_eppy_misreads(path)
+    if lines:
+        more = f' and {len(lines) - 5} more' if len(lines) > 5 else ''
+        raise ValueError(
+            f'{os.path.basename(os.fspath(path))} has {len(lines)} line(s) that eppy, with which accim reads the '
+            f'models, does not read as they are: {"; ".join(lines[:5])}{more}. They have the byte 0x85, which eppy '
+            f'takes for a line break (it is part of letters such as Å, and of many Polish, Cyrillic and Chinese ones, in '
+            f'a file in UTF-8, and the ellipsis in the code page of Windows), or a name that ends with the byte 0xA0, '
+            f'which eppy takes for a blank (as à in UTF-8). Rename those objects, or take those characters out of the '
+            f'comments, in the model.')
+
+
 def load_idf(path: Union[str, os.PathLike], energyplus_version: str = 'auto'):
     """Read an IDF file with eppy, with the IDD of its EnergyPlus version.
 
@@ -220,15 +287,31 @@ def load_idf(path: Union[str, os.PathLike], energyplus_version: str = 'auto'):
     :param energyplus_version: 'auto' to take the version of the Version object of the file, or an EnergyPlus version,
         such as '25.1'.
     :return: The IDF object of eppy.
-    :raises ValueError: If eppy already reads the models of another EnergyPlus version in this Python session.
+    :raises ValueError: If eppy already reads the models of another EnergyPlus version in this Python session, if
+        the version given is not that of the Version object of the file, or if the file has lines that eppy does not
+        read as they are (:func:`check_that_eppy_reads`).
     :raises FileNotFoundError: If that EnergyPlus version is not installed (its IDD is needed).
     """
     from eppy.modeleditor import IDF
 
     _amend_designbuilder_version(path)
+    check_that_eppy_reads(path)
     version = normalise_energyplus_version(energyplus_version)
     if version == 'auto':
         version = read_idf_version(path)
+    else:
+        try:
+            of_file = read_idf_version(path)
+        except ValueError:
+            # A file without a Version object: the version given is taken
+            of_file = None
+        if of_file is not None and of_file != version:
+            raise ValueError(
+                f'energyplus_version={energyplus_version!r}, but the Version object of '
+                f'{os.path.basename(os.fspath(path))} says EnergyPlus {of_file}: read with the IDD of another '
+                f"version, the fields of its objects would be taken for others. Give energyplus_version='auto' (or "
+                f'{of_file!r}), or update the file to EnergyPlus {version} with the IDFVersionUpdater of EnergyPlus.'
+            )
     idd = idd_path(version)
     if IDF.getiddname() is None:
         find_energyplus(version)  # FileNotFoundError, with the folders where accim looks for it, if not installed
@@ -240,6 +323,83 @@ def load_idf(path: Union[str, os.PathLike], energyplus_version: str = 'auto'):
             f'Python session for the models of other EnergyPlus versions.'
         )
     return IDF(str(path))
+
+
+#: The encoding with which accim makes eppy save the models: that with which eppy reads them (ISO-8859-2, in its
+#: ``EPlusInterfaceFunctions.eplusdata``), and latin-1, with which eppy saves by default, for the characters that the
+#: first one does not have (:func:`save_models_with_their_bytes`).
+IDF_ENCODING = 'accim-idf'
+_READ_ENCODING, _EPPY_ENCODING = 'iso-8859-2', 'latin-1'
+
+
+def _encode_idf(text: str, errors: str = 'strict') -> Tuple[bytes, int]:
+    """The bytes of the text of a model: each character as eppy read it from its file (ISO-8859-2) or, if that
+    encoding does not have it, as eppy would save it (latin-1); a character of neither is an error, as in eppy."""
+    try:
+        return text.encode(_READ_ENCODING), len(text)
+    except UnicodeEncodeError:
+        data = bytearray()
+        for character in text:
+            try:
+                data += character.encode(_READ_ENCODING)
+            except UnicodeEncodeError:
+                data += character.encode(_EPPY_ENCODING, errors)
+        return bytes(data), len(text)
+
+
+def _decode_idf(data, errors: str = 'strict') -> Tuple[str, int]:
+    return bytes(data).decode(_READ_ENCODING, errors), len(data)
+
+
+def _find_idf_codec(name: str):
+    if name.replace('-', '_') == IDF_ENCODING.replace('-', '_'):
+        return codecs.CodecInfo(_encode_idf, _decode_idf, name=IDF_ENCODING)
+    return None
+
+
+def save_models_with_their_bytes() -> None:
+    """Make eppy save the models so that the names that are not ASCII keep the bytes that they have in the file read.
+
+    eppy reads every model as ISO-8859-2 and saves it as latin-1 by default. A name with a character that those two
+    do not share stops the saving with ``UnicodeEncodeError``: any accent or 'ñ' of a model in UTF-8 (as OpenStudio
+    writes them), and the 'ñ', among others, of a model in the code page of Windows (as DesignBuilder writes them).
+    With :data:`IDF_ENCODING`, each character that was read from a file becomes the bytes that it was read from, so
+    the file saved has the names of the model read, in its encoding, which is how EnergyPlus reads them; and a
+    character that ISO-8859-2 does not have (the 'ñ' of a name given in Python, for instance) is saved in latin-1, as
+    eppy does. It applies to every model that eppy saves in the session (those of besos too), unless another encoding
+    is given. A model saved to a text file object (``io.StringIO``) gets its text as it is.
+
+    The names of the objects in the model that eppy holds are those of that reading: an 'ñ' of a file in UTF-8 is
+    there as two other letters ('Ă±'), and that of a file in the code page of Windows as 'ń'. The arguments that name
+    objects of the model (the zones of ``zone_arguments``, a schedule) must give them as accim lists them, which is as
+    eppy holds them, and not as they are typed.
+    """
+    from eppy.modeleditor import IDF
+
+    codecs.register(_find_idf_codec)
+    for name in ('save', 'saveas', 'savecopy'):
+        method = getattr(IDF, name, None)
+        defaults = getattr(method, '__defaults__', None)
+        # Another version of eppy, with other defaults: its own saving
+        if defaults and defaults[-1] == _EPPY_ENCODING:
+            method.__defaults__ = defaults[:-1] + (IDF_ENCODING,)
+    eppy_save = IDF.save
+    if getattr(eppy_save, '__defaults__', None) and eppy_save.__defaults__[-1] == IDF_ENCODING \
+            and not getattr(eppy_save, 'accim_text_files', False):
+
+        @functools.wraps(eppy_save)
+        def save(self, filename=None, lineendings='default', encoding=IDF_ENCODING):
+            # To a text file (io.StringIO), eppy writes the text that it gets back from the bytes: with UTF-8 it is
+            # the text of the model, whereas the bytes of a name given in Python would come back as other letters
+            if encoding == IDF_ENCODING and isinstance(filename, io.TextIOBase):
+                encoding = 'utf-8'
+            return eppy_save(self, filename, lineendings, encoding)
+
+        save.accim_text_files = True
+        IDF.save = save
+
+
+save_models_with_their_bytes()
 
 
 @contextmanager
@@ -401,6 +561,35 @@ def units_from_table(idf_writer: str = 'eppy_units_table'):
         _ACTIVE_IDF_WRITERS.pop()
 
 
+@contextmanager
+def _texts_kept(texts: Dict[Tuple[str, int], str]):
+    """A context in which eppy writes again the text of the objects that it has already written with the same values
+    (finding PERF-03 of the review of 2026-12-22): the output IDFs of a model of :class:`AddAccis` only differ in some
+    EMS programs, and writing all its objects for each of them took most of the time. The files are the same, byte by
+    byte.
+
+    :param texts: The texts already written, by the values of the object (their ``repr``: 1, 1.0 and '1' are different
+        texts) and its number of fields in the IDD; the context adds those that it writes. They must be written in the
+        same contexts of :func:`numbers_with_all_digits` and :func:`units_from_table`, with the same IDD.
+    """
+    from eppy.bunch_subclass import EpBunch
+
+    write = EpBunch.__repr__
+
+    def text_of(obj) -> str:
+        key = (repr(obj.obj), len(obj.objls))
+        text = texts.get(key)
+        if text is None:
+            text = texts[key] = write(obj)
+        return text
+
+    EpBunch.__repr__ = text_of
+    try:
+        yield
+    finally:
+        EpBunch.__repr__ = write
+
+
 class _UnitsTable:
     """``getunits`` of eppy 0.6 that reads the units of a field from a table of the fields of its IDD object, made
     the first time that a field of that IDD object is asked for (:func:`_units_of_fields`); eppy's own function
@@ -513,7 +702,16 @@ def _check_model_arguments(script_type, supply_air_temp_input_method, output_typ
     invalid = [f for f in output_frequencies if not isinstance(f, str) or f.lower() not in OUTPUT_FREQUENCIES]
     if invalid:
         raise ValueError(f'{invalid} are not valid output_frequencies. Valid values: {list(OUTPUT_FREQUENCIES)}.')
-    return output_type.lower(), output_frequencies, normalise_setpoint_type(setpoint_type)
+    setpoint_type = normalise_setpoint_type(setpoint_type)
+    if setpoint_type == 'pmv' and not script_type.startswith('vrf'):
+        # The Fanger thermostats are those of the VRF systems that accim adds: the model would keep its temperature
+        # thermostats, with the setpoints of the default inputs of the EMS, under the name of the PMV
+        raise ValueError(
+            f"setpoint_type='pmv' needs the VRF systems of accim (script_type 'vrf_ac' or 'vrf_mm'), not "
+            f"{script_type!r}: with the existing HVAC systems, the thermostats of the model control the "
+            f"temperature. For setpoints based on the PMV in a model with its own HVAC systems, see "
+            f"accim.sim.apmv.apply_pmv_setpoints().")
+    return output_type.lower(), output_frequencies, setpoint_type
 
 
 def _print_model_arguments(script_type, supply_air_temp_input_method, output_type, output_frequencies,
@@ -1592,6 +1790,7 @@ class AddAccis:
             return model
 
         combos = list(combinations(generation, setpoint_type))
+        check_combinations(generation, combos, setpoint_type)
         self._check_zone_arguments(models, generation, combos, mixed_mode)
         names = [output_name(stem, c, generation.name_suffix) for stem, _ in models for c in combos]
         self._log('The list of output IDFs is going to be:', *names,
@@ -1608,6 +1807,7 @@ class AddAccis:
         self._log('Generating the following output IDF files:')
         for stem, text in models:
             shared = None
+            texts: Dict[Tuple[str, int], str] = {}
             for combination in combos:
                 path = output_name(stem, combination, generation.name_suffix)
                 self._log(path)
@@ -1631,7 +1831,7 @@ class AddAccis:
                     apply_sun2026_setpoints(idf, **hook_arguments)
                 if has_setpoint_limits(idf):
                     warn_crossed_setpoint_limits(idf, epw)
-                with numbers_with_all_digits(), units_from_table(idf_writer):
+                with numbers_with_all_digits(), units_from_table(idf_writer), _texts_kept(texts):
                     idf.savecopy(path)
                 paths[os.path.basename(path)] = os.path.abspath(path)
         return paths
@@ -1763,34 +1963,44 @@ def _programs(idf) -> Dict[str, Any]:
     return {p.Name: p for p in idf.idfobjects['EnergyManagementSystem:Program']}
 
 
+#: The values that :func:`modify_accis` gives to the arguments that its first call after :func:`add_accis_to_idf` does
+#: not give (its defaults until accim 1.2.0, which every call gave)
+INITIAL_ARGUMENTS = dict(
+    category_cooling_offset=0, category_heating_offset=0, setpoint_accuracy=10000, custom_cooling_upper_limit=0,
+    custom_cooling_lower_limit=0, custom_heating_upper_limit=0, custom_heating_lower_limit=0, custom_slope=0,
+    custom_intercept=0, custom_cooling_offset=0, custom_heating_offset=0, cooling_season_start=121,
+    cooling_season_end=274, opening_factor_max_temp_diff=6, opening_factor_min_temp_diff=1, min_opening_factor=0.25,
+    ventilation_setpoint_offset=0, min_outdoor_temp_offset=50, max_wind_speed=50, setpoint_tolerance=0.1)
+
+
 @accepts_legacy_kwargs(DEPRECATED_ARGUMENT_NAMES, version='1.2.0')
 def modify_accis(
     idf,
     comfort_standard: Optional[int] = None,
     category: Optional[Number] = None,
-    category_cooling_offset: Number = 0,
-    category_heating_offset: Number = 0,
+    category_cooling_offset: Optional[Number] = None,
+    category_heating_offset: Optional[Number] = None,
     comfort_mode: Optional[Number] = None,
-    setpoint_accuracy: Number = 10000,
-    custom_cooling_upper_limit: Number = 0,
-    custom_cooling_lower_limit: Number = 0,
-    custom_heating_upper_limit: Number = 0,
-    custom_heating_lower_limit: Number = 0,
-    custom_slope: Number = 0,
-    custom_intercept: Number = 0,
-    custom_cooling_offset: Number = 0,
-    custom_heating_offset: Number = 0,
-    cooling_season_start: Union[int, str] = 121,
-    cooling_season_end: Union[int, str] = 274,
+    setpoint_accuracy: Optional[Number] = None,
+    custom_cooling_upper_limit: Optional[Number] = None,
+    custom_cooling_lower_limit: Optional[Number] = None,
+    custom_heating_upper_limit: Optional[Number] = None,
+    custom_heating_lower_limit: Optional[Number] = None,
+    custom_slope: Optional[Number] = None,
+    custom_intercept: Optional[Number] = None,
+    custom_cooling_offset: Optional[Number] = None,
+    custom_heating_offset: Optional[Number] = None,
+    cooling_season_start: Optional[Union[int, str]] = None,
+    cooling_season_end: Optional[Union[int, str]] = None,
     hvac_mode: Optional[int] = None,
     ventilation_control: Optional[int] = None,
-    opening_factor_max_temp_diff: Number = 6,
-    opening_factor_min_temp_diff: Number = 1,
-    min_opening_factor: Number = 0.25,
-    ventilation_setpoint_offset: Number = 0,
-    min_outdoor_temp_offset: Number = 50,
-    max_wind_speed: Number = 50,
-    setpoint_tolerance: Number = 0.1,
+    opening_factor_max_temp_diff: Optional[Number] = None,
+    opening_factor_min_temp_diff: Optional[Number] = None,
+    min_opening_factor: Optional[Number] = None,
+    ventilation_setpoint_offset: Optional[Number] = None,
+    min_outdoor_temp_offset: Optional[Number] = None,
+    max_wind_speed: Optional[Number] = None,
+    setpoint_tolerance: Optional[Number] = None,
     zone_arguments: Optional[Dict[str, Dict[str, Any]]] = None,
     custom_outdoor_metric: Optional[Union[str, int]] = None,
     custom_alpha: Optional[Number] = None,
@@ -1811,9 +2021,19 @@ def modify_accis(
     """Set the arguments of the ACCIS of an IDF object (one value of each argument of :class:`AddAccis`), in all
     its occupied zones or, with ``zone_arguments``, in some of them.
 
-    Each zone has its arguments in the EMS program SetInputData_<zone>. The comfort standard, category, comfort
-    mode, HVAC mode and ventilation control that are None keep their values. The setpoints are set in each timestep
-    by the subprograms of the comfort standard (SetAST_Master), so these arguments can also be changed later in
+    Each zone has its arguments in the EMS program SetInputData_<zone>. The arguments that are not given (None) keep
+    the values that each zone has: those of the last call, or those of the output IDF of :class:`AddAccis` (until accim
+    1.2.0, most of them went back to their defaults in every call). Two sets of values are not kept, since nobody gave
+    them: in the first call after :func:`add_accis_to_idf`, a zone whose inputs are still those of that function gets
+    the initial values of the arguments not given (:data:`INITIAL_ARGUMENTS`: a tolerance of 0.1 K, a minimum outdoor
+    temperature offset of 50 K, a custom model of zeros...), except the comfort standard, category, comfort mode, HVAC
+    mode and ventilation control; and a zone of an output IDF without ventilation (HVAC mode 0) that gets
+    ``hvac_mode`` 1 or 2 gets those of the ventilation. If the call gives a comfort standard, a category or a
+    comfort mode, the three that each zone then has are checked as :class:`AddAccis` checks those of
+    ``zone_arguments``, before anything changes: to change the comfort standard for one with other categories, give
+    the category in the same call (the zones that keep a comfort standard defined by its data that is not registered
+    in the session are not checked). So are the HVAC mode and the ventilation control in the models in mixed mode. The
+    setpoints are set in each timestep by the subprograms of the comfort standard (SetAST_Master), so these arguments can also be changed later in
     the programs SetInputData_<zone>, except the comfort standard in the output IDFs of :class:`AddAccis`, which only
     have the EMS code of the comfort standards of their zones: this function adds that of the comfort standards that
     it sets (the models of :func:`add_accis_to_idf` have that of all of them), and IND IMAC R 7DRM (comfort standard
@@ -1852,7 +2072,8 @@ def modify_accis(
     setpoint temperatures of the ACCIS: those without the tolerance, with the minimum and the maximum, and those of the
     thermostats, with the minimum plus the tolerance of the setpoints and the maximum minus it (finding A19 of the
     self-audit of 2026-11-11), so the maximum of each zone must be at least twice its tolerance (``setpoint_tolerance``
-    of this call) above its minimum, also those that the zones keep; the zones controlled by the thermostats of the
+    of this call, or the one that it has) above its minimum, also those that the zones keep; the zones controlled by
+    the thermostats of the
     PMV (``setpoint_type`` 'pmv', or :mod:`accim.sim.pmv_index`) do not use them. A model with them, given ``epw``,
     warns of the zones whose minimum, as their thermostat gets it, is at or above the cooling setpoint of their comfort
     model, or whose maximum is at or below its heating setpoint, in some timestep of its run period
@@ -1892,7 +2113,7 @@ def modify_accis(
     regimes (:mod:`accim.sim.standards`) get those of their comfort standard, and lose them when they get another one
     (:func:`accim.sim.ems.custom_regimes.set_standard_regimes`).
 
-    :param setpoint_tolerance: The tolerance of the setpoints.
+    :param setpoint_tolerance: The tolerance of the setpoints, or None to keep that of each zone.
     :param zone_arguments: The arguments of some zones, which replace those of the call in these zones:
         ``{zone: {argument: value}}``, for instance
         ``{'Block1:Zone1': {'comfort_standard': 2, 'category': 80, 'comfort_mode': 3}}`` (see :class:`AddAccis`). An
@@ -1919,7 +2140,8 @@ def modify_accis(
     :param delta_heat: 'window': the largest distance of the setpoints below T_rm_in (K), or None to keep it.
     :param initial_T_rm_in: 'window': the first T_rm_in (°C), or None to keep it.
     :raises ValueError: If the model has no ACCIS, setpoint_accuracy is negative, zone_arguments is not valid (or
-        is given for a model of an earlier version of accim), an argument of the outdoor metric is not valid (or is
+        is given for a model of an earlier version of accim), a zone would have a category or a comfort mode that
+        its comfort standard does not have, an argument of the outdoor metric is not valid (or is
         not 'pmot' in a model of an earlier version of accim), 'monthly_mean' has no weather file, a minimum or a
         maximum is not valid (or is given for a model of an earlier version of accim), the static setpoints of a zone
         of JPN Aqilah 2025 or of INT Sun2026 SET are not valid, the regimes are not valid (or no zone has the custom
@@ -1992,19 +2214,22 @@ def modify_accis(
     missing = [n for n in ('SetAST', 'ApplyCAT', 'SetComfTemp', 'SetAppLimits') if n not in programs]
     if missing:
         raise ValueError(f'The model has no EMS programs {missing}. Add the ACCIS first with add_accis_to_idf().')
-    if setpoint_accuracy < 0:
+    if setpoint_accuracy is not None and setpoint_accuracy < 0:
         raise ValueError('The value for setpoint_accuracy cannot be less than 0.')
     zones = check_zone_arguments(zone_arguments)
     resolved: Dict[str, Dict[str, Any]] = {}
     if zones:
         resolved = resolve_zone_arguments(zones, zone_names(resolve_targets(idf), list(zone_programs)))
     _check_hook_standard_zones(zone_programs, comfort_standard, category, comfort_mode, resolved)
+    mixed_mode = 'SetVST' in programs
+    for zone, program in zone_programs.items():
+        _check_resulting_arguments(read_inputs(program), {**arguments, **resolved.get(zone, {})}, mixed_mode, zone)
     metric_given = (bool(outdoor_metric) or epw is not None
                     or any(name in own for own in resolved.values() for name in _OUTDOOR_METRIC_ARGUMENTS))
     if metric_given:
         epw = _check_zone_outdoor_metrics(zone_programs, outdoor_metric, resolved, epw)
     limits_given = bool(limits) or any(name in own for own in resolved.values() for name in _SETPOINT_LIMIT_ARGUMENTS)
-    # Also the limits that the zones keep, with the tolerance of the setpoints of this call (finding A19 of the
+    # Also the limits that the zones keep, with the tolerance of the setpoints that they get (finding A19 of the
     # self-audit of 2026-11-11: the thermostats get them with the tolerance)
     _check_zone_setpoint_limits(zone_programs, limits, resolved, setpoint_tolerance)
     _check_zone_static_setpoints(zone_programs, statics, comfort_standard, resolved)
@@ -2026,7 +2251,7 @@ def modify_accis(
         if (mode == 'window') if mode is not None else current.get('DriftMode') == DRIFT_MODES['window']:
             check_window_width(own.get('delta_heat', current.get('DeltaHeat', DRIFT_DEFAULTS['delta_heat'])),
                                own.get('delta_cool', current.get('DeltaCool', DRIFT_DEFAULTS['delta_cool'])),
-                               resolved.get(zone, {}).get('setpoint_tolerance', setpoint_tolerance), where=zone)
+                               _zone_tolerance(resolved.get(zone, {}), setpoint_tolerance, current), where=zone)
     # The window is an experimental mode: a warning when the call gives it to a zone (finding A8 of the self-audit of
     # 2026-11-11), not for the zones that keep it
     _warn_window_drift_mode(drift, resolved)
@@ -2039,7 +2264,9 @@ def modify_accis(
     left_built_in_metric = False
     for zone, program in zone_programs.items():
         current = read_inputs(program)
-        values = input_values({**arguments, **outdoor_metric, **limits, **statics, **resolved.get(zone, {})})
+        given = {**{name: value for name, value in arguments.items() if value is not None}, **outdoor_metric, **limits,
+                 **statics, **resolved.get(zone, {})}
+        values = input_values({**_start_arguments(current, given), **given})
         # The limiter of the drift: its arguments given, or those of the zone (accim.sim.ems.drift_limiter)
         values = {name: value for name, value in values.items() if name not in DRIFT_INPUTS}
         values.update(drift_inputs({name: value for name, value in {**drift, **resolved.get(zone, {})}.items()
@@ -2068,6 +2295,12 @@ def modify_accis(
             new_lines += [f'set {name} = {values.get(name, default)}'
                           for name, default in zip(STATIC_SETPOINT_INPUTS, STATIC_SETPOINT_DEFAULTS)
                           if name not in current]
+        # The call gives, on purpose, the values that this function takes for those that nobody gave: a mark, so that
+        # the next calls keep them
+        after = read_inputs(program)
+        if any(name in given and value != given[name]
+               for name, value in _start_arguments(after, {'hvac_mode': 2}).items()):
+            new_lines.append(f'set {_GIVEN_MARK} = 1')
         if new_lines:
             set_program_lines(program, [str(line).strip() for line in program.fieldvalues[2:]] + new_lines)
     if limits_given:
@@ -2092,18 +2325,96 @@ def modify_accis(
             or left_built_in_metric):
         enabled = outdoor_metric_needed(idf, code_comfort_standards(idf), epw)
         set_outdoor_metric_code(idf, enabled, epw, rewrite=metric_given)
-    given = {comfort_standard, *(own.get('comfort_standard') for own in resolved.values())}
+    given_standards = {comfort_standard, *(own.get('comfort_standard') for own in resolved.values())}
     if weather_zones and not begins_with_weather_file(idf):
         if began_with_weather_file:
             # The call has written the programs of the outdoor metric again, without the weather file: the zones of
             # JPN Aqilah 2025, which read the running mean of the weather file, read RMOT again (finding A25 of the
             # self-audit of 2026-11-11: before, without this warning unless the call gave them the comfort standard)
             _warn_rmot_start(_RMOT_START_LOST)
-        elif given & set(WEATHER_FILE_METRICS):
+        elif given_standards & set(WEATHER_FILE_METRICS):
             _warn_rmot_start('')
     if has_setpoint_limits(idf):
         warn_crossed_setpoint_limits(idf, epw)
     indent_programs(idf)
+
+
+def _check_resulting_arguments(current: Mapping[str, Any], given: Mapping[str, Any], mixed_mode: bool,
+                               zone: str = '') -> None:
+    """Check, before :func:`modify_accis` changes anything, the combination of arguments that a zone would have: those
+    given and, for those that are None, the ones that it has. The comfort standard, the category and the comfort mode
+    are only checked if one of them is given, and so are the HVAC mode and the ventilation control (in the models in
+    mixed mode: the others do not use them), so a model that already had another combination can still be changed.
+
+    :param current: The inputs of the zone (:func:`accim.sim.ems.inputs.read_inputs`).
+    :param given: The arguments given for the zone, by name.
+    :param zone: The zone, for the message ('' for all the zones of a model of an earlier version of accim).
+    :raises ValueError: If the combination gives no setpoints (:func:`accim.sim.generation.zone_arguments_errors`).
+    """
+    variables = {'comfort_standard': 'ComfStand', 'category': 'CAT', 'comfort_mode': 'ComfMod',
+                 'hvac_mode': 'HVACmode', 'ventilation_control': 'VentCtrl'}
+    new = {name: current.get(variable) if given.get(name) is None else given[name]
+           for name, variable in variables.items()}
+    checked = []
+    # A comfort standard defined by its data that the zone keeps, and that is not registered in this session, is not
+    # checked: accim does not know its categories and comfort modes, and the model has its EMS code already
+    unknown = given.get('comfort_standard') is None and new['comfort_standard'] not in COMFORT_STANDARDS
+    if not unknown and any(given.get(name) is not None for name in ('comfort_standard', 'category', 'comfort_mode')):
+        checked += ['comfort_standard', 'category', 'comfort_mode']
+    if mixed_mode and any(given.get(name) is not None for name in ('hvac_mode', 'ventilation_control')):
+        checked += ['hvac_mode', 'ventilation_control']
+    # The arguments that are not checked have values that are valid in all the models: ESP CTE, which has neither
+    # categories nor comfort modes, and full air-conditioning
+    not_checked = {'comfort_standard': 0, 'category': 1, 'comfort_mode': 0, 'hvac_mode': 0, 'ventilation_control': 0}
+    arguments = {**not_checked, **{name: new[name] for name in checked}}
+    # AddAccis also makes output IDFs with category 0 (no offset) of EN 16798-1 and ISO 7730
+    if generates_output_idf(*[arguments[name] for name in ('comfort_standard', 'category', 'comfort_mode')]):
+        arguments.update({name: not_checked[name] for name in ('comfort_standard', 'category', 'comfort_mode')})
+    errors = zone_arguments_errors(arguments, mixed_mode)
+    if not errors:
+        return
+    kept = [f'{name}={new[name]!r}' for name in checked if given.get(name) is None]
+    where = f'The zone {zone} would have' if zone else 'The model would have'
+    keeps = f' It keeps {", ".join(kept)}, not given in the call: give them in the same call.' if kept else ''
+    if 'comfort_standard' in checked and new['comfort_standard'] not in COMFORT_STANDARDS:
+        keeps = (' If it is a comfort standard defined by its data, load it first in this session with '
+                 'accim.sim.standards.load_comfort_standards.')
+    raise ValueError(f'{where} arguments that are not valid: {"; ".join(errors)}.{keeps}')
+
+
+#: The variable of the program SetInputData_<zone> (which nothing reads) of the zones to which :func:`modify_accis` has
+#: given the values that the inputs have when nobody has given them (:func:`_start_arguments`); the other zones, and the
+#: output IDFs of :class:`AddAccis`, do not have it
+_GIVEN_MARK = 'InputsGiven'
+
+
+def _start_arguments(current: Mapping[str, Any], given: Mapping[str, Any]) -> Dict[str, Any]:
+    """The arguments of :data:`INITIAL_ARGUMENTS` that a zone gets in :func:`modify_accis` unless the call gives them,
+    since its values are not those of any call: all of them if its inputs are still those of :func:`add_accis_to_idf`,
+    those of the ventilation if it has those of the output IDFs without ventilation (HVACmode 0) and gets it, and none
+    otherwise, also if a call gave it those same values (:data:`_GIVEN_MARK`).
+
+    :param current: The inputs of the zone (:func:`accim.sim.ems.inputs.read_inputs`).
+    :param given: The arguments that the call gives to the zone.
+    """
+    if _GIVEN_MARK in current:
+        return {}
+    defaults = {item.variable: item.default for item in INPUT_VARIABLES}
+    if all(defaults.get(name) == value for name, value in current.items()):
+        return dict(INITIAL_ARGUMENTS)
+    variables = {item.argument: item.variable for item in INPUT_VARIABLES}
+    if (current.get('HVACmode') == 0 and given.get('hvac_mode') in (1, 2)
+            and all(current.get(variables[name]) == value for name, value in NO_VENTILATION.items())):
+        return {name: INITIAL_ARGUMENTS[name] for name in NO_VENTILATION if name in INITIAL_ARGUMENTS}
+    return {}
+
+
+def _zone_tolerance(own: Mapping[str, Any], tolerance: Optional[Number], current: Mapping[str, Any]) -> Any:
+    """The tolerance of the setpoints that a zone gets in :func:`modify_accis`: that of ``zone_arguments``, that of the
+    call, or the one that it has (or starts with, :func:`_start_arguments`)."""
+    if tolerance is None:
+        tolerance = _start_arguments(current, {}).get('setpoint_tolerance', current.get('AHSTtol'))
+    return own.get('setpoint_tolerance', tolerance)
 
 
 def _check_hook_standard_zones(zone_programs: Dict[str, Any], comfort_standard: Optional[int],
@@ -2179,7 +2490,8 @@ def _check_zone_setpoint_limits(zone_programs: Dict[str, Any], limits: Dict[str,
                                 zone_arguments: Dict[str, Dict[str, Any]], tolerance: Optional[Number] = None) -> None:
     """Check the minimum and maximum of the setpoints that each zone gets in :func:`modify_accis` (those of the call,
     those of ``zone_arguments`` or those it has), with the tolerance of the setpoints that it gets (that of
-    ``zone_arguments``, or ``tolerance``, that of the call): the maximum of a zone must be at least twice its tolerance
+    ``zone_arguments``, ``tolerance``, that of the call, or the one it has): the maximum of a zone must be at least
+    twice its tolerance
     above its minimum, since the thermostats get the minimum plus the tolerance and the maximum minus it (finding A19
     of the self-audit of 2026-11-11)."""
     for zone, program in zone_programs.items():
@@ -2187,7 +2499,7 @@ def _check_zone_setpoint_limits(zone_programs: Dict[str, Any], limits: Dict[str,
         own = zone_arguments.get(zone, {})
         values = [own.get(name, limits.get(name, current.get(variable)))
                   for name, variable in zip(_SETPOINT_LIMIT_ARGUMENTS, SETPOINT_LIMIT_INPUTS)]
-        check_setpoint_limits(*values, where=zone, setpoint_tolerance=own.get('setpoint_tolerance', tolerance))
+        check_setpoint_limits(*values, where=zone, setpoint_tolerance=_zone_tolerance(own, tolerance, current))
 
 
 def _check_zone_outdoor_metrics(zone_programs: Dict[str, Any], outdoor_metric: Dict[str, Any],
@@ -2219,6 +2531,10 @@ def _check_zone_outdoor_metrics(zone_programs: Dict[str, Any], outdoor_metric: D
     return None
 
 
+#: The first number of a line ``set <variable> = <number> + ...`` of the EMS programs of earlier versions of accim
+_FIRST_NUMBER = re.compile(r'^\s*set\s+\w+\s*=\s*([-+]?[\d.]+(?:e[-+]?\d+)?)', re.IGNORECASE)
+
+
 def _modify_accis_of_earlier_versions(
     idf, programs: Dict[str, Any], comfort_standard, category, category_cooling_offset, category_heating_offset,
     comfort_mode, setpoint_accuracy, custom_cooling_upper_limit, custom_cooling_lower_limit,
@@ -2228,30 +2544,45 @@ def _modify_accis_of_earlier_versions(
     min_outdoor_temp_offset, max_wind_speed, setpoint_tolerance,
 ) -> None:
     """:func:`modify_accis` for the models of earlier versions of accim, which have one program SetInputData for all
-    the zones, and the other arguments in SetAST, ApplyCAT, SetAppLimits and SetVOFinputData."""
+    the zones, and the other arguments in SetAST, ApplyCAT, SetAppLimits and SetVOFinputData. The arguments that are
+    None keep the values of the model."""
     missing = [n for n in ('SetInputData', 'SetAST', 'ApplyCAT', 'SetComfTemp', 'SetAppLimits') if n not in programs]
     if missing:
         raise ValueError(f'The model has no EMS programs {missing}. Add the ACCIS first with add_accis_to_idf().')
-    if setpoint_accuracy < 0:
+    if setpoint_accuracy is not None and setpoint_accuracy < 0:
         raise ValueError('The value for setpoint_accuracy cannot be less than 0.')
-    start = to_day_of_year(cooling_season_start, 'cooling_season_start')
-    end = to_day_of_year(cooling_season_end, 'cooling_season_end')
+    _check_resulting_arguments(
+        read_inputs(programs['SetInputData']),
+        dict(comfort_standard=comfort_standard, category=category, comfort_mode=comfort_mode, hvac_mode=hvac_mode,
+             ventilation_control=ventilation_control), 'SetVST' in programs)
+    start = None if cooling_season_start is None else to_day_of_year(cooling_season_start, 'cooling_season_start')
+    end = None if cooling_season_end is None else to_day_of_year(cooling_season_end, 'cooling_season_end')
 
     input_data = [('ComfStand', comfort_standard), ('CAT', category), ('ComfMod', comfort_mode),
                   ('HVACmode', hvac_mode), ('VentCtrl', ventilation_control),
                   ('VSToffset', ventilation_setpoint_offset), ('MinOToffset', min_outdoor_temp_offset),
-                  ('MaxWindSpeed', max_wind_speed), ('ACSTtol', -setpoint_tolerance), ('AHSTtol', setpoint_tolerance),
+                  ('MaxWindSpeed', max_wind_speed),
+                  ('ACSTtol', None if setpoint_tolerance is None else -setpoint_tolerance),
+                  ('AHSTtol', setpoint_tolerance),
                   ('CoolSeasonStart', start), ('CoolSeasonEnd', end)]
     for number, (name, value) in enumerate(input_data, start=1):
         if value is not None:
             setattr(programs['SetInputData'], f'Program_Line_{number}', f'set {name} = {value}')
 
-    programs['SetComfTemp'].Program_Line_2 = f'set ComfTemp = PMOT*{custom_slope}+{custom_intercept}'
-    app_limits = programs['SetAppLimits']
-    app_limits.Program_Line_2 = f'set ACSTaul = {custom_cooling_upper_limit}'
-    app_limits.Program_Line_3 = f'set ACSTall = {custom_cooling_lower_limit}'
-    app_limits.Program_Line_4 = f'set AHSTaul = {custom_heating_upper_limit}'
-    app_limits.Program_Line_5 = f'set AHSTall = {custom_heating_lower_limit}'
+    # The arguments that are not given keep the values of the model, which are in the lines of these programs
+    set_ast = read_inputs(programs['SetAST'])
+    setpoint_accuracy = set_ast.get('SetpointAcc', 10000) if setpoint_accuracy is None else setpoint_accuracy
+    if custom_slope is not None or custom_intercept is not None:
+        custom_slope = set_ast.get('m', 0) if custom_slope is None else custom_slope
+        custom_intercept = set_ast.get('n', 0) if custom_intercept is None else custom_intercept
+        programs['SetComfTemp'].Program_Line_2 = f'set ComfTemp = PMOT*{custom_slope}+{custom_intercept}'
+    else:
+        custom_slope, custom_intercept = set_ast.get('m', 0), set_ast.get('n', 0)
+    app_limits = [('ACSTaul', custom_cooling_upper_limit), ('ACSTall', custom_cooling_lower_limit),
+                  ('AHSTaul', custom_heating_upper_limit), ('AHSTall', custom_heating_lower_limit)]
+    for number, (name, value) in enumerate(app_limits, start=2):
+        if value is not None:
+            setattr(programs['SetAppLimits'], f'Program_Line_{number}', f'set {name} = {value}')
     set_program_lines(programs['SetAST'], [f'set SetpointAcc = {setpoint_accuracy}', f'set m = {custom_slope}',
                                            f'set n = {custom_intercept}', 'run SetAST_Master'])
     # The models of accim before 0.8 have no SetAST_Master. They have no EMS code of the outdoor metric either, so
@@ -2269,12 +2600,23 @@ def _modify_accis_of_earlier_versions(
             if name in programs:
                 set_program_lines(programs[name], lines)
     if 'SetVOFinputData' in programs:
-        vof_input_data = programs['SetVOFinputData']
-        vof_input_data.Program_Line_1 = f'set MaxTempDiffVOF = {opening_factor_max_temp_diff}'
-        vof_input_data.Program_Line_2 = f'set MinTempDiffVOF = {opening_factor_min_temp_diff}'
-        vof_input_data.Program_Line_3 = f'set MultiplierVOF = {min_opening_factor}'
+        opening_factor = [('MaxTempDiffVOF', opening_factor_max_temp_diff),
+                          ('MinTempDiffVOF', opening_factor_min_temp_diff), ('MultiplierVOF', min_opening_factor)]
+        for number, (name, value) in enumerate(opening_factor, start=1):
+            if value is not None:
+                setattr(programs['SetVOFinputData'], f'Program_Line_{number}', f'set {name} = {value}')
+    # The first lines of ApplyCAT: the offsets of the category (1 and 2), and the sums of those of the custom model and
+    # those of the category (4 and 5)
     apply_cat = programs['ApplyCAT']
-    apply_cat.Program_Line_1 = f'set CATcoolOffset = {category_cooling_offset}'
-    apply_cat.Program_Line_2 = f'set CATheatOffset = {category_heating_offset}'
-    apply_cat.Program_Line_4 = f'set ACSToffset = {custom_cooling_offset} + {category_cooling_offset}'
-    apply_cat.Program_Line_5 = f'set AHSToffset = {custom_heating_offset} + {category_heating_offset}'
+    offsets = [(1, 'CATcoolOffset', category_cooling_offset, 4, 'ACSToffset', custom_cooling_offset),
+               (2, 'CATheatOffset', category_heating_offset, 5, 'AHSToffset', custom_heating_offset)]
+    for line, name, category_offset, sum_line, sum_name, custom_offset in offsets:
+        if category_offset is None and custom_offset is None:
+            continue
+        if category_offset is None:
+            category_offset = read_inputs(apply_cat).get(name, 0)
+        if custom_offset is None:
+            match = _FIRST_NUMBER.match(str(getattr(apply_cat, f'Program_Line_{sum_line}')))
+            custom_offset = match.group(1) if match else 0
+        setattr(apply_cat, f'Program_Line_{line}', f'set {name} = {category_offset}')
+        setattr(apply_cat, f'Program_Line_{sum_line}', f'set {sum_name} = {custom_offset} + {category_offset}')

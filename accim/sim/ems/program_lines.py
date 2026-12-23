@@ -634,10 +634,11 @@ set OccHours_{zone} = 0
 endif
 """)
 
-#: Floor area and volume of a zone.
+#: Floor area and volume of a zone: the internal variables of EnergyPlus, as they are (the outputs are averaged
+#: over the reporting period, so they hold the area in m2 and the volume in m3 at any frequency).
 SET_GEO_VAR = _lines("""
-set ZoneFloorArea_{zone} = ZFA_{zone}/2
-set ZoneAirVolume_{zone} = ZAV_{zone}/2
+set ZoneFloorArea_{zone} = ZFA_{zone}
+set ZoneAirVolume_{zone} = ZAV_{zone}
 """)
 
 #: Ventilation setpoint temperature.

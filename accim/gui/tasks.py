@@ -9,31 +9,269 @@ This module does not use tkinter, and imports the modules of accim (and besos, p
 runs, so that the window opens quickly.
 """
 
+import contextlib
+import ctypes
+import functools
 import os
-from typing import Any, Dict, List, Mapping, Tuple
+import signal
+import subprocess
+import sys
+import threading
+import time
+import warnings
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-__all__ = ['FIGURE_ANSWERS', 'RENAME_EPWS_ANSWERS', 'SESSION_FORMS', 'apmv_target_keys', 'apply_apmv',
+__all__ = ['SESSION_FORMS', 'TaskProcesses', 'TaskStopped', 'apmv_target_keys', 'apply_apmv',
            'apply_hook_setpoints', 'load_comfort_standards', 'make_figure', 'make_table', 'occupied_zones',
-           'open_session', 'open_table', 'parametric_study', 'rename_epws', 'results_size', 'save_session',
-           'save_table', 'setpoint_ems_code', 'table_format']
+           'open_session', 'open_table', 'parametric_study', 'rename_epws', 'results_size',
+           'run_simulations', 'save_session', 'save_table', 'setpoint_ems_code', 'stop_thread', 'table_format']
 
-#: The questions of rename_epw_files that the interface answers (the beginning of the question -> the answer): no
-#: amendments of the names of the cities and no exclusions. The others (a city or country that OpenStreetMap does not
-#: give, or a repeated name) need the cities and countries of the form.
-RENAME_EPWS_ANSWERS = {
-    'If any of the city or subcountry names needs some amendment': '',
-    'If you want to exclude some EPWs from renaming': '',
-}
-#: The questions of the figures of Table that the interface answers: the rows and the columns of the subplots keep
-#: their names.
-FIGURE_ANSWERS = {
-    'Do you want to rename the rows?': 'n',
-    'Column names will be the subplot titles. Do you want to rename them?': 'n',
-}
+#: The beginning of the names of the programs that the tasks launch: EnergyPlus and its programs, and the Python
+#: processes of the simulations
+_TASK_PROGRAMS = ('energyplus', 'expandobjects', 'readvarseso', 'python')
+#: The shells with which they can launch them
+_SHELLS = ('cmd', 'sh', 'bash')
 #: The name of the values of the forms (the working folder and the fields of each tab) among the objects of the session
 #: files of the interface; the others are the results of the tabs that have them: ``table`` (a Table),
 #: ``hours_within_setpoints`` (the table of the hours, with the minimum and the zones) and ``parametric_results``.
 SESSION_FORMS = 'gui_forms'
+
+
+class TaskStopped(BaseException):
+    """The user closes the window while a task runs. As KeyboardInterrupt, it is not an Exception, so that the code
+    that goes on after the error of a simulation does not take it for one."""
+
+
+def stop_thread(thread: threading.Thread) -> None:
+    """Raise :class:`TaskStopped` in the thread of a task, as Ctrl+C does in the main thread: when its current call
+    outside Python (a wait, the reading of a file) returns."""
+    if thread.ident is not None:
+        ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread.ident), ctypes.py_object(TaskStopped))
+
+
+class _Process(NamedTuple):
+    """A process of the system: its number, that of its parent, the name of its program, and when it was created (in
+    seconds, None if it cannot be read)."""
+
+    pid: int
+    parent: int
+    name: str
+    created: Optional[float]
+
+
+@functools.lru_cache(maxsize=None)
+def _windows_api():
+    """The functions of Windows for the processes, and the structure of an entry of their list."""
+    from ctypes import wintypes
+
+    class ProcessEntry(ctypes.Structure):
+        _fields_ = [('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD), ('th32ProcessID', wintypes.DWORD),
+                    ('th32DefaultHeapID', ctypes.c_size_t), ('th32ModuleID', wintypes.DWORD),
+                    ('cntThreads', wintypes.DWORD), ('th32ParentProcessID', wintypes.DWORD),
+                    ('pcPriClassBase', wintypes.LONG), ('dwFlags', wintypes.DWORD),
+                    ('szExeFile', wintypes.WCHAR * 260)]
+
+    kernel32 = ctypes.WinDLL('kernel32')
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    for function in (kernel32.Process32FirstW, kernel32.Process32NextW):
+        function.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(ctypes.c_ulonglong)] * 4
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    return kernel32, ProcessEntry
+
+
+def _windows_times(handle) -> Tuple[Optional[float], bool]:
+    """When a process was created (as time.time()), and whether it has ended."""
+    kernel32, _ = _windows_api()
+    created, ended, system, user = (ctypes.c_ulonglong() for _ in range(4))
+    if not kernel32.GetProcessTimes(handle, *(ctypes.byref(item) for item in (created, ended, system, user))):
+        return None, False
+    # From units of 100 ns since 1601
+    return created.value / 1e7 - 11644473600, bool(ended.value)
+
+
+def _windows_processes() -> List[_Process]:
+    kernel32, ProcessEntry = _windows_api()
+    snapshot = kernel32.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    taken = time.time()
+    entry = ProcessEntry(dwSize=ctypes.sizeof(ProcessEntry))
+    processes = []
+    try:
+        more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            created, ended = None, False
+            handle = kernel32.OpenProcess(0x1000, False, entry.th32ProcessID)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if handle:
+                created, ended = _windows_times(handle)
+                kernel32.CloseHandle(handle)
+            # Created after the list: the number is already that of another process
+            if not ended and (created is None or created <= taken):
+                processes.append(_Process(entry.th32ProcessID, entry.th32ParentProcessID, entry.szExeFile, created))
+            more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snapshot)
+    return processes
+
+
+def _linux_process(pid: int) -> Optional[_Process]:
+    """A process of /proc (its creation, in ticks of the clock since the system began), None if it has ended."""
+    try:
+        with open(f'/proc/{pid}/stat', encoding='utf-8', errors='replace') as file:
+            head, _, tail = file.read().rpartition(')')
+    except OSError:
+        return None
+    fields = tail.split()
+    if len(fields) < 20 or fields[0] == 'Z':
+        return None
+    return _Process(pid, int(fields[1]), head.partition('(')[2], float(fields[19]))
+
+
+def _ps_processes() -> List[_Process]:
+    """The processes that ps lists (on macOS, for instance), whose creation it gives in whole seconds."""
+    try:
+        lines = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,stat=,lstart=,comm='], capture_output=True, text=True,
+                               errors='replace', env=dict(os.environ, LC_ALL='C')).stdout.splitlines()
+    except OSError:
+        return []
+    processes = []
+    for line in lines:
+        fields = line.split(None, 8)
+        if len(fields) < 9 or fields[2].startswith('Z'):
+            continue
+        created = None
+        for order in ('%a %b %d %H:%M:%S %Y', '%a %d %b %H:%M:%S %Y'):
+            with contextlib.suppress(ValueError):
+                created = time.mktime(time.strptime(' '.join(fields[3:8]), order))
+        processes.append(_Process(int(fields[0]), int(fields[1]), os.path.basename(fields[8]), created))
+    return processes
+
+
+def _processes() -> List[_Process]:
+    """The processes of the system that have not ended."""
+    if sys.platform == 'win32':
+        return _windows_processes()
+    if os.path.exists('/proc/self/stat'):
+        found = (_linux_process(int(name)) for name in os.listdir('/proc') if name.isdigit())
+        return [process for process in found if process is not None]
+    return _ps_processes()
+
+
+def _end_process(process: _Process) -> None:
+    """End a process, unless it has ended and its number is now that of another one."""
+    if sys.platform == 'win32':
+        kernel32, _ = _windows_api()
+        # PROCESS_TERMINATE and PROCESS_QUERY_LIMITED_INFORMATION: the number is of this process while it is open
+        handle = kernel32.OpenProcess(0x1001, False, process.pid)
+        if handle:
+            if _windows_times(handle) == (process.created, False):
+                kernel32.TerminateProcess(handle, 1)
+            kernel32.CloseHandle(handle)
+        return
+    if os.path.exists('/proc/self/stat'):
+        present = _linux_process(process.pid)
+        if present is None or present.created != process.created:
+            return
+    # It can have ended on its own
+    with contextlib.suppress(OSError):
+        os.kill(process.pid, signal.SIGKILL)
+
+
+class TaskProcesses:
+    """The processes that a task launches, to end them when the window is closed. It is made just before the task
+    begins.
+
+    They are the new children of this process that run a program of the tasks (:data:`_TASK_PROGRAMS`, or a shell that
+    has launched one, as besos launches EnergyPlus on Windows), with all their descendants, whatever their programs
+    are: EnergyPlus launches ReadVarsESO with cmd.exe. Those that there were before the task, with their descendants,
+    and the other programs, such as that with which the window opens a figure, are not among them. Windows keeps the
+    number of the parent of a process after the parent ends, and can give it to another process: a process is taken
+    for a child only if it was created after its parent, and one whose creation cannot be read is never taken.
+
+    What it cannot find: a process whose parent ended before :meth:`find` saw the parent, or that was launched after
+    the last time that it saw the parent, which then ended on its own; and, except on Windows, any process whose
+    parent has ended, since the system gives it another parent.
+    """
+
+    def __init__(self):
+        self._before = {(process.pid, process.created) for process in _processes() if process.parent == os.getpid()}
+        #: The processes found, with the last time when they were known to run
+        self._found: Dict[Tuple[int, Optional[float]], Tuple[_Process, float]] = {}
+
+    def _keep(self, processes: Iterable[_Process], now: float) -> None:
+        self._found.update(((process.pid, process.created), (process, now)) for process in processes)
+
+    def find(self) -> List[_Process]:
+        """The processes of the task that run now, each parent before its children."""
+        now = time.time()
+        processes = {process.pid: process for process in _processes()}
+        children: Dict[int, List[_Process]] = {}
+        for process in processes.values():
+            if process.pid != os.getpid() and process.created is not None:
+                children.setdefault(process.parent, []).append(process)
+
+        def children_of(parent: Optional[_Process]) -> List[_Process]:
+            if parent is None or parent.created is None:
+                return []
+            return [child for child in children.get(parent.pid, []) if child.created >= parent.created]
+
+        def tree(process: _Process) -> List[_Process]:
+            members = {process.pid: process}
+            pending = [process]
+            while pending:
+                for child in children_of(pending.pop(0)):
+                    if child.pid not in members:
+                        members[child.pid] = child
+                        pending.append(child)
+            return list(members.values())
+
+        found: Dict[int, _Process] = {}
+        for child in children_of(processes.get(os.getpid())):
+            if (child.pid, child.created) in self._before:
+                continue
+            members = tree(child)
+            shell = os.path.splitext(child.name.lower())[0] in _SHELLS
+            if any(member.name.lower().startswith(_TASK_PROGRAMS) for member in (members if shell else [child])):
+                found.update((member.pid, member) for member in members)
+        # On Windows, a process keeps the number of its parent when the parent ends
+        for parent, last in list(self._found.values()):
+            present = processes.get(parent.pid)
+            if present is None or present.created != parent.created:
+                for child in children_of(parent):
+                    if child.created <= last:
+                        found.update((member.pid, member) for member in tree(child))
+        self._keep(found.values(), now)
+        return list(found.values())
+
+    def end_once(self) -> int:
+        """End the processes of the task that run now, which are all found before the first one is ended.
+
+        :return: How many there were.
+        """
+        processes = self.find()
+        for process in processes:
+            _end_process(process)
+        self._keep(processes, time.time())
+        return len(processes)
+
+    def end(self, seconds: float = 5.0) -> bool:
+        """End the processes of the task, looking again until two looks in a row find none: a process can launch
+        another one after a look and before it is ended.
+
+        :param seconds: The limit, for the processes that cannot be ended.
+        :return: Whether none was left.
+        """
+        limit = time.monotonic() + seconds
+        quiet = 0
+        while time.monotonic() < limit:
+            quiet = 0 if self.end_once() else quiet + 1
+            if quiet == 2:
+                return True
+            time.sleep(0.05)
+        return False
 
 
 def occupied_zones(idf: str, energyplus_version: str = 'auto') -> List[str]:
@@ -83,6 +321,32 @@ def load_comfort_standards(paths) -> List[str]:
     for path in paths:
         titles += [definition.standard.title for definition in load(path, replace=True)]
     return titles
+
+
+def run_simulations(arguments: Mapping[str, Any]) -> List[str]:
+    """Run the simulations of the folder with :func:`accim.run.run_ep` (the arguments of
+    :func:`accim.gui.forms.run_ep_arguments`).
+
+    :return: The warnings, which say what the simulations lack although run_ep raises no error: those that wrote no
+        CSV file and, with the backend of the API, those that failed. They are also printed.
+    :raises RuntimeError: With the EMS backend, if a simulation fails, once all of them have run.
+    """
+    from accim.run import run_ep
+
+    messages: List[str] = []
+    show = warnings.showwarning
+
+    def showwarning(message, category, *args, **kwargs):
+        if issubclass(category, (UserWarning, RuntimeWarning)) and str(message) not in messages:
+            messages.append(str(message))
+        show(message, category, *args, **kwargs)
+
+    warnings.showwarning = showwarning
+    try:
+        run_ep(**arguments)
+    finally:
+        warnings.showwarning = show
+    return messages
 
 
 def results_size(arguments: Mapping[str, Any]) -> Tuple[Any, str]:
@@ -190,9 +454,8 @@ def apply_hook_setpoints(arguments: Mapping[str, Any]) -> str:
 
 
 def rename_epws(arguments: Mapping[str, Any]) -> List[str]:
-    """Rename the EPWs of the folder with :class:`accim.data.preprocessing.rename_epw_files` (the arguments of
-    :func:`accim.gui.forms.rename_epws_arguments`); the window answers the questions of
-    :data:`RENAME_EPWS_ANSWERS`.
+    """Rename the EPWs of the folder with :func:`accim.data.preprocessing.rename_epw_files` (the arguments of
+    :func:`accim.gui.forms.rename_epws_arguments`, with which it asks no questions).
 
     :return: The EPW files of the folder afterwards.
     """
@@ -203,8 +466,8 @@ def rename_epws(arguments: Mapping[str, Any]) -> List[str]:
 
 
 def _non_interactive_figures() -> None:
-    """Make matplotlib draw the figures in files, without windows (the tasks do not run in the thread of the window,
-    and Table shows each figure after saving it)."""
+    """Make matplotlib draw the figures in files, without windows: the tasks do not run in the thread of the
+    window."""
     import matplotlib
 
     matplotlib.use('Agg')
@@ -275,24 +538,23 @@ def open_session(path: str) -> Dict[str, Any]:
 
 
 def make_figure(table, arguments: Mapping[str, Any]) -> str:
-    """Save a figure of a Table (the arguments of :func:`accim.gui.forms.figure_arguments`) in the folder; the window
-    answers the questions of :data:`FIGURE_ANSWERS`.
+    """Save a figure of a Table (the arguments of :func:`accim.gui.forms.figure_arguments`) in the folder.
 
     :return: The path of the PNG file.
     """
-    import warnings
-
     _non_interactive_figures()
-    with warnings.catch_warnings():
-        # Table shows the figure after saving it, which does nothing without windows
-        warnings.filterwarnings('ignore', message='.*non-interactive.*')
+    import matplotlib.pyplot as plt
+
+    before = set(plt.get_fignums())
+    try:
         if arguments['figure_type'] == 'scatter':
             table.scatter_plot(**arguments['kwargs'])
         else:
             table.time_plot(**arguments['kwargs'])
-    import matplotlib.pyplot as plt
-
-    plt.close('all')
+    finally:
+        # The figure of this task, also if it stops with an error after making it; matplotlib keeps it otherwise
+        for number in set(plt.get_fignums()) - before:
+            plt.close(number)
     path = os.path.abspath(arguments['kwargs']['figname'] + '.png')
     print(f'\nThe figure has been saved as {path}')
     return path

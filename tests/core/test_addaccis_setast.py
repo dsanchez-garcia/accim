@@ -19,12 +19,13 @@ from pathlib import Path
 
 import pytest
 
+from accim.energyplus import idd_path
 from accim.sim import accis
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE_IDF = (REPO / 'accim' / 'sample_files' / 'sample IDFs' / 'input_IDFs'
               / 'TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf')
-IDD_25_1 = Path('C:/EnergyPlusV25-1-0/Energy+.idd')
+IDD_25_1 = Path(idd_path('25.1'))
 COMFSTAND_NAMES = {'ESP CTE': 0, 'INT ASHRAE55': 2, 'IND IMAC C NV': 7}
 ZONES = ['Block1_Zone1', 'Block1_Zone2']
 

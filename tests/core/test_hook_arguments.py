@@ -106,8 +106,10 @@ def test_nothing_runs_the_program_of_the_kept_arguments(tmp_path):
     declared = {str(name).upper() for variables in idf.idfobjects['EnergyManagementSystem:GlobalVariable']
                 for name in variables.fieldvalues[1:]}
     assert not any(name.startswith(ha.PREFIX.upper()) for name in declared)
-    # The global variables of the hook (two objects for each zone), as before the models kept the arguments
-    assert len(idf.idfobjects['EnergyManagementSystem:GlobalVariable']) == global_variables + 2 * len(ZONES)
+    # The global variables of the hook (two objects for each zone, and HookMissing, that of the program that tells that
+    # the hook is missing), as before the models kept the arguments
+    assert len(idf.idfobjects['EnergyManagementSystem:GlobalVariable']) == global_variables + 2 * len(ZONES) + 1
+    assert 'HOOKMISSING' in declared
     # The arguments are kept in place of those that the model keeps: the program is written again
     ha.set_hook_arguments(idf, {'kind': 1, 'met': 1.3, 'clo': None})
     assert ha.hook_arguments(idf) == {'kind': 1, 'met': 1.3}

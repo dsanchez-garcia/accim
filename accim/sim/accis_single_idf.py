@@ -109,31 +109,32 @@ class addAccis:  # noqa: N801 (the name of accim 0.x)
         self,
         ComfStand: Optional[int] = None,  # noqa: N803 (the arguments of accim 0.x)
         CAT: Optional[float] = None,  # noqa: N803
-        CATcoolOffset: float = 0,  # noqa: N803
-        CATheatOffset: float = 0,  # noqa: N803
+        CATcoolOffset: Optional[float] = None,  # noqa: N803
+        CATheatOffset: Optional[float] = None,  # noqa: N803
         ComfMod: Optional[float] = None,  # noqa: N803
-        SetpointAcc: float = 10000,  # noqa: N803
-        CustAST_ACSTaul: float = 0,  # noqa: N803
-        CustAST_ACSTall: float = 0,  # noqa: N803
-        CustAST_AHSTaul: float = 0,  # noqa: N803
-        CustAST_AHSTall: float = 0,  # noqa: N803
-        CustAST_m: float = 0,  # noqa: N803
-        CustAST_n: float = 0,  # noqa: N803
-        CustAST_ACSToffset: float = 0,  # noqa: N803
-        CustAST_AHSToffset: float = 0,  # noqa: N803
-        CoolSeasonStart=121,  # noqa: N803
-        CoolSeasonEnd=274,  # noqa: N803
+        SetpointAcc: Optional[float] = None,  # noqa: N803
+        CustAST_ACSTaul: Optional[float] = None,  # noqa: N803
+        CustAST_ACSTall: Optional[float] = None,  # noqa: N803
+        CustAST_AHSTaul: Optional[float] = None,  # noqa: N803
+        CustAST_AHSTall: Optional[float] = None,  # noqa: N803
+        CustAST_m: Optional[float] = None,  # noqa: N803
+        CustAST_n: Optional[float] = None,  # noqa: N803
+        CustAST_ACSToffset: Optional[float] = None,  # noqa: N803
+        CustAST_AHSToffset: Optional[float] = None,  # noqa: N803
+        CoolSeasonStart=None,  # noqa: N803
+        CoolSeasonEnd=None,  # noqa: N803
         HVACmode: Optional[int] = None,  # noqa: N803
         VentCtrl: Optional[int] = None,  # noqa: N803
-        MaxTempDiffVOF: float = 6,  # noqa: N803
-        MinTempDiffVOF: float = 1,  # noqa: N803
-        MultiplierVOF: float = 0.25,  # noqa: N803
-        VSToffset: float = 0,  # noqa: N803
-        MinOToffset: float = 50,  # noqa: N803
-        MaxWindSpeed: float = 50,  # noqa: N803
-        ASTtol: float = 0.1,  # noqa: N803
+        MaxTempDiffVOF: Optional[float] = None,  # noqa: N803
+        MinTempDiffVOF: Optional[float] = None,  # noqa: N803
+        MultiplierVOF: Optional[float] = None,  # noqa: N803
+        VSToffset: Optional[float] = None,  # noqa: N803
+        MinOToffset: Optional[float] = None,  # noqa: N803
+        MaxWindSpeed: Optional[float] = None,  # noqa: N803
+        ASTtol: Optional[float] = None,  # noqa: N803
     ):
-        """Set the arguments of the ACCIS in all the zones, as :func:`accim.sim.accis.modify_accis`.
+        """Set the arguments of the ACCIS in all the zones, as :func:`accim.sim.accis.modify_accis`: those that are
+        not given keep the values of the model.
 
         In accim 0.x, SetAST also got the lines of the comfort standard and comfort mode given; since accim 1.0.0,
         each zone runs SetAST with its own arguments, so SetAST only runs SetAST_Master, which has the lines of all

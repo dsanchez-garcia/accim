@@ -4,11 +4,12 @@
 # Requerido
 version: 2
 
-# Define el entorno de construcción, respetando python_requires='<3.10'
+# Define el entorno de construcción. Python 3.12: las dependencias de accim (SALib 1.5.2 o posterior) piden NumPy 2,
+# que con Python 3.9 dejaba el entorno en conflicto (pip avisaba y seguía)
 build:
   os: ubuntu-22.04
   tools:
-    python: "3.9"
+    python: "3.12"
 
 # Especifica la ruta correcta a tu archivo de configuración de Sphinx
 sphinx:

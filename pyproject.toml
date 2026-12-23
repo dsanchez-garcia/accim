@@ -1,0 +1,10 @@
+# The metadata of the distribution are in setup.py (the tests read its install_requires); this file says how to
+# build it and how pytest runs.
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+# `pytest` alone runs these two folders. The numbered files of tests/parametric_and_optimisation_full_workflow and
+# the scripts beside tests/ are run by name: they simulate for hours, and some run when they are imported.
+testpaths = ["tests/core", "tests/parametric_and_optimisation"]

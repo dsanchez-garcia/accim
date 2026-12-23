@@ -22,8 +22,10 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import traceback
+import warnings
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -39,10 +41,19 @@ MAX_ROWS_SHOWN = 500
 #: The file types of the dialogs of the session files and of the files of the tables
 SESSION_FILE_TYPES = [('Sessions of accim (pickle files)', '*.pkl'), ('All files', '*.*')]
 TABLE_FILE_TYPES = [('Tables of accim (pickle files)', '*.pkl'), ('All files', '*.*')]
+#: The fields of the tabs that are files of the working folder, which have no defaults
+FILE_FIELDS = ('idf', 'idfs', 'idf_path', 'epws')
 #: The beginning of the question of AddAccis before it writes the output IDFs, which the window asks in a dialog
 ADD_ACCIS_QUESTION = 'Do you still want to run ACCIS?'
 #: The lines of the output of AddAccis that the dialog of its question shows, at most
 MAX_QUESTION_LINES = 30
+#: The lines and the characters of an error that its dialog shows, at most (the log has the whole error)
+MAX_ERROR_LINES = 25
+MAX_ERROR_CHARACTERS = 2000
+#: The seconds that a task has to stop when the window is closed, and those before its simulations are ended (run_ep
+#: ends them itself in a second)
+STOP_SECONDS = 10.0
+STOP_SIMULATIONS_AFTER = 2.0
 
 
 class _QueueWriter:
@@ -102,6 +113,22 @@ def _write_question(printed: str, folder: str, total: int) -> str:
         lines = lines[:MAX_QUESTION_LINES] + ['... (see the log)']
     summary = '\n'.join(lines) if lines else f'AddAccis is going to write {total} output IDFs.'
     return f'{summary}\n\nWrite the output IDFs in {folder}?'
+
+
+def _dialog_text(text: str) -> str:
+    """A text for a dialog, whose buttons would be out of the screen with a long one: its first lines."""
+    lines = text.splitlines()
+    short = '\n'.join(lines[:MAX_ERROR_LINES])[:MAX_ERROR_CHARACTERS]
+    return text if len(lines) <= MAX_ERROR_LINES and len(short) == len(text) else f'{short}\n... (see the log)'
+
+
+def _error_text(error: BaseException) -> str:
+    """The message of an error, or its name if it has none (str() of a KeyError is the repr of its message)."""
+    text = str(error.args[0]) if isinstance(error, KeyError) and len(error.args) == 1 else str(error)
+    if isinstance(error, KeyError) and ' ' not in text:
+        # Only the key: it says nothing without the name of the error
+        text = f'KeyError: {text}'
+    return text.strip() or type(error).__name__
 
 
 def _open_file(path: str) -> None:
@@ -326,11 +353,20 @@ def _list_frame(parent, text: str, height: int = 5) -> Tuple[ttk.LabelFrame, tk.
     return frame, listbox
 
 
-def _fill_list(listbox: tk.Listbox, items, select_all: bool = True) -> None:
+def _fill_list(listbox: tk.Listbox, items, select_all: bool = True, keep: bool = False) -> None:
+    """Replace the items of a list.
+
+    :param select_all: True to select all of them.
+    :param keep: True to keep the selection of the list instead, if the user has left some items out of it (the files
+        of the same folder, listed again after a task).
+    """
+    present, selected = list(listbox.get(0, 'end')), _selected(listbox)
     listbox.delete(0, 'end')
     for item in items:
         listbox.insert('end', item)
-    if select_all:
+    if keep and len(selected) < len(present):
+        _select(listbox, selected, '')
+    elif select_all:
         listbox.selection_set(0, 'end')
 
 
@@ -961,8 +997,8 @@ class AddAccisTab(_Tab):
         self.update_state()
 
     def refresh_idfs(self) -> None:
-        """List the input IDFs of the folder, all selected."""
-        _fill_list(self.idf_list, forms.input_idfs(self.folder.get()))
+        """List the input IDFs of the folder, all selected (or those that were, if the folder is the same)."""
+        _fill_list(self.idf_list, forms.input_idfs(self.folder.get()), keep=self.app.same_folder)
 
     def update_state(self) -> None:
         """Enable the fields that apply to the script type, the setpoint type and the comfort standards."""
@@ -1091,8 +1127,8 @@ class AddAccisTab(_Tab):
     def _arguments(self) -> Optional[Dict[str, Any]]:
         try:
             arguments = forms.add_accis_arguments(self.form())
-            count = forms.output_idf_count(arguments)
-        except (forms.FormError, ValueError) as error:
+            count = forms.check_output_idfs(arguments)
+        except ValueError as error:
             self.app.show_error('Add the ACCIS', str(error))
             return None
         total = count * len(arguments['idfs'])
@@ -1118,11 +1154,6 @@ class AddAccisTab(_Tab):
         if arguments is None:
             return False
         total = arguments.pop('_total')
-        if total == 0:
-            self.app.show_error('Add the ACCIS', 'These arguments give no output IDF: check the comfort standards, '
-                                                 'categories and comfort modes (comfort mode 2 of INT Sun2026 SET '
-                                                 'needs its offset from the neutral SET).')
-            return False
         folder = self.folder.get()
         # AddAccis asks before writing the output IDFs, after printing the estimated size of their results
         arguments['confirm'] = None
@@ -1517,7 +1548,7 @@ class HookSetpointsTab(_Tab):
 
 
 class RenameEpwsTab(_Tab):
-    """Rename the EPW files of a folder (:class:`accim.data.preprocessing.rename_epw_files`)."""
+    """Rename the EPW files of a folder (:func:`accim.data.preprocessing.rename_epw_files`)."""
 
     def __init__(self, app: 'AccimApp'):
         super().__init__(app, '4. Rename the EPWs')
@@ -1534,41 +1565,60 @@ class RenameEpwsTab(_Tab):
             row=4, column=0, sticky='w', pady=(6, 2))
         self.countries = tk.Text(body, height=3, width=70)
         self.countries.grid(row=5, column=0, sticky='ew')
-        self.delete_originals = tk.BooleanVar(value=forms.RENAME_EPWS_DEFAULTS['delete_originals'])
-        ttk.Checkbutton(body, text='Delete the original EPW files (they are copied with the new names)',
-                        variable=self.delete_originals).grid(row=6, column=0, sticky='w', pady=4)
+        defaults = forms.RENAME_EPWS_DEFAULTS
+        self.vars: Dict[str, tk.Variable] = {
+            'output_dir': tk.StringVar(value=defaults['output_dir']),
+            'overwrite': tk.BooleanVar(value=defaults['overwrite']),
+            'delete_originals': tk.BooleanVar(value=defaults['delete_originals'])}
+        self.delete_originals = self.vars['delete_originals']
+        options = ttk.Frame(body)
+        options.grid(row=6, column=0, sticky='ew', pady=4)
+        options.columnconfigure(1, weight=1)
+        _grid_entry(options, 0, 'Folder of the copies (empty: the working folder):', self.vars['output_dir'])
+        ttk.Button(options, text='Browse...', command=self.choose_output_dir).grid(row=0, column=2, padx=(6, 0))
+        ttk.Checkbutton(options, text='Replace the files that already have the new names (overwrite)',
+                        variable=self.vars['overwrite']).grid(row=1, column=0, columnspan=3, sticky='w')
+        ttk.Checkbutton(options, text='Delete the original EPW files (they are copied with the new names)',
+                        variable=self.delete_originals).grid(row=2, column=0, columnspan=3, sticky='w')
         ttk.Button(body, text='Rename the EPWs', command=self.rename).grid(row=7, column=0, sticky='w', pady=4)
         ttk.Label(body, text='The new names follow Country_City_Scenario-Year: the scenario and the year are read from '
                              'the name of each EPW (Present if it has none), and the country and the city from its '
-                             'coordinates, in OpenStreetMap, which needs internet; the cities and countries above give '
-                             'them instead. Table splits these names with "Split the names of the EPWs". If '
-                             'OpenStreetMap does not give the city or the country of an EPW, or two EPWs would get the '
-                             'same name, the renaming stops: give their cities and countries above.',
+                             'coordinates, in OpenStreetMap; without internet, from the first line of the EPW or its '
+                             'name. The cities and countries above give them instead. Table splits these names with '
+                             '"Split the names of the EPWs". No EPW is renamed if the city or the country of one is not '
+                             'found, two would get the same name, or a file already has a new name: the message says '
+                             'which ones. Give their cities and countries above, or do not select them; for the files '
+                             'that already exist, choose another folder of the copies or replace them.',
                   foreground='gray25', wraplength=900).grid(row=8, column=0, sticky='w')
 
     def refresh(self) -> None:
-        """List the EPWs of the folder, all selected."""
-        _fill_list(self.epw_list, forms.epw_files(self.folder.get()))
+        """List the EPWs of the folder, all selected (or those that were, if the folder is the same)."""
+        _fill_list(self.epw_list, forms.epw_files(self.folder.get()), keep=self.app.same_folder)
 
     def form(self) -> Dict[str, Any]:
         """The values of the form, for :func:`accim.gui.forms.rename_epws_arguments`."""
-        return dict(folder=self.folder.get(), epws=_selected(self.epw_list), cities=self.cities.get('1.0', 'end'),
-                    countries=self.countries.get('1.0', 'end'), delete_originals=self.delete_originals.get())
+        return dict(self.state(), folder=self.folder.get())
+
+    def choose_output_dir(self) -> bool:
+        """Choose the folder of the copies."""
+        folder = filedialog.askdirectory(initialdir=self.folder.get() or None, parent=self.app.root,
+                                         title='The folder of the copies of the EPW files')
+        if folder:
+            self.vars['output_dir'].set(folder)
+        return bool(folder)
 
     def state(self) -> Dict[str, Any]:
-        return dict(epws=_selected(self.epw_list), cities=self.cities.get('1.0', 'end-1c'),
-                    countries=self.countries.get('1.0', 'end-1c'), delete_originals=self.delete_originals.get())
+        return dict(super().state(), epws=_selected(self.epw_list), cities=self.cities.get('1.0', 'end-1c'),
+                    countries=self.countries.get('1.0', 'end-1c'))
 
     def restore(self, state: Mapping[str, Any]) -> List[str]:
-        messages = []
+        messages = super().restore(state)
         if 'epws' in state:
             messages += _select(self.epw_list, state['epws'], 'EPWs of "4. Rename the EPWs"')
         for name, text in (('cities', self.cities), ('countries', self.countries)):
             if name in state:
                 text.delete('1.0', 'end')
                 text.insert('1.0', state[name])
-        if 'delete_originals' in state:
-            self.delete_originals.set(bool(state['delete_originals']))
         return messages
 
     def rename(self) -> bool:
@@ -1578,13 +1628,16 @@ class RenameEpwsTab(_Tab):
         except forms.FormError as error:
             self.app.show_error('Rename the EPWs', str(error))
             return False
-        question = f'Copy the {len(arguments["filelist"])} selected EPW files with their new names?'
+        question = f'Copy the {len(arguments["epw_files"])} selected EPW files with their new names'
+        question += f' to {arguments["output_dir"]}?' if 'output_dir' in arguments else '?'
+        if arguments.get('overwrite'):
+            question += ' The files that already have these names will be replaced.'
         if arguments['confirm_deletion']:
             question += ' The original files will be deleted.'
         if not self.app.ask_yes_no('Rename the EPWs', question):
             return False
         return self.app.run_task('Rename the EPWs', self.folder.get(), lambda: tasks.rename_epws(arguments),
-                                 on_done=lambda epws: self.app.folder_changed(), answers=tasks.RENAME_EPWS_ANSWERS)
+                                 on_done=lambda epws: self.app.folder_changed())
 
 
 class RunTab(_Tab):
@@ -1633,7 +1686,7 @@ class RunTab(_Tab):
         self.size = tk.StringVar(value='')
         ttk.Label(body, textvariable=self.size, wraplength=900).grid(row=9, column=0, columnspan=2, sticky='w')
         ttk.Label(body, text='Each simulation is named "IDF name[EPW name"; its CSV files are written in the '
-                             'folder. "Remove the simulation files" keeps the IDF, EPW, CSV and ESO files.',
+                             'folder. "Remove the simulation files" keeps the IDF, EPW, CSV, ESO and EIO files.',
                   foreground='gray25', wraplength=700).grid(row=10, column=0, columnspan=2, sticky='w', pady=(6, 0))
 
     def form(self) -> Dict[str, Any]:
@@ -1688,18 +1741,20 @@ class RunTab(_Tab):
         if not self.app.ask_yes_no('Run the simulations', f'Run {len(pairs)} simulations in {self.folder.get()}?'):
             return False
 
-        def task():
-            from accim.run import run_ep
+        def done(messages):
+            self.app.folder_changed()
+            if messages:
+                # Simulations that failed or wrote no CSV file, which run_ep tells with warnings
+                self.app.show_error('Run the simulations', _dialog_text('The simulations have ended, with warnings:'
+                                                                        '\n\n' + '\n\n'.join(messages)))
 
-            run_ep(**arguments)
-
-        return self.app.run_task('Run the simulations', self.folder.get(), task,
-                                 on_done=lambda result: self.app.folder_changed())
+        return self.app.run_task('Run the simulations', self.folder.get(), lambda: tasks.run_simulations(arguments),
+                                 on_done=done)
 
     def remove_files(self) -> bool:
         if not self.app.ask_yes_no('Remove the simulation files',
                                    f'Remove the files of the simulations of {self.folder.get()}, except the IDF, '
-                                   f'EPW, CSV and ESO files?'):
+                                   f'EPW, CSV, ESO and EIO files?'):
             return False
 
         def task():
@@ -1837,9 +1892,11 @@ class TableTab(_Tab):
         self.vars: Dict[str, tk.Variable] = {
             name: tk.StringVar(value=defaults[name])
             for name in ('idf_path', 'source_frequency', 'frequency', 'frequency_agg_func', 'level_excluded_zones',
-                         'type_of_table', 'figure_type', 'y_axis_label', 'figname', 'figsize', 'dpi')}
+                         'block_zone_hierarchy', 'halved_floor_areas', 'type_of_table', 'figure_type',
+                         'y_axis_label', 'figname', 'figsize', 'dpi')}
         self.vars['data_on_x_axis'] = tk.StringVar(value='')
-        for name in ('standard_outputs', 'split_epw_names', 'long_term_indicators', 'indoor_adaptation_indicators'):
+        for name in ('standard_outputs', 'split_epw_names', 'long_term_indicators', 'indoor_adaptation_indicators',
+                     'sizing_periods'):
             self.vars[name] = tk.BooleanVar(value=defaults[name])
         self.levels = {level: tk.BooleanVar(value=level in defaults['level']) for level in ('block', 'building')}
         self.level_funcs = {func: tk.BooleanVar(value=func in defaults['level_agg_func']) for func in ('sum', 'mean')}
@@ -1877,9 +1934,16 @@ class TableTab(_Tab):
             ttk.Checkbutton(levels, text=func, variable=variable).pack(side='left', padx=(6, 0))
         _grid_entry(frame, 6, 'Zones left out of the totals (separated by commas):',
                     self.vars['level_excluded_zones'])
-        _grid_combo(frame, 7, 'Columns of the table:', self.vars['type_of_table'], forms.TABLE_TYPES).grid(sticky='w')
+        _grid_entry(frame, 7, 'Blocks of the zones whose names are not block:zone (Block1 = zone1, zone2; Block2 = '
+                              'zone3):', self.vars['block_zone_hierarchy'])
+        _grid_combo(frame, 8, 'Floor areas and air volumes of the CSV files:', self.vars['halved_floor_areas'],
+                    forms.HALVED_FLOOR_AREAS, width=60).grid(sticky='w')
+        ttk.Checkbutton(frame, text='Also the rows of the design days (sizing_periods)',
+                        variable=self.vars['sizing_periods']).grid(row=9, column=0, columnspan=2, sticky='w')
+        _grid_combo(frame, 10, 'Columns of the table:', self.vars['type_of_table'], forms.TABLE_TYPES).grid(
+            sticky='w')
         buttons = ttk.Frame(frame)
-        buttons.grid(row=8, column=0, columnspan=2, sticky='w', pady=(6, 0))
+        buttons.grid(row=11, column=0, columnspan=2, sticky='w', pady=(6, 0))
         ttk.Button(buttons, text='Make the table', command=self.make_table).pack(side='left')
         self.export_button = ttk.Button(buttons, text='Export the table...', command=self.export, state='disabled')
         self.export_button.pack(side='left', padx=6)
@@ -1887,11 +1951,11 @@ class TableTab(_Tab):
         self.save_button.pack(side='left')
         ttk.Button(buttons, text='Open a table...', command=self.open_table).pack(side='left', padx=6)
         self.summary = tk.StringVar(value='')
-        ttk.Label(frame, textvariable=self.summary, wraplength=900).grid(row=9, column=0, columnspan=2, sticky='w')
+        ttk.Label(frame, textvariable=self.summary, wraplength=900).grid(row=12, column=0, columnspan=2, sticky='w')
         ttk.Label(frame, text='"Save the table" saves it in a pickle file, which "Open a table" opens again without '
                               'the CSV files (also the tables saved in Python with Table.save), and in a JSON file '
                               'with the same name, to read it.', foreground='gray25', wraplength=900).grid(
-            row=10, column=0, columnspan=2, sticky='w')
+            row=13, column=0, columnspan=2, sticky='w')
 
         self.tree = _tree(body, height=8)
         self.tree.master.grid(row=2, column=0, sticky='nsew', pady=4)
@@ -2112,8 +2176,7 @@ class TableTab(_Tab):
             table.format_table(**tasks.table_format(table))
             return tasks.make_figure(table, arguments)
 
-        return self.app.run_task('Figure', self.folder.get(), task, on_done=_open_file,
-                                 answers=tasks.FIGURE_ANSWERS)
+        return self.app.run_task('Figure', self.folder.get(), task, on_done=_open_file)
 
 
 class ParametricTab(_Tab):
@@ -2284,7 +2347,7 @@ class ParametricTab(_Tab):
         self.idf_combo.configure(values=idfs)
         if self.vars['idf'].get() not in idfs:
             self.vars['idf'].set(idfs[0] if idfs else '')
-        _fill_list(self.epw_list, forms.epw_files(folder))
+        _fill_list(self.epw_list, forms.epw_files(folder), keep=self.app.same_folder)
 
     def parameter_rows(self) -> List[Tuple[str, str]]:
         """The rows of the table of the parameters: (name, values)."""
@@ -2340,13 +2403,31 @@ class ParametricTab(_Tab):
         if not self.app.ask_yes_no('Parametric study', f'Run up to {count} simulations, with the results in '
                                                        f'{arguments["out_dir"]}?'):
             return False
+        def done(results):
+            self.show_results(results)
+            failed = self.failed_simulations(results)
+            if len(failed):
+                self.app.show_error('Parametric study', _dialog_text(
+                    f'{len(failed)} of the {len(results)} simulations failed: their outputs are empty, and the column '
+                    f'simulation_error says why. The error of the first one:\n\n{failed.iloc[0]}'))
+
         return self.app.run_task('Parametric study', self.folder.get(), lambda: tasks.parametric_study(arguments),
-                                 on_done=self.show_results)
+                                 on_done=done)
+
+    @staticmethod
+    def failed_simulations(results):
+        """The errors of the simulations of the study that failed (the column simulation_error of its results, which
+        they only have if some failed)."""
+        if 'simulation_error' not in results.columns:
+            return results.iloc[:0]
+        return results['simulation_error'].dropna()
 
     def show_results(self, results) -> None:
         self.results = results
         _show_dataframe(self.tree, results)
-        self.count.set(f'{len(results)} simulations; the results are also in the folder of the results.')
+        failed = len(self.failed_simulations(results))
+        failures = f' ({failed} failed: see the column simulation_error)' if failed else ''
+        self.count.set(f'{len(results)} simulations{failures}; the results are also in the folder of the results.')
         self.export_button.state(['!disabled'])
 
     def clear_results(self) -> None:
@@ -2405,10 +2486,23 @@ class AccimApp:
         self.root.title(f'accim {__version__}: Adaptive-Comfort-Control-Implemented Model')
         self.root.geometry('1250x850')
         self.root.minsize(800, 600)
+        # The errors of the buttons and of the fields (a file that another program has open, for instance) are shown;
+        # tkinter only prints them in the console
+        self.root.report_callback_exception = self.callback_failed
         self.messages: queue.Queue = queue.Queue()
         self.busy = False
+        self.closed = False
+        #: The title, the thread and the processes of the last task
+        self._title = ''
+        self._thread: Optional[threading.Thread] = None
+        self._processes: Optional[tasks.TaskProcesses] = None
+        #: What the task that is running has changed in Python: the working folder, the output and input() of before
+        self._outside: Optional[Tuple[Any, ...]] = None
         #: The working folder of the tabs
         self.folder = tk.StringVar(value=os.getcwd())
+        #: Whether the tabs list again the files of the folder that they already list, and keep their selections
+        self.same_folder = False
+        self._listed_folder: Optional[str] = None
         self.menu = tk.Menu(self.root, tearoff=0)
         session_menu = tk.Menu(self.menu, tearoff=0)
         session_menu.add_command(label='Open a session...', command=self.open_session)
@@ -2437,12 +2531,17 @@ class AccimApp:
         ttk.Label(status, textvariable=self.status).pack(side='left')
         ttk.Label(status, text=f'Documentation: {DOCS_URL}', foreground='gray25').pack(side='right')
         self.progress = ttk.Progressbar(status, mode='indeterminate', length=160)
+        #: The values of the forms when the window opens, for the fields that a session does not have
+        self._defaults = {key: {name: value for name, value in tab.state().items() if name not in FILE_FIELDS}
+                          for key, tab in self.tabs().items()}
         self.folder.trace_add('write', lambda *args: self.folder_changed())
         self.folder_changed()
         self._after = self.root.after(100, self.poll)
 
     def folder_changed(self) -> None:
         """List the files of the working folder again (the IDFs, EPWs and results of the tabs)."""
+        folder = os.path.normcase(os.path.abspath(self.folder.get()))
+        self.same_folder, self._listed_folder = folder == self._listed_folder, folder
         self.add_accis.refresh_idfs()
         self.apmv.refresh()
         self.hook_setpoints.refresh()
@@ -2507,7 +2606,9 @@ class AccimApp:
 
     def restore_session(self, session: Mapping[str, Any]) -> None:
         """Set the working folder, the fields of the tabs and their results to those of a session (the objects of
-        :func:`accim.gui.tasks.open_session`); the log shows the files of the session that are not in the folder."""
+        :func:`accim.gui.tasks.open_session`); the log shows the files of the session that are not in the folder. The
+        fields that the session does not have, since an earlier version of accim saved it, get their defaults, and the
+        log lists them (except the files, which are those of the folder)."""
         forms_state = session[tasks.SESSION_FORMS]
         messages: List[str] = []
         folder = forms_state.get('folder', '')
@@ -2520,10 +2621,15 @@ class AccimApp:
         results = {'table': session.get('table'), 'hours': session.get('hours_within_setpoints'),
                    'parametric': session.get('parametric_results')}
         for key, tab in self.tabs().items():
-            if key in results:
-                messages += tab.restore(forms_state.get(key, {}), results[key])
-            else:
-                messages += tab.restore(forms_state.get(key, {}))
+            state = forms.current_names(forms_state.get(key) or {})
+            missing = [name for name in self._defaults[key] if name not in state]
+            if missing:
+                title = self.notebook.tab(tab.frame, 'text')
+                messages.append(f'The session does not have these fields of "{title}", which get their defaults: '
+                                f'{", ".join(missing)}.' if state else
+                                f'The session does not have the fields of "{title}", which get their defaults.')
+            state = {**self._defaults[key], **state}
+            messages += tab.restore(state, results[key]) if key in results else tab.restore(state)
         self.log_text('The forms and the results of the session have been restored.\n'
                       + ''.join(f'    {message}\n' for message in messages))
 
@@ -2583,8 +2689,21 @@ class AccimApp:
             return False
         self.set_busy(True, f'{title}...')
         self.log_text(f'\n===== {title} ({folder}) =====\n')
-        threading.Thread(target=self.execute, args=(title, folder, function, on_done, answers), daemon=True).start()
+        self._title = title
+        self._processes = tasks.TaskProcesses()
+        self._thread = threading.Thread(target=self.execute, args=(title, folder, function, on_done, answers),
+                                        name=f'accim: {title}', daemon=True)
+        self._thread.start()
         return True
+
+    def task_running(self) -> bool:
+        """Whether the thread of a task is running."""
+        return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def thread_name(self) -> str:
+        """The name of the thread of the last task ('accim: <title of the task>')."""
+        return self._thread.name if self._thread is not None else ''
 
     def execute(self, title: str, folder: str, function: Callable[[], Any],
                 on_done: Optional[Callable[[Any], None]] = None,
@@ -2592,18 +2711,33 @@ class AccimApp:
         """Run a task in the current thread: in its folder, with what it prints, and its end, in the queue of
         messages, which :meth:`process_messages` shows."""
         writer = _QueueWriter(self.messages)
-        cwd = os.getcwd()
+        message: Tuple[Any, ...] = ()
+        cwd = None
+        # The folder where Python runs can have been deleted
+        with contextlib.suppress(OSError):
+            cwd = os.getcwd()
+        outside = self._outside = (cwd, sys.stdout, sys.stderr, builtins.input)
         try:
+            # Python shows a warning once: any change of the filters makes it show those of the tasks of before again
+            warnings.filterwarnings('default', category=UserWarning, append=True)
             with contextlib.redirect_stdout(writer), contextlib.redirect_stderr(writer), \
                     _no_prompts(answers, writer.text):
                 os.chdir(folder)
                 result = function()
-        except Exception as error:  # noqa: BLE001 (any error of the task is shown)
-            self.messages.put(('error', title, error, traceback.format_exc()))
-        else:
-            self.messages.put(('done', title, result, on_done))
+            message = ('done', title, result, on_done)
+        except BaseException as error:  # noqa: BLE001 (any error is shown; without a message, the window waits forever)
+            message = ('error', title, error, traceback.format_exc())
         finally:
-            os.chdir(cwd)
+            try:
+                # Unless stop_task has already gone back to it
+                if cwd is not None and self._outside is outside:
+                    os.chdir(cwd)
+            except OSError as error:
+                self.messages.put(('text', f'Python cannot go back to the folder {cwd}, where it was before the task '
+                                           f'({error}): it goes on in {folder}.\n'))
+            finally:
+                # At the end, since the window can start another task when it gets the message
+                self.messages.put(message)
 
     def process_messages(self) -> None:
         """Show the output of the task, the questions that it asks and its end (in the thread of tkinter)."""
@@ -2623,12 +2757,17 @@ class AccimApp:
                     self.set_busy(False, f'{title}: done.')
                     self.log_text(f'===== {title}: done =====\n')
                     if on_done is not None:
-                        on_done(result)
+                        try:
+                            on_done(result)
+                        except Exception as error:  # noqa: BLE001 (it would stop the reading of the messages)
+                            self.callback_failed(type(error), error, error.__traceback__)
                 else:
                     _, title, error, details = message
                     self.set_busy(False, f'{title}: failed.')
                     self.log_text(details)
-                    text = f'{title} failed:\n\n{error}'
+                    # The files that the task wrote before the error (the simulations that did not fail, for instance)
+                    self.folder_changed()
+                    text = _dialog_text(f'{title} failed:\n\n{_error_text(error)}')
                     if isinstance(error, ValueError) and 'new Python session' in str(error):
                         text += ('\n\nThe window reads the IDFs with the IDD of the first EnergyPlus version that it '
                                  'has read: to work with the IDFs of another version, save the session, close the '
@@ -2639,13 +2778,74 @@ class AccimApp:
 
     def poll(self) -> None:
         """Process the messages of the task every 100 ms."""
-        self.process_messages()
-        self._after = self.root.after(100, self.poll)
+        try:
+            self.process_messages()
+        finally:
+            if not self.closed:
+                self._after = self.root.after(100, self.poll)
 
-    def close(self) -> None:
-        """Close the window."""
+    def callback_failed(self, kind, error: BaseException, trace) -> None:
+        """Show an error of the window itself (not of a task): its message in a dialog, and its details in the log."""
+        self.log_text(''.join(traceback.format_exception(kind, error, trace)))
+        self.show_error('accim', _dialog_text(f'The window could not do it:\n\n{_error_text(error)}'))
+
+    def close(self) -> bool:
+        """Close the window. If a task is running, ask first, and stop it (:meth:`stop_task`) if the answer is yes.
+
+        :return: False if the user prefers to wait for the task.
+        """
+        if self.busy and self.task_running():
+            question = (f'A task is running: {self._title}. If you close the window, the task stops: its simulations '
+                        f'end, and the files that it is writing are left incomplete.\n\nClose the window?')
+            if not self.ask_yes_no('Close the window', question):
+                return False
+            # It can have ended while the window asked
+            if self.task_running():
+                self.status.set(f'{self._title}: stopping...')
+                self.root.update_idletasks()
+                self.stop_task()
+        self.closed = True
         self.root.after_cancel(self._after)
         self.root.destroy()
+        return True
+
+    def stop_task(self) -> bool:
+        """Stop the task that is running, and end its simulations. Without it, those that wait for their turn would
+        run after the window is closed: Python waits for the threads and the processes that launch them before it
+        ends.
+
+        :return: Whether the thread of the task has ended (it cannot be stopped in a call outside Python). If it has
+            not, the working folder, the output and ``input()`` are again those of before the task, for the program
+            that opened the window.
+        """
+        thread, processes = self._thread, self._processes
+        if thread is None or processes is None:
+            return True
+        tasks.stop_thread(thread)
+        start = time.monotonic()
+        while thread.is_alive() and time.monotonic() - start < STOP_SECONDS:
+            # A question that waits for an answer gets no; the other messages are no longer shown
+            with contextlib.suppress(queue.Empty):
+                while True:
+                    message = self.messages.get_nowait()
+                    if message and message[0] == 'ask':
+                        message[-1].set()
+            if time.monotonic() - start > STOP_SIMULATIONS_AFTER:
+                processes.end_once()
+            else:
+                # Those that it sees now are known later, if their parents end before them
+                processes.find()
+            thread.join(0.1)
+        processes.end()
+        if not thread.is_alive():
+            return True
+        outside, self._outside = self._outside, None
+        if outside is not None:
+            cwd, sys.stdout, sys.stderr, builtins.input = outside
+            with contextlib.suppress(OSError):
+                if cwd is not None:
+                    os.chdir(cwd)
+        return False
 
 
 def _set_dpi_awareness() -> None:
@@ -2659,9 +2859,20 @@ def _set_dpi_awareness() -> None:
             pass
 
 
-def main() -> None:
-    """Open the graphical user interface of accim."""
+def main(force_exit: bool = False) -> None:
+    """Open the graphical user interface of accim, and wait until its window is closed.
+
+    :param force_exit: What to do if the window is closed while a task runs, and the task does not stop in time: True
+        to end Python at once (the command ``accim-gui``, whose process is only that of the window, would otherwise
+        wait for the task without a window); False to return with a warning, for the programs that call this function.
+    """
     _set_dpi_awareness()
     app = AccimApp()
     app.root.protocol('WM_DELETE_WINDOW', app.close)
     app.root.mainloop()
+    if not app.task_running():
+        return
+    if force_exit:
+        os._exit(0)
+    warnings.warn(f'The window of accim is closed, but its last task has not stopped yet: the thread {app.thread_name!r} '
+                  f'is still running, and ends when its present step does.', RuntimeWarning, stacklevel=2)

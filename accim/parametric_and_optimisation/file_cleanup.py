@@ -15,6 +15,7 @@ stats = prune_simulation_output_files('path/to/sim', extensions, policy)
 """
 
 import os
+import shutil
 from typing import Literal, Optional, Sequence, Union
 
 SimFilePolicy = Literal['keep', 'delete']
@@ -319,3 +320,97 @@ def prune_simulation_output_files(
 
     return result
 
+
+def paths_in(*folders: Union[str, os.PathLike]) -> set:
+    """Folders that exist and what is directly inside them, to know later what a call added (``created_since``).
+
+    Parameters
+    ----------
+    *folders : str or os.PathLike
+        Folders to list; those that do not exist are left out.
+
+    Returns
+    -------
+    set
+        Absolute paths of the folders and of their files and subfolders.
+
+    Usage
+    -----
+    Call it before a simulation that writes to folders that may exist.
+
+    Examples
+    --------
+    existing = paths_in('available_outputs')
+    """
+    paths = set()
+    for folder in folders:
+        folder = os.path.abspath(os.fspath(folder))
+        if os.path.isdir(folder):
+            paths.add(folder)
+            paths.update(os.path.join(folder, name) for name in os.listdir(folder))
+    return paths
+
+
+def created_since(existing: set, *folders: Union[str, os.PathLike]) -> list:
+    """What a call added to some folders: the folders that did not exist, or the new files and subfolders of the
+    others.
+
+    Parameters
+    ----------
+    existing : set
+        What ``paths_in`` returned before the call.
+    *folders : str or os.PathLike
+        The folders in which the call writes.
+
+    Returns
+    -------
+    list
+        Absolute paths, without those inside another path of the list.
+
+    Usage
+    -----
+    Give its result to ``remove_paths`` to delete only what a call created.
+
+    Examples
+    --------
+    remove_paths(created_since(existing, 'available_outputs'))
+    """
+    created = []
+    for folder in dict.fromkeys(os.path.abspath(os.fspath(folder)) for folder in folders):
+        if not os.path.isdir(folder):
+            continue
+        if folder not in existing:
+            created.append(folder)
+        else:
+            created.extend(sorted(paths_in(folder) - existing))
+    return created
+
+
+def remove_paths(paths: Sequence[Union[str, os.PathLike]]) -> None:
+    """Delete files and folders; those that cannot be deleted (open in another program) are left.
+
+    Parameters
+    ----------
+    paths : Sequence
+        Files and folders to delete.
+
+    Returns
+    -------
+    None
+
+    Usage
+    -----
+    Used with ``created_since`` at the end of the calls that make temporary simulation folders.
+
+    Examples
+    --------
+    remove_paths(['results/BESOS_Output_1234'])
+    """
+    for path in paths:
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass

@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -118,6 +119,30 @@ def test_number_of_output_idfs(tmp_path):
     # The combinations without setpoints are not counted (INT EN16798 has no category 80)
     arguments = forms.add_accis_arguments(_form(tmp_path, category='80'))
     assert forms.output_idf_count(arguments) == 0
+
+
+def test_arguments_without_output_idfs_say_the_valid_ones(tmp_path):
+    arguments = forms.add_accis_arguments(_form(tmp_path, comfort_standard=[2], category='1 2'))
+    with pytest.raises(FormError, match=r'2 = INT ASHRAE55 has the categories \[80, 90\]'):
+        forms.check_output_idfs(arguments)
+    # Comfort mode 2 of comfort standard 24 gives output IDFs only with its offset
+    form = _form(tmp_path, comfort_standard=[24], category='80', comfort_mode='2')
+    with pytest.raises(FormError, match='needs its offset from the neutral SET'):
+        forms.check_output_idfs(forms.add_accis_arguments(form))
+    assert forms.check_output_idfs(forms.add_accis_arguments(dict(form, set_offset='2'))) > 0
+
+
+@pytest.mark.parametrize('script_type', ['ex_ac', 'ex_mm'])
+def test_the_pmv_setpoints_need_the_vrf_systems(tmp_path, script_type):
+    with pytest.raises(FormError, match='need the VRF systems of accim .* use the tab "2. PMV-based setpoints"'):
+        forms.add_accis_arguments(_form(tmp_path, setpoint_type='pmv', script_type=script_type))
+    assert forms.check_output_idfs(forms.add_accis_arguments(_form(tmp_path, setpoint_type='pmv'))) == 1
+
+
+@pytest.mark.parametrize('text', ['nan', 'inf', '-inf', '1e999'])
+def test_the_numbers_of_the_forms_are_finite(text):
+    with pytest.raises(FormError, match='is not a number'):
+        forms.parse_number(text, 'vrf_eer')
 
 
 @pytest.mark.parametrize('values, message', [
@@ -790,12 +815,16 @@ def test_arguments_of_rename_epw_files(tmp_path):
                 cities='seville = Sevilla\n\nmad = Madrid', countries='Spain = Sevilla, Madrid')
 
     assert forms.rename_epws_arguments(form) == dict(
-        filelist=['a.epw'], rename_city_dict={'seville': 'Sevilla', 'mad': 'Madrid'},
+        epw_files=['a.epw'], rename_city_dict={'seville': 'Sevilla', 'mad': 'Madrid'},
         country_to_city_dict={'Spain': ['Sevilla', 'Madrid']}, confirm_renaming=True, confirm_deletion=False)
     arguments = forms.rename_epws_arguments(dict(form, cities='', countries='\n', delete_originals=True))
     assert arguments['rename_city_dict'] is None and arguments['country_to_city_dict'] is None
     assert arguments['confirm_deletion'] is True
+    # The folder of the copies and the files that they replace, if they are given
+    arguments = forms.rename_epws_arguments(dict(form, output_dir=' renamed ', overwrite=True))
+    assert arguments['output_dir'] == 'renamed' and arguments['overwrite'] is True
     for values, message in [(dict(epws=[]), 'select at least one EPW'), (dict(epws=['c.epw']), 'not in the folder'),
+                            (dict(output_dir='b.epw'), 'output_dir: b.epw is a file'),
                             (dict(cities='Sevilla'), 'write each line as key = value'),
                             (dict(cities='seville = A\nseville = B'), "'seville' is given twice")]:
         with pytest.raises(FormError, match=message):
@@ -922,6 +951,27 @@ def test_arguments_of_table(tmp_path):
         forms.table_arguments(dict(form, folder=str(tmp_path / 'empty')))
 
 
+def test_the_new_arguments_of_table_in_its_form(tmp_path):
+    from accim.data.postprocessing.main import Table
+
+    for name in ('model.idf', 'model[CS_INT EN16798[CA_3[Seville.csv'):
+        (tmp_path / name).write_text('')
+    form = dict(forms.TABLE_DEFAULTS, folder=str(tmp_path), idf_path='model.idf')
+    halved, whole = list(forms.HALVED_FLOOR_AREAS)[1:]
+
+    table = forms.table_arguments(dict(form, halved_floor_areas=halved, sizing_periods=True,
+                                       block_zone_hierarchy='Block1 = Core, North zone; Block2 = Attic'))['table']
+    assert table['halved_floor_areas'] is True and table['sizing_periods'] is True
+    assert table['block_zone_hierarchy'] == {'Block1': ['Core', 'North zone'], 'Block2': ['Attic']}
+    assert forms.table_arguments(dict(form, halved_floor_areas=whole))['table']['halved_floor_areas'] is False
+    assert set(table) <= set(inspect.signature(Table.__init__).parameters)
+    for values, message in [(dict(block_zone_hierarchy='Core'), 'block_zone_hierarchy: write each line as key'),
+                            (dict(block_zone_hierarchy='Block1 = ,'), 'give the zones of Block1'),
+                            (dict(halved_floor_areas='maybe'), 'halved_floor_areas: choose one of')]:
+        with pytest.raises(FormError, match=message):
+            forms.table_arguments(dict(form, **values))
+
+
 def test_the_long_term_discomfort_indicators_of_the_table_form(tmp_path):
     for name in ('model.idf', 'model[CS_INT EN16798[CA_3[Seville.csv'):
         (tmp_path / name).write_text('')
@@ -958,7 +1008,7 @@ def test_arguments_of_the_figures():
         vars_to_gather_rows=['ComfMod'], vars_to_gather_cols=['EPW'],
         data_on_y_main_axis=[['Energy (kWh/m2)', ['Cooling (kWh/m2)', 'Heating (kWh/m2)']]],
         colorlist_y_main_axis=[['Energy (kWh/m2)', ['tab:blue', 'tab:orange']]], figname='accim_figure', figsize=4,
-        ratio_height_to_width=0.75, dpi=150, confirm_graph=True, data_on_x_axis='RMOT (C)', supxlabel='RMOT (C)'))
+        ratio_height_to_width=0.75, dpi=150, show=False, data_on_x_axis='RMOT (C)', supxlabel='RMOT (C)'))
     time_plot = forms.figure_arguments(dict(form, figure_type='time', data_on_x_axis='', figsize='6.5',
                                             table_frequency='monthly'))
     assert time_plot['figure_type'] == 'time' and 'data_on_x_axis' not in time_plot['kwargs']
@@ -1042,6 +1092,8 @@ def test_the_parametric_study_with_the_existing_hvac_systems(tmp_path):
     (dict(epws=[]), 'select at least one EPW'),
     (dict(meters=' , '), 'enter at least one meter'),
     (dict(out_dir='C:/results'), 'out_dir'),
+    (dict(out_dir='.'), 'out_dir: enter the name of a folder'),
+    (dict(out_dir='..'), 'out_dir: enter the name of a folder'),
     (dict(processes='0'), 'processes'),
     (dict(script_type='ex_ac', existing_hvac_availability_schedule='On, 24/7'), 'existing_hvac_availability_schedule'),
 ])
@@ -1336,8 +1388,8 @@ def test_the_task_of_rename_epw_files(tmp_path, monkeypatch):
     monkeypatch.setattr(preprocessing, 'rename_epw_files', rename_epw_files)
     monkeypatch.chdir(tmp_path)
 
-    assert tasks.rename_epws({'filelist': ['a.epw']}) == ['Spain_Sevilla_Present.epw']
-    assert received == {'filelist': ['a.epw']}
+    assert tasks.rename_epws({'epw_files': ['a.epw']}) == ['Spain_Sevilla_Present.epw']
+    assert received == {'epw_files': ['a.epw']}
 
 
 def test_the_task_of_the_setpoints_of_the_hooks(tmp_path, monkeypatch, capsys):
@@ -2414,38 +2466,576 @@ def test_the_tab_of_the_setpoints_of_the_hooks(app, tmp_path):
 
 
 def test_the_tab_of_rename_epw_files(app, tmp_path, monkeypatch):
-    from accim.gui import tasks
+    import accim.data.epw_names as epw_names
 
-    for name in ('a.epw', 'b.epw'):
-        (tmp_path / name).write_text('')
+    monkeypatch.setattr(epw_names, 'nominatim_geocoder', lambda latitude, longitude: None)
+    header = 'LOCATION,SEVILLA,-,ESP,IWEC Data,083910,37.42,-5.90,1.0,31.0\n'
+    for name in ('a.epw', 'b_RCP85_2050.epw'):
+        (tmp_path / name).write_text(header)
     app.folder.set(str(tmp_path))
     tab = app.rename_epws
-    tab.cities.insert('1.0', 'a = Sevilla')
+    tab.cities.insert('1.0', 'a = Granada')
 
     form = tab.form()
-    assert form['epws'] == ['a.epw', 'b.epw']
-    assert forms.rename_epws_arguments(form)['rename_city_dict'] == {'a': 'Sevilla'}
-    # The task answers the questions of rename_epw_files that the interface knows, and stops at the others
+    assert form['epws'] == ['a.epw', 'b_RCP85_2050.epw']
+    assert forms.rename_epws_arguments(form)['rename_city_dict'] == {'a': 'Granada'}
+    # The task asks no questions: the interface has no answers for it, and input() stops it
     captured = {}
     monkeypatch.setattr(app, 'run_task', lambda title, folder, function, on_done=None, answers=None:
-                        captured.update(answers=answers) or True)
+                        captured.update(function=function, answers=answers) or True)
     app.answers = [True]
-    assert tab.rename() and captured['answers'] == tasks.RENAME_EPWS_ANSWERS
+    assert tab.rename() and captured['answers'] is None
+
+    app.execute('Rename the EPWs', str(tmp_path), captured['function'])
+    app.process_messages()
+    assert not app.errors
+    assert 'a.epw -> Spain_Granada_Present.epw' in app.log.get('1.0', 'end')
+    assert (tmp_path / 'Spain_Granada_Present.epw').read_text() == header
+    assert (tmp_path / 'Spain_Sevilla_RCP85-2050.epw').read_text() == header
+
+    # What cannot be renamed is an error of the task, not a question
+    app.execute('Rename the EPWs', str(tmp_path), captured['function'])
+    app.process_messages()
+    assert 'already exist' in app.errors[-1]
+
+    # Another folder of the copies, or replacing the files, which the question says
+    questions = []
+    monkeypatch.setattr(app, 'ask_yes_no', lambda title, message: questions.append(message) or True)
+    _select_only(tab.epw_list, ['a.epw'])
+    tab.vars['output_dir'].set('renamed')
+    assert tab.rename() and questions[-1].endswith('with their new names to renamed?')
+    app.execute('Rename the EPWs', str(tmp_path), captured['function'])
+    assert (tmp_path / 'renamed' / 'Spain_Granada_Present.epw').read_text() == header
+    tab.vars['output_dir'].set('')
+    tab.vars['overwrite'].set(True)
+    (tmp_path / 'Spain_Granada_Present.epw').write_text('old')
+    assert tab.rename() and 'already have these names will be replaced' in questions[-1]
+    app.execute('Rename the EPWs', str(tmp_path), captured['function'])
+    app.process_messages()
+    assert len(app.errors) == 1 and (tmp_path / 'Spain_Granada_Present.epw').read_text() == header
+    # They are among the fields of the sessions
+    assert tab.state()['overwrite'] is True and tab.restore({'output_dir': 'x', 'overwrite': False}) == []
+    assert (tab.form()['output_dir'], tab.form()['overwrite']) == ('x', False)
+
+
+def _select_only(listbox, items):
+    listbox.selection_clear(0, 'end')
+    for index, item in enumerate(listbox.get(0, 'end')):
+        if item in items:
+            listbox.selection_set(index)
+
+
+def test_the_lists_keep_the_files_chosen_when_the_same_folder_is_listed_again(app, tmp_path):
+    for name in ('a.idf', 'b.idf', 'a.epw', 'b.epw'):
+        (tmp_path / name).write_text('')
+    app.folder.set(str(tmp_path))
+    _select_only(app.add_accis.idf_list, ['b.idf'])
+    (tmp_path / 'b_aPMV.idf').write_text('')
+    (tmp_path / 'c.epw').write_text('')
+
+    # As when a task ends
+    app.folder_changed()
+
+    assert app.add_accis.form()['idfs'] == ['b.idf']
+    # All were selected, and all are
+    assert app.rename_epws.form()['epws'] == app.parametric.form()['epws'] == ['a.epw', 'b.epw', 'c.epw']
+    # All those of another folder, although it has files with the same names
+    (tmp_path / 'other').mkdir()
+    for name in ('a.idf', 'b.idf'):
+        (tmp_path / 'other' / name).write_text('')
+    app.folder.set(str(tmp_path / 'other'))
+    assert app.add_accis.form()['idfs'] == ['a.idf', 'b.idf']
+
+
+def test_the_errors_of_the_tasks_are_shown_and_the_window_goes_on(app, tmp_path):
+    (tmp_path / 'model.idf').write_text('')
+    app.folder.set(str(tmp_path))
+    app.busy = True
+
+    def failed_simulations():
+        (tmp_path / 'other.idf').write_text('')
+        raise RuntimeError('3 of 8 simulations failed:\n' + '\n'.join(f'line {i} ' + 'x' * 50 for i in range(200)))
+
+    app.execute('Run', str(tmp_path), failed_simulations)
+    app.process_messages()
+
+    # A dialog that fits in the screen, with the whole error in the log; and the files written are listed
+    assert app.errors[-1].startswith('Run failed:\n\n3 of 8 simulations failed:') and 'see the log' in app.errors[-1]
+    assert len(app.errors[-1]) < 2500 and len(app.errors[-1].splitlines()) < 30
+    assert 'line 199' in app.log.get('1.0', 'end')
+    assert app.add_accis.form()['idfs'] == ['model.idf', 'other.idf'] and not app.busy
+
+    # What is not an Exception does not leave the window waiting
+    def leave():
+        raise SystemExit
+
+    app.busy = True
+    app.execute('Task', str(tmp_path), leave)
+    app.process_messages()
+    assert app.errors[-1] == 'Task failed:\n\nSystemExit' and not app.busy
+
+    # The message of a KeyError, without the quotes and the escapes of its repr
+    def key_error():
+        raise KeyError("the parameter 'x'\nis not valid")
+
+    app.execute('Task', str(tmp_path), key_error)
+    app.process_messages()
+    assert app.errors[-1] == "Task failed:\n\nthe parameter 'x'\nis not valid"
+
+
+def test_an_error_after_a_task_does_not_stop_the_window(app, tmp_path):
+    def on_done(result):
+        raise ValueError('The table has no columns')
+
+    app.execute('Task', str(tmp_path), lambda: 1, on_done=on_done)
+    app.poll()
+    app.execute('Task', str(tmp_path), lambda: print('another task'))
+    app.poll()
+
+    assert 'The table has no columns' in app.errors[-1] and 'another task' in app.log.get('1.0', 'end')
+
+
+def test_the_errors_of_the_buttons_are_shown(app, tmp_path, monkeypatch):
+    import tkinter as tk
+
+    import accim.gui.app as app_module
+
+    def to_csv(*args, **kwargs):
+        raise PermissionError(13, 'Permission denied', 'accim_parametric_results.csv')
+
+    app.parametric.show_results(pd.DataFrame({'custom_slope': [0.3]}))
+    monkeypatch.setattr(pd.DataFrame, 'to_csv', to_csv)
+    monkeypatch.setattr(app_module.filedialog, 'asksaveasfilename', lambda **kwargs: str(tmp_path / 'results.csv'))
+
+    button = tk.Button(app.root, command=app.parametric.export)
+    button.invoke()
+
+    assert 'Permission denied' in app.errors[-1] and 'PermissionError' in app.log.get('1.0', 'end')
+
+
+def test_a_warning_is_shown_in_each_task(app, tmp_path, monkeypatch):
+    import sys
+    import warnings
 
     def task():
-        print('answers', [input('\nIf any of the city or subcountry names needs some amendment (...): '),
-                          input('\nIf you want to exclude some EPWs from renaming, (...): ')])
+        warnings.warn('The floor areas are halved', UserWarning)
+
+    # pytest keeps the warnings: here, they are written as Python does
+    monkeypatch.setattr(warnings, 'showwarning', lambda message, category, filename, lineno, file=None, line=None:
+                        sys.stderr.write(warnings.formatwarning(message, category, filename, lineno, line)))
+    with warnings.catch_warnings():
+        warnings.simplefilter('default')
+        for _ in range(2):
+            app.execute('Table', str(tmp_path), task)
+    app.process_messages()
+
+    assert app.log.get('1.0', 'end').count('UserWarning: The floor areas are halved') == 2
+
+
+def test_the_warnings_of_the_simulations_are_shown(app, tmp_path, monkeypatch):
+    import warnings
+
+    import accim.run
+
+    received = []
+
+    def run_ep(**kwargs):
+        received.append(kwargs)
+        warnings.warn('1 of 1 simulations ended without errors but wrote no CSV file', UserWarning)
+
+    monkeypatch.setattr(accim.run, 'run_ep', run_ep)
+    for name in ('model[CS_1.idf', 'a.epw'):
+        (tmp_path / name).write_text('')
+    app.folder.set(str(tmp_path))
+    _synchronous(app)
+    app.answers = [True]
+
+    assert app.run.run()
+
+    assert received[0] == forms.run_ep_arguments(app.run.form())
+    assert set(received[0]) <= set(inspect.signature(accim.run.run.run_ep).parameters)
+    assert 'wrote no CSV file' in app.errors[-1]
+
+
+def test_the_failed_simulations_of_the_parametric_study_are_shown(app, tmp_path, monkeypatch):
+    from accim.gui import tasks
+
+    for name in ('model.idf', 'a.epw'):
+        (tmp_path / name).write_text('')
+    app.folder.set(str(tmp_path))
+    _synchronous(app)
+    tab = app.parametric
+    tab.parameter_name.set('category')
+    tab.parameter_values.set('1, 2')
+    assert tab.set_parameter()
+    results = pd.DataFrame({'category': [1, 2], 'Heating:Electricity': [1.0, None],
+                            'simulation_error': [None, 'RuntimeError: a severe error']})
+    monkeypatch.setattr(tasks, 'parametric_study', lambda arguments: results)
+    app.answers = [True]
+
+    assert tab.run()
+
+    assert '1 of the 2 simulations failed' in app.errors[-1] and 'a severe error' in app.errors[-1]
+    assert '(1 failed' in tab.count.get()
+    # The results without failed simulations do not have the column
+    tab.show_results(results.drop(columns='simulation_error'))
+    assert 'failed' not in tab.count.get()
+
+
+# Closing the window --------------------------------------------------------------------------------------------------
+
+def _wait_for(condition, seconds=20):
+    end = time.monotonic() + seconds
+    while not condition() and time.monotonic() < end:
+        time.sleep(0.05)
+    return condition()
+
+
+@pytest.fixture
+def closing_app(app, monkeypatch):
+    """The window, whose root is not destroyed (the fixture of the window closes it at the end)."""
+    destroy, destroyed = app.root.destroy, []
+    monkeypatch.setattr(app.root, 'destroy', lambda: destroyed.append(True))
+    app.destroyed = destroyed
+    yield app
+    app.closed = False
+    app._after = app.root.after(100, app.poll)
+    app.root.destroy = destroy
+
+
+def test_closing_the_window_asks_while_a_task_runs(closing_app, tmp_path):
+    app, questions, answers = closing_app, [], [False, True]
+    app.ask_yes_no = lambda title, message: questions.append(message) or answers.pop(0)
+    ended = []
+
+    def task():
+        try:
+            while True:
+                time.sleep(0.01)
+        finally:
+            ended.append(os.getcwd())
+
+    cwd = os.getcwd()
+    assert app.run_task('Table', str(tmp_path), task)
+
+    # No: the task goes on, and the window stays
+    assert app.close() is False
+    assert 'A task is running: Table.' in questions[0] and app.task_running() and not app.destroyed and not ended
+
+    # Yes: the task stops before the window is closed
+    assert app.close() is True
+    assert len(questions) == 2 and not app.task_running() and app.destroyed and ended == [str(tmp_path)]
+    assert os.getcwd() == cwd
+
+
+def test_closing_the_window_does_not_ask_without_a_task(closing_app, tmp_path):
+    app, questions = closing_app, []
+    app.ask_yes_no = lambda title, message: questions.append(message) or False
+    app.execute('Task', str(tmp_path), lambda: 1)
+    app.process_messages()
+
+    assert app.close() is True and app.destroyed and not questions
+
+
+def test_closing_the_window_ends_the_simulations_and_starts_no_others(closing_app, tmp_path):
+    import subprocess
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+
+    from accim.gui import tasks
+
+    app = closing_app
+    app.answers = [True]
+    # A process that was there before the task goes on, with the one that it launches during the task (it ends both
+    # when the test asks)
+    launcher = tmp_path / 'launcher.py'
+    launcher.write_text('import pathlib, subprocess, sys, time\n'
+                        'here = pathlib.Path(__file__).parent\n'
+                        '(here / "ready").touch()\n'
+                        'while not (here / "go").exists():\n'
+                        '    time.sleep(0.05)\n'
+                        'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])\n'
+                        '(here / "launched").touch()\n'
+                        'end = time.time() + 120\n'
+                        'while not (here / "stop").exists() and time.time() < end:\n'
+                        '    time.sleep(0.05)\n'
+                        'alive = child.poll() is None\n'
+                        'child.kill()\n'
+                        'sys.exit(0 if alive else 3)\n', encoding='utf-8')
+    other = subprocess.Popen([sys.executable, str(launcher)])
+    # Each simulation launches another program with a shell, as EnergyPlus launches ReadVarsESO
+    (tmp_path / 'simulation.py').write_text(
+        'import subprocess, sys\n'
+        'subprocess.run(f\'"{sys.executable}" program.py {sys.argv[1]}\', shell=True)\n', encoding='utf-8')
+    (tmp_path / 'program.py').write_text(
+        'import os, sys, time\n'
+        'open("writing", "w").write(str(os.getpid()))\n'
+        'os.replace("writing", f"started_{sys.argv[1]}")\n'
+        'time.sleep(120)\n', encoding='utf-8')
+
+    def simulate(number):
+        return subprocess.run([sys.executable, 'simulation.py', str(number)], cwd=tmp_path).returncode
+
+    def task():
+        # As the simulations of the backend of the API: the thread waits for each result without a limit
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            futures = [pool.submit(simulate, number) for number in range(3)]
+            try:
+                return [future.result() for future in futures]
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+
+    try:
+        assert _wait_for((tmp_path / 'ready').exists)
+        assert app.run_task('Run the simulations', str(tmp_path), task)
+        (tmp_path / 'go').touch()
+        assert _wait_for((tmp_path / 'started_0').exists) and _wait_for((tmp_path / 'launched').exists)
+
+        assert app.close() is True
+
+        assert not app.task_running()
+        assert not (tmp_path / 'started_2').exists()
+        programs = {int(path.read_text()) for path in tmp_path.glob('started_*')}
+        assert _wait_for(lambda: not programs & {process.pid for process in tasks._processes()})
+        assert app._processes.find() == []
+    finally:
+        (tmp_path / 'stop').touch()
+        code = other.wait(timeout=30)
+    # Neither the process of before nor the one that it launched has been ended
+    assert code == 0
+
+
+class _FakeSystem:
+    """The processes of a system that is not this one, whose number 1000 is that of the window: (number, parent, name
+    of the program, seconds between the window and its creation; None if it cannot be read)."""
+
+    def __init__(self, monkeypatch, *processes):
+        from accim.gui import tasks
+
+        self.start = time.time() - 1000
+        self.table, self.ended, self.when_ended = {}, [], {}
+        self.add(1000, 1, 'python.exe', 0)
+        self.add(*processes)
+        monkeypatch.setattr(tasks, 'os', SimpleNamespace(getpid=lambda: 1000, path=os.path))
+        monkeypatch.setattr(tasks, '_processes', lambda: list(self.table.values()))
+        monkeypatch.setattr(tasks, '_end_process', self._end)
+
+    def add(self, *processes):
+        from accim.gui import tasks
+
+        if processes and not isinstance(processes[0], tuple):
+            processes = (processes,)
+        for pid, parent, name, created in processes:
+            self.table[pid] = tasks._Process(pid, parent, name, None if created is None else self.start + created)
+
+    def _end(self, process):
+        assert self.table[process.pid] == process
+        self.when_ended.get(process.pid, lambda: None)()
+        del self.table[process.pid]
+        self.ended.append(process.pid)
+
+
+def test_the_processes_of_a_task_are_the_whole_tree_of_its_programs(monkeypatch):
+    from accim.gui import tasks
+
+    system = _FakeSystem(monkeypatch)
+    processes = tasks.TaskProcesses()
+    # EnergyPlus launches ReadVarsESO with cmd.exe, and besos launches EnergyPlus with cmd.exe on Windows
+    system.add((10, 1000, 'energyplus.exe', 10), (11, 10, 'cmd.exe', 11), (12, 11, 'ReadVarsESO.exe', 12),
+               (13, 11, 'conhost.exe', 12), (20, 1000, 'cmd.exe', 10), (21, 20, 'energyplus.exe', 11))
+    # The programs that show a figure, and another shell, are not of the task
+    system.add((30, 1000, 'viewer.exe', 10), (31, 30, 'python.exe', 11), (40, 1000, 'cmd.exe', 10))
+
+    # All of them are found before any is ended
+    assert sorted(process.pid for process in processes.find()) == [10, 11, 12, 13, 20, 21] and not system.ended
+    assert processes.end()
+
+    assert sorted(system.ended) == [10, 11, 12, 13, 20, 21] and sorted(system.table) == [30, 31, 40, 1000]
+    # Each one before those that it could launch
+    assert system.ended.index(10) < system.ended.index(11) < system.ended.index(12)
+
+
+def test_only_the_processes_that_the_task_launches_are_ended(monkeypatch):
+    from accim.gui import tasks
+
+    # Another program, whose launcher had the number 300 and has ended; and a child of the window of before the task
+    system = _FakeSystem(monkeypatch, (500, 300, 'python.exe', -50), (501, 500, 'energyplus.exe', -40),
+                         (600, 1000, 'python.exe', 5))
+    processes = tasks.TaskProcesses()
+    # EnergyPlus gets the number 300; the child of before launches another process; one says nothing of its creation;
+    # and one of another program has the number of the window as its parent, from before the window
+    system.add((300, 1000, 'energyplus.exe', 10), (601, 600, 'python.exe', 11), (700, 1000, 'python.exe', None),
+               (701, 300, 'python.exe', None), (800, 1000, 'python.exe', -5))
+
+    assert processes.end()
+
+    assert system.ended == [300]
+
+
+def test_the_processes_launched_while_the_task_is_ended_are_found(monkeypatch):
+    from accim.gui import tasks
+
+    system = _FakeSystem(monkeypatch)
+    processes = tasks.TaskProcesses()
+    system.add(10, 1000, 'python.exe', 10)
+
+    def launch():
+        # The worker launches EnergyPlus just before it ends
+        system.add(11, 10, 'energyplus.exe', time.time() - system.start)
+
+    system.when_ended[10] = launch
+    assert processes.end() and system.ended == [10, 11]
+
+    # Another program gets the number of the worker later, and launches others: they are not of the task, also when
+    # that program has ended
+    later = time.time() - system.start + 60
+    system.add((10, 1, 'python.exe', later), (12, 10, 'energyplus.exe', later + 1))
+    assert processes.end() and system.ended == [10, 11]
+    del system.table[10]
+    assert processes.end() and system.ended == [10, 11]
+
+
+def test_the_processes_that_cannot_be_ended_do_not_block_the_window(monkeypatch):
+    from accim.gui import tasks
+
+    system = _FakeSystem(monkeypatch)
+    processes = tasks.TaskProcesses()
+    system.add(10, 1000, 'energyplus.exe', 10)
+    monkeypatch.setattr(tasks, '_end_process', lambda process: None)
+
+    assert processes.end(seconds=0.3) is False
+
+
+def test_the_window_goes_on_if_its_first_folder_is_gone(app, tmp_path, monkeypatch):
+    start, work = tmp_path / 'start', tmp_path / 'work'
+    start.mkdir()
+    work.mkdir()
+    monkeypatch.chdir(start)
+    app.busy = True
+
+    app.execute('Task', str(work), lambda: shutil.rmtree(start))
+    app.process_messages()
+
+    assert not app.busy and not app.errors and 'Task: done' in app.log.get('1.0', 'end')
+    assert f'cannot go back to the folder {start}' in app.log.get('1.0', 'end')
+    results = []
+    app.execute('Another task', str(work), lambda: 2, on_done=results.append)
+    app.process_messages()
+    assert results == [2] and not app.errors
+
+
+def test_a_task_that_does_not_stop_gives_python_back(closing_app, tmp_path, monkeypatch):
+    import sys
+
+    import accim.gui.app as app_module
+
+    monkeypatch.setattr(app_module, 'STOP_SECONDS', 0.3)
+    app = closing_app
+    app.answers = [True]
+    outside = os.getcwd(), sys.stdout, sys.stderr, builtins.input
+    began = []
+    # Nothing interrupts a sleep of a thread
+    assert app.run_task('Long read', str(tmp_path), lambda: began.append(1) or time.sleep(3))
+    assert _wait_for(lambda: began) and sys.stdout is not outside[1]
+
+    assert app.close() is True
+
+    assert app.task_running() and app.thread_name == 'accim: Long read'
+    assert (os.getcwd(), sys.stdout, sys.stderr, builtins.input) == outside
+    app._thread.join(20)
+    assert not app.task_running() and (os.getcwd(), sys.stdout, sys.stderr, builtins.input) == outside
+
+
+@pytest.fixture
+def exits(monkeypatch):
+    """The exit codes of the forced exits, without ending the tests."""
+    app_module = pytest.importorskip('accim.gui.app')
+    codes = []
+    monkeypatch.setattr(app_module, 'os', SimpleNamespace(**{**vars(os), '_exit': codes.append}))
+    monkeypatch.setattr(app_module, '_set_dpi_awareness', lambda: None)
+    return codes
+
+
+def _fake_window(monkeypatch, running):
+    import accim.gui.app as app_module
+
+    root = SimpleNamespace(protocol=lambda name, function: None, mainloop=lambda: None)
+    monkeypatch.setattr(app_module, 'AccimApp', lambda: SimpleNamespace(
+        root=root, close=None, task_running=lambda: running, thread_name='accim: Long read'))
+
+
+def test_the_programs_that_open_the_window_go_on_when_it_is_closed(monkeypatch, exits):
+    import sys
+    import warnings
+
+    import accim.gui
+
+    monkeypatch.setattr(sys, 'argv', ['my_script.py'])
+    _fake_window(monkeypatch, running=True)
+    with pytest.warns(RuntimeWarning, match="the thread 'accim: Long read' is still running"):
+        accim.gui.main()
+    assert exits == []
+    _fake_window(monkeypatch, running=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        accim.gui.main()
+    assert exits == []
+
+
+@pytest.mark.parametrize('command', ['accim-gui', 'C:/venv/Scripts/accim-gui.exe', 'accim-gui-script.py'])
+def test_the_command_of_the_window_ends_with_it(monkeypatch, exits, command):
+    import runpy
+    import sys
+
+    import accim.gui
+
+    monkeypatch.setattr(sys, 'argv', [command])
+    _fake_window(monkeypatch, running=False)
+    accim.gui.main()
+    assert exits == []
+    _fake_window(monkeypatch, running=True)
+    # The forced exit of the test returns
+    with pytest.warns(RuntimeWarning):
+        accim.gui.main()
+    assert exits == [0]
+    # python -m accim.gui
+    monkeypatch.setattr(sys, 'argv', ['__main__.py'])
+    with pytest.warns(RuntimeWarning):
+        runpy.run_module('accim.gui', run_name='__main__')
+    assert exits == [0, 0]
+
+
+def test_closing_the_window_answers_the_question_of_the_task(closing_app, tmp_path):
+    app = closing_app
+    app.answers = [True]
+    received = []
+
+    assert app.run_task('Add the ACCIS', str(tmp_path),
+                        lambda: received.append(app.ask_from_task('Add the ACCIS', 'Write the output IDFs?')))
+    time.sleep(0.3)
+
+    assert app.close() is True and not app.task_running()
+    # It never gets a yes
+    assert received in ([], [False])
+
+
+def test_a_task_gets_the_answers_that_the_interface_knows_and_stops_at_the_other_questions(app, tmp_path):
+    answers = {'Do you want to rename the rows?': 'n',
+               'Column names will be the subplot titles. Do you want to rename them?': lambda question, printed: 'n'}
+
+    def task():
+        print('answers', [input('\nDo you want to rename the rows? [y/n]: '),
+                          input('Column names will be the subplot titles. Do you want to rename them? [y/n]: ')])
         input('Please enter the city or subcountry: ')
 
-    app.execute('Rename the EPWs', str(tmp_path), task, answers=tasks.RENAME_EPWS_ANSWERS)
+    app.execute('A task', str(tmp_path), task, answers=answers)
     app.process_messages()
-    assert "answers ['', '']" in app.log.get('1.0', 'end')
+    assert "answers ['n', 'n']" in app.log.get('1.0', 'end')
     assert 'Please enter the city or subcountry' in app.errors[-1]
 
 
 def test_the_tab_of_table(app, tmp_path, monkeypatch):
-    from accim.gui import tasks
-
     (tmp_path / 'model.idf').write_text('')
     (tmp_path / 'model[CS_INT EN16798[CA_3[Seville.csv').write_text('')
     app.folder.set(str(tmp_path))
@@ -2468,11 +3058,11 @@ def test_the_tab_of_table(app, tmp_path, monkeypatch):
     assert (kwargs['vars_to_gather_rows'], kwargs['vars_to_gather_cols']) == (['ComfMod'], ['EPW'])
     assert kwargs['data_on_x_axis'] == 'Cooling (kWh/m2)'
     assert kwargs['data_on_y_main_axis'] == [['Value', ['Cooling (kWh/m2)']]]
-    # The task of the figure answers its questions (whether to rename the rows and the columns of the subplots)
+    # The figures ask nothing: the interface has no answers for them
     captured = {}
     monkeypatch.setattr(app, 'run_task', lambda title, folder, function, on_done=None, answers=None:
                         captured.update(answers=answers) or True)
-    assert tab.make_figure() and captured['answers'] == tasks.FIGURE_ANSWERS
+    assert tab.make_figure() and captured['answers'] is None
     tab.vars['figure_type'].set('time')
     assert tab.x_combo.instate(['disabled'])
     # The long-term discomfort indicators of a table are shown in the log
@@ -2767,6 +3357,49 @@ def test_a_session_without_results_clears_those_of_the_window(app, tmp_path):
     # The sessions saved in Python are not those of the window
     save_session(tmp_path / 'python', csvs=['a.csv'])
     assert app.open_session(str(tmp_path / 'python.pkl')) and 'not by the interface' in app.errors[-1]
+
+
+def test_the_fields_that_a_session_does_not_have_get_their_defaults(app, tmp_path):
+    from accim.gui import tasks
+
+    for name in ('a.idf', 'b.idf'):
+        (tmp_path / name).write_text('')
+    app.folder.set(str(tmp_path))
+    app.table.vars['level_excluded_zones'].set('Zone1')
+    session = copy.deepcopy(app.session_objects())
+    state = session[tasks.SESSION_FORMS]
+    # A session of before these fields, and of before a tab
+    for name in ('block_zone_hierarchy', 'halved_floor_areas', 'sizing_periods'):
+        del state['table'][name]
+    for name in ('output_dir', 'overwrite'):
+        del state['rename_epws'][name]
+    del state['hook_setpoints'], state['add_accis']['idfs']
+    table, rename = app.table.vars, app.rename_epws.vars
+    table['sizing_periods'].set(True)
+    table['halved_floor_areas'].set(list(forms.HALVED_FLOOR_AREAS)[1])
+    table['block_zone_hierarchy'].set('Block1 = Zone1')
+    table['level_excluded_zones'].set('')
+    rename['overwrite'].set(True)
+    rename['output_dir'].set('other')
+    app.hook_setpoints.vars['met'].set('1.4')
+    app.hook_setpoints.frequencies['daily'].set(True)
+    _select_only(app.add_accis.idf_list, ['b.idf'])
+
+    app.restore_session(session)
+
+    for variables, defaults in ((table, forms.TABLE_DEFAULTS), (rename, forms.RENAME_EPWS_DEFAULTS)):
+        for name in {'block_zone_hierarchy', 'halved_floor_areas', 'sizing_periods', 'output_dir',
+                     'overwrite'} & set(variables):
+            assert variables[name].get() == defaults[name]
+    assert table['level_excluded_zones'].get() == 'Zone1'
+    assert app.hook_setpoints.vars['met'].get() == '' and not app.hook_setpoints.frequencies['daily'].get()
+    # The files are those of the folder: they have no defaults
+    assert app.add_accis.form()['idfs'] == ['b.idf']
+    log = app.log.get('1.0', 'end')
+    assert ('these fields of "7. Table and figures", which get their defaults: block_zone_hierarchy, '
+            'halved_floor_areas, sizing_periods.') in log
+    assert 'these fields of "4. Rename the EPWs", which get their defaults: output_dir, overwrite.' in log
+    assert 'does not have the fields of "3. Setpoints of a hook"' in log and log.count('defaults') == 3
 
 
 def test_the_tab_of_table_saves_and_opens_tables(app, tmp_path, monkeypatch):

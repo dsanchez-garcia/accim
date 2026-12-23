@@ -7,6 +7,7 @@ test runs the PMV setpoints with both backends of EnergyPlus 25.1.
 """
 import shutil
 import subprocess
+import warnings
 from pathlib import Path
 
 import pandas as pd
@@ -97,6 +98,38 @@ def test_apply_apmv_setpoints_is_the_engine_with_the_apmv(tmp_path):
     # The zones missing in the dictionaries take the default_* arguments
     assert lines[:4] == ['set adap_coeff_cooling_Block1_Zone2 = 0.4', 'set adap_coeff_heating_Block1_Zone2 = -0.2',
                          'set pmv_cooling_sp_Block1_Zone2 = 0.7', 'set pmv_heating_sp_Block1_Zone2 = -0.5']
+
+
+def test_a_setpoint_on_the_other_side_of_the_scale_is_neutral_with_a_warning(tmp_path):
+    # Finding RES-16 of the review of 2026-12-22: a deliberate guard, which gave 0 without telling it
+    building = _model(tmp_path)
+    with pytest.warns(UserWarning) as caught:
+        apmv.apply_pmv_setpoints(building, pmv_cooling_setpoint=0.8,
+                                 pmv_heating_setpoint={'Block1:Zone1': 0.2, 'Block1:Zone2': -0.1}, verbose=False)
+    [message] = [str(w.message) for w in caught if 'neutral' in str(w.message)]
+    # -0.1 with its tolerance, 0.1, is 0
+    assert message.startswith("The heating setpoint (pmv_heating_setpoint) of the zones ['Block1:Zone1'] is above 0")
+    erl, programs = _erl(building)
+    _timestep(erl, programs, day=15, pmv=0.0, occupants=1)
+    assert erl.get('PMV_H_SP_act_Block1_Zone1') == 0
+    assert erl.get('PMV_H_SP_act_Block1_Zone2') == 0
+    assert erl.get('PMV_C_SP_act_Block1_Zone1') == pytest.approx(0.7)
+
+    with pytest.warns(UserWarning, match=r'cooling setpoint .* is below 0'):
+        apmv.apply_pmv_setpoints(_model(tmp_path), pmv_cooling_setpoint=-0.1, verbose=False)
+
+
+def test_the_meters_are_added_once_without_a_warning(tmp_path):
+    # They were added once for each frequency, with a warning for each repeated one
+    building = _model(tmp_path)
+    building.removeallidfobjects('Output:Meter')
+    building.removeallidfobjects('Output:Variable')
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        apmv.apply_pmv_setpoints(building, output_frequencies=['hourly', 'daily'], verbose=False)
+    assert not [w for w in caught if 'already exists' in str(w.message)]
+    meters = [(m.Key_Name, m.Reporting_Frequency) for m in building.idfobjects['Output:Meter']]
+    assert len(meters) == len(set(meters)) == 16
 
 
 def test_the_pmv_setpoints_have_the_ems_objects_of_the_pmv(tmp_path):

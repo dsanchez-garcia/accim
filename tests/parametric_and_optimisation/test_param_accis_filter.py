@@ -5,8 +5,10 @@ Each rule is checked when the plan has its columns. Before, a missing column (or
 categories and comfort modes in the table, such as 99) skipped all the remaining rules of the row, so a plan
 without category kept every row, including invalid comfort modes and ventilation_control 1 with hvac_mode 0.
 """
+import numpy as np
 import pandas as pd
 
+from accim.parametric_and_optimisation.funcs_for_besos import param_accis
 from accim.parametric_and_optimisation.funcs_for_besos.param_accis import drop_invalid_param_combinations
 from accim.parametric_and_optimisation.utils import make_all_combinations
 
@@ -67,3 +69,49 @@ def test_esp_cte_without_category_or_comfort_mode_in_the_plan():
 
     assert list(drop_invalid_param_combinations(with_cat).index) == [0, 2]
     assert list(drop_invalid_param_combinations(without_cat).index) == [0, 1]
+
+
+def test_the_filter_drops_the_comfort_modes_without_setpoints(capsys):
+    # EnergyPlus stops in the first timestep of the models of CHN Yang (6) with the comfort modes 0 and 1 and of IND
+    # Dhaka (11) with 0. The filter had a table of its own, which still had them
+    plan = pd.DataFrame([(standard, 80, mode) for standard in (1, 6, 11) for mode in (0, 1, 2, 3)],
+                        columns=['comfort_standard', 'category', 'comfort_mode'])
+    plan.loc[plan['comfort_standard'] == 1, 'category'] = 1
+
+    cleaned = drop_invalid_param_combinations(plan)
+
+    kept = {standard: rows['comfort_mode'].tolist() for standard, rows in cleaned.groupby('comfort_standard')}
+    assert kept == {1: [0, 1, 2, 3], 6: [2, 3], 11: [1, 2, 3]}
+    said = capsys.readouterr().out
+    assert '3 of the 12 rows of the plan are not valid' in said
+    assert 'has no setpoints for the comfort mode (3)' in said
+
+
+def test_the_filter_takes_the_options_with_the_noise_of_the_floats(capsys):
+    modes = [float(mode) for mode in np.arange(1.1, 1.6, 0.1)]
+    assert 1.2 not in modes and len(modes) == 5
+    plan = pd.DataFrame({'comfort_standard': 13.0, 'category': 80.0, 'comfort_mode': modes})
+
+    cleaned = drop_invalid_param_combinations(plan)
+
+    # as the EMS of the models has them, which compares them
+    assert cleaned['comfort_mode'].tolist() == [1.1, 1.2, 1.3, 1.4, 1.5]
+    assert plan['comfort_mode'].tolist() == modes
+    assert 'not valid' not in capsys.readouterr().out
+    # but not other numbers
+    assert drop_invalid_param_combinations(plan.assign(comfort_mode=1.25)).empty
+
+
+def test_the_filter_says_that_it_drops_the_rows_that_repeat_a_model(capsys):
+    plan = pd.DataFrame({'comfort_standard': [0, 0], 'category': [1, 2], 'comfort_mode': [3, 3]})
+    assert len(drop_invalid_param_combinations(plan)) == 1
+    assert 'does not depend on the category, so they repeat a model (1)' in capsys.readouterr().out
+
+
+def test_the_comfort_mode_is_written_without_the_noise_of_the_floats(monkeypatch):
+    written = []
+    monkeypatch.setattr(param_accis, '_check_hook_standard_input', lambda *args: None)
+    monkeypatch.setattr(param_accis, '_set_inputs', lambda idf, values: written.append(values['ComfMod']))
+    for mode in (1.2000000000000002, 1.2, 3, 0.1):
+        param_accis.modify_ComfMod(None, mode)
+    assert written == [1.2, 1.2, 3, 0.1] and isinstance(written[2], int)

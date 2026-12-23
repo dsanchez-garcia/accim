@@ -113,8 +113,9 @@ def test_the_parametric_module_simulates_a_model_moved_with_its_schedule_files(t
     # EnergyPlus does not find the file (measured on 2026-11-18)
     monkeypatch.setattr(sf, 'absolute_schedule_files', lambda idf, folders=None: {})
     capfd.readouterr()
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(RuntimeError, match='All the simulations') as error:
         _simulate(path, tmp_path / 'param_without')
+    assert isinstance(error.value.__cause__, subprocess.CalledProcessError)
     output = ''.join(capfd.readouterr())
     assert f'Schedule:File="ACCIS OUTDOOR MID RANGE", File Name: "{relative}" not found' in output
     assert (besos_errors / 'eplusout.err').is_file()

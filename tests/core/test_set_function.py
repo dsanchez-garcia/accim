@@ -14,6 +14,7 @@ chooses ``set_tmp`` itself when that function is not the one that accim knows, o
 ``ACCIM_SET_TMP``; the bisection gives the temperatures of that with arrays; the hooks give the setpoints that they
 gave; and a simulation with EnergyPlus 25.1 has the same results, digit by digit.
 """
+import inspect
 import os
 import subprocess
 import sys
@@ -34,8 +35,34 @@ from .test_sun2026_add_accis import _add_accis
 def _set_tmp(air, radiant, speed, humidity, met, clo, position='standing'):
     """The SET of ``set_tmp`` of pythermalcomfort, as accim asks for it."""
     set_tmp = pythermalcomfort_models().set_tmp
-    return set_tmp(tdb=air, tr=radiant, v=speed, rh=humidity, met=met, clo=clo, position=position, limit_inputs=False,
-                   round_output=False).set
+    # The versions with the limits of the inputs by default (limit_inputs=True); it is deprecated in the later ones
+    parameter = inspect.signature(set_tmp).parameters.get('limit_inputs')
+    limits = {'limit_inputs': False} if parameter is not None and parameter.default is True else {}
+    return set_tmp(tdb=air, tr=radiant, v=speed, rh=humidity, met=met, clo=clo, position=position, round_output=False,
+                   **limits).set
+
+
+def test_limit_inputs_is_given_only_to_the_versions_that_limit_the_inputs(monkeypatch):
+    calls = []
+
+    def result(**arguments):
+        calls.append(arguments)
+        return types.SimpleNamespace(set=24.0)
+
+    def set_tmp_4_8(tdb, tr, v, rh, met, clo, position='standing', limit_inputs=True, round_output=True):
+        return result(limit_inputs=limit_inputs, round_output=round_output)
+
+    def set_tmp_4_9(tdb, tr, v, rh, met, clo, position='standing', limit_inputs=None, round_output=True):
+        return result(limit_inputs=limit_inputs, round_output=round_output)
+
+    def set_tmp_5(tdb, tr, v, rh, met, clo, position='standing', round_output=True):
+        return result(round_output=round_output)
+
+    for function in (set_tmp_4_8, set_tmp_4_9, set_tmp_5):
+        monkeypatch.setattr(ch, '_set_tmp', lambda function=function: function)
+        assert ch._set_tmp_set(45.0, 45.0, 0.1, 50.0, 1.1, 0.5, 'sitting') == 24.0
+    assert calls == [{'limit_inputs': False, 'round_output': False}, {'limit_inputs': None, 'round_output': False},
+                     {'round_output': False}]
 
 
 def _bisect_with_arrays(index, targets, temperature_range, tolerance, max_iterations):

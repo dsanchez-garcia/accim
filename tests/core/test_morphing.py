@@ -1,19 +1,16 @@
 """Tests for accim.data.morphing.morph_epws, with the Java tool (FutureWeatherGenerator) mocked.
 
-morph_epws moves each EPW to a folder of its own, morphs it there and moves back the original EPW and the
-scenario EPWs, renamed after the original. The folder that it moves them to was only defined when a scenario EPW
-was found, so an EPW for which the tool produced none stopped it with a NameError ('parent_folder_path') and was
-left in its folder. Ported from the tests of the branches refactor/sim-v1 and review/refactor-sim-v1-20261024.
-
-Found on 2026-11-02 (review of 2026-10-24): the command of Java was a string without ``shell=True``, which only
-works on Windows, and its exit code was not checked, so a failure of the tool (or no Java) went unnoticed. Now the
-command is a list of arguments, and morph_epws raises an error after moving the original EPWs back.
+morph_epws gives the tool a copy of each EPW in a temporary folder, moves the scenario EPWs that it writes to the
+output folder, renamed after the original, and removes the temporary folder. The original EPWs and the other files of
+the user do not change, whether the tool works or not.
 """
 import os
 import struct
 import subprocess
+import tempfile
 import warnings
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -28,9 +25,25 @@ def _epw(command):
     return os.path.basename(command[4])
 
 
+def _output(command):
+    """The folder where a command of Java writes."""
+    [engine] = [argument[len('-output_folder='):] for argument in command
+                if argument.startswith('-output_folder=')] or ['']
+    return Path(engine or command[8])
+
+
+@pytest.fixture(autouse=True)
+def temporary(tmp_path_factory, monkeypatch):
+    """The folder of the temporary folders, which must be empty at the end."""
+    folder = tmp_path_factory.mktemp('temporary').resolve()
+    monkeypatch.setattr(tempfile, 'tempdir', str(folder))
+    yield folder
+    assert list(folder.iterdir()) == []
+
+
 @pytest.mark.parametrize('delete_morphing_files', [False, True])
 @pytest.mark.parametrize('emit_scenario', [False, True])
-def test_morph_epws_moves_back_every_original_epw(tmp_path, monkeypatch, delete_morphing_files, emit_scenario):
+def test_morph_epws_does_not_change_the_original_epws(tmp_path, monkeypatch, delete_morphing_files, emit_scenario):
     monkeypatch.chdir(tmp_path)
     originals = {'Seville.epw': b'seville-original\r\n', 'Granada.epw': b'granada-original\r\n'}
     for name, content in originals.items():
@@ -39,15 +52,19 @@ def test_morph_epws_moves_back_every_original_epw(tmp_path, monkeypatch, delete_
 
     def fake_java(command, **kwargs):
         commands.append(command)
-        # Only one EPW produces a scenario; the other must also be moved back
+        # The tool has a copy, and the original stays; only one EPW produces a scenario
+        assert Path(command[4]).read_bytes() == originals[_epw(command)]
+        assert sorted(p.name for p in tmp_path.iterdir() if p.suffix == '.epw' and p.name in originals) == sorted(
+            originals)
         if emit_scenario and _epw(command) == 'Seville.epw':
-            (tmp_path / 'Seville' / 'generated_ssp245_2050.epw').write_bytes(b'future-weather')
+            (_output(command) / 'generated_ssp245_2050.epw').write_bytes(b'future-weather')
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(subprocess, 'run', fake_java)
-    morph_epws(fwg_path='FutureWeatherGenerator.jar', epw_filepaths=list(originals),
-               delete_morphing_files=delete_morphing_files)
+    written = morph_epws(fwg_path='FutureWeatherGenerator.jar', epw_filepaths=list(originals),
+                         delete_morphing_files=delete_morphing_files)
 
+    assert written == ([str(tmp_path / 'Seville_ssp245_2050.epw')] if emit_scenario else [])
     assert len(commands) == 2
     for name, content in originals.items():
         assert (tmp_path / name).read_bytes() == content
@@ -79,11 +96,11 @@ def test_morph_epws_morphs_every_epw_of_the_working_folder_by_default(tmp_path, 
 
     def fake_java(command, **kwargs):
         commands.append(command)
-        folder = tmp_path / _epw(command)[:-len('.epw')]
+        folder, name = _output(command), _epw(command)[:-len('.epw')]
         # The tool writes an EPW for each scenario, and other files
         for scenario in SCENARIOS:
-            (folder / f'{folder.name}_Ensemble_{scenario}.epw').write_text(scenario, encoding='utf-8')
-        (folder / f'{folder.name}_Ensemble_statistics.csv').write_text('', encoding='utf-8')
+            (folder / f'{name}_Ensemble_{scenario}.epw').write_text(scenario, encoding='utf-8')
+        (folder / f'{name}_Ensemble_statistics.csv').write_text('', encoding='utf-8')
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(subprocess, 'run', fake_java)
@@ -99,7 +116,7 @@ def test_morph_epws_morphs_every_epw_of_the_working_folder_by_default(tmp_path, 
     assert (tmp_path / 'Seville.epw').read_text(encoding='utf-8') == 'Seville.epw'
 
 
-def test_morph_epws_gives_its_options_to_futureweathergenerator(tmp_path, monkeypatch):
+def test_morph_epws_gives_its_options_to_futureweathergenerator(tmp_path, monkeypatch, temporary):
     monkeypatch.chdir(tmp_path)
     (tmp_path / 'Seville.epw').write_text('EPW', encoding='utf-8')
     commands = []
@@ -114,17 +131,20 @@ def test_morph_epws_gives_its_options_to_futureweathergenerator(tmp_path, monkey
                    fwg_options_do_limit_variables=False)
 
     # A list of arguments: the paths with blanks need no quotes, on any operating system
-    folder = os.path.join(os.getcwd(), 'Seville')
+    [command] = commands
+    folder = command[8][:-1]
+    assert Path(command[4]).name == 'Seville.epw' and temporary in Path(command[4]).parents
+    assert temporary in Path(folder).parents and Path(command[4]).parent != Path(folder)
     assert commands == [[
         'java', '-cp', 'C:/FWG folder/FutureWeatherGenerator.jar', 'futureweathergenerator.Morph',
-        os.path.join(folder, 'Seville.epw'), 'CanESM5,MIROC6', '0', '24', folder + '/', 'False', '2', 'False']]
+        command[4], 'CanESM5,MIROC6', '0', '24', folder + '/', 'False', '2', 'False']]
 
 
 @pytest.mark.parametrize('failure, message', [
     (subprocess.CompletedProcess([], 1), r'Seville\.epw \(exit code 1\)'),
     (FileNotFoundError(2, 'The system cannot find the file specified'), r'Seville\.epw \(Java could not be run'),
 ])
-def test_a_failure_of_the_tool_is_reported_after_moving_the_epws_back(tmp_path, monkeypatch, failure, message):
+def test_a_failure_of_the_tool_is_reported_after_morphing_the_other_epws(tmp_path, monkeypatch, failure, message):
     monkeypatch.chdir(tmp_path)
     for name in ('Seville.epw', 'Granada.epw'):
         (tmp_path / name).write_text(name, encoding='utf-8')
@@ -188,7 +208,7 @@ def _fake_pyfwg(monkeypatch, distribution='global', scenarios=SCENARIOS, error=N
 
 
 @pytest.mark.parametrize('delete_morphing_files', [True, False])
-def test_morph_epws_with_pyfwg(tmp_path, monkeypatch, delete_morphing_files):
+def test_morph_epws_with_pyfwg(tmp_path, monkeypatch, temporary, delete_morphing_files):
     monkeypatch.chdir(tmp_path)
     (tmp_path / 'Seville.epw').write_text('seville', encoding='utf-8')
     other = tmp_path / 'tmy' / 'Granada TMY.epw'
@@ -199,12 +219,13 @@ def test_morph_epws_with_pyfwg(tmp_path, monkeypatch, delete_morphing_files):
     morph_epws(fwg_path='C:/FWG folder/FutureWeatherGenerator_v4.jar', epw_filepaths=['Seville.epw', str(other)],
                delete_morphing_files=delete_morphing_files, engine='pyfwg')
 
-    # One call for each EPW, with its folder next to it, and the options of morph_epws as those of pyfwg
-    assert [call['epw_paths'] for call in calls] == [[str(tmp_path / 'Seville.epw')], [str(other)]]
-    assert calls[0]['output_dir'] == str(tmp_path / 'Seville')
-    assert calls[1]['output_dir'] == str(other.parent / 'Granada TMY')
-    assert calls[0]['temp_base_dir'] == str(tmp_path / 'Seville' / 'pyfwg_temp')
+    # One call for each EPW, with a copy of it and its folder, and the options of morph_epws as those of pyfwg
+    assert [[os.path.basename(path) for path in call['epw_paths']] for call in calls] == [['Seville.epw'],
+                                                                                          ['Granada TMY.epw']]
+    assert calls[0]['output_dir'] != calls[1]['output_dir']
     for call in calls:
+        assert temporary in Path(call['epw_paths'][0]).parents and temporary in Path(call['output_dir']).parents
+        assert call['temp_base_dir'] == os.path.join(call['output_dir'], 'pyfwg_temp')
         assert call['fwg_jar_path'] == 'C:/FWG folder/FutureWeatherGenerator_v4.jar'
         assert call['fwg_gcms'] == list(DEFAULT_GCMS)
         assert (call['fwg_create_ensemble'], call['fwg_month_transition_hours'], call['fwg_use_multithreading'],
@@ -255,7 +276,7 @@ def test_morph_epws_gives_its_options_and_pyfwg_arguments_to_pyfwg(tmp_path, mon
 
 @pytest.mark.parametrize('delete_morphing_files', [True, False])
 def test_a_value_error_of_pyfwg_removes_the_folders(tmp_path, monkeypatch, delete_morphing_files):
-    # Finding E4-3 of the review of 1.2.0: as after the other errors, the folders that morph_epws made are removed
+    # Finding E4-3 of the review of 1.2.0: the folders that morph_epws made are removed
     monkeypatch.chdir(tmp_path)
     for name in ('Granada.epw', 'Seville.epw'):
         (tmp_path / name).write_text(name, encoding='utf-8')
@@ -338,7 +359,7 @@ def test_a_failure_of_pyfwg_is_reported(tmp_path, monkeypatch, error, message):
         morph_epws(fwg_path='FutureWeatherGenerator.jar', delete_morphing_files=True, engine='pyfwg')
     assert 'Granada' not in str(raised.value) and 'pyfwg.enable_console_logging()' in str(raised.value)
     # Both EPWs were given to pyfwg, and only Granada was morphed
-    assert len(calls) == 2 and [call['epw_paths'] for call in good] == [[str(tmp_path / 'Granada.epw')]]
+    assert len(calls) == 2 and [os.path.basename(path) for call in good for path in call['epw_paths']] == ['Granada.epw']
     # The original EPWs stay, and the other EPW is morphed
     names = sorted(p.name for p in tmp_path.iterdir())
     assert names == sorted(['Granada.epw', 'Seville.epw'] + [f'Granada_{scenario}.epw' for scenario in SCENARIOS])
@@ -415,7 +436,7 @@ def _engine_files(folder, scenarios=SCENARIOS):
     for scenario in scenarios:
         (folder / 'weather' / f'ESP_-_SEVILLA_Ensemble_{scenario}.epw').write_text(scenario, encoding='utf-8')
         (folder / 'weather' / f'ESP_-_SEVILLA_Ensemble_{scenario}.stat').write_text('', encoding='utf-8')
-    (folder / 'weather' / f'{folder.name}_FutureWeatherGenerator-SolarQC_multimodel_constrained_ensemble_perez_1990'
+    (folder / 'weather' / f'Seville_FutureWeatherGenerator-SolarQC_multimodel_constrained_ensemble_perez_1990'
                           f'.epw').write_text('baseline', encoding='utf-8')
     (folder / 'reports').mkdir(exist_ok=True)
     (folder / 'reports' / 'ESP_-_SEVILLA_Ensemble_ssp585_2080.epw.moisture-audit.txt').write_text('', encoding='utf-8')
@@ -454,7 +475,7 @@ def test_the_version_of_the_java_of_the_path(monkeypatch, output, expected):
     assert _java_version() is None
 
 
-def test_the_java_engine_runs_the_command_line_of_the_fwg_engine(tmp_path, monkeypatch):
+def test_the_java_engine_runs_the_command_line_of_the_fwg_engine(tmp_path, monkeypatch, temporary):
     # Found with the jar of the version 5.3.0 (2026-11-17): the FWG Engine, the global tool since its version 5, does
     # not take the 8 positional arguments of engine='java' ("Unknown or malformed option... Baseline EPW is required
     # (-epw=<path>)"), and writes the weather files in the folder weather of its output folder, named after the
@@ -464,14 +485,17 @@ def test_the_java_engine_runs_the_command_line_of_the_fwg_engine(tmp_path, monke
     (tmp_path / 'Seville.epw').write_text('original', encoding='utf-8')
     commands = []
     monkeypatch.setattr(subprocess, 'run', _fake_java(
-        commands, tool=lambda command: _engine_files(tmp_path / 'Seville')))
+        commands, tool=lambda command: _engine_files(_output(command))))
 
     morph_epws(fwg_path=jar)
 
     # The command line that pyfwg builds for the FWG Engine with these options
-    folder = os.path.join(os.getcwd(), 'Seville')
+    [command] = commands
+    epw = command[4][len('-epw='):]
+    assert os.path.basename(epw) == 'Seville.epw' and command[5].endswith(os.sep)
+    assert temporary in Path(epw).parents and temporary in _output(command).parents
     assert commands == [[
-        'java', '-jar', jar, '-g', f"-epw={os.path.join(folder, 'Seville.epw')}", f'-output_folder={folder}{os.sep}',
+        'java', '-jar', jar, '-g', f'-epw={epw}', f'-output_folder={_output(command)}{os.sep}',
         '-output_layout=ORGANIZED', f"-models={','.join(DEFAULT_GCMS)}", '-ensemble=true', '-temp_shift_winter=0.0',
         '-temp_shift_summer=0.0', '-smooth_hours=72', '-multithread=true', '-grid_interpolation_method=IDW',
         '-epw_dictionary_limits=true', '-output_type=EPW']]
@@ -504,7 +528,9 @@ def test_the_java_engine_runs_the_command_line_of_the_fwg_engine(tmp_path, monke
     commands.clear()
     with pytest.raises(ValueError, match='fwg_options_interpolation_method_id must be one of .* not 7'):
         morph_epws(fwg_path=jar, epw_filepaths=['Seville.epw'], fwg_options_interpolation_method_id=7)
-    assert commands == [] and (tmp_path / 'Seville.epw').exists() and not (tmp_path / 'Seville').exists()
+    assert commands == [] and (tmp_path / 'Seville.epw').exists()
+    # The folder kept by an earlier call is not removed by the later ones
+    assert (tmp_path / 'Seville' / 'reports').is_dir()
 
 
 def test_a_failure_of_the_fwg_engine_is_reported(tmp_path, monkeypatch):
@@ -554,6 +580,110 @@ def test_the_java_of_the_path_is_checked_against_the_jar(tmp_path, monkeypatch, 
     assert commands[-1][1:] == (['-jar', jar] + commands[-1][3:] if engine == 'java' else ['-version'])
 
 
+# The files of the user ----------------------------------------------------------------------------------------------
+
+def _all_scenarios(command):
+    """The files of the tool before the FWG Engine, for all the scenarios."""
+    for scenario in SCENARIOS:
+        (_output(command) / f'{_epw(command)[:-len(".epw")]}_Ensemble_{scenario}.epw').write_text(scenario)
+    (_output(command) / 'statistics.csv').write_text('')
+
+
+@pytest.fixture
+def seville(tmp_path, monkeypatch):
+    """A folder that is not the working folder, with an EPW and a folder with its name, and the commands of Java."""
+    folder = tmp_path / 'weather'
+    (folder / 'Seville').mkdir(parents=True)
+    (folder / 'Seville' / 'mine.txt').write_text('mine')
+    (folder / 'Seville.epw').write_text('original')
+    (tmp_path / 'working').mkdir()
+    monkeypatch.chdir(tmp_path / 'working')
+    monkeypatch.setattr(subprocess, 'run', _fake_java([], tool=_all_scenarios))
+    return folder
+
+
+def _files(folder):
+    return sorted(path.relative_to(folder).as_posix() for path in folder.rglob('*') if path.is_file())
+
+
+def test_a_folder_with_the_name_of_the_epw_is_not_removed(seville):
+    written = morph_epws('tool.jar', [seville / 'Seville.epw'])
+
+    assert written == [str(seville / f'Seville_{scenario}.epw') for scenario in SCENARIOS]
+    assert _files(seville) == sorted(['Seville.epw', 'Seville/mine.txt'] + [os.path.basename(p) for p in written])
+    assert (seville / 'Seville.epw').read_text() == 'original' and _files(Path.cwd()) == []
+
+
+def test_the_files_of_the_tool_are_not_mixed_with_those_of_a_folder(seville, tmp_path):
+    before = _files(seville)
+    with pytest.raises(FileExistsError, match='delete_morphing_files=False'):
+        morph_epws('tool.jar', [seville / 'Seville.epw'], delete_morphing_files=False)
+    assert _files(seville) == before
+
+    written = morph_epws('tool.jar', str(seville / 'Seville.epw'), delete_morphing_files=False,
+                         output_dir=tmp_path / 'future')
+    assert _files(seville) == before
+    assert _files(tmp_path / 'future') == sorted([os.path.basename(p) for p in written] + ['Seville/statistics.csv'])
+
+
+@pytest.mark.parametrize('error', [KeyboardInterrupt, MemoryError])
+def test_an_interruption_leaves_the_files_of_the_user(seville, monkeypatch, error):
+    before = _files(seville)
+
+    def interrupted(command, **kwargs):
+        raise error
+
+    monkeypatch.setattr(subprocess, 'run', interrupted)
+    with pytest.raises(error):
+        morph_epws('tool.jar', [seville / 'Seville.epw'])
+    assert _files(seville) == before
+
+
+def test_the_epws_are_checked_before_running_the_tool(seville, tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, 'run', lambda command, **kwargs: pytest.fail('the tool was run'))
+    (tmp_path / 'Seville.epw').write_text('other')
+    (seville / 'Seville_ssp245_2050.epw').write_text('future')
+
+    with pytest.raises(FileNotFoundError, match='Granada.epw'):
+        morph_epws('tool.jar', [seville / 'Seville.epw', 'Granada.epw'])
+    with pytest.raises(ValueError, match='the same names in the same folder'):
+        morph_epws('tool.jar', [seville / 'Seville.epw', tmp_path / 'Seville.epw'], output_dir=tmp_path / 'future')
+    with pytest.raises(ValueError, match='would be replaced by the future EPW files of others'):
+        morph_epws('tool.jar', [seville / 'Seville.epw', seville / 'Seville_ssp245_2050.epw'])
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='makes a junction')
+def test_an_epw_to_morph_is_not_replaced_by_another_path_of_its_folder(seville, tmp_path):
+    import _winapi
+
+    (seville / 'Seville_ssp245_2050.epw').write_text('future')
+    link = tmp_path / 'link'
+    _winapi.CreateJunction(str(seville), str(link))
+    try:
+        with pytest.raises(ValueError, match='would be replaced by the future EPW files of others'):
+            morph_epws('tool.jar', [seville / 'Seville.epw', seville / 'Seville_ssp245_2050.epw'], output_dir=link)
+    finally:
+        os.rmdir(link)
+    assert (seville / 'Seville_ssp245_2050.epw').read_text() == 'future'
+
+
+@pytest.mark.parametrize('name, country, city', [
+    ('Seville', '', 'Seville'),
+    ('Spain_Seville', 'Spain', 'Seville'),
+    # A file of the present that already has its name: the future files have the scenario of the future
+    ('Spain_Seville_Present', 'Spain', 'Seville'),
+])
+def test_the_names_of_the_future_epws_are_read_back_by_the_table(seville, name, country, city):
+    from accim.data.postprocessing.simulation_csv import split_epw_name
+
+    (seville / 'Seville.epw').rename(seville / f'{name}.epw')
+    written = morph_epws('tool.jar', [seville / f'{name}.epw'])
+
+    read = [split_epw_name(os.path.splitext(os.path.basename(path))[0]) for path in written]
+    assert [(r['EPW_Country_name'], r['EPW_City_or_subcountry'], r['EPW_Scenario'], r['EPW_Year']) for r in read] == [
+        (country, city, *scenario.split('_')) for scenario in SCENARIOS]
+
+
 # The tool itself ----------------------------------------------------------------------------------------------------
 
 FWG_JAR = os.environ.get('ACCIM_FWG_JAR', '')
@@ -575,7 +705,6 @@ needs_the_tool = pytest.mark.skipif(
 
 def _seville(tmp_path):
     import shutil
-    from pathlib import Path
 
     shutil.copy(Path(__file__).resolve().parents[2] / 'Seville_Present.epw', tmp_path / 'Seville.epw')
 

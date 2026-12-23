@@ -28,6 +28,7 @@ arguments that follow PEP 8; the old names still work (see test_deprecation.py).
 """
 import builtins
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -42,21 +43,22 @@ import accim.lists
 import accim.utils
 import accim.utils.outputs
 from accim.constants import ENERGYPLUS_VERSIONS_WITH_SPACES, SUPPORTED_ENERGYPLUS_VERSIONS
-from accim.energyplus import idd_path, read_idf_version, unsupported_version_message
+from accim.energyplus import default_energyplus_folder, idd_path, read_idf_version, unsupported_version_message
 from accim.run import run
 from accim.sim import accis
 from accim.sim.ems.programs import add_program_calling_managers
 from accim.sim.model import AccimModel
 from accim.utils import get_idd_path_from_ep_version
 
-IDD_25_2 = 'C:/EnergyPlusV25-2-0/Energy+.idd'
-IDD_26_2 = 'C:/EnergyPlusV26-2-0/Energy+.idd'
+# The folders where the installer of EnergyPlus puts each version in this operating system
+IDD_25_2 = (default_energyplus_folder('25.2') / 'Energy+.idd').as_posix()
+IDD_26_2 = (default_energyplus_folder('26.2') / 'Energy+.idd').as_posix()
 LATEST_VERSIONS = ['25.2', '26.1', '26.2']
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE_IDF = (REPO / 'accim' / 'sample_files' / 'sample IDFs' / 'input_IDFs'
               / 'TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf')
-UPDATER_26_2 = Path('C:/EnergyPlusV26-2-0/PreProcess/IDFVersionUpdater')
+UPDATER_26_2 = default_energyplus_folder('26.2') / 'PreProcess' / 'IDFVersionUpdater'
 SAMPLE_EPW = (REPO / 'accim' / 'sample_files' / 'jupyter_notebooks' / 'parametric_and_optimisation_examples'
               / 'Seville.epw')
 
@@ -91,8 +93,13 @@ def _write_idf(path, version):
 
 
 def _idd_path(version):
-    major, minor = version.split('.')
-    return f'C:/EnergyPlusV{major}-{minor}-0/Energy+.idd'
+    return (default_energyplus_folder(version) / 'Energy+.idd').as_posix()
+
+
+def _program(version):
+    """The program of an EnergyPlus version in the folder of its installer."""
+    name = 'energyplus.exe' if platform.system() == 'Windows' else 'energyplus'
+    return (default_energyplus_folder(version) / name).as_posix()
 
 
 @pytest.mark.parametrize('version', LATEST_VERSIONS)
@@ -215,7 +222,7 @@ def test_get_iddfile_from_idfs_reads_the_idf_version(tmp_path):
 
     idfs = [str(tmp_path / name) for name in ['a.idf', 'b.idf', 'c.idf']]
     assert run.get_iddfile_from_idfs(idfs) == IDD_25_2
-    assert run.get_iddfile_from_idfs([str(tmp_path / 'dsb.idf')]) == 'C:/EnergyPlusV9-4-0/Energy+.idd'
+    assert run.get_iddfile_from_idfs([str(tmp_path / 'dsb.idf')]) == _idd_path('9.4')
     assert run.get_iddfile_from_idfs([str(tmp_path / 'new.idf')]) == IDD_26_2
 
 
@@ -257,14 +264,16 @@ def fake_run_folder(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(_FakeIDF, 'iddname', None)
     monkeypatch.setattr(run, 'IDF', _FakeIDF)
-    monkeypatch.setattr(run, 'runIDFs', lambda *args, **kwargs: pytest.fail('runIDFs should not be called'))
+    # The IDD is set just before the simulations, which these tests do not run
+    monkeypatch.setattr(run, 'run_all', lambda *args, **kwargs: None)
+    monkeypatch.setattr(run, 'find_energyplus', lambda version: Path(_idd_path(version)).parent)
     return tmp_path
 
 
 def test_run_ep_auto_uses_the_idd_of_the_idf_version(fake_run_folder, monkeypatch, capsys):
     monkeypatch.setattr(builtins, 'input', _no_prompts)
 
-    run.run_ep(only_accim_idfs=True, confirm=False, energyplus_version='auto')
+    run.run_ep(only_accim_idfs=True, confirm=True, energyplus_version='auto')
 
     assert _FakeIDF.iddname == IDD_25_2
     out = capsys.readouterr().out
@@ -276,7 +285,7 @@ def test_run_ep_auto_accepts_idfs_of_26_2(fake_run_folder, monkeypatch):
     _write_idf(fake_run_folder / 'model[CS_INT EN16798[NS_X.idf', '26.2')
     monkeypatch.setattr(builtins, 'input', _no_prompts)
 
-    run.run_ep(only_accim_idfs=True, confirm=False, energyplus_version='auto')
+    run.run_ep(only_accim_idfs=True, confirm=True, energyplus_version='auto')
 
     assert _FakeIDF.iddname == IDD_26_2
 
@@ -285,24 +294,79 @@ def test_run_ep_auto_accepts_idfs_of_26_2(fake_run_folder, monkeypatch):
 def test_run_ep_accepts_the_latest_versions(fake_run_folder, monkeypatch, version):
     monkeypatch.setattr(builtins, 'input', _no_prompts)
 
-    run.run_ep(only_accim_idfs=True, confirm=False, energyplus_version=version)
+    run.run_ep(only_accim_idfs=True, confirm=True, energyplus_version=version)
 
     assert _FakeIDF.iddname == _idd_path(version)
 
 
-def test_run_ep_uses_the_version_corrected_in_the_prompt(fake_run_folder, monkeypatch):
-    monkeypatch.setattr(builtins, 'input', lambda prompt='': '26.2')
+@pytest.mark.parametrize('backend', ['ems', 'api'])
+def test_run_ep_rejects_a_version_that_is_not_valid(fake_run_folder, monkeypatch, backend):
+    monkeypatch.setattr(builtins, 'input', _no_prompts)
 
-    run.run_ep(only_accim_idfs=True, confirm=False, energyplus_version='30.1')
+    with pytest.raises(ValueError, match=r"'30\.1' is not a valid energyplus_version\. Valid values: \['9\.1', .*"
+                                         r"'26\.2', 'auto'\]"):
+        run.run_ep(only_accim_idfs=True, confirm=False, energyplus_version='30.1', backend=backend)
 
-    assert _FakeIDF.iddname == IDD_26_2
+    assert _FakeIDF.iddname is None
+
+
+def test_run_ep_only_asks_before_running(fake_run_folder, monkeypatch, capsys):
+    # The arguments that are not given: the output IDFs of accim, with their version
+    _write_idf(fake_run_folder / 'input.idf', '25.2')
+    monkeypatch.setattr(builtins, 'input', _no_prompts)
+    run.run_ep(confirm=True)
+    assert _FakeIDF.iddname == IDD_25_2
+    assert 'the No. of IDFs is going to be 1' in capsys.readouterr().out
+    prompts = []
+    monkeypatch.setattr(builtins, 'input', lambda prompt='': prompts.append(prompt) or 'n')
+    run.run_ep()
+    assert prompts == ['The number of simulations is going to be 1. Do you still want to proceed? [y or n]: ']
+
+    def no_console(prompt=''):
+        raise EOFError
+
+    monkeypatch.setattr(builtins, 'input', no_console)
+    for backend in ('ems', 'api'):
+        with pytest.raises(RuntimeError, match='call it with confirm=True'):
+            run.run_ep(backend=backend)
+
+
+def test_run_ep_without_a_standard_input(fake_run_folder, monkeypatch):
+    # As with pythonw
+    monkeypatch.setattr(sys, 'stdin', None)
+    with pytest.raises(RuntimeError, match='call it with confirm=True'):
+        run.run_ep()
+    # The error of another input() is not that
+    monkeypatch.undo()
+    monkeypatch.setattr(builtins, 'input', _no_prompts)
+    with pytest.raises(BaseException) as raised:
+        run._confirm(None, 1)
+    assert 'call it with confirm=True' not in str(raised.value)
+
+
+def test_run_ep_sets_no_idd_of_a_version_that_is_not_installed(fake_run_folder, monkeypatch):
+    # eppy keeps the IDD for the whole session: once EnergyPlus is found, the models are read with its IDD
+    _write_idf(fake_run_folder / 'model[CS_INT EN16798[NS_X.idf', '24.1')
+    installation = fake_run_folder / 'EnergyPlus elsewhere'
+    installation.mkdir()
+    (installation / 'Energy+.idd').write_text('!IDD_Version 24.1.0\n')
+    monkeypatch.setattr(run, 'find_energyplus', accim.energyplus.find_energyplus)
+    monkeypatch.setattr(accim.energyplus, 'default_energyplus_folder', lambda version: fake_run_folder / 'missing')
+    monkeypatch.delenv('ACCIM_ENERGYPLUS_DIR', raising=False)
+    for version in ('auto', '24.1'):
+        with pytest.raises(FileNotFoundError, match='ACCIM_ENERGYPLUS_DIR'):
+            run.run_ep(confirm=True, energyplus_version=version)
+        assert _FakeIDF.iddname is None
+    monkeypatch.setenv('ACCIM_ENERGYPLUS_DIR', str(installation))
+    run.run_ep(confirm=True)
+    assert _FakeIDF.iddname == (installation / 'Energy+.idd').as_posix()
 
 
 def test_runep_is_a_deprecated_alias_with_the_old_arguments(fake_run_folder, monkeypatch):
     monkeypatch.setattr(builtins, 'input', _no_prompts)
 
     with pytest.warns(DeprecationWarning, match='use accim.run.run_ep instead'):
-        run.runEp(runOnlyAccim=True, confirmRun=False, EnergyPlus_version='auto')
+        run.runEp(runOnlyAccim=True, confirmRun=True, EnergyPlus_version='auto')
 
     assert _FakeIDF.iddname == IDD_25_2
 
@@ -356,30 +420,38 @@ class _ReachedReadVarsESO(Exception):
 def test_read_eso_using_readvarseso_prefers_the_newest_installation(tmp_path, monkeypatch):
     eso = tmp_path / 'eplusout.eso'
     eso.write_text('')
-    installed = {
-        os.path.join(r'C:\EnergyPlusV25-2-0', 'PostProcess', 'ReadVarsESO.exe'),
-        os.path.join(r'C:\EnergyPlusV26-2-0', 'PostProcess', 'ReadVarsESO.exe'),
-    }
-    real_exists = os.path.exists
+    for version in ('24.2', '25.2', '26.2'):
+        folder = tmp_path / version / 'PostProcess'
+        folder.mkdir(parents=True)
+        (folder / 'ReadVarsESO.exe').write_text('')
+        (tmp_path / version / 'Energy+.idd').write_text(f'!IDD_Version {version}.0\n')
     calls = []
-
-    def fake_exists(path):
-        if str(path).startswith('C:\\EnergyPlusV'):
-            return str(path) in installed
-        return real_exists(path)
 
     def fake_run(cmd, **kwargs):
         calls.append(cmd)
         raise _ReachedReadVarsESO
 
     monkeypatch.setattr(accim.utils.outputs.platform, 'system', lambda: 'Windows')
-    monkeypatch.setattr(accim.utils.outputs.os.path, 'exists', fake_exists)
+    monkeypatch.setattr(accim.energyplus, 'default_energyplus_folder', lambda version: tmp_path / version)
+    monkeypatch.delenv('ACCIM_ENERGYPLUS_DIR', raising=False)
     monkeypatch.setattr(accim.utils.outputs.subprocess, 'run', fake_run)
 
     with pytest.raises(_ReachedReadVarsESO):
         accim.utils.read_eso_using_readvarseso(str(eso))
 
-    assert calls[0][0] == os.path.join(r'C:\EnergyPlusV26-2-0', 'PostProcess', 'ReadVarsESO.exe')
+    assert calls[0][0] == str(tmp_path / '26.2' / 'PostProcess' / 'ReadVarsESO.exe')
+
+    # That of the version of the ESO file, and that of the environment variable
+    eso.write_text('Program Version,EnergyPlus, Version 25.2.0-cf7368216c, YMD=2026.12.22 21:03\n')
+    with pytest.raises(_ReachedReadVarsESO):
+        accim.utils.read_eso_using_readvarseso(str(eso))
+    assert calls[1][0] == str(tmp_path / '25.2' / 'PostProcess' / 'ReadVarsESO.exe')
+    (tmp_path / '25.2').rename(tmp_path / 'other')
+    monkeypatch.setenv('ACCIM_ENERGYPLUS_DIR', str(tmp_path / 'other'))
+    with pytest.raises(_ReachedReadVarsESO):
+        accim.utils.read_eso_using_readvarseso(str(eso))
+    assert calls[2][0] == str(tmp_path / 'other' / 'PostProcess' / 'ReadVarsESO.exe')
+    assert get_idd_path_from_ep_version('25.2') == (tmp_path / 'other' / 'Energy+.idd').as_posix()
 
 
 needs_26_2 = pytest.mark.skipif(
@@ -396,10 +468,12 @@ def idf_26_2(tmp_path_factory):
     return folder / 'TestModel.idf'
 
 
-def _run_in_new_process(script, folder):
+def _run_in_new_process(script, folder, version='26.2'):
     # eppy only sets one IDD per process, and the other tests of the session may have set the IDD of
     # EnergyPlus 25.1 or 25.2. PYTHONPATH makes the new process import accim from this repository
     # instead of the installed accim (an editable installation may point to another checkout).
+    # The scripts run the program of the EnergyPlus version, in the folder of its installer
+    script = script.replace('<energyplus>', _program(version))
     pythonpath = [str(REPO)] + ([os.environ['PYTHONPATH']] if os.environ.get('PYTHONPATH') else [])
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(pythonpath))
     result = subprocess.run([sys.executable, '-c', script, str(folder)], capture_output=True, text=True, timeout=900,
@@ -479,7 +553,7 @@ building = load_idf(str(output_idf))
 reduce_runtime(idf_object=building)
 building.idfobjects['SimulationControl'][0].Run_Simulation_for_Sizing_Periods = 'No'
 building.saveas('custom_model_1_day.idf')
-subprocess.run(['C:/EnergyPlusV26-2-0/energyplus.exe', '-w', 'Seville.epw', '-d', 'out',
+subprocess.run(['<energyplus>', '-w', 'Seville.epw', '-d', 'out',
                 'custom_model_1_day.idf'], capture_output=True)
 """
 
@@ -496,8 +570,8 @@ def test_custom_model_simulates_with_26_2(idf_26_2, tmp_path):
     assert 'EnergyPlus Completed Successfully' in err, err[-3000:]
 
 
-IDD_26_1 = 'C:/EnergyPlusV26-1-0/Energy+.idd'
-UPDATER_26_1 = Path('C:/EnergyPlusV26-1-0/PreProcess/IDFVersionUpdater')
+IDD_26_1 = (default_energyplus_folder('26.1') / 'Energy+.idd').as_posix()
+UPDATER_26_1 = default_energyplus_folder('26.1') / 'PreProcess' / 'IDFVersionUpdater'
 needs_26_1 = pytest.mark.skipif(
     not (Path(IDD_26_1).exists() and UPDATER_26_1.exists() and SAMPLE_IDF.exists() and SAMPLE_EPW.exists()),
     reason='needs EnergyPlus 26.1 and the sample files of the repository')
@@ -512,8 +586,7 @@ def test_custom_model_simulates_with_26_1(tmp_path):
     accim.utils.update_idf_version(str(tmp_path / 'TestModel.idf'), '26.1')
     shutil.copy(SAMPLE_EPW, tmp_path / 'Seville.epw')
 
-    _run_in_new_process(_SIMULATE_CUSTOM_MODEL_SCRIPT.replace('C:/EnergyPlusV26-2-0', 'C:/EnergyPlusV26-1-0'),
-                        tmp_path)
+    _run_in_new_process(_SIMULATE_CUSTOM_MODEL_SCRIPT, tmp_path, version='26.1')
 
     err = (tmp_path / 'out' / 'eplusout.err').read_text(encoding='utf-8', errors='ignore')
     assert 'EnergyPlus, Version 26.1' in err
@@ -547,7 +620,7 @@ def simulate_1_summer_day(model):
                    runperiod_end_month=7, runperiod_end_day_of_month=15)
     model.idfobjects['SimulationControl'][0].Run_Simulation_for_Sizing_Periods = 'No'
     model.saveas('model_1_day.idf')
-    subprocess.run(['C:/EnergyPlusV26-2-0/energyplus.exe', '-w', str(root / 'Seville.epw'), '-d', 'out',
+    subprocess.run(['<energyplus>', '-w', str(root / 'Seville.epw'), '-d', 'out',
                     'model_1_day.idf'], capture_output=True)
 """
 
@@ -740,7 +813,7 @@ def simulate_1_day(model, name):
     reduce_runtime(idf_object=model)
     model.idfobjects['SimulationControl'][0].Run_Simulation_for_Sizing_Periods = 'No'
     model.saveas(f'{name}_1_day.idf')
-    subprocess.run(['C:/EnergyPlusV26-2-0/energyplus.exe', '-w', str(root / 'Seville.epw'), '-d', f'out_{name}',
+    subprocess.run(['<energyplus>', '-w', str(root / 'Seville.epw'), '-d', f'out_{name}',
                     f'{name}_1_day.idf'], capture_output=True)
 
 

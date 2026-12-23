@@ -126,17 +126,20 @@ def test_the_hook_sets_the_setpoints_and_the_outputs():
     fixed(controller, CALLING_POINT)
     assert controller.get('ATHB_clo_Block1_Zone1') == 0.6
     # Without the values of the sensors, no setpoint and no output of the ATHB is set, and the relative humidity that
-    # the hook read is 0 (the hook did not have it; before the output HookRH_<zone>, nothing was set)
+    # the hook read is 0 (the hook did not have it; before the output HookRH_<zone>, nothing was set). The flag of each
+    # zone is -1: the hook has run, so the program WarnMissingHook does not write that it is missing
+    not_given = {'HOOKRH_BLOCK1_ZONE1': 0.0, 'HOOKRH_BLOCK1_ZONE2': 0.0, 'HOOKSETPOINTS_BLOCK1_ZONE1': -1.0,
+                 'HOOKSETPOINTS_BLOCK1_ZONE2': -1.0}
     empty = _Controller({'RMOT': 21.0})
     hook(empty, CALLING_POINT)
-    assert empty.values == {'RMOT': 21.0, 'HOOKRH_BLOCK1_ZONE1': 0.0, 'HOOKRH_BLOCK1_ZONE2': 0.0}
+    assert empty.values == {'RMOT': 21.0, **not_given}
     # So without the running mean outdoor temperature
     empty = _Controller({name: value for name, value in controller.values.items()
                          if name.split('_')[:2] in (['ATHB', 'MAT'], ['ATHB', 'MRT'], ['ATHB', 'RH'])})
     before = dict(empty.values)
     assert len(before) == 6
     hook(empty, CALLING_POINT)
-    assert empty.values == {**before, 'HOOKRH_BLOCK1_ZONE1': 0.0, 'HOOKRH_BLOCK1_ZONE2': 0.0}
+    assert empty.values == {**before, **not_given}
     # After the programs, the ACCIS would not take its setpoints in the timestep
     late = _Controller({'RMOT': 21.0}, after_programs=[hook])
     with pytest.raises(RuntimeError, match='must run before the EMS programs'):
@@ -516,6 +519,16 @@ def _program_lines(idf, name):
     return None if program is None else [str(value).strip() for value in program.fieldvalues[2:]]
 
 
+def _hook_run_lines(idf, zone):
+    """The lines of RunACCIS_<zone> of a model prepared for a hook, without that of the program that tells that the hook
+    is missing (accim.sim.ems.hook_setpoints.set_missing_hook_code), which one zone runs, right after SetAST."""
+    lines = {name: _program_lines(idf, f'RunACCIS_{name}') for name in ZONES}
+    with_program = [name for name in ZONES if 'run WarnMissingHook' in lines[name]]
+    assert len(with_program) == 1
+    assert lines[with_program[0]][lines[with_program[0]].index('run SetAST') + 1] == 'run WarnMissingHook'
+    return [line for line in lines[zone] if line != 'run WarnMissingHook']
+
+
 @needs_idd
 def test_the_hooks_give_their_setpoints_to_the_accis_right_after_setast(tmp_path):
     from accim.sim.accis import modify_accis
@@ -540,11 +553,12 @@ def test_the_hooks_give_their_setpoints_to_the_accis_right_after_setast(tmp_path
             assert {name.upper() for name in hs.zone_variables(zone)} <= declared
             # The setpoints of the hook replace those of SetAST, and the minimum and maximum bound them, with and
             # without the tolerance (after SetASTnoTol, finding B5-1 of the review of 1.2.0)
-            run = _program_lines(idf, f'RunACCIS_{zone}')
+            run = _hook_run_lines(idf, zone)
             position = run.index('run SetAST')
             assert run[position + 1:position + 4] == [f'run ApplyHookSetpoints_{zone}', 'run SetASTnoTol',
                                                       f'run ApplySetpointLimits_{zone}']
-        assert sorted(_program_lines(idf, 'InitHookSetpoints')) == sorted(hs.init_program_lines(ZONES))
+        assert sorted(_program_lines(idf, 'InitHookSetpoints')) == sorted(
+            hs.init_program_lines(ZONES) + ['set HookMissing = 0'])
         manager = idf.getobject('EnergyManagementSystem:ProgramCallingManager', 'InitHookSetpoints')
         assert (manager.EnergyPlus_Model_Calling_Point, manager.Program_Name_1) == ('BeginNewEnvironment',
                                                                                      'InitHookSetpoints')
@@ -659,10 +673,11 @@ def test_the_hooks_prepare_the_models_in_mixed_mode(tmp_path):
         assert _program_lines(idf, f'ApplyHookSetpoints_{zone}') == hs.program_lines(zone, mixed_mode=True)
         assert _program_lines(idf, f'ApplyHookVST_{zone}') == hs.ventilation_program_lines(zone)
         assert f'HookVST_{zone}'.upper() in declared
-        run = _program_lines(idf, f'RunACCIS_{zone}')
+        run = _hook_run_lines(idf, zone)
         assert run[run.index('run SetAST') + 1] == f'run ApplyHookSetpoints_{zone}'
         assert run[run.index('run SetVST') + 1] == f'run ApplyHookVST_{zone}'
-    assert sorted(_program_lines(idf, 'InitHookSetpoints')) == sorted(hs.init_program_lines(ZONES, mixed_mode=True))
+    assert sorted(_program_lines(idf, 'InitHookSetpoints')) == sorted(
+        hs.init_program_lines(ZONES, mixed_mode=True) + ['set HookMissing = 0'])
     # Written again, the objects are not repeated
     counts = {kind: len(idf.idfobjects[kind]) for kind in ('EnergyManagementSystem:Program',
                                                           'EnergyManagementSystem:GlobalVariable')}
@@ -1445,8 +1460,9 @@ def test_apply_set_setpoints_prepares_the_model(tmp_path):
     # The sensors and the variables of the setpoints of the hook (one global variable object for each zone,
     # accim.sim.ems.hook_setpoints), and the hours of its setpoints at the limits of their range (task A6) and the
     # relative humidity that the hook reads (HookRH_<zone>, for check 4 of verify_accim_simulation), in another one
-    # for each zone, with their outputs: no output of the SET with the table
-    counts['EnergyManagementSystem:GlobalVariable'] += 2 * len(ZONES)
+    # for each zone, with their outputs: no output of the SET with the table; and that of the program that tells that
+    # the hook is missing (WarnMissingHook)
+    counts['EnergyManagementSystem:GlobalVariable'] += 2 * len(ZONES) + 1
     counts['EnergyManagementSystem:OutputVariable'] += 2 * len(ZONES)
     assert {kind: len(idf.idfobjects[kind]) for kind in counts} == counts
     sensors = {s.Name: s for s in idf.idfobjects['EnergyManagementSystem:Sensor']}

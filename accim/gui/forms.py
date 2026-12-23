@@ -10,6 +10,7 @@ values of its widgets into a dictionary (texts, booleans and lists of the select
 functions; :mod:`accim.gui.tasks` runs accim with the arguments that they give.
 """
 
+import math
 import os
 import re
 import warnings
@@ -44,6 +45,7 @@ __all__ = [
     'FIGURE_COLORS',
     'FIGURE_TYPES',
     'FormError',
+    'HALVED_FLOOR_AREAS',
     'HOOK_ACCIS_PARAMETERS',
     'HOOK_SETPOINT_CHOICES',
     'HOOK_SETPOINT_DEFAULTS',
@@ -96,6 +98,7 @@ __all__ = [
     'apmv_zone_row_text',
     'apmv_zone_setpoints',
     'categories_hint',
+    'check_output_idfs',
     'comfort_modes_hint',
     'comfort_standard_choices',
     'custom_regime_arguments',
@@ -113,6 +116,7 @@ __all__ = [
     'parametric_arguments',
     'parametric_simulation_count',
     'parse_apmv_zone_setpoints',
+    'parse_blocks',
     'parse_custom_regimes',
     'parse_mapping',
     'parse_number',
@@ -483,12 +487,20 @@ HOOK_SETPOINT_DEFAULTS = {
     'occupant_outputs': False,
 }
 #: The initial values of the form of rename_epw_files.
-RENAME_EPWS_DEFAULTS = {'epws': [], 'cities': '', 'countries': '', 'delete_originals': False}
+RENAME_EPWS_DEFAULTS = {'epws': [], 'cities': '', 'countries': '', 'output_dir': '', 'overwrite': False,
+                        'delete_originals': False}
 
 #: The frequencies of Table.
 TABLE_FREQUENCIES = ('timestep', 'hourly', 'daily', 'monthly', 'runperiod')
 #: The predefined tables of Table.format_table.
 TABLE_TYPES = ('all', 'energy demand', 'comfort hours', 'temperature')
+#: Whether the floor areas of the CSV files are halved, as accim 0.5.0 to 1.1.0 reported them (``halved_floor_areas`` of
+#: Table): choice -> value.
+HALVED_FLOOR_AREAS = {
+    'find out': None,
+    'halved (simulated with accim 0.5.0 to 1.1.0): multiply them by 2': True,
+    'whole: leave them as they are': False,
+}
 #: The initial values of the form of Table.
 TABLE_DEFAULTS = {
     'idf_path': '',
@@ -499,6 +511,9 @@ TABLE_DEFAULTS = {
     'level': ['building'],
     'level_agg_func': ['sum'],
     'level_excluded_zones': '',
+    'block_zone_hierarchy': '',
+    'halved_floor_areas': 'find out',
+    'sizing_periods': False,
     'split_epw_names': False,
     'long_term_indicators': False,
     'indoor_adaptation_indicators': False,
@@ -619,9 +634,13 @@ class FormError(ValueError):
 
 def _number(token: str, name: str) -> Number:
     try:
-        return int(token) if re.fullmatch(r'[+-]?\d+', token) else float(token)
+        number = int(token) if re.fullmatch(r'[+-]?\d+', token) else float(token)
     except ValueError:
         raise FormError(f'{name}: {token!r} is not a number.') from None
+    if not math.isfinite(number):
+        # float() also takes 'nan' and 'inf', which pass the comparisons of the forms
+        raise FormError(f'{name}: {token!r} is not a number.')
+    return number
 
 
 def parse_number(text: Any, name: str) -> Number:
@@ -969,7 +988,8 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         :data:`LONG_TERM_RANGE_CHOICES`) is not empty.
     :raises FormError: If a value is missing or not valid, the arguments of a zone give no setpoints in some
         output IDFs (:func:`zone_arguments_problems`), ``report_long_term_discomfort`` is checked with the
-        PMV-based setpoints, or ``long_term_range`` is chosen without it.
+        PMV-based setpoints, ``long_term_range`` is chosen without it, or the PMV-based setpoints are chosen with the
+        existing HVAC systems.
     """
     _folder(form, 'the input IDFs')
     idfs = list(form.get('idfs') or [])
@@ -977,6 +997,10 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         raise FormError('idfs: select at least one input IDF.')
     script_type = _choice(form, 'script_type', SCRIPT_TYPES)
     setpoint_type = _choice(form, 'setpoint_type', SETPOINT_TYPES)
+    if setpoint_type == 'pmv' and not script_type.startswith('vrf'):
+        raise FormError(f'setpoint_type: the PMV-based setpoints need the VRF systems of accim (script type vrf_ac or '
+                        f'vrf_mm), not {script_type}. For a model with its own HVAC systems, use the tab "2. PMV-based '
+                        f'setpoints".')
     output_frequencies = [f for f in OUTPUT_FREQUENCIES if f in (form.get('output_frequencies') or [])]
     if not output_frequencies:
         raise FormError('output_frequencies: check at least one output frequency.')
@@ -1370,6 +1394,29 @@ def output_idf_count(arguments: Mapping[str, Any]) -> int:
     """The number of output IDFs that AddAccis writes for each input IDF with these arguments (those of
     :func:`add_accis_arguments`), without the combinations that have no setpoints."""
     return len(_combinations(arguments, _generation(arguments)))
+
+
+def check_output_idfs(arguments: Mapping[str, Any]) -> int:
+    """The number of output IDFs of :func:`output_idf_count`, checked as AddAccis checks them
+    (:func:`accim.sim.generation.check_combinations`).
+
+    :raises FormError: If the arguments give no output IDF, with the categories and the comfort modes of each comfort
+        standard.
+    """
+    from accim.sim.generation import check_combinations
+
+    generation = _generation(arguments)
+    combinations = _combinations(arguments, generation)
+    if combinations:
+        return len(combinations)
+    reason = 'No output IDF can be generated with these arguments.'
+    try:
+        check_combinations(generation, combinations, arguments['setpoint_type'])
+    except ValueError as error:
+        reason = str(error)
+    if set(arguments['comfort_standard']) & set(SUN2026_STANDARDS) and arguments.get('set_offset') is None:
+        reason += ' Comfort mode 2 of INT Sun2026 SET also needs its offset from the neutral SET (set_offset).'
+    raise FormError(reason)
 
 
 def zone_arguments_problems(arguments: Mapping[str, Any]) -> List[str]:
@@ -1878,9 +1925,10 @@ def parse_mapping(text: Any, name: str) -> Dict[str, str]:
 
 
 def rename_epws_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
-    """The arguments of :class:`accim.data.preprocessing.rename_epw_files` from the values of its form: ``folder``,
+    """The arguments of :func:`accim.data.preprocessing.rename_epw_files` from the values of its form: ``folder``,
     ``epws`` (the selected EPWs), ``cities`` (lines 'text in the name of the EPW = city'), ``countries`` (lines
-    'country = city, city...') and ``delete_originals``.
+    'country = city, city...'), ``output_dir`` (the folder of the copies, relative to ``folder``; empty: that of the
+    EPWs), ``overwrite`` (True to replace the files that already have the new names) and ``delete_originals``.
 
     :raises FormError: If a value is missing or not valid.
     """
@@ -1894,8 +1942,31 @@ def rename_epws_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     cities = parse_mapping(form.get('cities', ''), 'cities')
     countries = {country: [city.strip() for city in cities_text.split(',') if city.strip()]
                  for country, cities_text in parse_mapping(form.get('countries', ''), 'countries').items()}
-    return dict(filelist=epws, rename_city_dict=cities or None, country_to_city_dict=countries or None,
-                confirm_renaming=True, confirm_deletion=bool(form.get('delete_originals')))
+    arguments: Dict[str, Any] = dict(epw_files=epws, rename_city_dict=cities or None,
+                                     country_to_city_dict=countries or None, confirm_renaming=True,
+                                     confirm_deletion=bool(form.get('delete_originals')))
+    output_dir = str(form.get('output_dir') or '').strip()
+    if output_dir:
+        if os.path.exists(os.path.join(folder, output_dir)) and not os.path.isdir(os.path.join(folder, output_dir)):
+            raise FormError(f'output_dir: {output_dir} is a file; enter a folder, or leave it empty.')
+        arguments['output_dir'] = output_dir
+    if form.get('overwrite'):
+        arguments['overwrite'] = True
+    return arguments
+
+
+def parse_blocks(text: Any) -> Dict[str, List[str]]:
+    """The argument ``block_zone_hierarchy`` of Table from its field: the zones of each block, as
+    ``Block1 = zone1, zone2; Block2 = zone3`` (empty if the text is).
+
+    :raises FormError: If a block has no zones or is given twice.
+    """
+    blocks = {block: [zone.strip() for zone in zones.split(',') if zone.strip()]
+              for block, zones in parse_mapping(str(text or '').replace(';', '\n'), 'block_zone_hierarchy').items()}
+    empty = [block for block, zones in blocks.items() if not zones]
+    if empty:
+        raise FormError(f'block_zone_hierarchy: give the zones of {", ".join(empty)}.')
+    return blocks
 
 
 def table_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1933,6 +2004,16 @@ def table_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     )
     if TABLE_FREQUENCIES.index(table['frequency']) < TABLE_FREQUENCIES.index(table['source_frequency']):
         raise FormError('frequency: it cannot be shorter than the frequency of the CSV files (source_frequency).')
+    # The arguments that differ from the defaults of Table
+    blocks = parse_blocks(form.get('block_zone_hierarchy', ''))
+    if blocks:
+        table['block_zone_hierarchy'] = blocks
+    halved = HALVED_FLOOR_AREAS[_choice({'halved_floor_areas': form.get('halved_floor_areas') or 'find out'},
+                                        'halved_floor_areas', HALVED_FLOOR_AREAS)]
+    if halved is not None:
+        table['halved_floor_areas'] = halved
+    if form.get('sizing_periods'):
+        table['sizing_periods'] = True
     if form.get('long_term_indicators'):
         # The indicators of the long-term thermal discomfort of CEN/TR 16798-2 (accim.data.postprocessing.
         # long_term_discomfort), from the rows of each timestep or hour
@@ -1957,7 +2038,8 @@ def figure_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     columns of the y axis), ``y_axis_label``, ``figname``, ``figsize`` (the width of each subplot, in inches), ``dpi``
     and ``table_frequency`` (the frequency of the table, if it is made).
 
-    :return: ``figure_type`` and the keyword arguments of the method (``kwargs``), without asking for confirmation.
+    :return: ``figure_type`` and the keyword arguments of the method (``kwargs``), which saves the figure without
+        showing it.
     :raises FormError: If a value is missing or not valid.
     """
     figure_type = _choice(form, 'figure_type', FIGURE_TYPES)
@@ -1992,7 +2074,7 @@ def figure_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         figsize=figsize,
         ratio_height_to_width=0.75 if figure_type == 'scatter' else 0.5,
         dpi=dpi,
-        confirm_graph=True,
+        show=False,
     )
     if figure_type == 'scatter':
         x_column = str(form.get('data_on_x_axis', '')).strip()
@@ -2115,7 +2197,8 @@ def parametric_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     if not meters:
         raise FormError('meters: enter at least one meter of EnergyPlus (such as Heating:Electricity).')
     out_dir = str(form.get('out_dir', '')).strip()
-    if not out_dir or re.search(r'[\\/:*?"<>|]', out_dir):
+    if not out_dir.strip('.') or re.search(r'[\\/:*?"<>|]', out_dir):
+        # Nor '.' and '..', which are the working folder and the one that has it
         raise FormError('out_dir: enter the name of a folder for the results (inside the working folder).')
     script_type = _choice(form, 'script_type', PARAMETRIC_SCRIPT_TYPES)
     arguments = dict(idf=idf, epws=epws, parameters_type=parameters_type, script_type=script_type,

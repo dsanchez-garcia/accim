@@ -11,13 +11,14 @@ from pathlib import Path
 
 import pytest
 
+from accim.energyplus import idd_path
 from accim.parametric_and_optimisation.main import AccimPredefModelsParamSim
 from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE_IDF = (REPO / 'accim' / 'sample_files' / 'jupyter_notebooks' / 'parametric_and_optimisation_examples'
               / 'OSM_TestResidentialUnit_v01_onlygeometry_SchNatVent_v2520.idf')
-IDD_25_2 = Path('C:/EnergyPlusV25-2-0/Energy+.idd')
+IDD_25_2 = Path(idd_path('25.2'))
 
 pytestmark = pytest.mark.skipif(not (IDD_25_2.exists() and SAMPLE_IDF.exists()),
                                 reason='needs EnergyPlus 25.2 and the sample IDF of the repository')

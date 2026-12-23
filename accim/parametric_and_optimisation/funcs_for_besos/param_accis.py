@@ -31,6 +31,7 @@ Examples
 result = <module>()
 """
 
+import numbers
 import besos.IDF_class
 import pandas as pd
 
@@ -278,6 +279,13 @@ def get_valid_param_combinations():
         22: [[1, 2, 3], [0]],
         23: [[80, 90], [0, 1, 2, 3]],
     }
+    # Only the comfort modes for which the comfort standard has setpoints: CHN Yang (6) has none for the comfort
+    # modes 0 and 1, nor IND Dhaka (11) for 0, and EnergyPlus stops in the first timestep of a model with them
+    from accim.sim.ems.setast import has_setpoints
+
+    for comfort_standard, (_, comfort_modes) in CS_CA_CM_list_dict.items():
+        if comfort_standard != 0:
+            comfort_modes[:] = [mode for mode in comfort_modes if has_setpoints(comfort_standard, mode)]
     # The comfort standards defined by their data (accim.sim.standards): their categories and comfort modes
     CS_CA_CM_list_dict.update(_registered_param_combinations())
 
@@ -291,6 +299,18 @@ def _registered_param_combinations() -> dict:
 
     return {number: [list(definition.standard.categories), list(definition.standard.comfort_modes)]
             for number, definition in registered_comfort_standards().items()}
+
+def _option_of(value, options):
+    """The option that a value is, without the noise of the floats (1.2000000000000002 is 1.2), or None if it is none
+    of them."""
+    for option in options:
+        if value == option:
+            return option
+        if isinstance(value, numbers.Real) and isinstance(option, numbers.Real) \
+                and abs(value - option) < 1e-9:
+            return option
+    return None
+
 
 def drop_invalid_param_combinations(samples_df):
     """Filter sampled rows that violate ACCIS parameter compatibility rules.
@@ -335,33 +355,8 @@ def drop_invalid_param_combinations(samples_df):
     """
     samples_df = samples_df.dropna()
 
-    valid_params = {
-        0: [['n/a'], ['n/a']],
-        1: [[1, 2, 3], [0, 1, 2, 3]],
-        2: [[80, 90], [0, 1, 2, 3]],
-        3: [[80, 90], [0, 1, 2, 3]],
-        4: [[1, 2], [3]],
-        5: [[1, 2], [3]],
-        6: [[80, 90], [0, 1, 2, 3]],
-        7: [[80, 85, 90], [0, 1, 2, 3]],
-        8: [[80, 85, 90], [0, 1, 2, 3]],
-        9: [[80, 90], [0, 1, 2, 3]],
-        10: [[80, 90], [0, 1, 2, 3]],
-        11: [[80, 90], [0, 1, 2, 3]],
-        12: [[80, 90], [0, 1, 2, 3]],
-        13: [[80, 90], [0.1, 0.2, 0.3, 0.4, 0.5, 1.1, 1.2, 1.3, 1.4, 1.5, 2, 3]],
-        14: [[80, 90], [0.1, 0.2, 0.3, 0.4, 0.5, 1.1, 1.2, 1.3, 1.4, 1.5, 2, 3]],
-        15: [[80, 90], [0, 1, 2, 3]],
-        16: [[80, 90], [0, 1, 2, 3]],
-        17: [[80, 90], [0, 1, 2, 3]],
-        18: [[80, 90], [0, 1, 2, 3]],
-        19: [[80, 90], [0, 1, 2, 3]],
-        20: [[80, 90], [0, 1, 2, 3]],
-        21: [[80, 90], [2, 3]],
-        22: [[1, 2, 3], [0]],
-        23: [[80, 90], [0, 1, 2, 3]],
-    }
-    valid_params.update(_registered_param_combinations())
+    # The same table as get_valid_param_combinations, with only the comfort modes that have setpoints
+    valid_params = get_valid_param_combinations()
 
     # The columns of the parameters: their names since accim 1.0.0, or those of accim 0.x
     legacy_names = {
@@ -385,6 +380,17 @@ def drop_invalid_param_combinations(samples_df):
     }
     columns = {new: (old if old in samples_df.columns and new not in samples_df.columns else new)
                for new, old in legacy_names.items()}
+    # The options of a list made with floats (1.2000000000000002, of numpy.arange) are written as the EMS has them
+    options = {name: [option for combinations in valid_params.values() for option in combinations[position]]
+               for name, position in (('category', 0), ('comfort_mode', 1))}
+    for name, valid_options in options.items():
+        if columns[name] in samples_df.columns:
+            values = samples_df[columns[name]]
+            cleaned = [value if (option := _option_of(value, valid_options)) is None or option == value else option
+                       for value in values]
+            if cleaned != values.tolist():
+                samples_df[columns[name]] = cleaned
+
     # The first value of the columns of the category and the comfort mode in the plan, which the rows of the comfort
     # standards whose setpoints do not depend on them keep
     first = {name: pd.unique(samples_df[columns[name]])[0] for name in ('category', 'comfort_mode')
@@ -394,9 +400,12 @@ def drop_invalid_param_combinations(samples_df):
         def rule(v):
             standard = v('comfort_standard')
             if name in _INDEPENDENT_OF.get(standard, ()):
-                return v(name) != first[name]
-            return v(name) not in valid_params[standard][position]
+                return False
+            return _option_of(v(name), valid_params[standard][position]) is None
         return rule
+
+    def repeated(name):
+        return lambda v: name in _INDEPENDENT_OF.get(v('comfort_standard'), ()) and v(name) != first[name]
 
     def narrow_window(v):
         try:
@@ -408,41 +417,63 @@ def drop_invalid_param_combinations(samples_df):
     # The rules that make a combination not valid: each one is checked if the plan has its columns (a missing column,
     # or a comfort_standard that is not in valid_params, such as 99, only skips that rule)
     rules = (
-        not_valid('category', 0),
-        not_valid('comfort_mode', 1),
-        lambda v: v('ventilation_control') != 0 and v('hvac_mode') == 0,
-        lambda v: v('ventilation_setpoint_offset') != 0 and v('hvac_mode') == 0,
-        lambda v: v('min_outdoor_temp_offset') != 0 and v('hvac_mode') == 0,
-        lambda v: v('max_wind_speed') != 0 and v('hvac_mode') == 0,
-        lambda v: v('setpoint_accuracy') < 0,
-        lambda v: v('opening_factor_max_temp_diff') <= 0,
-        lambda v: v('opening_factor_min_temp_diff') <= 0,
-        lambda v: v('opening_factor_min_temp_diff') >= v('opening_factor_max_temp_diff'),
-        lambda v: v('min_opening_factor') < 0 or v('min_opening_factor') > 1,
-        lambda v: v('heating_setpoint_minimum') >= v('cooling_setpoint_maximum'),
-        lambda v: v('static_heating_setpoint') >= v('static_cooling_setpoint'),
+        ('the category is not of the comfort standard', not_valid('category', 0)),
+        ('the comfort standard has no setpoints for the comfort mode', not_valid('comfort_mode', 1)),
+        ('the comfort standard does not depend on the category, so they repeat a model', repeated('category')),
+        ('the comfort standard does not depend on the comfort mode, so they repeat a model', repeated('comfort_mode')),
+        ('ventilation_control with hvac_mode 0',
+         lambda v: v('ventilation_control') != 0 and v('hvac_mode') == 0),
+        ('ventilation_setpoint_offset with hvac_mode 0',
+         lambda v: v('ventilation_setpoint_offset') != 0 and v('hvac_mode') == 0),
+        ('min_outdoor_temp_offset with hvac_mode 0',
+         lambda v: v('min_outdoor_temp_offset') != 0 and v('hvac_mode') == 0),
+        ('max_wind_speed with hvac_mode 0',
+         lambda v: v('max_wind_speed') != 0 and v('hvac_mode') == 0),
+        ('setpoint_accuracy is negative',
+         lambda v: v('setpoint_accuracy') < 0),
+        ('opening_factor_max_temp_diff is not positive',
+         lambda v: v('opening_factor_max_temp_diff') <= 0),
+        ('opening_factor_min_temp_diff is not positive',
+         lambda v: v('opening_factor_min_temp_diff') <= 0),
+        ('opening_factor_min_temp_diff is not lower than opening_factor_max_temp_diff',
+         lambda v: v('opening_factor_min_temp_diff') >= v('opening_factor_max_temp_diff')),
+        ('min_opening_factor is not between 0 and 1',
+         lambda v: v('min_opening_factor') < 0 or v('min_opening_factor') > 1),
+        ('heating_setpoint_minimum is not lower than cooling_setpoint_maximum',
+         lambda v: v('heating_setpoint_minimum') >= v('cooling_setpoint_maximum')),
+        ('static_heating_setpoint is not lower than static_cooling_setpoint',
+         lambda v: v('static_heating_setpoint') >= v('static_cooling_setpoint')),
         # The setpoints of the SET that cross each other, with which their hook cannot be made
-        lambda v: v('set_heating_setpoint') >= v('set_cooling_setpoint'),
+        ('set_heating_setpoint is not lower than set_cooling_setpoint',
+         lambda v: v('set_heating_setpoint') >= v('set_cooling_setpoint')),
         # And those of the ATHB and of the PMV of the hook
-        lambda v: v('athb_heating_setpoint') >= v('athb_cooling_setpoint'),
-        lambda v: v('pmv_hook_heating_setpoint') >= v('pmv_hook_cooling_setpoint'),
+        ('athb_heating_setpoint is not lower than athb_cooling_setpoint',
+         lambda v: v('athb_heating_setpoint') >= v('athb_cooling_setpoint')),
+        ('pmv_hook_heating_setpoint is not lower than pmv_hook_cooling_setpoint',
+         lambda v: v('pmv_hook_heating_setpoint') >= v('pmv_hook_cooling_setpoint')),
         # The window of the limiter of the drift narrower than twice the tolerance of the setpoints (finding A9 of the
         # self-audit of 2026-11-11, accim.sim.ems.drift_limiter.check_window_width)
-        narrow_window,
+        ('the window of the drift limiter is narrower than twice setpoint_tolerance', narrow_window),
     )
     samples_df['valid'] = True
+    dropped = {}
     for i in samples_df.index:
         def value(name, i=i):
             return samples_df.loc[i, columns[name]]
 
-        for rule in rules:
+        for reason, rule in rules:
             try:
                 if rule(value):
                     samples_df.loc[i, 'valid'] = False
+                    dropped.setdefault(reason, set()).add(i)
             except KeyError:
                 pass
 
     samples_cleaned = samples_df[samples_df['valid'] == True].drop(columns=['valid'])
+    if dropped:
+        reasons = '; '.join(f'{reason} ({len(rows)})' for reason, rows in dropped.items())
+        print(f'[drop_invalid_param_combinations] {len(samples_df) - len(samples_cleaned)} of the {len(samples_df)} rows '
+              f'of the plan are not valid and are not simulated: {reasons}.')
 
     return samples_cleaned
 
@@ -1113,7 +1144,9 @@ def modify_ComfMod(idf: besos.IDF_class, value: float):
     """
     # That of the zones of comfort standard 24 (INT Sun2026 SET) is that of its hook
     _check_hook_standard_input(idf, 'comfort_mode', 'ComfMod', value)
-    _set_inputs(idf, {'ComfMod': value})
+    # Without the noise of the floats: the EMS compares it with 1.2, and 1.2000000000000002 would have no setpoints
+    without_noise = float(f'{value:.12g}') if isinstance(value, float) else value
+    _set_inputs(idf, {'ComfMod': value if without_noise == value else without_noise})
 
 
 def modify_HVACmode(idf: besos.IDF_class, value: int):
