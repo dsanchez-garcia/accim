@@ -19,6 +19,8 @@ elsewhere in the repository (see [[../Home.md|Home]] for links to those).
 - [[questions.md]] — open questions and blockers that need a human answer.
 - [[references.md]] — external sources, datasets and resources (no content duplication, links only).
 - [[branch-reviews.md]] — review of `refactor/sim-v1` and of the archived tags against `v1.0.0` (port, adapt or drop).
+- [[code-review-2026-12-22.md]] — whole-package review at `e5fbd295`: what was reviewed and how, its findings with their evidence, and what was not covered (read it before reviewing again).
+- [[comfort-standards-check-2026-12-22.md]] — the comfort standards 0 to 22 against their published sources (finding RES-15 of the review): what matches, what differs and what could not be verified, with the evidence of each item. No code was changed: the differences wait for the author.
 - [[templates/daily-note.md]] — template used to start a new work-log entry.
 - [[templates/decision-record.md]] — template used to record a new decision.
 - `attachments/` — local folder for images, PDFs and other files dropped into notes.
