@@ -254,7 +254,7 @@ of pylint come from the lazy `__getattr__` of `accim.utils` and `accim.sim`, and
 - **PKG-01 (R) — Fixed but for the version (7.8).** No `pyproject.toml`; `setup.py` imports accim; `__version__` is still `'1.1.0'` on master, whose
   metadata are no longer those of 1.1.0 (`1.2.0.dev0` would say so); the only classifier of operating system is
   Windows, and none of Python version.
-- **PKG-02 (D) — Left to the author; the workflow tries 3.9 as informative (7.8).** `python_requires='>=3.9'` is not tested: the suite runs on 3.14, and on 3.9 and 3.10 pip installs
+- **PKG-02 (D) — Left to the author; with Python 3.9 the tests without EnergyPlus pass but for one, fixed (7.20).** `python_requires='>=3.9'` is not tested: the suite runs on 3.14, and on 3.9 and 3.10 pip installs
   pandas 2.x. `pip install accim[comfort]` installs nothing there, without a message.
 - **PKG-03 (D) — `requests` declared; the rest is not a defect (7.8).** Every user installs 128 distributions (688 MB); 51 (258 MB) are enough without the parametric
   module. `datapackage` is imported by no file; `requests` is imported and not declared; besos has no version.
@@ -262,7 +262,7 @@ of pylint come from the lazy `__getattr__` of `accim.utils` and `accim.sim`, and
   numpy>=2.0, but you have numpy 1.26.4" and the build passes (47 warnings) because SALib is imported inside
   functions.
 - **PKG-05 (D) — Left to the author (the panel of Read the Docs).** The default documentation is that of master under the title of 1.1.0; `stable` is off.
-- **TEST-01 (M) — Fixed; the workflow has not run on GitHub (7.8).** No workflow in the repository. pytest collects 2,589 tests from `tests/core` and
+- **TEST-01 (M) — Fixed; the workflow ran on GitHub with pull request 13 (7.8, 7.20).** No workflow in the repository. pytest collects 2,589 tests from `tests/core` and
   `tests/parametric_and_optimisation`; the eleven numbered files (82 tests) are left out by their names, by
   design; there is no marker to leave out the slow ones.
 - **TEST-02 (D) — Fixed (7.8).** `pytest` alone, at the root, stops with five collection errors (the workflow scripts run at
@@ -366,8 +366,9 @@ of pylint come from the lazy `__getattr__` of `accim.utils` and `accim.sim`, and
 ## 7. Fixes after the review
 
 Committed on 2026-12-23 in the branch `claude/review-fixes-2026-12-22`, on `e5fbd295`, in one commit for each
-area and one for these notes; the series was tested as a whole at its end (7.9), in mirrors of the working tree on
-another drive, not commit by commit, so an intermediate commit may not pass the tests of the others:
+area and one for these notes, and merged into master the same day by pull request 13 (merge commit `59e7b40f`).
+The series was tested as a whole at its end (7.9), in mirrors of the working tree on another drive, not commit by
+commit, so an intermediate commit may not pass the tests of the others:
 
 | Commit | Area | Sections |
 |---|---|---|
@@ -378,7 +379,7 @@ another drive, not commit by commit, so an intermediate commit may not pass the 
 | `68dbbe1a` | `accim/gui` | 7.11, 7.13 |
 | `af7eea05` | packaging, the workflow, the tests that looked for `C:/` | 7.8, 7.14 |
 | `4fb66bfa` | the documentation and the pages of the notebooks | 7.8, 7.19 |
-| the one after them | `CHANGELOG.md` and `notes/` | all |
+| `b7849f82` | `CHANGELOG.md` and `notes/` | all |
 
 ### 7.1 RES-01, the floor area and the air volume (2026-12-22)
 
@@ -580,8 +581,9 @@ another drive, not commit by commit, so an intermediate commit may not pass the 
 - **The documentation**: Sphinx 9.2.0 builds it from the final tree, with the 26 pages of the notebooks executed
   again (7.19), without errors; its 52 warnings are all of the format of docstrings (41 were known in October
   2026), none of a page, a link or a table of contents.
-- **Not run**: the workflow on GitHub, and the build on Read the Docs, which will run at the first push; the tests
-  on Linux and macOS; the eleven numbered test files of the parametric module (two workers ran 01 to 04, 06, 10
+- **Not run**: the build on Read the Docs, which runs with the push to master; the tests with EnergyPlus on Linux,
+  and any test on macOS (the workflow of GitHub, and with it the tests without EnergyPlus on Linux, ran on
+  2026-12-23: 7.20); the eleven numbered test files of the parametric module (two workers ran 01 to 04, 06, 10
   and 11: 75 passed); the real Future Weather Generator. The requests to OpenStreetMap were made once, by the
   notebook of 7.19.
 
@@ -893,3 +895,27 @@ model of 0.x. **Found wrong**, and fixed:
 - `docs/source/api`: written again with `sphinx.ext.apidoc` for the eleven new modules of the parametric module;
   two references of the pages to methods that moved point to their new classes (`CsvFilterMixin`,
   `SamplingMixin`).
+
+### 7.20 The first run of the workflow on GitHub (2026-12-23)
+
+- With pull request 13 (run 51269688759). The job that builds the distribution and installs it in a clean
+  environment passed (1 min 24 s): the first build of accim outside this computer. The three jobs of the tests
+  failed, all with the same 20 tests and for one cause: 16 of `tests/core/test_design_day_windows.py`, 2 of
+  `test_drift_limiter.py`, 1 of `tests/parametric_and_optimisation/test_drift_parameters.py` and the fixture of 1
+  of `test_table_time_plot.py` read a model with eppy, which needs the IDD of EnergyPlus 25.1, without a `skipif`
+  that says it, so they are not among those of the marker `energyplus` and stopped with the `FileNotFoundError` of
+  `find_energyplus`. The run of 7.8 without EnergyPlus (2,352 passed) was made on a computer that has it, where
+  they pass: "the tests that need no installation" had never been run without one.
+- The rest: 2,502 passed and 163 skipped on Windows with Python 3.14 (4 min 17 s); 2,450 passed and 215 skipped on
+  Linux with Python 3.12, the first run of the suite on Linux since TEST-03 (no failure of its own); 2,466 passed
+  and 198 skipped on Windows with Python 3.9, with one more failure, of 7.3: `Table.arguments` had its keys in
+  another order than the signature, since `locals()` lists the arguments that nested functions use after the
+  others until Python 3.10 (PKG-02: nothing else of accim failed with 3.9).
+- **Fixed**: `tests/conftest.py` reports as skipped, with its message, a test that stops with that error in its
+  body or in a fixture, so no test file changes and the tests added later are covered; `Table` takes the order of
+  its arguments from its code object. With a plugin of pytest that makes accim look for EnergyPlus where it is
+  not, on the computer of 7.9: 2,502 passed and 183 skipped, none failed, the numbers of GitHub with the 20 as
+  skipped. **Not tried**: the order of the arguments with Python 3.9 or 3.10 (not installed there); the workflow
+  again on GitHub, which runs with the push of the fix.
+- The pull request was merged while its tests were running, as the author said, so master had these 20 failures
+  in its own run until the fix.

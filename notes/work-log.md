@@ -15,6 +15,39 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-23 — Pull request 13 merged into master, and the first run of the tests on GitHub
+
+- **Objective**: the author said to commit and push the fixes of the review, chose a pull request straight into
+  master, and then said to merge it and to log the merge here.
+- **Affected files**: none by the merge: the eight commits of the branch `claude/review-fixes-2026-12-22` as they
+  were, with the merge commit `59e7b40f`. After the first run of the workflow: `tests/conftest.py`,
+  `accim/data/postprocessing/main.py`, `.github/workflows/tests.yml`, `notes/code-review-2026-12-22.md` and this
+  file.
+- **Finding or decision**:
+  - The branch `v1.2.0` is four commits behind master and has nothing that master lacks, so the pull request went
+    straight into master; `git merge-tree` showed no conflict with either.
+  - The first run of `.github/workflows/tests.yml`, with the pull request, built the distribution and installed it
+    in a clean environment, and failed in its three jobs of tests with the same 20 tests (16 of
+    `test_design_day_windows.py`, 2 of `test_drift_limiter.py`, 1 of `test_drift_parameters.py` and 1 of
+    `test_table_time_plot.py`): they read a model with eppy, which needs the IDD of EnergyPlus 25.1, and no
+    `skipif` says it, so on a computer without EnergyPlus they stopped with the `FileNotFoundError` of
+    `find_energyplus`. Everything else passed: 2,502 tests on Windows with Python 3.14, 2,450 on Linux with 3.12
+    (the first run of the suite on Linux) and 2,466 on Windows with 3.9, in 4 to 5 minutes each.
+  - `tests/conftest.py` now reports as skipped, with that message, a test that stops with that error, in its body
+    or in a fixture: no test file was changed, and a test added later is covered too.
+  - With Python 3.9 one more test failed: `Table.arguments` had its keys in another order than the signature,
+    because `locals()` lists the arguments that the nested functions use after the others until Python 3.10, and
+    the `Table.__init__` of these fixes has such functions. `Table` takes the order from its code object.
+  - The pull request was merged while its tests were still running, as the author said; the failure was read
+    seven minutes later.
+- **Validation**: with a plugin of pytest that makes accim look for EnergyPlus where it is not, the tests without
+  the marker `energyplus` give 2,502 passed and 183 skipped, none failed (GitHub: 2,502 passed, 163 skipped, 19
+  failed and 1 error). The order of the arguments could not be tried with Python 3.9 or 3.10, which are not
+  installed here.
+- **Next step**: the three commits of this entry (the two fixes and this log) are pushed to master when the
+  author says so; the workflow then runs again,
+  and Read the Docs builds for the first time with Python 3.12: both are to be looked at.
+
 ## 2026-12-22 and 23 — The fixes of the review, from the floor area on; in the branch `claude/review-fixes-2026-12-22`
 
 - **Objective**: the author said to fix everything that the review found, beginning with the floor area, to go on
