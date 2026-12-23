@@ -164,7 +164,7 @@ def estimate_results_size(
 
     :param simulate: False to estimate the sizes from the outputs of the IDFs; True to measure them in a simulation.
     :param only_accim_idfs: As in :func:`accim.run.run_ep`: True for the output IDFs of accim only (those with '[' in
-        the name), False for all the IDFs of the working folder; None to ask. Not used with ``idfs``.
+        the name), False for all the IDFs of the working folder; None is True. Not used with ``idfs``.
     :param idfs: The IDF files, instead of those of the working folder.
     :param epws: The EPW files, instead of those of the working folder.
     :param processes: The simulations that run at the same time (with ``simulate=True`` and several groups of IDFs).
@@ -172,7 +172,8 @@ def estimate_results_size(
     :return: A row for each IDF: the number of its simulations (one with each EPW), how its size was found, the
         size of each file of each simulation in MB (of 10^6 bytes: 'eso_mb', 'csv_mb', 'mtr_mb', 'meter_csv_mb',
         'sql_mb', 'other_mb'), that of the whole simulation ('simulation_mb'), that of the files that
-        :func:`accim.run.remove_files` keeps ('kept_mb', the ESO and CSV files), the memory to read the values of its
+        :func:`accim.run.remove_files` keeps ('kept_mb', the ESO and CSV files; the EIO file, which it also keeps, is
+        some tens of kilobytes and is not counted), the memory to read the values of its
         CSV file ('csv_memory_mb', 8 bytes each) and the size of all its simulations ('total_mb', 'total_kept_mb').
     :raises ValueError: If there are no IDFs, or no EPWs with ``simulate=True``, or the IDFs are of several or
         unsupported EnergyPlus versions (see :func:`accim.run.run.get_iddfile_from_idfs`).

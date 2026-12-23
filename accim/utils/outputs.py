@@ -15,9 +15,12 @@ from collections import Counter
 from contextlib import contextmanager
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
+import numpy as np
 import pandas as pd
 
 from accim._besos_compat import patch_besos_read_eso, unread_eso_message
+from accim.constants import SUPPORTED_ENERGYPLUS_VERSIONS
+from accim.energyplus import find_energyplus
 from accim.utils.editing import reduce_runtime
 from accim.utils.people import get_idf_hierarchy_with_people
 
@@ -77,6 +80,10 @@ class print_available_outputs_mod:
         :param version: Deprecated.
         :param name:
         :param frequency:
+        :param out_dir: The folder of the test simulation. It is removed afterwards if the call made it; of a folder
+            that was there before, only what the test simulation wrote in it is removed (since accim 1.2.0; before,
+            the whole folder).
+        :param keep_out_dir: True to keep the files of the test simulation.
         :param idf_writer: How eppy writes the copy of the model that besos simulates (since accim 1.2.0):
             'eppy_units_table' (the default), with the units of the fields read from a table, which with eppy 0.6
             writes the same file in a fraction of the time (:func:`accim.sim.accis.units_from_table`), or 'eppy',
@@ -100,6 +107,9 @@ class print_available_outputs_mod:
 
         from accim.sim.accis import units_from_table
         patch_besos_read_eso()
+        # What the folder had before the test simulation, which is not removed afterwards
+        existed = os.path.isdir(out_dir)
+        before = set(os.listdir(out_dir)) if existed else set()
         # besos writes the model with eppy before simulating it: its copy, without the schedules of the outputs
         with units_from_table(idf_writer), _outputs_without_schedule(building):
             results = run_building(building, stdout_mode="Verbose", out_dir=out_dir)
@@ -132,12 +142,21 @@ class print_available_outputs_mod:
             else:
                 self.meterreaderlist.append(outputlist[i])
 
-        # Cleanup by default to avoid leaving transient discovery folders.
+        # Cleanup by default to avoid leaving transient discovery folders: the folder, if the test simulation made
+        # it, or else only what it wrote in it
         if not keep_out_dir:
-            try:
+            if not existed:
                 shutil.rmtree(out_dir, ignore_errors=True)
-            except Exception:
-                pass
+            elif os.path.isdir(out_dir):
+                for name in set(os.listdir(out_dir)) - before:
+                    path = os.path.join(out_dir, name)
+                    if os.path.isdir(path):
+                        shutil.rmtree(path, ignore_errors=True)
+                    else:
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
 
 
 #: The date and time of a row of the CSV files of ReadVarsESO, ' 07/15  00:10:00': the end of each timestep or hour
@@ -249,6 +268,43 @@ def _csv_column_and_schedule(column: str) -> Tuple[str, str]:
     return f'{column[:match.start()]}({match.group(1)})', match.group(2).strip()
 
 
+def _rows_of_the_run_period(table: pd.DataFrame, csv_path: str, first_stamp: Optional[str] = None) -> pd.DataFrame:
+    """The rows of the last run period of the table of a CSV file of the outputs of a simulation, in the order of
+    their dates, without the values of the months and of the run periods that are not of it.
+
+    Both kinds of file are read (:mod:`accim.data.postprocessing.simulation_csv`): that of ReadVarsESO, with one
+    environment after the other, and that which EnergyPlus writes itself, with the rows in the order of their dates
+    and the design days among the days of the run period. The eio file of the simulation, beside the CSV file, says
+    which environments were simulated and when; without it, they are told from the rows.
+
+    :param table: The table of the file, with its column 'Date/Time'.
+    :param csv_path: The CSV file.
+    :param first_stamp: The date and time of the first row of the run period, if it is known: the rows before it
+        are left out (those of a sizing period that ends the day before the run period begins, which the dates do
+        not tell apart without the eio file).
+    """
+    from accim.data.postprocessing import simulation_csv
+
+    eio = os.path.splitext(os.fspath(csv_path))[0] + '.eio'
+    environments = simulation_csv.read_environments(eio) if os.path.isfile(eio) else []
+    kept = simulation_csv.run_period_rows(table['Date/Time'], environments, last_only=True)
+    if first_stamp is not None:
+        stamps = table['Date/Time'].astype(str).str.strip().to_numpy()[kept.index.to_numpy()]
+        first = np.flatnonzero(stamps == first_stamp.strip())
+        if len(first):
+            kept = kept.iloc[first[0]:]
+    table = table.iloc[kept.index.to_numpy()].reset_index(drop=True)
+    # In the files of EnergyPlus, a design day on a day of the run period leaves the values of its "month" and of
+    # its "run period" in the row of its last timestep
+    for token, ends in (('monthly', kept['ends_month']), ('runperiod', kept['ends_run_period']),
+                        ('annual', kept['ends_run_period'])):
+        columns = [column for column in table.columns
+                   if re.search(rf'\({token}(:[^()]*)?\)\s*$', str(column), re.IGNORECASE)]
+        if columns and not ends.all():
+            table.loc[~ends.to_numpy(), columns] = np.nan
+    return table
+
+
 def read_csv_outputs(csv_path: str, only_run_period: bool = True,
                      run_period_start: Optional[str] = None) -> Dict[str, Dict[str, pd.DataFrame]]:
     """The outputs of a CSV file of ReadVarsESO (as that which EnergyPlus leaves next to its ESO file), as
@@ -258,9 +314,14 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
     ':' of each name, so the keys with ':' are whole (the zones ``Block1:Zone1``); its index is the date and time of
     each row.
 
-    The run period is the last environment of the file, whose rows begin where their dates and times stop following
-    each other (:func:`_csv_environment_starts`): the sizing periods are before it, when the model simulates them
-    (``Run Simulation for Sizing Periods`` of its ``SimulationControl``). Until accim 1.2.0, a jump back of the
+    With ``only_run_period``, the rows are those of the last run period, in the order of their dates, when the model
+    simulates its sizing periods too (``Run Simulation for Sizing Periods`` of its ``SimulationControl``). In a file of
+    ReadVarsESO they are before it, one environment after the other; in the file that EnergyPlus 9.4 or later writes
+    itself (that which :func:`accim.run.run_ep` leaves for the models of AddAccis) the rows are in the order of their
+    dates, with the design days among the days of the run period (:func:`_rows_of_the_run_period`; before accim
+    1.2.0, and in its first versions, the last rows that followed each other were taken, which in such a file can be
+    those of a design day). The eio file of the simulation, beside the CSV file, says which environments were
+    simulated; without it, they are told from the rows. Until accim 1.2.0, a jump back of the
     month told them apart, so the rows of a sizing period of the same month as the first day of the run period were
     taken as part of it, and, without such a jump, the rows of an output file of more than 8800 rows were cut to the
     last 8760 (those of an hourly year), so the outputs at timestep frequency of a run period of more than about 61
@@ -279,8 +340,7 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
 
     :param csv_path: The CSV file.
     :type csv_path: str
-    :param only_run_period: True to keep the rows of the last environment only (the run period, without the
-        sizing periods before it).
+    :param only_run_period: True to keep the rows of the last run period only (without the sizing periods).
     :type only_run_period: bool
     :param run_period_start: The date and time of the first row of the run period, as the CSV file writes it
         (``' 01/01  00:10:00'``), if it is known (:func:`read_eso_using_readvarseso` takes it from the ESO file): the
@@ -303,9 +363,7 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
     # --- 5. FILTRAR DÍAS DE DISEÑO ---
     date_col = 'Date/Time'
     if only_run_period and date_col in df_all.columns:
-        start_idx = _run_period_start(df_all[date_col].tolist(), run_period_start)
-        if start_idx:
-            df_all = df_all.iloc[start_idx:].reset_index(drop=True)
+        df_all = _rows_of_the_run_period(df_all, csv_path, run_period_start)
 
     # --- 6. SEPARAR POR FRECUENCIA Y CREAR METADATA ---
     data_dict = {}
@@ -364,10 +422,10 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
     for freq, cols in cols_by_freq.items():
         extract_cols = [date_col] + cols if date_col in df_all.columns else cols
         df_subset = df_all[extract_cols].copy()
-        df_subset.dropna(how='all', subset=cols, inplace=True)
+        df_subset = df_subset.dropna(how='all', subset=cols)
 
         if date_col in df_subset.columns:
-            df_subset.set_index(date_col, inplace=True)
+            df_subset = df_subset.set_index(date_col)
 
         new_columns = []
         schedules = []
@@ -392,7 +450,7 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
         if with_schedules:
             meta_df['Schedule'] = schedules
         meta_df = meta_df[['Report Type', 'Area', 'Units'] + list(meta_df.columns[3:])]
-        meta_df.sort_values(by=['Report Type', 'Area'], inplace=True)
+        meta_df = meta_df.sort_values(by=['Report Type', 'Area'])
         metadata_dict[freq] = meta_df.reset_index(drop=True)
 
     return {'data': data_dict, 'metadata': metadata_dict}
@@ -415,98 +473,82 @@ def read_eso_using_readvarseso(
     The outputs with a schedule of their own (the field Schedule Name of their ``Output:Variable`` objects) are in
     the DataFrame of their frequency, with their names (since accim 1.2.0; until then, under the frequency 'Other'):
     see :func:`read_csv_outputs`.
+
+    ReadVarsESO runs in a temporary folder, and no file that exists is changed.
+
+    :param eso_file_path: The path of the ESO file.
+    :param eplus_install_dir: The folder of EnergyPlus whose ReadVarsESO is used; None for that of the EnergyPlus
+        version of the ESO file, or that of the newest version installed.
+    :param only_run_period: True for the outputs of the run period only.
+    :param cleanup: False to keep the CSV file of ReadVarsESO next to the ESO file, with its name and ``.csv``, unless
+        there is one already (that of the simulation, for instance).
+    :return: ``{'data': {frequency: outputs}, 'metadata': {frequency: names of the outputs}}``.
+    :raises FileNotFoundError: Without the ESO file, or without ReadVarsESO.
     """
 
-    # --- 1. ENCONTRAR EJECUTABLE READVARSESO ---
-    exe_name = 'ReadVarsESO'
-    if platform.system() == 'Windows':
-        exe_name += '.exe'
-
-    readvars_path = None
-
-    # A. Verificar si el usuario dio una ruta específica
-    if eplus_install_dir:
-        paths_to_check = [
-            eplus_install_dir,
-            os.path.join(eplus_install_dir, exe_name),
-            os.path.join(eplus_install_dir, 'PostProcess', exe_name)
-        ]
-        for p in paths_to_check:
-            if os.path.isfile(p) and p.endswith(exe_name):
-                readvars_path = p
-                break
-
-    # B. Búsqueda automática en rutas por defecto
-    if not readvars_path:
-        common_paths = [
-            r'C:\EnergyPlusV26-2-0', r'C:\EnergyPlusV26-1-0',
-            r'C:\EnergyPlusV25-2-0', r'C:\EnergyPlusV25-1-0', r'C:\EnergyPlusV24-2-0', r'C:\EnergyPlusV24-1-0',
-            r'C:\EnergyPlusV23-2-0', r'C:\EnergyPlusV23-1-0',
-            r'C:\EnergyPlusV22-2-0', r'C:\EnergyPlusV22-1-0',
-            r'C:\EnergyPlusV9-6-0', r'C:\EnergyPlusV9-5-0', r'C:\EnergyPlusV9-4-0',
-            '/usr/local/bin', '/Applications/EnergyPlus-23-1-0'
-        ]
-
-        for base_path in common_paths:
-            potential_paths = [
-                os.path.join(base_path, 'PostProcess', exe_name),
-                os.path.join(base_path, exe_name)
-            ]
-            for p in potential_paths:
-                if os.path.exists(p):
-                    readvars_path = p
-                    break
-            if readvars_path: break
-
-    if not readvars_path:
-        raise FileNotFoundError(
-            f"No se pudo encontrar '{exe_name}'. Por favor, especifica 'eplus_install_dir'."
-        )
-
-    # --- 2. PREPARAR ARCHIVOS ---
-    abs_eso_path = os.path.abspath(eso_file_path)
-    if not os.path.exists(abs_eso_path):
-        raise FileNotFoundError(f"No se encuentra el archivo .eso: {abs_eso_path}")
-
-    work_dir = os.path.dirname(abs_eso_path)
-    eso_filename = os.path.basename(abs_eso_path)
-
-    csv_filename = os.path.splitext(eso_filename)[0] + '.csv'
-    csv_output_path = os.path.join(work_dir, csv_filename)
-    rvi_filename = 'temp_readvars.rvi'
-    rvi_path = os.path.join(work_dir, rvi_filename)
-
-    with open(rvi_path, 'w') as f:
-        f.write(f"{eso_filename}\n")
-        f.write(f"{csv_filename}\n")
-
-    # --- 3. EJECUTAR READVARSESO ---
-    cmd = [readvars_path, rvi_filename]
-    try:
-        subprocess.run(cmd, cwd=work_dir, check=True, capture_output=True)
-    except subprocess.CalledProcessError as e:
-        err_msg = e.stderr.decode() if e.stderr else "Sin mensaje de error."
-        raise RuntimeError(f"ReadVarsESO falló.\nError: {err_msg}")
-
-    # --- 4. LEER CSV ---
-    if not os.path.exists(csv_output_path):
-        raise FileNotFoundError("No se generó el archivo CSV.")
-
-    # The first date and time of the run period, from the ESO file (see read_csv_outputs)
-    run_period_start = _eso_run_period_start(abs_eso_path) if only_run_period else None
-    result = read_csv_outputs(csv_output_path, only_run_period=only_run_period, run_period_start=run_period_start)
-
-    # --- 7. LIMPIEZA ---
-    if cleanup:
-        try:
-            if os.path.exists(csv_output_path): os.remove(csv_output_path)
-            if os.path.exists(rvi_path): os.remove(rvi_path)
-            audit_file = os.path.join(work_dir, 'readvars.audit')
-            if os.path.exists(audit_file): os.remove(audit_file)
-        except OSError:
-            pass
-
+    eso_path = os.path.abspath(eso_file_path)
+    if not os.path.exists(eso_path):
+        raise FileNotFoundError(f"No se encuentra el archivo .eso: {eso_path}")
+    readvars_path = _find_readvarseso(eso_path, eplus_install_dir)
+    with tempfile.TemporaryDirectory(prefix='accim_readvars_') as work_dir:
+        # ReadVarsESO reads the paths of its RVI file in the encoding of the system, up to 255 characters
+        requested = eso_path
+        if not (eso_path.isascii() and len(eso_path) <= 250):
+            requested = 'eplusout.eso'
+            _link_or_copy(eso_path, os.path.join(work_dir, requested))
+        with open(os.path.join(work_dir, 'readvars.rvi'), 'w') as f:
+            f.write(f"{requested}\noutputs.csv\n")
+        # Without 'unlimited', ReadVarsESO writes the first 255 outputs only
+        process = subprocess.run([readvars_path, 'readvars.rvi', 'unlimited'], cwd=work_dir, capture_output=True, text=True,
+                                 errors='replace')
+        csv_path = os.path.join(work_dir, 'outputs.csv')
+        if process.returncode != 0:
+            raise RuntimeError(f"ReadVarsESO falló.\nError: {process.stderr or process.stdout}")
+        if not os.path.exists(csv_path):
+            raise FileNotFoundError(f"No se generó el archivo CSV: {process.stdout.strip()}")
+        # The first date and time of the run period, from the ESO file (see read_csv_outputs)
+        run_period_start = _eso_run_period_start(eso_path) if only_run_period else None
+        result = read_csv_outputs(csv_path, only_run_period=only_run_period, run_period_start=run_period_start)
+        kept_path = os.path.splitext(eso_path)[0] + '.csv'
+        if not cleanup and not os.path.exists(kept_path):
+            shutil.copyfile(csv_path, kept_path)
     return result
+
+
+def _find_readvarseso(eso_path: str, eplus_install_dir: Optional[str]) -> str:
+    """The path of ReadVarsESO: in the folder given; or else in the installation of the EnergyPlus version of the ESO
+    file, in that of the newest version, as :func:`accim.energyplus.find_energyplus` finds them, or in the PATH.
+
+    :raises FileNotFoundError: If it is in none of them.
+    """
+    name = 'ReadVarsESO.exe' if platform.system() == 'Windows' else 'ReadVarsESO'
+    if eplus_install_dir:
+        for path in (eplus_install_dir, os.path.join(eplus_install_dir, name),
+                     os.path.join(eplus_install_dir, 'PostProcess', name)):
+            if os.path.isfile(path) and path.endswith(name):
+                return path
+    versions = list(reversed(SUPPORTED_ENERGYPLUS_VERSIONS))
+    with open(eso_path, 'r', encoding='latin-1') as eso:
+        match = re.search(r'Version (\d+)\.(\d+)', eso.readline())
+    if match and f'{match.group(1)}.{match.group(2)}' in versions:
+        versions.insert(0, f'{match.group(1)}.{match.group(2)}')
+    for version in versions:
+        folder = find_energyplus(version, required=False)
+        for path in (folder / 'PostProcess' / name, folder / name) if folder is not None else ():
+            if path.is_file():
+                return str(path)
+    found = shutil.which(name)
+    if found is None:
+        raise FileNotFoundError(f"No se pudo encontrar '{name}'. Por favor, especifica 'eplus_install_dir'.")
+    return found
+
+
+def _link_or_copy(source: str, target: str) -> None:
+    """Another name of a file, without copying its data if the folders are in the same volume."""
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copyfile(source, target)
 
 
 def identify_variable_key_pattern(

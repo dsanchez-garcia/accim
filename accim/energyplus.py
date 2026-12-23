@@ -10,9 +10,10 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import warnings
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import Iterable, List, Optional, Union
 
 from accim.constants import SUPPORTED_ENERGYPLUS_VERSIONS
 
@@ -55,6 +56,39 @@ def default_energyplus_folder(version: str) -> Path:
     if system == 'Darwin':
         return Path(f'/Applications/EnergyPlus-{major}-{minor}-0')
     return Path(f'/usr/local/EnergyPlus-{major}-{minor}-0')
+
+
+def csv_output_names(prefix: str, suffix: str = 'C') -> List[str]:
+    """The names of the CSV files that EnergyPlus and ReadVarsESO can write for a simulation.
+
+    :param prefix: The prefix of the output files.
+    :param suffix: The style of their names: 'C' (prefix.csv, prefixTable.csv...), 'L' (prefixout.csv, prefixtbl.csv...)
+        or 'D' (prefix-out.csv, prefix-table.csv...).
+    """
+    endings = {
+        'L': ('out', 'mtr', 'tbl', 'zsz', 'ssz', 'spsz', 'map', 'screen'),
+        'D': ('-out', '-meter', '-table', '-zsz', '-ssz', '-spsz', '-map', '-screen'),
+    }.get(suffix.upper(), ('', 'Meter', 'Table', 'Zsz', 'Ssz', 'Spsz', 'Map', 'Screen'))
+    return [f'{prefix}{ending}.csv' for ending in endings]
+
+
+def remove_files_in_use(paths: Iterable[Union[str, os.PathLike]], seconds: float = 3.0) -> List[str]:
+    """Remove files and folders, trying for some seconds if a process that is ending still has them open.
+
+    :return: Those that could not be removed.
+    """
+    left = [os.fspath(path) for path in paths]
+    limit = time.monotonic() + seconds
+    while True:
+        for path in left:
+            try:
+                shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+            except OSError:
+                pass
+        left = [path for path in left if os.path.lexists(path)]
+        if not left or time.monotonic() > limit:
+            return left
+        time.sleep(0.1)
 
 
 def _folder_version(folder: Path) -> Optional[str]:

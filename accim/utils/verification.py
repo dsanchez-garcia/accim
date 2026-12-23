@@ -279,7 +279,10 @@ def verify_accim_simulation(
     :type setpoints_not_met: bool
     :return: DataFrame with all detected mismatch timesteps, with columns
         ['timestep', 'zone_or_window', 'check', 'description', 'value_found', 'value_expected'].
-        Empty DataFrame means all checks passed.
+        Empty DataFrame means all checks passed, if its attribute ``attrs['compared']`` is True; it is False, with
+        a warning that says why, when the outputs or the model had nothing to compare. Its attribute
+        ``attrs['not_checked']`` has the lines of the summary of what could not be checked (without an output, for
+        instance): with any, the rest has passed, not all.
         Its attribute ``attrs['setpoints_not_met']`` is a DataFrame with those columns and the timesteps of
         check 1.
     :rtype: pd.DataFrame
@@ -297,18 +300,23 @@ def verify_accim_simulation(
     )
     if all(frame.empty for frame in eso['data'].values()):
         warnings.warn("No simulation output data found in the ESO file.")
-        return pd.DataFrame()
+        empty = pd.DataFrame()
+        empty.attrs['compared'] = False
+        empty.attrs['not_checked'] = []
+        return empty
 
     print(f"Reading IDF: {idf_path}")
     from accim.sim.accis import load_idf
     building = load_idf(idf_path)
 
     mismatch_rows: List[dict] = []
+    summary: List[str] = []
 
     # ─────────────────────────────────────────────
     # 5.A CHECK 1 – THE SETPOINTS WHILE THE HVAC SYSTEMS ARE ON
     # ─────────────────────────────────────────────
     not_met, messages = _setpoints_not_met(building, eso['data'], tolerance)
+    summary += messages
     if messages:
         print("\n--- Check 1: The setpoints of the zones while their HVAC systems are on ---")
         print('\n'.join(messages))
@@ -319,6 +327,7 @@ def verify_accim_simulation(
     # 5.B CHECK 2 – THE OPERATION OF THE WINDOWS
     # ─────────────────────────────────────────────
     rows, messages = _window_mismatches(building, eso['data'], calculation_tolerance)
+    summary += messages
     if messages:
         print("\n--- Check 2: The operation of the windows (SetWindowOperation_<window>) ---")
         print('\n'.join(messages))
@@ -329,6 +338,7 @@ def verify_accim_simulation(
     # ─────────────────────────────────────────────
     timestep_data = eso['data'].get('Timestep')
     rows, messages = _pmv_index_mismatches(building, timestep_data, calculation_tolerance)
+    summary += messages
     if messages:
         print("\n--- Check 3: Setpoints based on the PMV (the index of the PMV of the previous timestep) ---")
         print('\n'.join(messages))
@@ -340,6 +350,7 @@ def verify_accim_simulation(
     if epw is not None:
         print("\n--- Check 4: Setpoints and running means against accim.sim.preview.compute_setpoints ---")
         rows, messages = _setpoint_mismatches(building, eso['data'], epw, calculation_tolerance)
+        summary += messages
         print('\n'.join(messages))
         mismatch_rows.extend(rows)
 
@@ -347,6 +358,7 @@ def verify_accim_simulation(
     # 5.E CHECK 5 – THE MINIMUM AND MAXIMUM OF THE SETPOINTS
     # ─────────────────────────────────────────────
     rows, messages = _setpoint_limit_mismatches(building, eso['data'], calculation_tolerance)
+    summary += messages
     if messages:
         print("\n--- Check 5: The minimum heating setpoint and the maximum cooling setpoint ---")
         print('\n'.join(messages))
@@ -356,6 +368,7 @@ def verify_accim_simulation(
     # 5.F CHECK 6 – THE LONG-TERM DISCOMFORT
     # ─────────────────────────────────────────────
     rows, messages = _long_term_mismatches(building, eso['data'], calculation_tolerance)
+    summary += messages
     if messages:
         print("\n--- Check 6: The long-term discomfort of the occupied hours ---")
         print('\n'.join(messages))
@@ -367,8 +380,25 @@ def verify_accim_simulation(
     result_df = pd.DataFrame(mismatch_rows)
     # The timesteps of check 1, which are not mismatches of the EMS (unless setpoints_not_met asks for them)
     result_df.attrs['setpoints_not_met'] = pd.DataFrame(not_met, columns=_MISMATCH_COLUMNS)
+    compared = any(_COMPARED.search(line) for line in summary)
+    result_df.attrs['compared'] = compared
+    not_checked = [line.strip() for line in summary if _NOT_CHECKED.search(line)]
+    result_df.attrs['not_checked'] = not_checked
 
-    if result_df.empty:
+    if not compared:
+        reasons = list(not_checked)
+        if not reasons:
+            reasons = ['The model has no programs of the ACCIS whose outputs the checks compare.']
+        if epw is None:
+            reasons.append('Check 4 (the setpoints) needs the weather file: give it with epw.')
+        message = 'Nothing was compared, so the simulation is not verified:\n' + '\n'.join(
+            f'  - {reason}' for reason in dict.fromkeys(reasons))
+        print(f'\n{message}')
+        warnings.warn(message, UserWarning, stacklevel=2)
+    elif result_df.empty and not_checked:
+        print(f"\nNo mismatches detected in what was compared, but not everything was checked: {len(not_checked)} "
+              f"line(s) of the summary above say what and why (attrs['not_checked'] of the result).")
+    elif result_df.empty:
         print("\nAll checks passed. No mismatches detected.")
     else:
         print(f"\n{len(result_df)} mismatch(es) detected across "
@@ -387,6 +417,12 @@ def verify_accim_simulation(
 # CHECKS 3 AND 4: THE VALUES THAT THE EMS CALCULATES
 # ─────────────────────────────────────────────────────────────────────────────
 
+#: The end of the lines of the summary of a check that compared at least one timestep: '... 0 mismatch(es) in 144
+#: timesteps' and, for check 1, '...: 2 of 24 hours'
+_COMPARED = re.compile(r'\bmismatch\(es\) in [1-9]\d* timesteps|\): \d+ of [1-9]\d* (?:hours|timesteps)$')
+#: The lines of the summary of a check that a zone or a window, or the whole model, lacks: "  Not checked: ...",
+#: "  'Zone1': not checked, without ..."
+_NOT_CHECKED = re.compile(r'^\s*Not checked\b|: not checked\b')
 #: The date and time of a row of the outputs of EnergyPlus: 'MM/DD  HH:MM:SS'
 _DATE_TIME = re.compile(r'(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})')
 #: The program that applies the setpoints of an index of accim.sim.pmv_index to a zone: apply_<index>_<zone>
@@ -696,11 +732,11 @@ def _pmv_index_mismatches(building, frame: Optional[pd.DataFrame], tolerance: fl
                                     global_variables=['CoolingSeason', 'CoolSeasonStart', 'CoolSeasonEnd'])
                 erl.run('inputs')
                 seasons = {}
-                for day in np.unique(outputs.dates.dayofyear):
+                for day in np.unique(outputs.dates.day_of_year):
                     erl.set('DayOfYear', float(day))
                     erl.run('season')
                     seasons[day] = erl.get('CoolingSeason')
-                season = np.array([seasons[day] for day in outputs.dates.dayofyear], dtype=float)
+                season = np.array([seasons[day] for day in outputs.dates.day_of_year], dtype=float)
             suffixes_of_people: Dict[str, List[str]] = {}
             for target in resolve_targets(building):
                 for people_name in target.people_names:
