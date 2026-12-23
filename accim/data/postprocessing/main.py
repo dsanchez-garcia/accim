@@ -363,8 +363,13 @@ class Table:
         """
         Constructor method
         """
-        # The arguments of the table, which its JSON file shows (see save)
-        arguments = {name: value for name, value in locals().items() if name != 'self'}
+        # The arguments of the table, which its JSON file shows (see save), in the order of the signature: until
+        # Python 3.10, locals() has the arguments that the nested functions below use after all the others
+        import inspect
+        values = locals()
+        code = inspect.currentframe().f_code
+        arguments = {name: values[name]
+                     for name in code.co_varnames[1:code.co_argcount + code.co_kwonlyargcount]}
         import copy
         import os
         import warnings
