@@ -1,12 +1,8 @@
-"""Tests for the functions of accim.data.preprocessing that rename_epw_files uses to name the EPW files:
-capitalize_words, and give_address and give_address_ssl, which find the address of the coordinates of an EPW
-file in OpenStreetMap (Nominatim).
+"""Tests for the functions of accim.data.preprocessing that name the EPW files: capitalize_words, and give_address,
+which finds the address of the coordinates of an EPW file in OpenStreetMap (Nominatim).
 
-Ported from the tests of the branch refactor/sim-v1 (tests/data/test_preprocessing.py). requests.get is
-replaced, so nothing is sent to OpenStreetMap. give_address_openssl is not tested: it opens a connection to
-OpenStreetMap to read its certificates.
+requests.get is replaced, so nothing is sent to OpenStreetMap.
 """
-import certifi
 import pytest
 import requests
 
@@ -20,6 +16,9 @@ ADDRESS = {'city': 'Seville', 'county': '', 'state': 'Andalusia', 'country': 'Sp
 class _Response:
     def __init__(self, data):
         self._data = data
+
+    def raise_for_status(self):
+        pass
 
     def json(self):
         return self._data
@@ -61,24 +60,23 @@ def test_give_address(requests_sent):
     assert address.full_address == 'Seville, Andalusia, Spain'
 
 
-@pytest.mark.parametrize('function', [preprocessing.give_address, preprocessing.give_address_ssl])
-def test_coordinates_without_an_address(monkeypatch, capsys, function):
-    # Nominatim answers so for the coordinates without an address, such as those in the sea; before, KeyError
+def test_coordinates_without_an_address(monkeypatch):
+    # Nominatim answers so for the coordinates without an address, such as those in the sea
     monkeypatch.setattr(requests, 'get', lambda url, **kwargs: _Response({'error': 'Unable to geocode'}))
 
-    address = function(40.0, -30.0)
+    address = preprocessing.give_address(40.0, -30.0)
 
     assert address.address == {} and address.full_address == ''
-    assert 'OpenStreetMap gives no address for the coordinates 40.0, -30.0: Unable to geocode' in capsys.readouterr().out
+    assert address.error == 'Unable to geocode'
 
 
-def test_give_address_ssl_verifies_the_certificates_with_those_of_certifi(requests_sent):
-    address = preprocessing.give_address_ssl(57.2, -2.2)
+@pytest.mark.parametrize('name', ['give_address_ssl', 'give_address_openssl'])
+def test_the_other_functions_of_the_address_are_deprecated_aliases(requests_sent, name):
+    with pytest.warns(DeprecationWarning, match=f'{name} is deprecated since accim 1.2.0.*give_address instead'):
+        address = getattr(preprocessing, name)(57.2, -2.2)
 
     [(url, kwargs)] = requests_sent
     assert url == f'{NOMINATIM}&lat=57.2&lon=-2.2'
-    assert kwargs['verify'] == certifi.where()
-    assert kwargs['timeout'] == 10
-    assert kwargs['headers']['User-Agent'].startswith('accim/')
-    assert address.address == ADDRESS
-    assert address.full_address == 'Seville, Andalusia, Spain'
+    # requests verifies the certificates with those of certifi, unless it is told not to
+    assert 'verify' not in kwargs and kwargs['timeout'] == 10
+    assert address.address == ADDRESS and address.full_address == 'Seville, Andalusia, Spain'

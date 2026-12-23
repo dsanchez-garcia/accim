@@ -1,668 +1,184 @@
 # accim - Adaptive-Comfort-Control-Implemented Model
-# Copyright (C) 2021-2025 Daniel Sánchez-García
-
-# accim is free software: you can redistribute it and/or modify
-# it under the terms of the GNU General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# any later version.
-
-# accim is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU General Public License for more details.
-
-# You should have received a copy of the GNU General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# Copyright (C) 2021-2026 Daniel Sánchez-García
+# Distributed under the GNU General Public License v3 or later.
 
 """
 Submodule to perform data processing before simulation run.
+
+:func:`rename_epw_files` renames EPW files for the analysis of the results, showing the names and asking for
+confirmation in the console. To do it in two steps, without questions, use
+:func:`accim.data.epw_names.plan_epw_names` and :func:`accim.data.epw_names.apply_epw_names`.
 """
 
-from accim import __version__
+import os
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
+
+from accim._deprecation import accepts_legacy_kwargs, deprecated_alias
+from accim.data.epw_names import (
+    NOMINATIM_TIMEOUT,
+    NOMINATIM_USER_AGENT,
+    EpwName,
+    Geocoder,
+    PathLike,
+    _find_epw_files,
+    _targets,
+    apply_epw_names,
+    capitalize_words,
+    give_address,
+    import_geopy,
+    plan_epw_names,
+)
+
+__all__ = [
+    'NOMINATIM_TIMEOUT',
+    'NOMINATIM_USER_AGENT',
+    'apply_epw_names',
+    'capitalize_words',
+    'give_address',
+    'import_geopy',
+    'plan_epw_names',
+    'rename_epw_files',
+]
+
+give_address_ssl = deprecated_alias(give_address, 'accim.data.preprocessing.give_address_ssl',
+                                    'accim.data.preprocessing.give_address', version='1.2.0')
+give_address_openssl = deprecated_alias(give_address, 'accim.data.preprocessing.give_address_openssl',
+                                        'accim.data.preprocessing.give_address', version='1.2.0')
 
 
-def import_geopy():
-    """
-    Import geopy, which rename_epw_files uses to find the country and city of the EPW files
-    from their coordinates. geopy is imported only when it is needed, so that this module
-    can be imported without it.
+def _confirm(question: str, argument: str) -> bool:
+    """Ask a question in the console: True only if the answer is y or yes.
 
-    :return: The geopy module and its Nominatim geocoder class.
+    :raises RuntimeError: If there is no console to answer it.
     """
     try:
-        import geopy
-        import geopy.exc
-        from geopy.geocoders import Nominatim
-    except ImportError as err:
-        raise ImportError(
-            "rename_epw_files needs the package 'geopy' to find the country and city "
-            "of the EPW files from their coordinates. Please install it with: pip install geopy"
-        ) from err
-    return geopy, Nominatim
+        answer = input(f'\n{question} [y/n]: ')
+    except (EOFError, RuntimeError) as error:
+        # input() raises RuntimeError where Python has no standard input at all, as with pythonw
+        raise RuntimeError(f'rename_epw_files asks {question!r}, and there is no console to answer it: give '
+                           f'{argument}=True or {argument}=False.') from error
+    return answer.strip().lower() in ('y', 'yes')
 
 
-#: The User-Agent of the requests to Nominatim (OpenStreetMap), whose usage policy asks for one that identifies the
-#: application, and their timeout, in seconds
-NOMINATIM_USER_AGENT = f'accim/{__version__} (https://github.com/dsanchez-garcia/accim)'
-NOMINATIM_TIMEOUT = 10
+def _file_names(files: Iterable[str], paths: Sequence[str], argument: str) -> List[str]:
+    """The names of the EPW files that an argument gives, with or without their extension.
 
-
-def _osm_address(response: dict, latitude, longitude) -> dict:
-    """The address of an answer of Nominatim: empty, with a message, if it has none (Nominatim answers
-    ``{'error': 'Unable to geocode'}`` for the coordinates without an address, such as those in the sea)."""
-    address = response.get('address') or {}
-    if not address:
-        print(f'OpenStreetMap gives no address for the coordinates {latitude}, {longitude}: '
-              f'{response.get("error", "no address")}.')
-    return address
-
-
-def _fill_from_osm_address(epw_df, i, osm_address) -> None:
-    """Set the country, the address and, if it is still unknown, the city or subcountry of the EPW of row ``i`` of
-    rename_epw_files from the address that give_address, give_address_ssl or give_address_openssl found: the city is
-    the part of the name of the EPW found in the city district, the city or the municipality of the address. Without
-    an address, they stay unknown, so rename_epw_files asks for them."""
-    import pycountry
-    from unidecode import unidecode
-
-    address = osm_address.address
-    if not address.get('country_code'):
-        epw_df.loc[i, 'location_address'] = unidecode(osm_address.full_address) or 'UNKNOWN'
-        return
-    epw_df.loc[i, 'EPW_country_code'] = address['country_code'].upper()
-    epw_df.loc[i, 'EPW_country'] = pycountry.countries.get(
-        alpha_2=epw_df.loc[i, 'EPW_country_code']).name.replace(' ', '-')
-    epw_df.loc[i, 'location_address'] = unidecode(osm_address.full_address)
-    for part in epw_df.loc[i, 'EPW_mod_filtered']:
-        for key in ('city_district', 'city', 'municipality'):
-            if 'UNKNOWN' in epw_df.loc[i, 'EPW_city_or_subcountry'] and key in address:
-                if part.lower() in str(unidecode(address[key])).lower():
-                    epw_df.loc[i, 'EPW_city_or_subcountry'] = part.replace(' ', '-').capitalize()
-
-
-def capitalize_words(text):
-  """
-  Capitalizes the first letter of each word in a string.
-
-  Args:
-    text: The input string.
-
-  Returns:
-    A new string with the first letter of each word capitalized.
-  """
-  words = text.split()
-  capitalized_words = [word.capitalize() for word in words]
-  new_string = " ".join(capitalized_words)
-  new_string = new_string.replace(" ", "-")
-  return new_string
-
-class give_address_ssl:
+    :raises ValueError: If one of them is not among the EPW files.
     """
-    Search address from coordinates using nominatim.openstreetmap.org.
-    Version 1 to avoid ssl error.
+    names = [os.path.basename(path) for path in paths]
+    known = {**{os.path.splitext(name)[0]: name for name in names}, **{name: name for name in names}}
+    unknown = [file for file in files if file not in known]
+    if unknown:
+        raise ValueError(f'{argument} has {unknown}, which are not among the EPW files: {names}.')
+    return [known[file] for file in files]
 
-    :param latitude: The latitude from the EPW file.
-    :type latitude: float
-    :param longitude: The longitude from the EPW file.
-    :type longitude: float
+
+def _locations(paths: Sequence[str], rename_city_dict: Optional[Mapping[str, str]],
+               country_to_city_dict: Optional[Mapping[str, Iterable[str]]],
+               amendments: Optional[Mapping[str, Union[str, Mapping[str, Any]]]]) -> Dict[str, Dict[str, Any]]:
+    """The values that the arguments of rename_epw_files give for each EPW file, by its name."""
+    locations: Dict[str, Dict[str, Any]] = {}
+    for path in paths:
+        name = os.path.basename(path)
+        values = {}
+        for text, city in (rename_city_dict or {}).items():
+            if text.lower() in os.path.splitext(name)[0].lower():
+                values['city'] = capitalize_words(city)
+        for country, cities in (country_to_city_dict or {}).items():
+            cities = [cities] if isinstance(cities, str) else cities
+            if values.get('city', '').lower() in [capitalize_words(city).lower() for city in cities]:
+                values['country'] = capitalize_words(country)
+        locations[name] = values
+    amendments = amendments or {}
+    for name, values in zip(_file_names(amendments, paths, 'amendments'), amendments.values()):
+        locations[name].update({'city': values} if isinstance(values, str) else values)
+    return locations
+
+
+def _print_plan(plan: Sequence[EpwName]) -> None:
+    """Show the present and the new name of each EPW file, with what is missing, ambiguous or worth knowing."""
+    print('The present and new names of the EPW files are:')
+    for entry in plan:
+        print(f'{entry.file_name} -> {f"{entry.new_name}.epw" if entry.new_name else "?"}')
+        if entry.address:
+            print(f'    address of its coordinates: {entry.address}')
+        if entry.missing:
+            print(f'    not found: {", ".join(entry.missing)}')
+        for text in entry.ambiguous + entry.notes:
+            print(f'    {text}')
+
+
+@accepts_legacy_kwargs({'filelist': 'epw_files'}, version='1.2.0')
+def rename_epw_files(
+        epw_files: Union[PathLike, Iterable[PathLike], None] = None,
+        rename_city_dict: Optional[Mapping[str, str]] = None,
+        country_to_city_dict: Optional[Mapping[str, Iterable[str]]] = None,
+        confirm_renaming: Optional[bool] = None,
+        confirm_deletion: Optional[bool] = None,
+        amendments: Optional[Mapping[str, Union[str, Mapping[str, Any]]]] = None,
+        exclusions: Optional[Iterable[str]] = None,
+        path: Optional[PathLike] = None,
+        output_dir: Optional[PathLike] = None,
+        overwrite: bool = False,
+        geocode: bool = True,
+        geocoder: Optional[Geocoder] = None,
+) -> List[str]:
     """
-    def __init__(
-            self,
-            latitude: float,
-            longitude: float,
-    ):
-        """
-        Constructor method.
-        """
-        import requests
-        import ssl
-        import certifi
+    Copy EPW files with the names 'Country_City_Scenario-Year' or 'Country_City_Present', which Table can split.
 
-        # Set up SSL context with OpenStreetMap certificate added to trust store
-        context = ssl.create_default_context()
-        cafile = certifi.where()
-        context.load_verify_locations(cafile)
-        context.check_hostname = True
+    The country and the city are those of the arguments; if they are not given, those of the coordinates of the EPW
+    file, in OpenStreetMap; and, without an answer from it, those of the first line of the EPW file or of its name.
+    The scenario and the year are those of the name of the file, which is of the present climate if it has no scenario
+    (see :func:`accim.data.epw_names.plan_epw_names`).
 
-        # Make request to OpenStreetMap API with SSL verification enabled
-        url = f"https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={latitude}&lon={longitude}"
-        response = requests.get(url, verify=cafile, headers={'User-Agent': NOMINATIM_USER_AGENT},
-                                timeout=NOMINATIM_TIMEOUT).json()
+    The new names are shown, and then it asks for confirmation, unless ``confirm_renaming`` and ``confirm_deletion``
+    are given: with both, it asks nothing.
 
-        # Extract address information from response
-        self.address = _osm_address(response, latitude, longitude)
-
-        # Print the full address
-        self.full_address = ", ".join([v for k,v in self.address.items() if v and k != 'country_code'])
-
-class give_address_openssl:
+    :param epw_files: The EPW files (names in ``path``, or paths); None for all those of ``path``.
+    :param rename_city_dict: The cities, by a text of the names of the EPW files, in any case:
+        {'text to search in the name of the EPW file': 'city'}.
+    :param country_to_city_dict: The countries of the cities of ``rename_city_dict``: {'country': ['city', 'city']}.
+    :param confirm_renaming: True to copy the files with their new names, False only to show the names, None to ask.
+    :param confirm_deletion: True to delete the original EPW files once all of them have been copied, False to keep
+        them, None to ask. Those that are excluded or that already have their new names are kept.
+    :param amendments: The values of some EPW files, instead of those found, by the name of the file: the city, or a
+        dictionary with any of the keys 'country', 'city', 'scenario' and 'year'.
+    :param exclusions: The names of the EPW files that are left as they are.
+    :param path: The folder of the EPW files; None for the working folder.
+    :param output_dir: The folder of the copies; None to copy each EPW file to its own folder.
+    :param overwrite: True to replace the files that already have the new names.
+    :param geocode: False not to use the coordinates, which needs an internet connection.
+    :param geocoder: Another reverse geocoder than that of OpenStreetMap (see ``plan_epw_names``).
+    :return: The paths of the files written.
+    :raises ValueError: If the name of a file is incomplete, two files get the same name, or an argument is not valid.
+    :raises FileNotFoundError: If an EPW file does not exist.
+    :raises FileExistsError: If a file has already one of the new names, and ``overwrite`` is False.
+    :raises RuntimeError: If it has to ask for confirmation and there is no console.
     """
-    Search address from coordinates using nominatim.openstreetmap.org.
-    Version 2 to avoid ssl error.
-
-    :param latitude: The latitude from the EPW file.
-    :type latitude: float
-    :param longitude: The longitude from the EPW file.
-    :type longitude: float
-    """
-    def __init__(
-            self,
-            latitude: float,
-            longitude: float,
-    ):
-        import requests
-        import certifi
-        import OpenSSL
-        import ssl
-        import socket
-
-        # Obtain the certificate chain
-        ctx = ssl.create_default_context()
-        sock = ctx.wrap_socket(socket.socket(), server_hostname="nominatim.openstreetmap.org")
-        sock.connect(("nominatim.openstreetmap.org", 443))
-        cert = sock.getpeercert(True)
-        cert_chain = [OpenSSL.crypto.load_certificate(OpenSSL.crypto.FILETYPE_ASN1, cert)]
-
-        # Set up SSL context with certificate chain added to trust store
-        cafile = certifi.where()
-        context = ssl.create_default_context(cafile=cafile)
-        for cert in cert_chain:
-            context.load_verify_locations(cadata=cert.dump())
-
-        # Make request to OpenStreetMap API with SSL verification enabled
-        url = f"https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={latitude}&lon={longitude}"
-        response = requests.get(url, verify=cafile, headers={'User-Agent': NOMINATIM_USER_AGENT},
-                                timeout=NOMINATIM_TIMEOUT).json()
-
-        # Extract address information from response
-        self.address = _osm_address(response, latitude, longitude)
-
-        # Print the full address
-        self.full_address = ", ".join([v for k,v in self.address.items() if v and k != 'country_code'])
-
-
-class give_address:
-    """
-    Search address from coordinates using nominatim.openstreetmap.org.
-    Version 3 to avoid ssl error.
-
-    :param latitude: The latitude from the EPW file.
-    :type latitude: float
-    :param longitude: The longitude from the EPW file.
-    :type longitude: float
-    """
-    def __init__(
-            self,
-            latitude: float,
-            longitude: float,
-    ):
-        import requests
-
-        # Make request to OpenStreetMap API
-        url = f"https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={latitude}&lon={longitude}"
-        response = requests.get(url, headers={'User-Agent': NOMINATIM_USER_AGENT}, timeout=NOMINATIM_TIMEOUT).json()
-
-        # Extract address information from response
-        self.address = _osm_address(response, latitude, longitude)
-
-        # Print the full address
-        self.full_address = ", ".join([v for k,v in self.address.items() if v and k != 'country_code'])
-
-
-class rename_epw_files:
-    """
-    Renames the EPW files following the name convention 'Country_City_RCPscenario-Year'.
-    The Country and City fields are computed based on the coordinates of the EPW,
-    and the RCPscenario and Year are taken from the original name.
-    If no reference is found, the EPWs are considered to be for Present scenario.
-
-    :param filelist: A list of the EPW files.
-        If omitted, it will rename all EPWs in that folder.
-    :type filelist: list
-    :param rename_city_dict: A dict to set the city field for each EPW file.
-        It must follow the pattern
-        {'city name to be search in epw file name': 'city name for the epw file if found`}
-    :type rename_city_dict: dict
-    :param country_to_city_dict: A dict to set the country field for each EPW file.
-        It must follow the pattern
-        {'country name': [output city names defined in rename_city_dict]}
-    :type country_to_city_dict: dict
-    :param confirm_renaming: True or False,
-        to skip renaming confirmation on prompt command or console
-    :type confirm_renaming: bool
-    :param confirm_deletion: True or False,
-        to skip deletion confirmation on prompt command or console.
-        Only the original EPWs that have been copied with their new names are deleted:
-        those excluded from the renaming, or not copied, are kept.
-    :type confirm_deletion: bool
-    """
-    def __init__(
-            self,
-            filelist=None,
-            rename_city_dict: dict = None,
-            country_to_city_dict: dict = None,
-            confirm_renaming=None,
-            confirm_deletion=None,
-    ):
-        """
-        Constructor method.
-        """
-        import glob
-        import pandas as pd
-        import os
-        # from geopy.exc import GeocoderUnavailable
-        # from geopy.geocoders import Nominatim
-        import pycountry
-        import shutil
-        from unidecode import unidecode
-        from time import time
-        import requests
-
-        checkpoint = 0
-
-        start = time()
-
-        if filelist is None:
-            filelist = []
-
-        if len(filelist) > 0:
-            epw_files_to_rename = filelist
-        else:
-            epw_files_to_rename = glob.glob('*.epw', recursive=True)
-
-        epw_df = pd.DataFrame(data=epw_files_to_rename,
-                              index=list(range(len(epw_files_to_rename))),
-                              columns=['EPW_file_names'])
-
-        checkpoint = checkpoint + 1
-
-        for i in range(len(epw_df)):
-            epw_df.loc[i, 'EPW_abs_path'] = os.path.abspath(epw_df.loc[i, 'EPW_file_names'])
-
-        epw_df['EPW_names'] = epw_df['EPW_file_names'].str.replace('.epw', '')
-
-        epw_df['EPW_mod'] = epw_df['EPW_names'].str.replace('-', '_').str.replace('.', '_').str.split('_')
-
-        epw_df['EPW_mod_filtered'] = epw_df['EPW_names'].str.replace('-', '_').str.replace('.', '_').str.split('_')
-
-        future_scenario_dict = {
-            'Present': ['Presente', 'Actual', 'Present', 'Current'],
-            'RCP26': ['RCP2.6', 'RCP26', 'RCP2.5', 'RCP25'],
-            'RCP45': ['RCP4.5', 'RCP45'],
-            'RCP60': ['RCP6.0', 'RCP60'],
-            'RCP85': ['RCP8.5', 'RCP85'],
-            'SSP126': ['ssp126'],
-            'SSP245': ['ssp245'],
-            'SSP370': ['ssp370'],
-            'SSP585': ['ssp585'],
-        }
-
-        for i in range(len(epw_df['EPW_names'])):
-            for j in future_scenario_dict:
-                for k in future_scenario_dict[j]:
-                    if k.lower() in epw_df.loc[i, 'EPW_names'].lower():
-                        epw_df.loc[i, 'EPW_scenario'] = j
-                        try:
-                            epw_df.loc[i, 'EPW_mod_filtered'].remove([x for x in epw_df.loc[i, 'EPW_mod_filtered'] if x.lower() in k.lower()][0])
-                        except IndexError:
-                            continue
-
-        future_scenario_not_found_list = []
-
-        for i in range(len(epw_df['EPW_names'])):
-            # The column does not exist if no EPW names a scenario, and its cells are NaN where none was found
-            if 'EPW_scenario' not in epw_df.columns or pd.isna(epw_df.loc[i, 'EPW_scenario']):
-                epw_df.loc[i, 'EPW_scenario'] = 'Present'
-                future_scenario_not_found_list.append(epw_df.loc[i, 'EPW_file_names'])
-            # try:
-            #     if type(epw_df.loc[i, 'EPW_scenario']) is float:
-            #         epw_df.loc[i, 'EPW_scenario'] = 'Present'
-            #         future_scenario_not_found_list.append(epw_df.loc[i, 'EPW_file_names'])
-            # except KeyError:
-            #     epw_df.loc[i, 'EPW_scenario'] = 'Present'
-            #     future_scenario_not_found_list.append(epw_df.loc[i, 'EPW_file_names'])
-
-        if len(future_scenario_not_found_list) > 0:
-            print('Since no match has been found between RCP or SSP scenarios and EPW file name, '
-                  'Present scenario has been assigned to the following EPW files:')
-            print(*future_scenario_not_found_list, sep='\n')
-
-        for i in range(len(epw_df['EPW_names'])):
-            for j in range(2000, 2101, 10):
-                if str(j) in epw_df.loc[i, 'EPW_names']:
-                    try:
-                        epw_df.loc[i, 'EPW_year'] = str(j)
-                        epw_df.loc[i, 'EPW_mod_filtered'].remove(str(j))
-                    except ValueError:
-                        continue
-                        # print('Year has not been identified.')
-
-        for i in range(len(epw_df['EPW_names'])):
-            if epw_df.loc[i, 'EPW_scenario'] == 'Present':
-                epw_df.loc[i, 'EPW_scenario_year'] = 'Present'
-            else:
-                epw_df.loc[i, 'EPW_scenario_year'] = epw_df.loc[i, 'EPW_scenario'] + '-' + epw_df.loc[i, 'EPW_year']
-
-        year_not_found_list = []
-        for i in range(len(epw_df['EPW_names'])):
-            # The column does not exist if no EPW names a year, and its cells are NaN where none was found
-            if 'EPW_year' not in epw_df.columns or pd.isna(epw_df.loc[i, 'EPW_year']):
-                epw_df.loc[i, 'EPW_year'] = 'Present'
-                year_not_found_list.append(epw_df.loc[i, 'EPW_file_names'])
-            # try:
-            #     if type(epw_df.loc[i, 'EPW_year']) is float:
-            #         epw_df.loc[i, 'EPW_year'] = 'Present'
-            #         year_not_found_list.append(epw_df.loc[i, 'EPW_file_names'])
-            # except KeyError:
-            #     epw_df.loc[i, 'EPW_year'] = 'Present'
-            #     year_not_found_list.append(epw_df.loc[i, 'EPW_file_names'])
-        if len(year_not_found_list) > 0:
-            print('Since no match has been found between RCP or SSP scenario Year and EPW file name, '
-                  'Present year has been assigned to the following EPW files:')
-            print(*year_not_found_list, sep='\n')
-
-        checkpoint = checkpoint + 1
-
-        # path = r'C:\Users\user\PycharmProjects\accim'
-        path = os.getcwd()
-        new_list = []
-        for file in epw_files_to_rename:
-            # open the file and then call .read() to get the text
-            with open(
-                    os.path.join(path, file),
-                    "rb") as f:
-                text = f.readline()
-                new_list.append([str(text).split(',')])
-            # f.close()
-
-        for i in range(len(new_list)):
-            epw_df.loc[i, 'EPW_latitude'] = new_list[i][0][6]
-            epw_df.loc[i, 'EPW_longitude'] = new_list[i][0][7]
-
-        checkpoint = checkpoint + 1
-
-        epw_df['EPW_city_or_subcountry'] = 'UNKNOWN'
-        epw_df['EPW_country'] = 'UNKNOWN'
-        epw_df['location_address'] = 'UNKNOWN'
-
-        for i in range(len(epw_df)):
-            if rename_city_dict is not None:
-                for city in rename_city_dict:
-                    if city.lower() in epw_df.loc[i, 'EPW_names'].lower():
-                        epw_df.loc[i, 'EPW_city_or_subcountry'] = capitalize_words(rename_city_dict[city])
-            if country_to_city_dict is not None:
-                for country in country_to_city_dict:
-                    for cities in country_to_city_dict[country]:
-                        if capitalize_words(cities).lower() == epw_df.loc[i, 'EPW_city_or_subcountry'].lower():
-                            epw_df.loc[i, 'EPW_country'] = capitalize_words(country)
-            if epw_df.loc[i, 'EPW_city_or_subcountry'] == 'UNKNOWN' or epw_df.loc[i, 'EPW_country'] == 'UNKNOWN':
-                geopy, Nominatim = import_geopy()
-                try:
-                    geolocator = Nominatim(user_agent=NOMINATIM_USER_AGENT, timeout=NOMINATIM_TIMEOUT)
-                    location = geolocator.reverse(epw_df.loc[i, 'EPW_latitude'] + "," + epw_df.loc[i, 'EPW_longitude'])
-                    # Nominatim gives no address for some coordinates (those in the sea, for instance): then the
-                    # country and the city stay unknown, and they are asked for below
-                    if location is None or not location.raw.get('address', {}).get('country_code'):
-                        print(f"OpenStreetMap gives no address for the coordinates of {epw_df.loc[i, 'EPW_names']}.")
-                    else:
-                        epw_df.loc[i, 'EPW_country_code'] = location.raw['address']['country_code'].upper()
-                        epw_df.loc[i, 'EPW_country'] = pycountry.countries.get(alpha_2=epw_df.loc[i, 'EPW_country_code']).name.replace(' ', '-')
-                        epw_df.loc[i, 'location_address'] = unidecode(location.raw['display_name'])
-
-                        loc_matches = []
-                        for j in epw_df.loc[i, 'EPW_mod_filtered']:
-                            if 'UNKNOWN' in epw_df.loc[i, 'EPW_city_or_subcountry']:
-                                if j != 'IWEC' and j != 'SWEC':
-                                    if j in location.raw['display_name']:
-                                        loc_matches.append(j)
-                        proposed_city = capitalize_words(' '.join(loc_matches))
-                        epw_df.loc[i, 'EPW_city_or_subcountry'] = proposed_city
-
-                                # if any(j.lower() in [c for c in str(unidecode(location.raw['address']['city'])).lower().split(' ')]):
-                                #     epw_df.loc[i, 'EPW_city_or_subcountry'] = j.replace(' ', '-').capitalize()
-                            # try:
-                            #     if j.lower() in str(unidecode(osm_address.address['city_district'])).lower():
-                            #         epw_df.loc[i, 'EPW_city_or_subcountry'] = j.replace(' ', '-').capitalize()
-                            # except KeyError:
-                            #     pass
-
-                except geopy.exc.GeocoderServiceError:
-                    # Nominatim through geopy is unavailable, too slow or refuses the request: ask it directly
-                    latitude, longitude = epw_df.loc[i, 'EPW_latitude'], epw_df.loc[i, 'EPW_longitude']
-                    try:
-                        _fill_from_osm_address(epw_df, i, give_address(latitude, longitude))
-                    except requests.exceptions.SSLError:
-                        try:
-                            _fill_from_osm_address(epw_df, i, give_address_ssl(latitude, longitude))
-                        except requests.exceptions.SSLError:
-                            try:
-                                _fill_from_osm_address(epw_df, i, give_address_openssl(latitude, longitude))
-                            except AttributeError:
-                                epw_df.loc[i, 'EPW_country_code'] = 'UNKNOWN'
-                                epw_df.loc[i, 'EPW_country'] = 'UNKNOWN'
-                                epw_df.loc[i, 'location_address'] = 'UNKNOWN'
-                                epw_df.loc[i, 'EPW_city_or_subcountry'] = 'UNKNOWN'
-                                print(f"For some reason, accim cannot connect to OpenStreetMap to get the address of file {epw_df.loc[i, 'EPW_names']}. It gets an SSL error.")
-
-        checkpoint +=1
-
-        # geolocator = Nominatim(user_agent="geoapiExercises")
-        # for i in range(len(epw_df)):
-        #     try:
-        #         location = geolocator.reverse(epw_df.loc[i, 'EPW_latitude'] + "," + epw_df.loc[i, 'EPW_longitude'])
-        #         # print(location)
-        #         epw_df.loc[i, 'EPW_country_code'] = location.raw['address'].get('country_code').upper()
-        #         epw_df.loc[i, 'EPW_country'] = pycountry.countries.get(alpha_2=epw_df.loc[i, 'EPW_country_code']).name.replace(' ', '-')
-        #         # epw_df.loc[i, 'EPW_country'] = location.raw['address'].get('country').replace(' ', '-')
-        #         # epw_df.loc[i, 'EPW_city'] = location.raw['address'].get('city', '')
-        #         # epw_df.loc[i, 'geolocator_address'] = location.raw['display_name']
-        #         epw_df.loc[i, 'location_address'] = unidecode(location.address)
-        #
-        #
-        #     # for i in range(len(epw_df['EPW_mod_filtered'])):
-        #     #     location = geolocator.reverse(epw_df.loc[i, 'EPW_latitude'] + "," + epw_df.loc[i, 'EPW_longitude'])
-        #         for j in epw_df.loc[i, 'EPW_mod_filtered']:
-        #             if 'UNKNOWN' in epw_df.loc[i, 'EPW_city_or_subcountry']:
-        #                 try:
-        #                     if j.lower() in str(unidecode(location.raw['address']['city_district'])).lower():
-        #                         epw_df.loc[i, 'EPW_city_or_subcountry'] = j.replace(' ', '-').capitalize()
-        #                 except KeyError:
-        #                     pass
-        #             if 'UNKNOWN' in epw_df.loc[i, 'EPW_city_or_subcountry']:
-        #                 try:
-        #                     if j.lower() in str(unidecode(location.raw['address']['city'])).lower():
-        #                         epw_df.loc[i, 'EPW_city_or_subcountry'] = j.replace(' ', '-').capitalize()
-        #                 except KeyError:
-        #                     pass
-        #             if 'UNKNOWN' in epw_df.loc[i, 'EPW_city_or_subcountry']:
-        #                 try:
-        #                     if j.lower() in str(unidecode(location.raw['address']['municipality'])).lower():
-        #                         epw_df.loc[i, 'EPW_city_or_subcountry'] = j.replace(' ', '-').capitalize()
-        #                 except KeyError:
-        #                     pass
-        #     except GeocoderUnavailable:
-        #         pass
-
-        for i in range(len(epw_df)):
-            if epw_df.loc[i, 'EPW_city_or_subcountry'] == 'UNKNOWN' or epw_df.loc[i, 'EPW_country'] == 'UNKNOWN':
-                print(f"No exact match for the epw data has been found for epw file {epw_df.loc[i, 'EPW_names']}. The address obtained from the coordinates is:\n{epw_df.loc[i, 'location_address']}")
-                if epw_df.loc[i, 'EPW_city_or_subcountry'] == 'UNKNOWN':
-                    city_or_subcountry = input('Please enter the city or subcountry: ')
-                    epw_df.loc[i, 'EPW_city_or_subcountry'] = capitalize_words(city_or_subcountry)
-                if epw_df.loc[i, 'EPW_country'] == 'UNKNOWN':
-                    country = input('Please enter the country: ')
-                    epw_df.loc[i, 'EPW_country'] = capitalize_words(country)
-
-        checkpoint = checkpoint + 1
-
-        # for i in range(len(epw_df['EPW_mod_filtered'])):
-        #     try:
-        #         if type(epw_df.loc[i, 'EPW_city_or_subcountry']) is float:
-        #             osm_address = give_address(epw_df.loc[i, 'EPW_latitude'], epw_df.loc[i, 'EPW_longitude'])
-        #             # location = geolocator.reverse(epw_df.loc[i, 'EPW_latitude'] + "," + epw_df.loc[i, 'EPW_longitude'])
-        #             try:
-        #                 epw_df.loc[i, 'EPW_city_or_subcountry'] = str(osm_address.address['city'].replace(' ', '-')).capitalize()
-        #                 # epw_df.loc[i, 'EPW_city_or_subcountry'] = str(location.raw['address'].get('city').replace(' ', '-')).capitalize()
-        #             except AttributeError:
-        #                 epw_df.loc[i, 'EPW_city_or_subcountry'] = str(osm_address.address['city']).capitalize()
-        #                 # epw_df.loc[i, 'EPW_city_or_subcountry'] = str(location.raw['address'].get('city')).capitalize()
-        #         if type(epw_df.loc[i, 'EPW_country']) is float:
-        #             osm_address = give_address(epw_df.loc[i, 'EPW_latitude'], epw_df.loc[i, 'EPW_longitude'])
-        #             # location = geolocator.reverse(epw_df.loc[i, 'EPW_latitude'] + "," + epw_df.loc[i, 'EPW_longitude'])
-        #             try:
-        #                 epw_df.loc[i, 'EPW_country'] = osm_address.address['country'].replace(' ', '-').capitalize()
-        #                 # epw_df.loc[i, 'EPW_country'] = location.raw['address'].get('country').replace(' ', '-').capitalize()
-        #             except AttributeError:
-        #                 epw_df.loc[i, 'EPW_country'] = osm_address.address['country'].capitalize()
-        #                 # epw_df.loc[i, 'EPW_country'] = location.raw['address'].get('country').capitalize()
-        #     except KeyError:
-        #         continue
-
-        for col in ['EPW_country', 'EPW_city_or_subcountry', 'EPW_scenario_year']:
-            for row in range(len(epw_df)):
-                try:
-                    if epw_df.loc[row, col] is None:
-                        epw_df.loc[row, col] = 'UNKNOWN'
-                except KeyError:
-                    continue
-
-        checkpoint = checkpoint + 1
-
-        epw_df['EPW_new_names'] = epw_df[['EPW_country', 'EPW_city_or_subcountry', 'EPW_scenario_year']].agg('_'.join, axis=1)
-
-        checkpoint = checkpoint + 1
-
-        end = time()
-        time_taken = round(end - start, 2)
-        time_per_epw = round(time_taken / len(epw_df), 2)
-        print(f'The geolocation process has taken: {time_taken} seconds ({time_per_epw} s/EPW)')
-
-        print('\nThe previous and new names of the EPW files and their unique IDs are:')
-        for i in range(len(epw_df)):
-            print(f'ID: {i} / {epw_df.loc[i, "EPW_names"]} / {epw_df.loc[i, "EPW_new_names"]}')
-        # print(*list(epw_df['EPW_names']), sep='\n')
-        # print('And the new names of the EPW files are going to be:')
-        # print(*list(epw_df['EPW_new_names']), sep='\n')
-
-        # Checking there are no duplicates
-        unique_list = []
-        duplicated_list = []
-        duplicated_id_list = []
-        unknown_id_list = []
-        for i in range(len(epw_df)):
-            if epw_df.loc[i, 'EPW_new_names'] not in unique_list:
-                unique_list.append(epw_df.loc[i, 'EPW_new_names'])
-            else:
-                duplicated_list.append(epw_df.loc[i, 'EPW_new_names'])
-                unique_list.remove(epw_df.loc[i, 'EPW_new_names'])
-        for i in range(len(epw_df)):
-            if epw_df.loc[i, 'EPW_new_names'] in duplicated_list:
-                duplicated_id_list.append(i)
-        if len(duplicated_list) > 0:
-            duplicated_list = list(set(duplicated_list))
-            duplicated_id_list = list(set(duplicated_id_list))
-            print('\nDuplicates have been found in the renamed EPW files, '
-                  'therefore these need to be amended in the next stage:')
-            print(duplicated_list)
-        for i in range(len(epw_df)):
-            if 'UNKNOWN' in epw_df.loc[i, 'EPW_city_or_subcountry']:
-                unknown_id_list.append(i)
-        if len(unknown_id_list) > 0:
-            print('\n"UNKNOWN" city or subcountry have been found in the renamed EPW files, '
-                  'therefore these need to be amended in the next stage.')
-
-        checkpoint = checkpoint + 1
-
-        amendments_list = list(
-            int(i)
-            for i
-            in input('\nIf any of the city or subcountry names needs some amendment '
-                     '(if you are not happy with any of the available options, '
-                     'you can exclude it from renaming at the next stage), '
-                     'please enter the EPW IDs separated by space; otherwise, hit enter to omit:').split()
-        )
-        while len(list(set([i for i in amendments_list if amendments_list.count(i) > 1]))) > 0:
-            amendments_list = list(
-                int(i)
-                for i
-                in input('Some of the EPW IDs you just entered are duplicated. '
-                         'Please enter again the epw IDs separated by space:').split()
-            )
-
-        for i in duplicated_id_list:
-            if i not in amendments_list:
-                amendments_list.append(i)
-        for i in unknown_id_list:
-            if i not in amendments_list:
-                amendments_list.append(i)
-
-        amendments_list = sorted(amendments_list)
-
-        if len(amendments_list) > 0:
-            epw_df['amended_city_or_subcountry'] = 'temp'
-            for i in amendments_list:
-                print(f'\nRegarding the file ID: {i} / old name: {epw_df.loc[i, "EPW_names"]} / new name: {epw_df.loc[i, "EPW_new_names"]}, the address obtained from coordinates is: ')
-                print(epw_df.loc[i, "location_address"])
-                epw_df.loc[i, 'amended_city_or_subcountry'] = input('Please enter the amended city or subcountry, which must be unique: ').replace(' ', '-').replace('_', '-')
-                temp_name = f'{epw_df.loc[i, "EPW_country"]}_{epw_df.loc[i, "amended_city_or_subcountry"]}_{epw_df.loc[i, "EPW_scenario_year"]}'
-                epw_df.loc[i, 'EPW_new_names'] = temp_name
-                while list(epw_df['EPW_new_names']).count(temp_name) > 1:
-                    print(f"{epw_df.loc[i, 'EPW_new_names']} already exists in the EPW file list, therefore you need to select a different city or subcountry name.")
-                    epw_df.loc[i, 'amended_city_or_subcountry'] = input('Please enter again the amended city or subcountry, which must be unique: ').replace(' ', '-').replace('_', '-')
-                    temp_name = f'{epw_df.loc[i, "EPW_country"]}_{epw_df.loc[i, "amended_city_or_subcountry"]}_{epw_df.loc[i, "EPW_scenario_year"]}'
-                    epw_df.loc[i, 'EPW_new_names'] = temp_name
-
-            print('\nThe previous and new names of the EPW files after city or subcountry name amendments and their unique IDs are:')
-            for i in amendments_list:
-                print(f'ID: {i} / {epw_df.loc[i, "EPW_names"]} / {epw_df.loc[i, "EPW_new_names"]}')
-
-        print('\nThe final list of previous and new names of the EPW files and their unique IDs is:')
-        for i in range(len(epw_df)):
-            print(f'ID: {i} / {epw_df.loc[i, "EPW_names"]} / {epw_df.loc[i, "EPW_new_names"]}')
-        exclusion_list = list(
-            int(id)
-            for id
-            in input('\nIf you want to exclude some EPWs from renaming, '
-                     'please enter the IDs separated by space, '
-                     'otherwise, hit enter to continue:').split()
-        )
-
-        if confirm_renaming is None:
-            proceed = input('\nDo you want to copy and rename the file or files? [y/n]:')
-            if 'y' in proceed:
-                confirm_renaming = True
-            elif 'n' in proceed:
-                confirm_renaming = False
-
-        checkpoint = checkpoint + 1
-
-        # The original EPWs that have been copied with their new names: only these can be deleted
-        copied = []
-        if confirm_renaming:
-            for i in range(len(epw_df)):
-                if i not in exclusion_list:
-                    try:
-                        shutil.copy(epw_df.loc[i, 'EPW_abs_path'], path + '/' + epw_df.loc[i, 'EPW_new_names'] + '.epw')
-                        print(f'The file {epw_df.loc[i, "EPW_names"]} has been renamed to {epw_df.loc[i, "EPW_new_names"]}')
-                        copied.append(i)
-                    except shutil.SameFileError:
-                        print(f'The old and new names of file {epw_df.loc[i, "EPW_names"]} are the same.')
-
-        if confirm_deletion is None:
-            proceed = input('\nDo you want to delete the original EPW file or files? [y/n]:')
-            if 'y' in proceed:
-                confirm_deletion = True
-            elif 'n' in proceed:
-                confirm_deletion = False
-
-        if confirm_deletion:
-            for i in copied:
-                os.remove(epw_df.loc[i, 'EPW_abs_path'])
-                print(f'The file {epw_df.loc[i, "EPW_file_names"]} has been deleted.')
-            kept = [epw_df.loc[i, 'EPW_file_names'] for i in range(len(epw_df)) if i not in copied]
-            if kept:
-                print('The following original EPW files have not been copied with a new name, so they have been '
-                      'kept:')
-                print(*kept, sep='\n')
-
-        # todo pop up when process ends; by default True
+    paths = _find_epw_files(epw_files, path)
+    excluded = _file_names([exclusions] if isinstance(exclusions, str) else list(exclusions or []), paths,
+                           'exclusions')
+    paths = [file for file in paths if os.path.basename(file) not in excluded]
+    if not paths:
+        print('There are no EPW files to rename.')
+        return []
+
+    plan = plan_epw_names(paths, locations=_locations(paths, rename_city_dict, country_to_city_dict, amendments),
+                          geocode=geocode, geocoder=geocoder)
+    _print_plan(plan)
+    if confirm_renaming is not None and not confirm_renaming:
+        return []
+    # What prevents the renaming is said before asking, and both questions are asked before writing any file
+    _targets(plan, output_dir, overwrite)
+    if confirm_renaming is None and not _confirm('Do you want to copy the EPW files with their new names?',
+                                                 'confirm_renaming'):
+        return []
+    if confirm_deletion is None:
+        confirm_deletion = _confirm('Do you want to delete the original EPW files?', 'confirm_deletion')
+
+    written = apply_epw_names(plan, output_dir=output_dir, overwrite=overwrite, delete_originals=confirm_deletion)
+    print(f'\n{len(written)} EPW files have been written:')
+    print(*written, sep='\n')
+    if confirm_deletion and written:
+        print('Their original EPW files have been deleted.')
+    return written

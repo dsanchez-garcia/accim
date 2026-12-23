@@ -20,7 +20,8 @@ def without_geopy(monkeypatch):
     for name in [m for m in sys.modules if m == 'geopy' or m.startswith('geopy.')]:
         monkeypatch.delitem(sys.modules, name)
     monkeypatch.setitem(sys.modules, 'geopy', None)
-    monkeypatch.delitem(sys.modules, 'accim.data.preprocessing', raising=False)
+    for name in ('accim.data.preprocessing', 'accim.data.epw_names'):
+        monkeypatch.delitem(sys.modules, name, raising=False)
 
 
 def test_preprocessing_imports_without_geopy(without_geopy):

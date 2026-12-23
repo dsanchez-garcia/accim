@@ -17,7 +17,16 @@
 from typing import Tuple, Union
 
 from accim._deprecation import accepts_legacy_kwargs
-from accim.data.postprocessing import indoor_adaptation, optional_output_columns, pmv_index_columns
+from accim.data.postprocessing import (indoor_adaptation, optional_output_columns, pmv_index_columns, simulation_csv,
+                                       table_stages, zone_geometry)
+# The names that other modules and the tests take from here
+from accim.data.postprocessing.table_stages import (  # noqa: F401
+    DATE_PART_COLUMNS, _AVERAGED_OUTPUTS, _BUILDING_AVERAGE, _LONGER_OUTPUTS, _add_zone_output_levels,
+    _averaged_outputs, _longest_name_in, _occupied_zones, _of_output, _rename_and_merge_columns, _replace_names,
+    _varies)
+
+_NAME_PARTS = simulation_csv.NAME_PARTS
+_name_fields = simulation_csv.name_fields
 
 
 def _share_y_axis(reference_ax, ax):
@@ -42,295 +51,45 @@ def _zorder(label) -> int:
     return 1 if 'Setpoint' in str(label) else 0
 
 
-# The outputs that Table averages over time, and over the occupant instances of a zone; it adds up the others
-_AVERAGED_OUTPUTS = [
-    'Environment:Site Outdoor Air Drybulb Temperature',
-    'Environment:Site Wind Speed',
-    'Environment:Site Outdoor Air Relative Humidity',
-    'EMS:Comfort Temperature',
-    'EMS:Adaptive Cooling Setpoint Temperature',
-    'EMS:Adaptive Heating Setpoint Temperature',
-    'EMS:Adaptive Cooling Setpoint Temperature_No Tolerance',
-    'EMS:Adaptive Heating Setpoint Temperature_No Tolerance',
-    'EMS:Ventilation Setpoint Temperature',
-    'EMS:Minimum Outdoor Temperature for ventilation',
-    # 'Zone Thermostat Operative Temperature',
-    # 'Zone Operative Temperature',
-    'Zone Operative Temperature',
-    'Zone Thermal Comfort CEN 15251 Adaptive Model Running Average Outdoor Air Temperature',
-    'Zone Thermal Comfort ASHRAE 55 Adaptive Model Running Average Outdoor Air Temperature',
-    'Zone Thermal Comfort Fanger Model PMV',
-    'Zone Thermal Comfort Fanger Model PPD',
-    # The SET of the Pierce model and the cooling effect of ASHRAE 55 (see indoor_adaptation.ENERGYPLUS_OUTPUTS)
-    *indoor_adaptation.ENERGYPLUS_OUTPUTS,
-]
+def _joined(df, columns: list):
+    """The values of some columns of each row as one text, joined with '[' ('CS_INT EN16798[CM_3')."""
+    first, *others = columns
+    joined = df[first].astype(str)
+    for column in others:
+        joined = joined + '[' + df[column].astype(str)
+    return joined.rename(None)
 
 
-def _averaged_outputs() -> list:
-    """The outputs that Table averages over time, and over the occupant instances of a zone: those above (with the
-    outputs of the thermal comfort models of :func:`accim.sim.people.add_thermal_comfort_outputs`, see
-    :data:`accim.data.postprocessing.indoor_adaptation.ENERGYPLUS_OUTPUTS`), those of the setpoints based on the PMV
-    but their hour counters (see :mod:`accim.data.postprocessing.pmv_index_columns`), and the optional outputs of the
-    ACCIS but the hours and degree hours, such as the outdoor metric of the custom model and the outputs of the ATHB
-    (see :mod:`accim.data.postprocessing.optional_output_columns`)."""
-    return (_AVERAGED_OUTPUTS + list(pmv_index_columns.averaged_outputs())
-            + list(optional_output_columns.averaged_outputs()))
+def _row_dates(df, frequency: str):
+    """The date of each row of a table, from its columns 'Month', 'Day', 'Hour' (the hour in which it begins) and
+    'Minute' (that at which it ends): the end of the hours and of the timesteps, the beginning of the days and the first
+    day of the months. The dates of EnergyPlus have no year: it is 1900, or 1904, a leap year, if there is a 29
+    February.
 
-
-def _longest_name_in(text: str, names) -> Union[str, None]:
-    """
-    The longest of the names that the text contains, ignoring the case, or None. The columns of a zone contain the
-    name of the zone, and so the names that are part of it ('Block1:Zone1' in 'Block1:Zone10'): the longest is the
-    zone of the column.
-    """
-    text = text.upper()
-    found = [name for name in names if name and name.upper() in text]
-    return max(found, key=len) if found else None
-
-
-def _replace_names(columns, replacements: dict, names=()) -> list:
-    """
-    Replace names in the columns in one pass, ignoring the case: at each position, the longest of the keys of
-    replacements and of the other names that is there is taken, and only the keys are replaced, so a name is not
-    replaced within a longer one ('Zone 1' within 'Zone 10'), nor twice.
-    """
-    import re
-
-    targets = {name.upper(): value for name, value in replacements.items() if name}
-    alternatives = sorted(set(targets) | {name.upper() for name in names if name}, key=len, reverse=True)
-    if not targets:
-        return list(columns)
-    pattern = re.compile('|'.join(re.escape(a) for a in alternatives), re.IGNORECASE)
-    return [pattern.sub(lambda match: targets.get(match.group(0).upper(), match.group(0)), column)
-            for column in columns]
-
-
-def _occupied_zones(building, columns: list, spacelists: bool):
-    """
-    Find the occupied zones of a model and the names Table gives them, from the targets of the EMS of accim
-    (one per occupied zone, see accim.sim.targets.resolve_targets), and the columns of the outputs of
-    the occupants and of the EMS outputs to rename, so that Table finds them with the name of their zone.
-
-    A zone is named after its space if it has one occupant instance, placed through a SpaceList named like the
-    Space Type of the space (the conventions of OpenStudio, only in models with SpaceLists), and after the zone
-    otherwise, like the EMS objects of a zone with several instances. Table attributes the outputs keyed by the
-    names of the instances to the zone whose name they contain, so these columns are renamed after their zone:
-    - the outputs of the instances of a zone with several instances, which get the same name;
-    - in models with Space objects, the outputs of a zone with one instance whose names contain the name of
-      another zone, such as those of the instance 'Space 2 People Block1:Zone1' of Block1:Zone2.
-    The EMS outputs (and schedules) of each zone end with the suffix of its target, which is the name of the
-    zone, or '<Space>_<People>', with the characters that EMS names cannot have (such as ':' and blanks)
-    replaced by '_' ('Block1_Zone1'). The suffix becomes the name of the zone in Table ('BLOCK1:ZONE1'), except
-    for the zones named after their spaces whose suffix is '<Space>_<People>', where only the name of the space
-    is given back ('Space_1_Occupants' becomes 'SPACE 1_OCCUPANTS', and 'Floor_1_Residential_Living_Occupants'
-    does not change).
-
-    :param building: The model, read with eppy (:func:`accim.sim.accis.load_idf`).
-    :param columns: The names of the columns, in uppercase.
-    :param spacelists: True if the model has SpaceLists.
-    :return: A dictionary {name of the zone in uppercase: name of the zone in Table}, in the order Table
-        renames the zones after their spaces, and a dictionary {column: new name of the column}.
-    """
-    import warnings
-    from accim.sim.targets import resolve_targets, sanitize_ems_name as _sanitize_ems_name
-    from accim.utils.people import get_energyplus_spaces, get_people_instances, get_people_objects
-
-    with warnings.catch_warnings():
-        # The warning about remainder spaces is for addAccis
-        warnings.simplefilter('ignore')
-        targets = [target.as_dict() for target in resolve_targets(building)]
-    instances = {i['name'].upper(): i for i in get_people_instances(building)}
-    zones = get_energyplus_spaces(building)
-    spaces = list(building.idfobjects['SPACE']) if spacelists else []
-    space_index = {str(s.Name).strip().upper(): n for n, s in enumerate(spaces)}
-    people = get_people_objects(building)
-
-    names = {}
-    order = {}
-    named_after_spaces = set()
-    for target in targets:
-        zone = target['zone_name'].upper()
-        names[zone] = zones[zone]['zone'] if zone in zones else target['zone_name']
-        instance = instances.get(target['instance_keys'][0].upper())
-        if (len(target['instance_keys']) == 1 and instance is not None and instance['assignment'] == 'SpaceList'
-                and instance['space'].upper() in space_index):
-            space = spaces[space_index[instance['space'].upper()]]
-            if str(space.Space_Type).strip().upper() == instance['container'].upper():
-                names[zone] = str(space.Name).strip()
-                named_after_spaces.add(zone)
-                # The zones are renamed after their spaces as before: in the order of the People objects, and
-                # of the Space objects for each of them
-                people_index = next((n for n, p in enumerate(people) if p is instance['object']), len(people))
-                order[zone] = (people_index, space_index[instance['space'].upper()])
-    names = dict(sorted(names.items(), key=lambda item: order.get(item[0], (len(people), len(spaces)))))
-
-    has_spaces = any(zone['explicit'] for zone in zones.values())
-    new_keys = {}
-    new_suffixes = {}
-    for target in targets:
-        zone = target['zone_name'].upper()
-        name = names[zone].upper()
-        keys = [k.upper() for k in target['instance_keys']]
-        suffix = target['ems_suffix'].upper()
-        others = [z for z in zones if z != zone]
-        ambiguous = (len(keys) == 1 and has_spaces
-                     and any(o in keys[0] or _sanitize_ems_name(o) in suffix for o in others))
-        if len(keys) > 1 or ambiguous:
-            for key in keys:
-                new_keys[key] = name
-        if zone in named_after_spaces and not ambiguous:
-            sanitized = _sanitize_ems_name(names[zone]).upper()
-            if sanitized != name and suffix.startswith(sanitized + '_'):
-                new_suffixes[suffix] = name + suffix[len(sanitized):]
-        elif suffix != name:
-            new_suffixes[suffix] = name
-
-    def longest(candidates, matches):
-        found = [c for c in candidates if matches(c)]
-        return max(found, key=len) if found else None
-
-    renamed = {}
-    suffixes = [t['ems_suffix'].upper() for t in targets]
-    # The outputs of the metabolic correction of the ePMV are of each People object ('EMS:<Output>_<People>'): those of
-    # the People objects of one zone get the suffix of the zone, and so its name
-    people_suffixes = pmv_index_columns.metabolic_correction_suffixes(targets)
-    metabolic_columns = pmv_index_columns.metabolic_correction_columns()
-    for column in columns:
-        key = longest(instances, lambda k: column.startswith(k + ':'))
-        if key is not None:
-            if key in new_keys:
-                renamed[column] = new_keys[key] + column[len(key):]
-            continue
-        # EMS outputs ('EMS:<Output>_<suffix> [unit](frequency)') and schedules ('<name>_<suffix>:Schedule Value')
-        head = column.split(' [')[0]
-        prefix = next((p for p in metabolic_columns if head.startswith(p)), None)
-        if prefix is not None and head[len(prefix):] in people_suffixes:
-            suffix = people_suffixes[head[len(prefix):]]
-            renamed[column] = prefix + new_suffixes.get(suffix, suffix) + column[len(head):]
-            continue
-        if head.endswith(':SCHEDULE VALUE'):
-            head = head[:-len(':SCHEDULE VALUE')]
-        suffix = longest(suffixes, lambda s: head.endswith('_' + s))
-        if suffix is not None and suffix in new_suffixes:
-            start = len(head) - len(suffix)
-            renamed[column] = column[:start] + new_suffixes[suffix] + column[start + len(suffix):]
-    return names, renamed
-
-
-def _rename_and_merge_columns(df, renamed: dict):
-    """
-    Rename the columns of df, and merge those that get the same name: their mean for the outputs that Table
-    averages, and their sum for the others.
+    :return: The dates, or None if a row has no date.
     """
     import pandas as pd
 
-    df = df.rename(columns=renamed)
-    for name in df.columns[df.columns.duplicated()].unique():
-        position = list(df.columns).index(name)
-        same = df.loc[:, df.columns == name].apply(pd.to_numeric, errors='coerce')
-        if any(output.upper() in name.upper() for output in _averaged_outputs()):
-            merged = same.mean(axis=1)
-        else:
-            merged = same.sum(axis=1, min_count=1)
-        df = df.loc[:, df.columns != name]
-        df.insert(position, name, merged)
-    return df
-
-
-def _varies(column) -> bool:
-    """
-    Whether a variable of Table (a column such as ComfMod or EPW_City_or_subcountry) changes in the rows: it has more
-    than one value, and not only one value and the value accim gives the arguments that do not apply ('VC_X'), as
-    wrangled_table considers with reshaping='unstack'.
-    """
-    values = [str(value) for value in column.unique()]
-    return len(values) > 2 or (len(values) == 2 and not any('_X' in value for value in values))
-
-
-# The hour counters of the ACCIS and the outputs of the thermal comfort models whose names contain the name of another
-# one, and the suffix of the building averages of add_building_averages, which are not outputs of a zone
-_LONGER_OUTPUTS = ('Occupied Comfortable Hours_No Applicability', 'Occupied Discomfortable Hours_No Applicability',
-                   *(output for output in indoor_adaptation.ENERGYPLUS_OUTPUTS
-                     if any(other != output and other in output for other in indoor_adaptation.ENERGYPLUS_OUTPUTS)))
-_BUILDING_AVERAGE = '_BUILDING_AVERAGE'
-#: The columns of Table with the parts of the dates, which are text ('01'), also in the CSV files of
-#: gen_csv_concatenated
-DATE_PART_COLUMNS = ('Month/Day', 'Month', 'Day', 'Hour', 'Minute', 'Second')
-#: The parts of the names of the output IDFs of AddAccis between the name of the input IDF and that of the EPW, in the
-#: names of the CSV files of their simulations: '<Model>[CS_...[CA_...[CM_...[HM_...[VC_...[VO_...[MT_...[MW_...[AT_...
-#: [NS_...[<EPW>.csv'
-_NAME_PARTS = ('CS', 'CA', 'CM', 'HM', 'VC', 'VO', 'MT', 'MW', 'AT', 'NS')
-
-
-def _name_fields(source: str) -> list:
-    """
-    The fields of the name of the CSV file of a simulation, the columns Model, ComfStand... NameSuffix and EPW (with the
-    extension): the parts of the names of the simulations of the output IDFs of AddAccis, separated by '['; or, for the
-    simulations of other IDFs, such as those with the setpoints based on the PMV, which run_ep names
-    '<IDF>[<EPW>.csv', the name of the IDF, the arguments of AddAccis as not applicable ('CS_X', 'CA_X'... 'NS_X'),
-    and the name of the EPW.
-    """
-    parts = str(source).split('[')
-    if len(parts) == len(_NAME_PARTS) + 2:
-        return parts
-    if len(parts) == 2:
-        return [parts[0], *[f'{part}_X' for part in _NAME_PARTS], parts[1]]
-    raise ValueError(f"The name of the CSV file '{source}' is not that of a simulation of run_ep: '<output IDF of "
-                     f"AddAccis>[<EPW>.csv' ({len(_NAME_PARTS) + 2} parts separated by '[') or '<IDF>[<EPW>.csv'. "
-                     f"Leave it out with the argument datasets, or move it to another folder.")
-
-
-def _of_output(column: str, output: str) -> bool:
-    """
-    Whether Table adds a column up in the block and building totals of an output: the column contains the name of
-    the output, but not as part of the name of a longer output ('Occupied Comfortable Hours_No Applicability' is not
-    'Comfortable Hours_No Applicability'), and it is not a building average of add_building_averages.
-    """
-    column, output = column.upper(), output.upper()
-    if output not in column or _BUILDING_AVERAGE in column:
-        return False
-    longer = [name.upper() for name in _LONGER_OUTPUTS if output in name.upper() and name.upper() != output]
-    return not any(name in column for name in longer)
-
-
-def _add_zone_output_levels(df, index_columns: dict, level: list, level_agg_func: list, block_list: list, in_block,
-                            excluded):
-    """
-    Add the block and building values of the outputs of the zones of the setpoints based on the PMV and of the optional
-    outputs of the ACCIS, as Table does for its other outputs: their sum (``<block>_Total_<name> (summed)_pymod``,
-    ``Building_Total_<name> (summed)_pymod``) and their mean (``... (mean)_pymod``) over the zones of each block and of
-    the building, with ``level`` and ``level_agg_func``, but the excluded zones.
-
-    :param df: The table.
-    :param index_columns: The columns of these outputs (see :func:`pmv_index_columns.zone_columns` and
-        :func:`optional_output_columns.zone_columns`).
-    :param in_block: Whether a column is of a block, ``in_block(column, block)``.
-    :param excluded: Whether a column is of an excluded zone, ``excluded(column)``.
-    :return: The table with the new columns.
-    """
-    import pandas as pd
-
-    columns_by_name = {}
-    for column, (_, name, levels) in index_columns.items():
-        if levels and not excluded(column):
-            columns_by_name.setdefault(name, []).append(column)
-    groups = []
-    if any('block' in i for i in level):
-        groups.extend((block, lambda column, block=block: in_block(column, block)) for block in block_list)
-    if any('building' in i for i in level):
-        groups.append(('Building', lambda column: True))
-    new_columns = {}
-    for name, columns in columns_by_name.items():
-        for group, of_group in groups:
-            group_columns = [column for column in columns if of_group(column)]
-            if any('sum' in j for j in level_agg_func):
-                new_columns[f'{group}_Total_{name} (summed)_pymod'] = df[group_columns].sum(axis=1)
-            if any('mean' in j for j in level_agg_func):
-                new_columns[f'{group}_Total_{name} (mean)_pymod'] = df[group_columns].mean(axis=1)
-    if not new_columns:
-        return df
-    # At once: a column at a time would fragment the table
-    return pd.concat([df, pd.DataFrame(new_columns, index=df.index)], axis=1)
+    parts = {'monthly': ['Month'], 'daily': ['Month', 'Day'], 'hourly': ['Month', 'Day', 'Hour'],
+             'timestep': ['Month', 'Day', 'Hour', 'Minute']}[frequency]
+    if any(part not in df.columns for part in parts):
+        return None
+    numbers = pd.DataFrame({part: pd.to_numeric(df[part].astype(str), errors='coerce') for part in parts})
+    if numbers.isna().any(axis=None):
+        return None
+    day = numbers['Day'] if 'Day' in parts else 1
+    leap = 'Day' in parts and ((numbers['Month'] == 2) & (day == 29)).any()
+    dates = pd.to_datetime(pd.DataFrame({'year': 1904 if leap else 1900, 'month': numbers['Month'], 'day': day}),
+                           errors='coerce')
+    if dates.isna().any():
+        return None
+    if frequency == 'hourly':
+        dates = dates + pd.to_timedelta(numbers['Hour'] + 1, unit='h')
+    elif frequency == 'timestep':
+        # The timestep that ends an hour has the minute 00
+        minutes = numbers['Minute'].where(numbers['Minute'] > 0, 60)
+        dates = dates + pd.to_timedelta(numbers['Hour'] * 60 + minutes, unit='min')
+    return dates
 
 
 def _running_mean_outputs(comfort_standards, comfort_modes) -> list:
@@ -362,7 +121,11 @@ def _running_mean_outputs(comfort_standards, comfort_modes) -> list:
 
 class Table:
     """Generates a table or dataframe using the EnergyPlus simulation
-    results CSV files available in the current folder.
+    results CSV files of a folder (``path``; the working folder by default).
+
+    It asks nothing: what it needs and does not get is an error that says what to give. The rows of the sizing
+    periods (the design days) that the CSV files may have are left out, and the outputs in W are turned into the
+    energy of each row, whatever the frequency of the files (:mod:`accim.data.postprocessing.simulation_csv`).
 
     The names of the CSV files are those that run_ep gives the simulations, '<IDF>[<EPW>.csv': those of the output IDFs
     of AddAccis give the columns Model, ComfStand, CAT... NameSuffix and EPW; those of other IDFs, such as the IDFs with
@@ -370,17 +133,22 @@ class Table:
     applicable ('CS_X', 'CA_X'...).
 
     :param datasets: A list of strings. The strings are the names of the CSV files
-        that you want to work with, at the working directory.
+        that you want to work with, in ``path`` (or their paths). None or an empty list for all the CSV files of
+        ``path`` but those that are not the outputs of a simulation ('...Table.csv', '...Meter.csv', '...Zsz.csv'
+        and those that Table writes).
     :type datasets: list
     :param source_concatenated_csv_filepath: A string used as the filepath to read the
         previously concatenated csv file with the argument concatenated_csv_name.
     :type source_concatenated_csv_filepath: str
-    :param source_frequency: Used to inform accim about the frequency
-        of the input CSVs. If there are multiple frequencies in a single CSV,
-        the columns for the frequencies different to the selected one will be discarded.
-        String can be 'timestep', 'hourly', 'daily', 'monthly' or 'runperiod'. With 'timestep', the rows of the
-        timesteps that end within an hour belong to it when they are aggregated (since accim 1.2.0; the timestep
-        that ends at 01:00 is of the hour 00:00-01:00).
+    :param source_frequency: The frequency of the outputs of the CSV files to read:
+        'timestep', 'hourly', 'daily', 'monthly' or 'runperiod'. If a CSV file has outputs at several frequencies,
+        only its columns of this one are read, and only the rows that have them (since accim 1.2.0; before, the
+        other columns stayed unless ``standard_outputs`` was True, and their rows had no values). With 'timestep',
+        the rows of the timesteps that end within an hour belong to it when they are aggregated (the timestep that
+        ends at 01:00 is of the hour 00:00-01:00). The outputs in W are turned into energy with the hours of each
+        row (since accim 1.2.0; before, they were taken as Wh whatever the frequency, so the energy of timestep
+        files was as many times too high as timesteps an hour has, and that of daily, monthly and run period files
+        24, about 730 and 8760 times too low).
     :type source_frequency: str
     :param frequency: Rows will be aggregated based on this frequency.
         String can be 'timestep', 'hourly', 'daily', 'monthly' or 'runperiod'.
@@ -388,11 +156,15 @@ class Table:
         String can be 'timestep', 'hourly', 'daily', 'monthly' or 'runperiod'.
     :type frequency: str
     :param frequency_agg_func: Aggregates the rows based on the defined
-        frequency by sum or mean. Can be 'sum' or 'mean'.
+        frequency by sum or mean. Can be 'sum' (the default) or 'mean'. Whatever it is, the outputs that are not
+        amounts are averaged: the temperatures, the PMV and the other outputs that Table has always averaged, and,
+        since accim 1.2.0, any output with intensive units (C, %, ach, m/s...) and the values of the schedules;
+        before, 'sum' added up the air changes per hour of the hours of each period.
     :type frequency_agg_func: str
     :param standard_outputs: Used to consider only standard outputs from accim.
         It can be True or False. The outputs of the setpoints based on the PMV (the aPMV, the ePMV...) are standard
-        outputs.
+        outputs, and so are the setpoint schedules of the zones, ``AHST_Sch`` and ``ACST_Sch`` (since accim 1.2.0;
+        before, they were left out because EnergyPlus writes their names in capitals).
     :type standard_outputs: bool
     :param output_cols_to_keep: A list of columns from EnergyPlus Output:Variable.
         Used to remove all other columns from EnergyPlus Output:Variable objects
@@ -400,7 +172,9 @@ class Table:
     :type output_cols_to_keep: list
     :param concatenated_csv_name: Used as the name for the concatenated csv file.
     :type concatenated_csv_name: str
-    :param idf_path: The path of the IDF used for the simulations.
+    :param idf_path: The path of the IDF used for the simulations, from which the zones of the building are read.
+        None for the IDF beside the first CSV file, named like it up to its last '[' (as the files that
+        :func:`accim.run.run_ep` leaves beside the IDFs).
     :type idf_path: path-like
     :param drop_nan: If True, drops the rows with NaNs before
         exporting the CSV using concatenated_csv_name.
@@ -412,12 +186,15 @@ class Table:
         Used to create the columns for levels preciously stated by summing and/or averaging.
     :type level_agg_func: list
     :param level_excluded_zones: A list of strings.
-        Strings must be the zones excluded from level computations.
-        Used to try to match the cities in the EPW file name with actual cities.
-        To be used if EPWs have not been previously renamed with rename_epw_files().
+        Strings must be the occupied zones excluded from level computations, as in ``occupied_zone_list``. None
+        or an empty list to exclude none (since accim 1.2.0; before, None asked for them); a zone that is not an
+        occupied zone is an error.
     :type level_excluded_zones: list
     :param block_zone_hierarchy: A dictionary {block: [zones]}, for the occupied zones whose names do not
-        have the pattern 'block:zone' of DesignBuilder. If it is None, Table asks for the blocks and their zones.
+        have the pattern 'block:zone' of DesignBuilder, each in one block. It may also have the zones of the model
+        that are not occupied, such as the corridors: they have no outputs, so they are left out. A name that is not a
+        zone of the model is an error. Without this argument, a model with such zones is
+        an error that names them (since accim 1.2.0; before, Table asked for the blocks and their zones).
         In models with SpaceLists, a zone with one occupant instance placed through a SpaceList named like the
         Space Type of its space (the conventions of OpenStudio) is named after its space, and the other zones,
         such as those of several spaces, after the zone; the zones whose names already have the pattern
@@ -426,13 +203,36 @@ class Table:
         temperature, PMV and PPD), and their sum for the others.
     :type block_zone_hierarchy: dict
     :param split_epw_names: It splits the EPW name into Country_City_RCPscenario-Year format.
-        To be used if EPWs do have been previously renamed with rename_epw_files().
+        To be used if EPWs do have been previously renamed with rename_epw_files(). Names with other parts are
+        read as far as they can be (:func:`accim.data.postprocessing.simulation_csv.split_epw_name`): the scenario
+        and the year as two parts ('Seville_ssp245_2050'), or no country ('Seville_Present').
     :type split_epw_names: bool
     :param normalised_energy_units: A bool, can be True or False.
         Used to show Wh or Wh/m2 units. If True, the energy of each zone is divided by the floor area of the
         zone, and the block and building totals by the floor area of the occupied zones of the block or the
-        building.
+        building. The floor areas are the EMS outputs ``Zone Floor Area`` of AddAccis or, for the simulations whose CSV
+        files do not have them (those of the setpoints based on the PMV, and those of
+        ``output_type='simplified'``), those of the eio file of the simulation, if it is beside its CSV file (since
+        accim 1.2.0); the block and building totals per m2 of the simulations without either have no value. With
+        ``concatenated_csv_name``, give ``idf_path`` too for the simulations of the setpoints based on the PMV,
+        whose occupied zones are found in the IDF. The zones that the model of ``idf_path`` counts several times (the
+        ``Multiplier`` of the zone times the ``Zone List Multiplier`` of its ``ZoneGroup``) count as many times in the
+        sums and means of the block and of the building, in their floor areas and in the floor area that the
+        electricity of the whole building is divided by; the columns of each zone, its energy too, are those of
+        one zone (EnergyPlus gives the energy of its coils and VRF units for all of them: it is divided by the
+        multiplier).
     :type normalised_energy_units: bool
+    :param halved_floor_areas: Whether the CSV files hold half the floor area and half the air volume of the zones,
+        as those of the models generated with accim 0.5.0 to 1.1.0 do (their EMS outputs ``Zone Floor Area`` and
+        ``Zone Air Volume``, which the energy is divided by). None (the default) to find out for each CSV file from
+        the eio file or the IDF of its simulation, if either is beside it
+        (:func:`accim.data.postprocessing.zone_geometry.check_geometry_outputs`): the halved ones are multiplied by 2,
+        with a warning. The IDF is not believed if it was modified after the CSV file was written, nor if its outputs
+        add up the timesteps (accim 0.3.0 to 0.4.1); the files that cannot be checked are left as they are, with a
+        warning that names them. True to multiply them by 2 in every file, for the CSV files of those versions that
+        have neither file beside them, or a concatenated CSV file made from them; False to leave them as they are,
+        without a warning. The attribute ``geometry_checks`` has what was found for each file.
+    :type halved_floor_areas: bool
     :param rename_cols: A bool, can be True or False.
         Used to keep the original name of EnergyPlus outputs or rename them for understanding
         purposes. The outputs of the zones of the setpoints based on the PMV are named as in section 4.7.3 of the
@@ -476,6 +276,20 @@ class Table:
         standard outputs of AddAccis); the SET and the cooling effect are those of
         :func:`accim.sim.people.add_thermal_comfort_outputs`. False by default.
     :type indoor_adaptation_indicators: bool
+    :param path: The folder of the CSV files; None for the working folder.
+    :type path: path-like
+    :param sizing_periods: True to keep the rows of the sizing periods (the design days) of the CSV files of the
+        models that simulate them; False (the default) to leave them out, so that they are not part of the sums and
+        means of the run period (since accim 1.2.0; before, they were). The eio file of each simulation, beside its
+        CSV file, says which environments were simulated and when; without it, the rows that follow each other in
+        time are taken for an environment, and the environments of one whole day for design days (see
+        :func:`accim.data.postprocessing.simulation_csv.read_simulation_csv` for what cannot be told then). The
+        attribute ``sizing_period_rows`` has the rows left out of each file, and ``csv_notes`` what could not be
+        found out about the rows of each one.
+    :type sizing_periods: bool
+    :param verbose: False not to print the rows with missing values, those that do not aggregate a whole period
+        and the columns of energy that could not be divided by a floor area.
+    :type verbose: bool
     :ivar df: The pandas DataFrame instance.
         It is modified when method ``format_table`` is called.
     :ivar df_backup: The full pandas DataFrame instance resulting from class ``Table``.
@@ -493,6 +307,16 @@ class Table:
     :ivar wrangled_df_pivoted: The resulting pandas DataFrame after calling the
         method ``wrangled_table`` with ``reshaping='pivot'``
     :ivar arguments: A dictionary with the arguments with which the table was made.
+    :ivar geometry_checks: What was found about the floor areas and air volumes of each CSV file (see
+        ``halved_floor_areas``), and which of them were taken from its eio file (``from_eio``;
+        :class:`accim.data.postprocessing.zone_geometry.GeometryCheck`).
+    :ivar sizing_period_rows: ``{CSV file: rows}``, the rows of the sizing periods left out of each file.
+    :ivar csv_notes: ``{CSV file: notes}``, what could not be found out about the rows of a file (an eio file that
+        is not that of its rows, design days that cannot be told from the run period, a run period whose days are not
+        known), which a warning also says.
+    :ivar rows_with_nan: The rows of the table, before its columns are named, that have no value in some column.
+    :ivar rows_not_fully_aggregated: The rows that do not aggregate the rows of a whole hour, day, month or year,
+        as in run periods that do not cover whole ones (their column ``count`` has the rows of each).
     :ivar type_of_table: The ``type_of_table`` of the last call to ``format_table`` (and ``custom_cols``, its
         ``custom_cols``).
     :ivar long_term_indicators: With ``long_term_indicators=True``, a DataFrame with a row for each simulation and the
@@ -531,6 +355,10 @@ class Table:
         name_export_rows_not_corr_agg: str = None,
         long_term_indicators: bool = False,
         indoor_adaptation_indicators: bool = False,
+        halved_floor_areas: bool = None,
+        path: str = None,
+        sizing_periods: bool = False,
+        verbose: bool = True,
     ):
         """
         Constructor method
@@ -538,397 +366,119 @@ class Table:
         # The arguments of the table, which its JSON file shows (see save)
         arguments = {name: value for name, value in locals().items() if name != 'self'}
         import copy
-
-        self.arguments = copy.deepcopy(arguments)
-        checkpoint = 0
-
-        if long_term_indicators and frequency not in ('timestep', 'hourly'):
-            raise ValueError("long_term_indicators needs the rows of each timestep or hour (frequency 'timestep' or "
-                             f"'hourly'), not frequency {frequency!r}.")
-        if indoor_adaptation_indicators and frequency not in ('timestep', 'hourly'):
-            raise ValueError("indoor_adaptation_indicators needs the rows of each timestep or hour (frequency "
-                             f"'timestep' or 'hourly'), not frequency {frequency!r}.")
-
-        if datasets is None:
-            datasets = []
-        if level_agg_func is None:
-            level_agg_func = []
-        if level is None:
-            level = []
-        # if custom_cols is None:
-        #     custom_cols = []
+        import os
+        import warnings
 
         import pandas as pd
-        import glob
+
         from accim.sim.accis import load_idf
 
-        self.frequency = frequency
-        self.normalised_energy_units = normalised_energy_units
-
-        # todo making guided steps to input data
-        # if source_concatenated_csv_filepath is None:
-        #     source_concatenated_csv_filepath = input(
-        #         'You have not entered any concatenated CSV filepath. '
-        #         'If you want to read the data from some concatenated CSV filepath, please add the filepath. '
-        #         'Otherwise, if you want to read the data from the CSVs resulting from simulation, please hit enter.'
-        #         '(filepath, or hit enter to omit): ')
-        #     if len(source_concatenated_csv_filepath) == 0:
-        #         source_concatenated_csv_filepath = None
-
-        SFdict = {
-            'timestep': 'Timestep',
-            'hourly': 'Hourly',
-            'daily': 'Daily',
-            'monthly': 'Monthly',
-            'runperiod': 'RunPeriod'
-        }
-
-        if source_concatenated_csv_filepath is None:
-            if source_frequency not in ['timestep', 'hourly', 'daily', 'monthly', 'runperiod']:
-                raise KeyError('The source frequency entered must be timestep, hourly, daily, monthly or runperiod.')
-
-        if source_frequency == 'runperiod':
-            if frequency in ['timestep', 'hourly', 'daily', 'monthly']:
-                raise KeyError(f'Source frequency is {source_frequency}, therefore '
-                               f'monthly, daily, hourly or timestep output frequency cannot be selected.')
-        if source_frequency == 'monthly':
-            if frequency in ['timestep', 'hourly', 'daily']:
-                raise KeyError(f'Source frequency is {source_frequency}, therefore '
-                               f'daily, hourly or timestep output frequency cannot be selected.')
-        if source_frequency == 'daily':
-            if frequency in ['timestep', 'hourly']:
-                raise KeyError(f'Source frequency is {source_frequency}, therefore '
-                               f'hourly or timestep output frequency cannot be selected.')
-        if source_frequency == 'hourly':
-            if frequency in ['timestep']:
-                raise KeyError(f'Source frequency is {source_frequency}, therefore '
-                               f'timestep output frequency cannot be selected.')
-
-        flowchart_state_in_paper = 'A.1'
+        self.arguments = copy.deepcopy(arguments)
+        datasets = list(datasets or [])
+        level = list(level or [])
+        level_agg_func = list(level_agg_func or [])
 
         if source_concatenated_csv_filepath is not None:
-            for i in source_concatenated_csv_filepath.split('['):
-                if i.split('-')[0] == 'srcfreq':
-                    source_frequency = i.split('-')[1]
-                    self.source_frequency = source_frequency
-                if i.split('-')[0] == 'freq':
-                    frequency = i.split('-')[1]
-                    self.frequency = frequency
-                elif i.split('-')[0] == 'frequency_agg_func':
-                    frequency_agg_func = i.split('-')[1]
-                elif i.split('-')[0] == 'standard_outputs':
-                    standard_outputs = i.split('-')[1]
-                    if standard_outputs == 'True':
-                        standard_outputs = True
-                    else:
-                        standard_outputs = False
+            # The name of a file of concatenated_csv_name says how it was made
+            for part in os.path.basename(str(source_concatenated_csv_filepath)).split('['):
+                key, _, value = part.partition('-')
+                if key == 'srcfreq':
+                    source_frequency = value
+                elif key == 'freq':
+                    frequency = value
+                elif key == 'frequency_agg_func':
+                    frequency_agg_func = value
+                elif key == 'standard_outputs':
+                    standard_outputs = value == 'True'
+        frequency_agg_func = frequency_agg_func or 'sum'
+        simulation_csv.check_frequencies(source_frequency, frequency)
+        if frequency_agg_func not in ('sum', 'mean'):
+            raise ValueError(f"frequency_agg_func={frequency_agg_func!r} is not valid: it can be 'sum' or 'mean'.")
+        for name, wanted in (('long_term_indicators', long_term_indicators),
+                             ('indoor_adaptation_indicators', indoor_adaptation_indicators)):
+            if wanted and frequency not in ('timestep', 'hourly'):
+                raise ValueError(f"{name} needs the rows of each timestep or hour (frequency 'timestep' or "
+                                 f"'hourly'), not frequency {frequency!r}.")
 
-        if source_frequency in ['timestep', 'hourly']:
-            aggregation_list_first = [
-                'Date/Time',
-                'Source',
-                'Month/Day',
-                'Month',
-                'Day',
-                'Hour',
-                'Minute',
-                'Second'
-            ]
-        elif source_frequency == 'daily':
-            aggregation_list_first = [
-                'Date/Time',
-                'Source',
-                'Month/Day',
-                'Month',
-                'Day',
-            ]
-        elif source_frequency == 'monthly':
-            aggregation_list_first = [
-                'Date/Time',
-                'Source',
-                # 'Month/Day',
-                'Month',
-            ]
-        elif source_frequency == 'runperiod':
-            aggregation_list_first = [
-                'Date/Time',
-                'Source',
-            ]
+        self.frequency = frequency
+        self.source_frequency = source_frequency
+        self.normalised_energy_units = normalised_energy_units
+        self.split_epw_names = split_epw_names
+        self.rename_cols = rename_cols
         # The timesteps of each hour of the CSV files of timestep outputs (found when they are read)
         timesteps_per_hour = 1
+        # The model of idf_path, read when it is first needed
+        building = None
 
-        # Step: generating concatenated dataframe.
-        # If source_concatenated_csv_filepath is None, then specified csv files on list format
-        # are considered, otherwise all csv in the folder are considered.
-        # If source_concatenated_csv_filepath is not None, then the csv path is considered to
-        # build the dataframe.
-
-        flowchart_state_in_paper = 'A.2'
+        # Step: the rows of the simulations at the frequency of the table, from their CSV files or from a file made
+        # before with concatenated_csv_name
         if source_concatenated_csv_filepath is None:
-            if len(datasets) > 0:
-                flowchart_state_in_paper = 'A.2.1'
-                source_files = [
-                    f for f in datasets if
-                    'Table.csv' not in f and
-                    'Meter.csv' not in f and
-                    'Zsz.csv' not in f and
-                    '[CSVconcatenated.csv' not in f and
-                    '[Rows_not_corr_agg.csv' not in f and
-                    '[Rows_with_NaNs.csv' not in f
-                ]
-            else:
-                flowchart_state_in_paper = 'A.2.2'
-                allfiles = glob.glob('*.csv', recursive=True)
-                # if path is None:
-                #     allfiles = [i for i in os.listdir() if i.endswith('.csv')]
-                # else:
-                #     allfiles = [i for i in os.listdir(path) if i.endswith('.csv')]
-                source_files = [f for f in allfiles if
-                                'Table.csv' not in f and
-                                'Meter.csv' not in f and
-                                'Zsz.csv' not in f and
-                                '[CSVconcatenated.csv' not in f and
-                                '[Rows_not_corr_agg.csv' not in f and
-                                '[Rows_with_NaNs.csv' not in f
-                                ]
-                # todo check if glob.glob works with in terms of package, if not switch back to sorted
-                # source_files = sorted(Path(os.getcwd()).glob('*.csv'))
+            files = simulation_csv.find_csv_files(datasets, path)
+            if idf_path is None and concatenated_csv_name is None:
+                idf_path = zone_geometry.file_beside(files[0], '.idf')
+            averaged = _averaged_outputs()
 
-            cleaned_columns = [
+            def wanted(columns):
+                return table_stages.wanted_outputs(columns, source_frequency, bool(standard_outputs),
+                                                   output_cols_to_keep)
 
-                # 'Date/Time',
-                'Environment:Site Outdoor Air Drybulb Temperature',
-                'Environment:Site Wind Speed',
-                'Environment:Site Outdoor Air Relative Humidity',
-                'EMS:Comfort Temperature',
-                'EMS:Adaptive Cooling Setpoint Temperature',
-                'EMS:Adaptive Heating Setpoint Temperature',
-                'EMS:Adaptive Cooling Setpoint Temperature_No Tolerance',
-                'EMS:Adaptive Heating Setpoint Temperature_No Tolerance',
-                'EMS:Ventilation Setpoint Temperature',
-                'EMS:Minimum Outdoor Temperature for ventilation',
-                'EMS:Comfortable Hours_No Applicability',
-                'EMS:Comfortable Hours_Applicability',
-                'EMS:Discomfortable Applicable Hot Hours',
-                'EMS:Discomfortable Applicable Cold Hours',
-                'EMS:Discomfortable Non Applicable Hot Hours',
-                'EMS:Discomfortable Non Applicable Cold Hours',
-                'EMS:Occupied Comfortable Hours_No Applicability',
-                'EMS:Occupied Hours',
-                'EMS:Ventilation Hours',
-                'AFN Zone Infiltration Volume',
-                'AFN Zone Infiltration Air Change Rate',
-                'AFN Zone Ventilation Volume',
-                'AFN Zone Ventilation Air Change Rate',
-                # 'Zone Thermostat Operative Temperature [C](Hourly)',
-                # 'Zone Operative Temperature [C](Hourly)',
-                'Zone Operative Temperature',
-                'Whole Building:Facility Total HVAC Electricity Demand Rate',
-                # 'Whole Building Facility Total HVAC Electricity Demand Rate (kWh)',
-                'Zone Thermal Comfort CEN 15251 Adaptive Model Running Average Outdoor Air Temperature',
-                'Zone Thermal Comfort ASHRAE 55 Adaptive Model Running Average Outdoor Air Temperature',
-                '_Sch',
-                'VRF INDOOR UNIT DX COOLING COIL:Cooling Coil Total Cooling Rate',
-                'VRF INDOOR UNIT DX HEATING COIL:Heating Coil Heating Rate',
-                # 'VRF OUTDOOR UNIT',
-                'VRF Heat Pump Cooling Electricity Rate',
-                'VRF Heat Pump Heating Electricity Rate',
-                'VRF Heat Pump Cooling Electricity Energy',
-                'VRF Heat Pump Heating Electricity Energy',
-                'Heating Coil Heating Rate',
-                'Cooling Coil Total Cooling Rate',
-                'Zone Air Volume',
-                'Zone Floor Area',
-                'Zone Thermal Comfort Fanger Model PMV',
-                'Zone Thermal Comfort Fanger Model PPD'
-            ]
-            # And those of the setpoints based on the PMV, the optional outputs of the ACCIS, and the outputs of the
-            # thermal comfort models of add_thermal_comfort_outputs (the SET of Pierce and the cooling effect)
-            cleaned_columns.extend(pmv_index_columns.standard_outputs())
-            cleaned_columns.extend(optional_output_columns.standard_outputs())
-            cleaned_columns.extend(indoor_adaptation.ENERGYPLUS_OUTPUTS)
+            def wanted_or_geometry(columns):
+                # The floor areas and air volumes are checked even if the table does not keep them
+                return wanted(columns) + list(zone_geometry.geometry_columns(columns))
 
-            summed_dataframes = []
+            def zones_of_model():
+                nonlocal building
+                if building is None and idf_path is not None:
+                    building = load_idf(idf_path)
+                return {} if building is None else table_stages.zones_of_ems_suffixes(building)
 
-            flowchart_state_in_paper = 'A.3'
-            for file in source_files:
-
-                # with open(file) as csv_file:
-                #     csv_reader = csv.reader(csv_file, delimiter=',')
-                #     df = pd.DataFrame([csv_reader], index=True)
-
-                # skip_blank_lines=False: with the default, pandas drops the leading space of a line
-                # that starts exactly at the end of one of its 256 KiB read blocks (' 07/23  15:00:00')
-                df = pd.DataFrame(pd.read_csv(file, skip_blank_lines=False))
-
-                # The frequency of the columns, as EnergyPlus writes it in the CSV files ('(Hourly)', '(TimeStep)'): in
-                # any case (before, the columns of the timestep outputs, '(TimeStep)', were not found)
-                frequency_token = f'({SFdict[source_frequency]})'.upper()
-
-                # Step: filtering outputs to only standards
-                if standard_outputs:
-                    keeplist = []
-                    for i in cleaned_columns:
-                        for j in df.columns:
-                            if i in j:
-                                if frequency_token in j.upper():
-                                    keeplist.append(j)
-                    keeplist = list(dict.fromkeys(keeplist))
-                    keeplist.append('Date/Time')
-                    droplist = list(set(df.columns) - set(keeplist))
-                    df = df.drop(droplist, axis=1)
-
-                if output_cols_to_keep is not None:
-                    keeplist = []
-                    for i in output_cols_to_keep:
-                        for j in df.columns:
-                            if i == j:
-                                if frequency_token in j.upper():
-                                    keeplist.append(j)
-                    keeplist = list(dict.fromkeys(keeplist))
-                    keeplist.append('Date/Time')
-                    droplist = list(set(df.columns) - set(keeplist))
-                    df = df.drop(droplist, axis=1)
-
-                # df['Source'] = file.name
-                df['Source'] = file
-
-                # Step: df columns has no trailing space
-                df = df.rename(columns=lambda x: x.strip())
-
-                # df['Date/Time_orig'] = df['Date/Time'].copy()
-                if source_frequency in ['timestep', 'hourly']:
-                    df[['TBD1', 'Month/Day', 'TBD2', 'Hour']] = df['Date/Time'].str.split(' ', expand=True)
-                    df = df.drop(['TBD1', 'TBD2'], axis=1)
-                    df[['Month', 'Day']] = df['Month/Day'].str.split('/', expand=True)
-                    df[['Hour', 'Minute', 'Second']] = df['Hour'].str.split(':', expand=True)
-                    if source_frequency == 'timestep' and frequency != 'timestep':
-                        # EnergyPlus labels each timestep with its end: '00:10:00' to '01:00:00' are the first hour,
-                        # which its hourly outputs label '01:00:00', so the timesteps that do not end an hour are those
-                        # of the next one (before, they were grouped with the previous hour)
-                        hours = pd.to_numeric(df['Hour'], errors='coerce')
-                        within = pd.to_numeric(df['Minute'], errors='coerce').fillna(0) > 0
-                        hours = hours + within.astype(int)
-                        df['Hour'] = [f'{int(hour):02d}' if pd.notna(hour) else hour for hour in hours]
-                        df['Date/Time'] = ' ' + df['Month/Day'] + '  ' + df['Hour'] + ':00:00'
-                        sizes = df.groupby(['Month/Day', 'Hour']).size()
-                        if len(sizes):
-                            timesteps_per_hour = int(sizes.mode().iloc[0])
-                elif source_frequency == 'daily':
-                    df['Month/Day'] = df['Date/Time']
-                    df[['Month', 'Day']] = df['Date/Time'].str.split('/', expand=True)
-                elif source_frequency == 'monthly':
-                    df['Month'] = df['Date/Time']
-                elif source_frequency == 'runperiod':
-                    pass
-
-                # Step: managing different aggregations on columns
-                constantcols = []
-                for i in [
-                    'Zone Air Volume',
-                    'Zone Floor Area'
-                ]:
-                    for j in df.columns:
-                        if i in j:
-                            constantcols.append(j)
-                constantcols = list(dict.fromkeys(constantcols))
-                constantcolsdict = {}
-
-                for i in range(len(constantcols)):
-                    tempdict = {constantcols[i]: df[constantcols[i]][0]}
-                    constantcolsdict.update(tempdict)
-
-                if source_frequency in ['timestep', 'hourly']:
-                    minute_df_len = len(
-                        df[
-                            (df['Minute'] != '00') &
-                            (df['Minute'].astype(str) != 'None') &
-                            (df['Minute'] != '')
-                            ]
-                    )
-
-                agg_dict = {}
-
-                for i in aggregation_list_first:
-                    agg_dict.update({i: 'first'})
-
-                for i in constantcols:
-                    agg_dict.update({i: 'first'})
-
-                df['count'] = 1
-                agg_dict.update({'count': 'count'})
-
-                aggregation_list_mean = _averaged_outputs()
-
-                for i in df.columns:
-                    for j in aggregation_list_mean:
-                        if j in i:
-                            agg_dict.update({i: 'mean'})
-
-                for i in df.columns:
-                    if i not in agg_dict:
-                        agg_dict.update({i: frequency_agg_func})
-
-                if source_frequency == 'timestep' or source_frequency == 'hourly':
-                    # todo timestep frequency to be tested
-                    if frequency == 'timestep':
-                        df = df.groupby(['Source', 'Month', 'Day', 'Hour', 'Minute'], as_index=False).agg(agg_dict)
-                        print(f'Input data frequency in file {file} is timestep '
-                              f'and requested frequency is also timestep, '
-                              f'therefore no aggregation will be performed. '
-                              f'The user needs to check the output rows number is correct.')
-                    if frequency == 'hourly':
-                        if minute_df_len > 0:
-                            df = df.groupby(['Source', 'Month', 'Day', 'Hour'], as_index=False).agg(agg_dict)
-                            # The rows of the hours, as those of the hourly outputs of EnergyPlus
-                            df['Minute'] = '00'
-                            df['Second'] = '00'
-                            print(f'Input data frequency in file {file} is timestep '
-                                  f'and requested frequency is hourly, '
-                                  f'therefore aggregation will be performed. '
-                                  f'The user needs to check the output rows number is correct.')
-                        else:
-                            print(f'Input data frequency in file {file} is hourly, therefore no aggregation will be performed.')
-                    if frequency == 'daily':
-                        df = df.groupby(['Source', 'Month', 'Day'], as_index=False).agg(agg_dict)
-                    if frequency == 'monthly':
-                        df = df.groupby(['Source', 'Month'], as_index=False).agg(agg_dict)
-                    if frequency == 'runperiod':
-                        df = df.groupby(['Source'], as_index=False).agg(agg_dict)
-                    for i in constantcolsdict:
-                        df[i] = constantcolsdict[i]
-                    summed_dataframes.append(df)
-                elif source_frequency == 'daily':
-                    if frequency in ['timestep', 'hourly']:
-                        print(f'Source frequency in file {file} is daily, therefore timestep or hourly aggregations cannot be performed.')
-                    elif frequency == 'daily':
-                        print(f'Source frequency in file {file} is daily, therefore no aggregation will be performed.')
-                    elif frequency == 'monthly':
-                        df = df.groupby(['Source', 'Month'], as_index=False).agg(agg_dict)
-                    elif frequency == 'runperiod':
-                        df = df.groupby(['Source'], as_index=False).agg(agg_dict)
-                    summed_dataframes.append(df)
-                elif source_frequency == 'monthly':
-                    if frequency in ['timestep', 'hourly', 'daily']:
-                        print(f'Source frequency in file {file} is monthly, therefore timestep, hourly or daily aggregations cannot be performed.')
-                    elif frequency == 'monthly':
-                        print(f'Source frequency in file {file} is monthly, therefore no aggregation will be performed.')
-                    elif frequency == 'runperiod':
-                        df = df.groupby(['Source'], as_index=False).agg(agg_dict)
-                    summed_dataframes.append(df)
-                elif source_frequency == 'runperiod':
-                    if frequency in ['timestep', 'hourly', 'daily', 'monthly']:
-                        print(f'Source frequency in file {file} is runperiod, therefore timestep, hourly, daily or monthly aggregations cannot be performed.')
-                    elif frequency == 'runperiod':
-                        print(f'Source frequency in file {file} is runperiod, therefore no aggregation will be performed.')
-                    summed_dataframes.append(df)
-            df = pd.concat(summed_dataframes)
-            # df = df.round(decimals=2)
-
+            tables, geometry_checks, sizing_period_rows, csv_notes = [], [], {}, {}
+            for file in files:
+                raw = simulation_csv.read_columns(file, source_frequency, wanted_or_geometry)
+                # The floor areas and air volumes of the zones, which the models of accim 0.5.0 to 1.1.0 report halved
+                raw, geometry_check = zone_geometry.correct_geometry_outputs(raw, file, halved=halved_floor_areas)
+                simulation = simulation_csv.read_simulation_csv(file, source_frequency,
+                                                                only_run_period=not sizing_periods, table=raw)
+                simulation.rows = table_stages.keep_outputs(simulation.rows, source_frequency, bool(standard_outputs),
+                                                            output_cols_to_keep)
+                # Those that the simulation does not report, from its eio file
+                simulation.rows, geometry_check = zone_geometry.add_missing_geometry(
+                    simulation.rows, geometry_check, simulation_csv.FREQUENCY_TOKENS[source_frequency],
+                    zones_of_model, wanted)
+                geometry_checks.append(geometry_check)
+                timesteps_per_hour = max(timesteps_per_hour, simulation.timesteps_per_hour)
+                if simulation.sizing_rows:
+                    sizing_period_rows[os.path.basename(file)] = simulation.sizing_rows
+                if simulation.notes:
+                    csv_notes[os.path.basename(file)] = simulation.notes
+                table = simulation_csv.aggregate_rows(
+                    simulation, frequency, frequency_agg_func, averaged=averaged,
+                    constant=table_stages.constant_columns(simulation.rows.columns),
+                    rates=table_stages.rate_columns(simulation.rows.columns))
+                # Joined, not inserted: in a table of hundreds of columns, pandas warns of each column inserted
+                tables.append(pd.concat([table, pd.Series(os.path.basename(file), index=table.index, name='Source')],
+                                        axis=1))
+            df = pd.concat(tables)
+            self.geometry_checks = geometry_checks
+            self.sizing_period_rows = sizing_period_rows
+            self.csv_notes = csv_notes
+            if csv_notes:
+                # One warning, with the files of each thing that could not be found out
+                by_note = {}
+                for name, notes in csv_notes.items():
+                    for note in notes:
+                        by_note.setdefault(note, []).append(name)
+                warnings.warn('Table could not find out everything about the rows of some CSV files (the attribute '
+                              'csv_notes has it for each file). '
+                              + ' '.join(f'In {len(names)} of them, {note}: {", ".join(names[:3])}'
+                                         + (f' and {len(names) - 3} more.' if len(names) > 3 else '.')
+                                         for note, names in by_note.items()), UserWarning, stacklevel=3)
+            geometry_message = zone_geometry.geometry_warning(geometry_checks)
+            if geometry_message:
+                warnings.warn(geometry_message, UserWarning, stacklevel=3)
         else:
-            # The CSV file of gen_csv_concatenated has the columns of the table above, after its index; the parts of
-            # the dates are read as text ('01'), as in the CSV files of the simulations (before, they were read as
-            # numbers, and the last column was moved to the beginning)
+            # The file has the columns of the table above, after its index; the parts of the dates are read as text
+            # ('01'), as in the CSV files of the simulations
             df = pd.read_csv(filepath_or_buffer=source_concatenated_csv_filepath, index_col=0,
                              dtype={part: str for part in DATE_PART_COLUMNS})
             df = df.reset_index(drop=True)
@@ -936,1039 +486,98 @@ class Table:
             for part in ('Month', 'Day', 'Hour', 'Minute', 'Second'):
                 if part in df.columns:
                     df[part] = df[part].str.zfill(2)
+            # The file has the floor areas of the CSV files that it was made from, as they were then
+            df, geometry_check = zone_geometry.correct_geometry_outputs(
+                df, source_concatenated_csv_filepath, halved=bool(halved_floor_areas))
+            self.geometry_checks = [geometry_check]
+            self.sizing_period_rows, self.csv_notes = {}, {}
+        df = df.rename(columns=lambda name: name.strip())
 
-        checkpoint = checkpoint + 1
-
-        # Step: df columns has no trailing space
-        df = df.rename(columns=lambda x: x.strip())
-
-        # Step: checking for NaNs and not correct aggregations based on count
-        is_NaN = df.isna()
-        row_has_NaN = is_NaN.any(axis=1)
-        rows_with_NaN = df[row_has_NaN]
-        if len(rows_with_NaN) > 0:
-            print('Please bear in mind if you are using CSVs with multiple frequencies, you will get NaNs. The following rows have NaN values:')
-            print(rows_with_NaN)
-            if name_export_rows_with_nan is not None:
-                rows_with_NaN.to_excel(f'{name_export_rows_with_nan}[source_freq-{source_frequency}[freq-{frequency}[Rows_with_NaNs.xlsx')
-
-        # The rows of each hour of the CSV files of timestep outputs (1 for those of hourly outputs)
+        # Step: the rows with missing values, and those that do not aggregate a whole period
+        rows_with_nan = df[df.isna().any(axis=1)]
         rows_per_hour = timesteps_per_hour if source_frequency == 'timestep' else 1
-        if self.frequency == 'hourly':
-            not_correct_agg = df[df['count'] != rows_per_hour]
-            # if len(not_correct_agg) > 0:
-            #     print('The following rows have not been correctly aggregated:')
-            #     print(not_correct_agg)
-
-        if self.frequency == 'daily':
-            if source_frequency in ('hourly', 'timestep'):
-                not_correct_agg = df[df['count'] != 24 * rows_per_hour]
-            if source_frequency == 'daily':
-                not_correct_agg = df[df['count'] != 1]
-
-            # if len(not_correct_agg) > 0:
-            #     print('The following rows have not been correctly aggregated:')
-            #     print(not_correct_agg)
-
-        if self.frequency == 'monthly':
-
-            # not_correct_agg_list = []
-            # from calendar import monthrange
-            # for i in range(1, 13):
-            #     monthly_df = df[
-            #         (
-            #                 (df['Month'] == i) &
-            #                 (df['count'] != (monthrange(2022, i)[1])*24)
-            #         ) |
-            #         (
-            #                 (df['Month'] == i) &
-            #                 (df['count'] != 28 * 24) &
-            #                 (df['count'] != 30 * 24) &
-            #                 (df['count'] != 31 * 24)
-            #         )
-            #     ]
-            #     not_correct_agg_list.append(monthly_df)
-            # not_correct_agg = pd.concat(not_correct_agg_list)
-
-            if source_frequency in ('hourly', 'timestep'):
-                not_correct_agg = df[
-                    (df['count'] != 28 * 24 * rows_per_hour) &
-                    (df['count'] != 30 * 24 * rows_per_hour) &
-                    (df['count'] != 31 * 24 * rows_per_hour)
-                    ]
-            if source_frequency == 'daily':
-                not_correct_agg = df[
-                    (df['count'] != 28) &
-                    (df['count'] != 30) &
-                    (df['count'] != 31)
-                    ]
-            # if len(not_correct_agg) > 0:
-            #     print('The following rows have not been correctly aggregated:')
-            #     print(not_correct_agg)
-
-        if self.frequency == 'runperiod':
-            if source_frequency in ('hourly', 'timestep'):
-                not_correct_agg = df[df['count'] != 8760 * rows_per_hour]
-            if source_frequency == 'daily':
-                not_correct_agg = df[df['count'] != 365]
-            if source_frequency == 'monthly':
-                not_correct_agg = df[df['count'] != 12]
-            if source_frequency == 'runperiod':
-                not_correct_agg = df[df['count'] != 1]
-            # if len(not_correct_agg) > 0:
-            #     print('The following rows have not been correctly aggregated:')
-            #     print(not_correct_agg)
-
-        try:
-            if len(not_correct_agg) > 0:
-                print('The following rows have not been correctly aggregated:')
-                print(not_correct_agg)
-                if name_export_rows_not_corr_agg is not None:
-                    not_correct_agg.to_excel(
-                        f'{name_export_rows_not_corr_agg}[source_freq-{source_frequency}[freq-{frequency}[Rows_not_corr_agg.xlsx')
-        except UnboundLocalError:
-            print('All rows have been correctly aggregated')
-
-        checkpoint = checkpoint + 1
+        not_fully_aggregated = table_stages.rows_not_fully_aggregated(df, frequency, source_frequency, rows_per_hour)
+        if not_fully_aggregated is None:
+            not_fully_aggregated = df.iloc[0:0]
+        self.rows_with_nan = rows_with_nan
+        self.rows_not_fully_aggregated = not_fully_aggregated
+        export_name = f'[source_freq-{source_frequency}[freq-{frequency}['
+        if len(rows_with_nan) > 0:
+            if verbose:
+                print('The following rows have no value (NaN) in some column, as those of the CSV files that lack '
+                      'outputs that other files have:')
+                print(rows_with_nan)
+            if name_export_rows_with_nan is not None:
+                rows_with_nan.to_excel(f'{name_export_rows_with_nan}{export_name}Rows_with_NaNs.xlsx')
+        if len(not_fully_aggregated) > 0:
+            if verbose:
+                print('The following rows do not aggregate the rows of a whole hour, day, month or year (as in run '
+                      'periods that do not cover whole ones); their column Count has the rows of each:')
+                print(not_fully_aggregated)
+            if name_export_rows_not_corr_agg is not None:
+                not_fully_aggregated.to_excel(f'{name_export_rows_not_corr_agg}{export_name}Rows_not_corr_agg.xlsx')
 
         if concatenated_csv_name is not None:
-            # df.to_excel(
-            #     f'{concatenated_csv_name}'
-            #     f'[freq-{frequency}'
-            #     f'[frequency_agg_func-{frequency_agg_func}'
-            #     f'[standard_outputs-{standard_outputs}'
-            #     f'[CSVconcatenated.xlsx'
-            # )
-            if drop_nan == True:
+            if drop_nan:
                 df = df.dropna(axis='columns', how='all')
                 df = df.dropna(axis='index', how='any')
-            df.to_csv(
-                f'{concatenated_csv_name}'
-                f'[srcfreq-{source_frequency}'
-                f'[freq-{frequency}'
-                f'[frequency_agg_func-{frequency_agg_func}'
-                f'[standard_outputs-{standard_outputs}'
-                f'[CSVconcatenated.csv'
-            )
-            try:
-                if len(rows_with_NaN) > 0:
-                    rows_with_NaN.to_csv(
-                        f'{concatenated_csv_name}'
-                        f'[srcfreq-{source_frequency}'
-                        f'[freq-{frequency}'
-                        f'[frequency_agg_func-{frequency_agg_func}'
-                        f'[standard_outputs-{standard_outputs}'
-                        f'[Rows_with_NaNs.csv'
-                    )
-            except UnboundLocalError:
-                print('No NaN has been found.')
-            try:
-                if len(not_correct_agg) > 0:
-                    not_correct_agg.to_csv(
-                        f'{concatenated_csv_name}'
-                        f'[srcfreq-{source_frequency}'
-                        f'[freq-{frequency}'
-                        f'[frequency_agg_func-{frequency_agg_func}'
-                        f'[standard_outputs-{standard_outputs}'
-                        f'[Rows_not_corr_agg.csv'
-                    )
-            except UnboundLocalError:
-                print('All rows have been correctly aggregated')
+            csv_name = (f'{concatenated_csv_name}[srcfreq-{source_frequency}[freq-{frequency}'
+                        f'[frequency_agg_func-{frequency_agg_func}[standard_outputs-{standard_outputs}[')
+            df.to_csv(f'{csv_name}CSVconcatenated.csv')
+            if len(rows_with_nan) > 0:
+                rows_with_nan.to_csv(f'{csv_name}Rows_with_NaNs.csv')
+            if len(not_fully_aggregated) > 0:
+                not_fully_aggregated.to_csv(f'{csv_name}Rows_not_corr_agg.csv')
             return
 
-        checkpoint = checkpoint + 1
-
-        # if len(rows_with_NaN) > 0 or len(not_correct_agg) > 0:
-        #     f = open(f'{concatenated_csv_name}[freq-{frequency}[frequency_agg_func-{frequency_agg_func}[standard_outputs-{standard_outputs}[Report.txt', "w+")
-        #     if len(rows_with_NaN) > 0:
-        #         f.write('The following rows have NaN values:\r\n')
-        #         dfAsString = rows_with_NaN.to_string(header=True, index=True)
-        #         f.write(dfAsString)
-        #     if len(not_correct_agg) > 0:
-        #         f.write('The following rows have not been correctly aggregate:\r\n')
-        #         dfAsString = not_correct_agg.to_string(header=True, index=True)
-        #         f.write(dfAsString)
-        #     f.close()
-
-        # df.to_excel('checkpoint_00.xlsx')
-
-        # Step: scanning zones for occupied_zone_list
-        # OpTempColumn = [i for i in df.columns if 'Zone Thermostat Operative Temperature [C](Hourly)' in i]
-        # if len(OpTempColumn) == 0:
-        #     OpTempColumn = [i for i in df.columns if 'Zone Operative Temperature [C](Hourly)' in i]
-
-        # occupied_zone_list = [i.split(' ')[0][:-5]
-        #                        for i
-        #                        in [i
-        #                              for i
-        #                              in df.columns
-        #                              if 'Zone Thermostat Operative Temperature [C](Hourly)' in i
-        #                              ]
-        #                        ]
-        # if len(occupied_zone_list) == 0:
-
-        df.columns = [i.upper() for i in df.columns]
-
-        #Step: scanning occupied zones
-        block_list = []
-
+        # Step: the zones of the model, and the columns named after them
         if idf_path is None:
             raise ValueError(
                 "Table needs idf_path, the path of one of the IDFs of the simulations, to find the zones of the "
                 "building: Table(..., idf_path='path/to/model.idf')."
             )
-        building = load_idf(idf_path)
+        if building is None:
+            building = load_idf(idf_path)
+        df, zones = table_stages.find_zones(df, building, block_zone_hierarchy)
+        zones.exclude(level_excluded_zones)
 
-        allzones = [i.Name for i in building.idfobjects['ZONE']]
+        # Step: the totals of each zone, the values of the blocks and of the building, and the units of the energy
+        df, zone_total_columns = table_stages.add_energy_totals(df, zones)
+        df = table_stages.add_level_values(df, zones, level, level_agg_func, normalised_energy_units)
+        df = table_stages.label_energy(df, zones, zone_total_columns, normalised_energy_units, energy_units_in_kwh,
+                                       verbose)
 
-        try:
-            spacelists = len(building.idfobjects['SPACELIST']) > 0
-        except KeyError:
-            # The IDDs before EnergyPlus 9.6 have no SpaceLists
-            spacelists = False
-
-        # The occupied zones, from the targets of the EMS of accim (one per occupied zone), and the columns of the
-        # outputs of the occupants whose names do not identify their zone, renamed after it (see _occupied_zones)
-        zone_names, renamed_columns = _occupied_zones(building, list(df.columns), spacelists)
-        df = _rename_and_merge_columns(df, renamed_columns)
-
-        if spacelists:
-            # A zone of one occupant instance placed through a SpaceList named like the Space Type of its space
-            # (OpenStudio) is named after its space; the other zones, such as those of several spaces, keep
-            # their names. The names are replaced in one pass, so that the name of a zone is not replaced within
-            # the name of another
-            occupied_zone_list = list(zone_names.values())
-            df.columns = _replace_names(
-                df.columns, {zone: name.upper() for zone, name in zone_names.items() if name.upper() != zone},
-                [zone.upper() for zone in allzones])
-        else:
-            # The zones whose names the columns contain (the longest, so that Block1:Zone1 is not found in the
-            # columns of Block1:Zone10)
-            column_zones = {_longest_name_in(col, allzones) for col in df.columns}
-            occupied_zone_list = [zone for zone in allzones if zone in column_zones]
-        # In a fixed order (that of the zones above), not that of a set, which changes from one Python session to another
-        occupied_zone_list = list(dict.fromkeys(occupied_zone_list))
-
-        hierarchy_dict = {}
-        if not(all(len(i.split(':')) == 2 for i in occupied_zone_list)):
-            # The zones whose names already have the pattern block:zone keep them (for instance, a zone of several
-            # spaces in a model with SpaceLists), so only the others need a block
-            zones_with_block = [i.upper() for i in occupied_zone_list if len(i.split(':')) == 2]
-            if block_zone_hierarchy is None:
-                print(
-                    'Regarding occupied zones, we have not found a clear hierarchical pattern of blocks and zones. '
-                    'The zones we have found are:'
-                )
-                print([i for i in occupied_zone_list if len(i.split(':')) != 2])
-                block_list = list(i.upper() for i in input('Please enter all Blocks separated by semicolon (;): ').split(';'))
-                hierarchy_dict = {}
-                for i in block_list:
-                    temp_zones = list(
-                        i.upper() for i in input(f'Please enter the zones for {i}, considering these cannot be at the same time in more than one block, separated by semicolon (;): ').split(';'))
-                    temp_dict = {i: temp_zones}
-                    hierarchy_dict.update(temp_dict)
-            else:
-                # hierarchy_dict = block_zone_hierarchy
-                hierarchy_dict = {i.upper(): [k.upper() for k in j] for i, j in block_zone_hierarchy.items()}
-            hierarchy_dict = {i: [k for k in j if k not in zones_with_block] for i, j in hierarchy_dict.items()}
-
-            # In one pass, so that the name of a zone is not replaced within the name of another, nor twice
-            df.columns = _replace_names(
-                df.columns, {j: i + '_' + j for i in hierarchy_dict for j in hierarchy_dict[i]},
-                zones_with_block + [name.upper() for name in zone_names.values()] + [zone.upper() for zone in allzones])
-
-            print('Finally, the occupied zones after renaming them following the pattern block_zone are:')
-            occupied_zone_list = list(zones_with_block)
-            for i in hierarchy_dict:
-                for j in hierarchy_dict[i]:
-                    occupied_zone_list.append(f'{i}:{j}')
-                    # print(f'{i}_{j}')
-
-        # if len(occupied_zone_list) == 0:
-        #     occupied_zone_list = [i.split(' ')[0][:-5]
-        #                     for i
-        #                     in [i
-        #                         for i
-        #                         in df.columns
-        #                         if 'Operative Temperature' in i
-        #                         ]
-        #                     ]
-        # occupied_zone_list = [i.split(' ')[0][:-5] for i in OpTempColumn]
-        occupied_zone_list = list(dict.fromkeys(occupied_zone_list))
-
-        # The name of each occupied zone in the columns, once named after its space and given its block, to find
-        # the outputs of its HVAC system and its floor area
-        zone_names_in_columns = {}
-        for zone, name in zone_names.items():
-            block = next((i for i in hierarchy_dict if name.upper() in hierarchy_dict[i]), None)
-            zone_names_in_columns[zone] = name if block is None else f'{block}:{name.upper()}'
-
-        # The zone of each column: the longest of the names of the zones in the columns that it contains (the
-        # occupied zones, as Table names them, and the other zones of the model), so that the columns of
-        # Block1:Zone10 are not taken for those of Block1:Zone1
-        column_zone_names = list(occupied_zone_list)
-        for zone in allzones:
-            name = zone_names_in_columns.get(zone.upper(), zone)
-            if name.upper() not in [i.upper() for i in column_zone_names]:
-                column_zone_names.append(name)
-        zones_of_columns = {}
-
-        def zone_of(column):
-            if column not in zones_of_columns:
-                zones_of_columns[column] = _longest_name_in(column, column_zone_names)
-            return zones_of_columns[column]
-
-        occBZlist_underscore = [i.replace(':', '_') for i in occupied_zone_list]
-
-        # Step: scanning zones for hvac_zone_list
-
-        hvac_zone_list = [i.Zone_or_ZoneList_Name for i in building.idfobjects['ZoneControl:Thermostat']]
-
-        hvac_zone_list = list(dict.fromkeys(hvac_zone_list))
-
-        # Step: scanning blocks for block_list
-        block_list = list(dict.fromkeys([i.split(':')[0] for i in occupied_zone_list]))
-
-        # Step: renaming all columns containing BlockX_ZoneY patterns to BlockX:ZoneY.
-        renamezonesdict = {}
-        for i in range(len(occBZlist_underscore)):
-            for j in df.columns:
-                if occBZlist_underscore[i].lower() in j.lower():
-                    temp = {j: j.replace(occBZlist_underscore[i], occupied_zone_list[i])}
-                    renamezonesdict.update(temp)
-
-        df = df.rename(columns=renamezonesdict)
-
-        # Step: converting jules to Wh if any
-        for i in df.columns:
-            if 'VRF OUTDOOR UNIT' in i and '[J]' in i:
-                df[i] = df[i] / 3600
-
-        renamedict = {}
-
-        for i in df.columns:
-            if 'VRF OUTDOOR UNIT' in i and '[J]' in i:
-                temp = {i: i.replace('[J]', '[W]')}
-                renamedict.update(temp)
-
-        df = df.rename(columns=renamedict)
-
-        # Step: generating total (heating+cooling) energy consumption columns
-        BZoutputDict = {
-            'VRF INDOOR UNIT': 'Total Energy Demand (Wh)',
-            'VRF OUTDOOR UNIT': 'Total Energy Consumption (Wh)'
-        }
-        # The zone of each of these columns, which are named after the zones of hvac_zone_list
-        zone_total_columns = {}
-        for output in BZoutputDict:
-            if any([output.lower() in i.lower() for i in df.columns]):
-                for block_zone in hvac_zone_list:
-                    # The columns of the zone have the name it has in Table
-                    zone_name = zone_names_in_columns.get(block_zone.upper(), block_zone)
-                    column = f'{block_zone}' + '_' + BZoutputDict[output] + ' (summed)_pymod'
-                    df[column] = df[
-                        [i for i in df.columns
-                         if (zone_of(i) or '').upper() == zone_name.upper() and output in i and '_pymod' not in i]
-                    ].sum(axis=1)
-                    zone_total_columns[column] = zone_name
-        # df.to_excel('checkpoint_01.xlsx')
-
-        # Step: generating block and or building summed or mean columns
-        outputdict = {
-            # 'Zone Thermostat Operative Temperature [C](Hourly)': 'Zone Thermostat Operative Temperature (°C)',
-            # 'Zone Operative Temperature [C](Hourly)': 'Zone Operative Temperature (°C)',
-            'Zone Operative Temperature': 'Zone Operative Temperature (°C)',
-            'Comfortable Hours_No Applicability': 'Comfortable Hours_No Applicability (h)',
-            'Comfortable Hours_Applicability': 'Comfortable Hours_Applicability (h)',
-            'Discomfortable Applicable Hot Hours': 'Discomfortable Applicable Hot Hours (h)',
-            'Discomfortable Applicable Cold Hours': 'Discomfortable Applicable Cold Hours (h)',
-            'Discomfortable Non Applicable Hot Hours': 'Discomfortable Non Applicable Hot Hours (h)',
-            'Discomfortable Non Applicable Cold Hours': 'Discomfortable Non Applicable Cold Hours (h)',
-            'Ventilation Hours': 'Ventilation Hours (h)',
-            'AFN Zone Infiltration Volume': 'AFN Zone Infiltration Volume (m3)',
-            'AFN Zone Infiltration Air Change Rate': 'AFN Zone Infiltration Air Change Rate (ach)',
-            'AFN Zone Ventilation Volume': 'AFN Zone Ventilation Volume (m3)',
-            'AFN Zone Ventilation Air Change Rate': 'AFN Zone Ventilation Air Change Rate (ach)',
-
-            'Cooling Coil Total Cooling Rate': 'Cooling Coil Total Cooling Rate (Wh)',
-            'Heating Coil Heating Rate': 'Heating Coil Heating Rate (Wh)',
-
-            # 'VRF Heat Pump Cooling Electricity Rate': 'VRF Heat Pump Cooling Electricity Rate (Wh)',
-            # 'VRF Heat Pump Heating Electricity Rate': 'VRF Heat Pump Heating Electricity Rate (Wh)',
-            'VRF Heat Pump Cooling Electricity Energy': 'VRF Heat Pump Cooling Electricity Energy (Wh)',
-            'VRF Heat Pump Heating Electricity Energy': 'VRF Heat Pump Heating Electricity Energy (Wh)',
-
-            'Coil': 'Total Energy Demand (Wh)',
-            'VRF OUTDOOR UNIT': 'Total Energy Consumption (Wh)',
-            'Zone Thermal Comfort Fanger Model PMV': 'PMV',
-            'Zone Thermal Comfort Fanger Model PPD': 'PPD (%)',
-            # Reported by the setpoints based on the PMV
-            pmv_index_columns.MEAN_AIR_TEMPERATURE: f'{pmv_index_columns.MEAN_AIR_TEMPERATURE} (°C)',
-            # The SET of Pierce and the cooling effect of ASHRAE 55 ('SET_Pierce (°C)'...; _of_output does not take
-            # the longer ones, such as 'Zone Thermal Comfort Pierce Model Standard Effective Temperature PMV', for
-            # 'Zone Thermal Comfort Pierce Model Standard Effective Temperature')
-            **indoor_adaptation.ENERGYPLUS_OUTPUTS,
-        }
-        outputdict_normalisation = {
-            'Zone Air Volume': 'Zone Air Volume (m3)',
-            'Zone Floor Area': 'Zone Floor Area (m2)',
-        }
-        # todo paper aqui
-        if level_excluded_zones is None:
-            print('The occupied zones are:')
-            print(occupied_zone_list)
-            print('The hvac zones zones are:')
-            print(hvac_zone_list)
-            level_excluded_zones = list(i for i in input('If you want to exclude some zones from level computations, please enter the names separated by semicolon (;), otherwise hit enter:').split(';'))
-        if len(level_excluded_zones) > 0:
-            if not(level_excluded_zones[0] == ''):
-                not_valid_zones = []
-                for i in level_excluded_zones:
-                    if i not in occupied_zone_list:
-                        not_valid_zones.append(i)
-                while len(not_valid_zones) > 0:
-                    print('The following excluded zones do not exist:')
-                    print(*not_valid_zones, sep='\n')
-                    print('The zones you can exclude from level computations are:')
-                    print(*occupied_zone_list, sep='\n')
-                    level_excluded_zones = [i for i in level_excluded_zones if i not in not_valid_zones]
-                    level_excluded_zones = list(i for i in input('If you want to exclude some zones from level computations, please enter the names separated by semicolon (;), otherwise hit enter:').split(';'))
-                    not_valid_zones = []
-                    for i in level_excluded_zones:
-                        if i not in occupied_zone_list:
-                            not_valid_zones.append(i)
-
-        if len(level_excluded_zones) == 0:
-            print('No zones have been excluded from level computations.')
-        elif len(level_excluded_zones) == 1:
-            if level_excluded_zones[0] == '':
-                level_excluded_zones = []
-                print('No zones have been excluded from level computations.')
-
-        # The columns of a block are those of its zones (and those of no zone that contain the name of the block,
-        # the longest, so that the columns of Block10 are not taken for those of Block1), and the columns of the
-        # excluded zones are those of these zones
-        def in_block(column, block):
-            zone = zone_of(column)
-            if zone is None:
-                return (_longest_name_in(column, block_list) or '').upper() == block.upper()
-            return ':' in zone and zone.split(':')[0].upper() == block.upper()
-
-        excluded_zones = [i.upper() for i in level_excluded_zones]
-
-        def excluded(column):
-            zone = zone_of(column)
-            return zone is not None and zone.upper() in excluded_zones
-
-        if normalised_energy_units:
-            for output in outputdict_normalisation:
-                if any('block' in i for i in level):
-                    for block in block_list:
-                        df[f'{block}' + '_Total_' + outputdict_normalisation[output] + ' (summed)_pymod'] = df[
-                            [i for i in df.columns if
-                             in_block(i, block) and _of_output(i, output) and '_pymod' not in i.lower() and not excluded(i)]
-                        ].sum(axis=1)
-                if any('building' in i for i in level):
-                    df['Building_Total_' + outputdict_normalisation[output] + ' (summed)_pymod'] = df[
-                        [i for i in df.columns if _of_output(i, output) and '_pymod' not in i.lower() and not excluded(i)]
-                    ].sum(axis=1)
-
-        if any('block' in i for i in level):
-            for block in block_list:
-                for output in outputdict:
-                    if any(_of_output(i, output) for i in df.columns):
-                        if any('sum' in j for j in level_agg_func):
-                            df[f'{block}' + '_Total_' + outputdict[output] + ' (summed)_pymod'] = df[
-                                [i for i in df.columns if in_block(i, block) and _of_output(i, output) and '_pymod' not in i.lower() and not excluded(i)]
-                            ].sum(axis=1)
-                        if any('mean' in j for j in level_agg_func):
-                            df[f'{block}' + '_Total_' + outputdict[output] + ' (mean)_pymod'] = df[
-                                [i for i in df.columns
-                                 if in_block(i, block) and _of_output(i, output) and '_pymod' not in i.lower()
-                                 and not excluded(i)]
-                            ].mean(axis=1)
-        if any('building' in i for i in level):
-            for output in outputdict:
-                if any(_of_output(i, output) for i in df.columns):
-                    if any('sum' in j for j in level_agg_func):
-                        df['Building_Total_' + outputdict[output] + ' (summed)_pymod'] = df[
-                            [i for i in df.columns if _of_output(i, output) and '_pymod' not in i.lower() and not excluded(i)]].sum(axis=1)
-                    if any('mean' in j for j in level_agg_func):
-                        df['Building_Total_' + outputdict[output] + ' (mean)_pymod'] = df[
-                            [i for i in df.columns if _of_output(i, output) and '_pymod' not in i.lower() and not excluded(i)]].mean(axis=1)
-
-        # The block and building values of the outputs of the zones of the setpoints based on the PMV and of the
-        # optional outputs of the ACCIS, named as with rename_cols (see pmv_index_columns.zone_columns and
-        # optional_output_columns.zone_columns)
-        zone_output_columns = pmv_index_columns.zone_columns(df.columns, zone_of, occupied_zone_list)
-        zone_output_columns.update(optional_output_columns.zone_columns(df.columns, zone_of, occupied_zone_list))
-        df = _add_zone_output_levels(df, zone_output_columns, level, level_agg_func, block_list, in_block, excluded)
-
-        # df.to_excel('checkpoint_02.xlsx')
-
-        # Step: renaming energy units (not the outputs in W that are not energy rates, such as the corrected activity
-        # level of the ePMV, in W/person)
-        power_outputs = [name.upper() for name in pmv_index_columns.power_outputs()]
-        renamedict = {}
-        for i in df.columns:
-            if '[W]' in i and not any(name in i.upper() for name in power_outputs):
-                temp = {i: i.replace('[W]', '(Wh)')}
-                renamedict.update(temp)
-        df = df.rename(columns=renamedict)
-
-        if normalised_energy_units:
-            if energy_units_in_kwh:
-                energy_units = '(kWh/m2)'
-            else:
-                energy_units = '(Wh/m2)'
-        else:
-            if energy_units_in_kwh:
-                energy_units = '(kWh)'
-            else:
-                energy_units = '(Wh)'
-
-        # Step: normalising energy units if requested
-        if normalised_energy_units:
-            # The energy of each zone (its zone totals, and the columns of the zone) is divided by the floor area
-            # of the zone, the EMS output named after the zone
-            zone_floor_areas = {}
-            for i in df.columns:
-                if 'Zone Floor Area'.upper() in i.upper() and '_pymod' not in i.lower() and zone_of(i) is not None:
-                    zone_floor_areas.setdefault(zone_of(i).upper(), i)
-            not_normalised = []
-            # The block and building totals of the simulations without floor areas (the EMS outputs Zone Floor
-            # Area of AddAccis), such as those of the setpoints based on the PMV, whose total floor area is 0
-            without_floor_area = []
-
-            def per_area(column, area_column):
-                area = df[area_column].where(df[area_column] > 0)
-                if area.isna().any():
-                    without_floor_area.append(column)
-                return df[column] / area
-
-            for i in df.columns:
-                if '(Wh)' in i or '(WH)' in i:
-                    if i in zone_total_columns or not (i.endswith('_pymod') or 'WHOLE BUILDING' in i.upper()):
-                        zone = zone_total_columns.get(i, zone_of(i))
-                        if zone is not None and zone.upper() in zone_floor_areas:
-                            df[i] = df[i] / df[zone_floor_areas[zone.upper()]]
-                        else:
-                            not_normalised.append(i)
-                    for k in block_list:
-                        if k + '_Total_' in i:
-                            df[i] = per_area(i, [i for i in df.columns
-                                                 if 'Zone Floor Area'.upper() in i.upper()
-                                                 and k.lower() + '_Total_'.lower() in i.lower()][0])
-                    if 'Building_Total_' in i:
-                        df[i] = per_area(i, [i for i in df.columns
-                                             if 'Zone Floor Area'.upper() in i.upper()
-                                             and 'Building_Total_'.lower() in i.lower()][0])
-                    if any('building' in x for x in level):
-                        # try:
-                        if 'Whole Building:Facility Total HVAC Electricity Demand Rate'.upper() in i.upper():
-                            df[i] = per_area(i, [i for i in df.columns if 'Zone Floor Area'.upper() in i.upper() and 'Building_Total_'.lower() in i.lower()][0])
-                        # except IndexError:
-                        #     try:
-                        #         if 'Whole Building Facility Total HVAC Electricity Demand Rate' in i:
-                        #             df[i] = df[i] / df[
-                        #                 [i for i in df.columns
-                        #                  if 'Zone Floor Area' in i
-                        #                  and 'Building_Total_'.lower() in i.lower()][0]]
-                        #     except IndexError:
-                        #         print('Facility Total HVAC Electricity Demand Rate has not been computed in normalisez energy consumption.')
-            if not_normalised:
-                print('The following energy columns have not been divided by a floor area, because their zone or its '
-                      'floor area has not been found, so they are not per m2 although their units say so:')
-                print(*not_normalised, sep='\n')
-            if without_floor_area:
-                print('The following block and building totals of energy have no value (NaN) in the simulations '
-                      'without the floor areas of the zones (the EMS outputs Zone Floor Area of AddAccis), such as '
-                      'those of the setpoints based on the PMV; make the table with normalised_energy_units=False to '
-                      'have their energy:')
-                print(*dict.fromkeys(without_floor_area), sep='\n')
-
-        # df.to_excel('checkpoint_03-0.xlsx')
-
-        # Step: converting Wh to kWh if requested
-        if energy_units_in_kwh:
-            for col in df.columns:
-                if '(Wh)'.upper() in col.upper():
-                    df[col] = df[col] / 1000
-
-        # df.to_excel('checkpoint_03-1.xlsx')
-
-        energy_units_dict = {}
-        for i in df.columns:
-            if '(Wh)'.upper() in i.upper():
-                temp = {i: i.replace('(Wh)', energy_units)}
-                energy_units_dict.update(temp)
-        df = df.rename(columns=energy_units_dict)
-
-        # df.to_excel('checkpoint_03-2.xlsx')
-
-        # Step: removing '_pymod' from columns
-        df = df.set_axis(
-            labels=[c[:-6] if c.endswith('_pymod') else c for c in df],
-            axis=1,
-        )
-
-        # Step: splitting and managing column names
-        fixed_columns_orig = [
-            'Model',
-            'ComfStand',
-            'CAT',
-            'ComfMod',
-            'HVACmode',
-            'VentCtrl',
-            'VSToffset',
-            'MinOToffset',
-            'MaxWindSpeed',
-            'ASTtol',
-            'NameSuffix',
-            'EPW'
-        ]
-        fixed_columns = [i.upper() for i in fixed_columns_orig]
-
-        # The fields of the names of the simulations (see _name_fields)
-        name_fields = {source: _name_fields(source) for source in df['SOURCE'].unique()}
-        df[fixed_columns] = pd.DataFrame([name_fields[source] for source in df['SOURCE']], index=df.index,
-                                         columns=fixed_columns)
-
-        # df['Model'] = df['Model'].str[:-6]
-        # df['ComfStand'] = df['ComfStand'].str[3:]
-        # df['Category'] = df['Category'].str[3:]
-        # df['ComfMod'] = df['ComfMod'].str[3:]
-        # df['HVACmode'] = df['HVACmode'].str[3:]
-        # df['VentCtrl'] = df['VentCtrl'].str[3:]
-        # df['VSToffset'] = df['VSToffset'].str[3:]
-        # df['MinOToffset'] = df['MinOToffset'].str[3:]
-        # df['MaxWindSpeed'] = df['MaxWindSpeed'].str[3:]
-        # df['ASTtol'] = df['ASTtol'].str[3:]
-        df['EPW'] = df['EPW'].str[:-4]
-        df['SOURCE'] = df['SOURCE'].str[:-4]
-
-        # Step: splitting EPW names if requested
-        self.split_epw_names = split_epw_names
-
-        if split_epw_names:
-            cols_epw_base = [
-                'EPW_Country_name',
-                'EPW_City_or_subcountry',
-                'EPW_Scenario-Year'
-            ]
-            df[cols_epw_base] = df['EPW'].str.split('_', expand=True)
-            try:
-                cols_epw_ext = [
-                    'EPW_Scenario',
-                    'EPW_Year',
-                ]
-                df[cols_epw_ext] = df['EPW_Scenario-Year'].str.split('-', expand=True)
-            except ValueError:
-                print('All CSVs are for present scenario.')
-                df['EPW_Scenario'] = 'Present'
-                df['EPW_Year'] = 'Present'
-            df.EPW_Year = df.EPW_Year.fillna(value='Present')
-
-        df = df.set_index([pd.RangeIndex(len(df))])
-
-        if drop_nan == True:
+        # Step: the columns of the simulations (the fields of their names) and of the dates
+        df = table_stages.add_name_columns(df, split_epw_names)
+        df = df.reset_index(drop=True)
+        if drop_nan:
             df = df.dropna(axis='columns', how='all')
             df = df.dropna(axis='index', how='any')
-            # df = df.set_index([pd.RangeIndex(len(df))])
-            df = df.reset_index()
-            df = df.drop(columns=['index'])
+            df = df.reset_index(drop=True)
+        df = table_stages.tidy_dates(df, frequency)
+        df = table_stages.order_and_name_columns(df, source_frequency, split_epw_names)
 
-        # Step: do not know what it is this for
-        frequency_dict = {
-            'monthly': ['MONTH'],
-            'daily': ['DAY', 'MONTH'],
-            'hourly': ['DAY', 'MONTH', 'HOUR'],
-            'timestep': ['DAY', 'MONTH', 'HOUR', 'MINUTE']
-        }
-        if self.frequency != 'runperiod':
-            for i in frequency_dict[self.frequency]:
-                for j in range(len(df)):
-                    if df.loc[j, i] is None:
-                        df.loc[j, i] = str(int((int(df.loc[j - 1, i]) + int(df.loc[j + 1, i])) / 2))
-                    # if df.loc[j, i] == '':
-                    if len(str(df.loc[j, i])) == 0:
-                        df.loc[j, i] = str(int((int(df.loc[j - 1, i]) + int(df.loc[j + 1, i])) / 2))
-
-                df[i] = df[i].astype(str).str.pad(width=2, side='left', fillchar='0')
-
-        df = df.set_index([pd.RangeIndex(len(df))])
-
-        # df['Hour_mod'] = df['HOUR'].copy()
-        if 'hourly' in self.frequency:
-            df['HOUR'] = (pd.to_numeric(df['HOUR']) - 1).astype(str).str.pad(width=2, side='left', fillchar='0')
-        elif 'timestep' in self.frequency:
-            # The hour that each timestep is part of: EnergyPlus labels the timesteps with their end, so those that end
-            # an hour (minute 00, such as 01:00) are the last ones of the hour before (before, those that do not end an
-            # hour, such as 00:10, got the hour -1)
-            ends_an_hour = pd.to_numeric(df['MINUTE'], errors='coerce').fillna(0) == 0
-            df['HOUR'] = (pd.to_numeric(df['HOUR']) - ends_an_hour.astype(int)).astype(str).str.pad(
-                width=2, side='left', fillchar='0')
-        # df['Hour_mod'] = df['Hour_mod'].str.replace('.0', '').str.pad(width=2, side='left', fillchar='0')
-        # df['HOUR'] = df['Hour_mod']
-
-        # todo test timestep
-        if 'monthly' in self.frequency:
-            df['MONTH'] = df['MONTH'].astype(str)
-            # df['Date/Time'] = df['MONTH']
-        if 'daily' in self.frequency:
-            df[['DAY', 'MONTH']] = df[['DAY', 'MONTH']].astype(str)
-            # df['Date/Time'] = df[['DAY', 'MONTH']].agg('/'.join, axis=1)
-        if 'hourly' in self.frequency:
-            df[['DAY', 'MONTH', 'HOUR']] = df[['DAY', 'MONTH', 'HOUR']].astype(str)
-            # df['Date/Time'] = df[['DAY', 'MONTH']].agg('/'.join, axis=1) + ' ' + df['HOUR'] + ':00'
-        # if 'timestep' in self.frequency:
-        #     df[['DAY', 'MONTH', 'HOUR', 'MINUTE']] = df[['DAY', 'MONTH', 'HOUR', 'MINUTE']].astype(str)
-        #     df['Date/Time'] = (df[['DAY', 'MONTH']].agg('/'.join, axis=1) +
-        #                             ' ' +
-        #                             df[['HOUR', 'MINUTE']].agg(':'.join, axis=1))
-
-        df = df.set_index([pd.RangeIndex(len(df))])
-
-        # Step: managing EPW names if requested
-        # if manage_epw_names:
-        #     rcpdict = {
-        #         'Present': ['Presente', 'Actual', 'Present', 'Current'],
-        #         'RCP2.6': ['RCP2.6', 'RCP26'],
-        #         'RCP4.5': ['RCP4.5', 'RCP45'],
-        #         'RCP6.0': ['RCP6.0', 'RCP60'],
-        #         'RCP8.5': ['RCP8.5', 'RCP85']
-        #     }
-        #
-        #     rcp = []
-        #     for i in rcpdict:
-        #         for j in range(len(rcpdict[i])):
-        #             rcp.append(rcpdict[i][j])
-        #
-        #     rcp_present = []
-        #     for i in rcpdict['Present']:
-        #         rcp_present.append(i)
-        #
-        #     df['EPW_mod'] = df['EPW'].str.split('_')
-        #
-        #     for i in range(len(df['EPW_mod'])):
-        #         for j in df.loc[i, 'EPW_mod']:
-        #             if len(j) == 2:
-        #                 df.loc[i, 'EPW_CountryCode'] = j
-        #             else:
-        #                 df.loc[i, 'EPW_CountryCode'] = np.nan
-        #
-        #             for k in rcpdict:
-        #                 for m in range(len(rcpdict[k])):
-        #                     if j in rcpdict[k][m]:
-        #                         df.loc[i, 'EPW_Scenario'] = k
-        #                     else:
-        #                         df.loc[i, 'EPW_Scenario'] = np.nan
-        #
-        #         df.loc[i, 'EPW_Year'] = np.nan
-        #
-        #
-        # if manage_epw_names:
-        #     for i in range(len(df['EPW_mod'])):
-        #         for j in df.loc[i, 'EPW_mod']:
-        #             if j in rcp_present:
-        #                 df.loc[i, 'EPW_Year'] = 'Present'
-        #             elif j in rcp:
-        #                 continue
-        #             elif j.isnumeric():
-        #                 df.loc[i, 'EPW_Year'] = int(j)
-        #             elif len(j) == 2:
-        #                 continue
-        #             else:
-        #                 df.loc[i, 'EPW_City_or_subcountry'] = j.capitalize()
-        #
-        #     df = df.drop(['EPW_mod'], axis=1)
-
-        # Step: re-ordering the columns
-        # cols = df.columns.tolist()
-        #
-        # if self.frequency == 'runperiod':
-        #     # this 1 is Source
-        #     freq_extension = 1
-        # else:
-        #     freq_extension = 1 + len(frequency_dict[self.frequency])
-        #
-        # if split_epw_names:
-        #     epw_extension = 5
-        # else:
-        #     epw_extension = 0
-        #
-        # if self.frequency == 'runperiod':
-        #     adj_extension = -3
-        # if self.frequency == 'monthly':
-        #     adj_extension = -4
-        # if self.frequency == 'daily':
-        #     adj_extension = -5
-        # if self.frequency == 'hourly':
-        #     adj_extension = -6
-        #
-        # # if source_frequency == 'daily':
-        # #     adj_source_freq = 5
-        # # else:
-        # #     adj_source_freq = 0
-        #
-        # # the 2 is for Date/Time and MONTH/DAY
-        # temp_num = -(len(fixed_columns) + 2 + freq_extension + epw_extension + adj_extension)
-        # cols = cols[temp_num:] + cols[:temp_num]
-        # # cols = cols[5:] + cols[:5]
-        # df = df[cols]
-
-        # num_cols = df._get_numeric_data().columns.to_list()
-        # num_cols.remove('count')
-        # num_cols = sorted(num_cols)
-
-        cols_model = ['SOURCE'] + [i.upper() for i in fixed_columns] + ['COUNT']
-
-        cols_date = aggregation_list_first.copy()
-        cols_date = [i.upper() for i in cols_date]
-        cols_date.remove('SOURCE')
-
-        if split_epw_names:
-            cols_cat = cols_model + cols_epw_base + cols_epw_ext + cols_date
-        else:
-            cols_cat = cols_model + cols_date
-
-        cols_num = [i for i in df.columns if i not in cols_cat]
-        # cols_num = cols_num[1:] + cols_num[:1]
-
-        df = df[cols_cat + cols_num]
-
-        # Step: scanning data structure
-        # temp_df_datastr = df.copy()
-        # temp_df_datastr = temp_df_datastr[fixed_columns]
-        # mindex = pd.MultiIndex.from_frame(temp_df_datast)
-
-        # data_structure_dict = {}
-        # temp_df_datastr = df.copy()
-        # for i in list(dict.fromkeys(df['Model'])):
-        #     temp_dict =
-        #     temp_df_datastr = temp_df_datastr[temp_df_datastr['Model'].str.isin([i])]
-        #     for j in list(dict.fromkeys(temp_df_datastr['ComfStand'])):
-
-        # if split_epw_names:
-        #     df = df[cols_model+cols_epw_base+cols_epw_ext+cols_date+num_cols]
-        # else:
-        #     df = df[cols_model+cols_date+num_cols]
-
-        df = df.set_index([pd.RangeIndex(len(df))])
-
-        self.rename_cols = rename_cols
-
-        # The columns of accim (the parts of the names of the simulations, and the date) get their names whatever
-        # rename_cols is (before, Table(rename_cols=False) stopped with KeyError: 'Model'); rename_cols renames the
-        # outputs of EnergyPlus
-        accim_cols_renamed = {'SOURCE': 'Source', 'COUNT': 'Count'}
-        accim_cols_renamed.update({i.upper(): i for i in fixed_columns_orig})
-        accim_cols_renamed.update({i.upper(): i.capitalize() for i in cols_date})
-        df = df.rename(columns=accim_cols_renamed)
-
+        # Step: the names of the outputs (the columns of accim have theirs whatever rename_cols is)
         if rename_cols:
-            renaming_criteria_bz = {
-                'EMS:Comfortable Hours_No Applicability': 'Comfortable Hours_No Applicability (h)',
-                'EMS:Comfortable Hours_Applicability': 'Comfortable Hours_Applicability (h)',
-                'EMS:Discomfortable Applicable Hot Hours': 'Discomfortable Applicable Hot Hours (h)',
-                'EMS:Discomfortable Applicable Cold Hours': 'Discomfortable Applicable Cold Hours (h)',
-                'EMS:Discomfortable Non Applicable Hot Hours': 'Discomfortable Non Applicable Hot Hours (h)',
-                'EMS:Discomfortable Non Applicable Cold Hours': 'Discomfortable Non Applicable Cold Hours (h)',
-                'Zone Air Volume': 'Zone Air Volume (m3)',
-                'Zone Floor Area': 'Zone Floor Area (m2)',
-                'EMS:Ventilation Hours': 'Ventilation Hours (h)',
-                f'AFN Zone Infiltration Volume [m3]({SFdict[source_frequency]})': 'AFN Zone Infiltration Volume (m3)',
-                f'AFN Zone Infiltration Air Change Rate [ach]({SFdict[source_frequency]})': 'AFN Zone Infiltration Air Change Rate (ach)',
-                f'AFN Zone Ventilation Volume [m3]({SFdict[source_frequency]})': 'AFN Zone Ventilation Volume (m3)',
-                f'AFN Zone Ventilation Air Change Rate [ach]({SFdict[source_frequency]})': 'AFN Zone Ventilation Air Change Rate (ach)',
-                # f'Zone Thermostat Operative Temperature [C]({SFdict[source_frequency]})': 'Zone Thermostat Operative Temperature (°C)',
-                f'Zone Operative Temperature [C]({SFdict[source_frequency]})': 'Zone Operative Temperature (°C)',
-                'Zone Operative Temperature': 'Zone Operative Temperature (°C)',
-                f'{pmv_index_columns.MEAN_AIR_TEMPERATURE} [C]({SFdict[source_frequency]})':
-                    f'{pmv_index_columns.MEAN_AIR_TEMPERATURE} (°C)',
-                f'Zone Thermal Comfort CEN 15251 Adaptive Model Running Average Outdoor Air Temperature [C]({SFdict[source_frequency]})':
-                    'EN16798-1 Running mean outdoor temperature (°C)',
-                f'Zone Thermal Comfort ASHRAE 55 Adaptive Model Running Average Outdoor Air Temperature [C]({SFdict[source_frequency]})':
-                    'ASHRAE 55 Running mean outdoor temperature (°C)',
-                'AHST_Sch': 'AHST_Sch',
-                'ACST_Sch': 'ACST_Sch',
-                'VRF Heat Pump Cooling Electricity Energy': 'Cooling Energy Consumption',
-                'VRF Heat Pump Heating Electricity Energy': 'Heating Energy Consumption',
-                'Heating Coil Heating Rate': 'Heating Energy Demand',
-                'Cooling Coil Total Cooling Rate': 'Cooling Energy Demand',
-                'Zone Thermal Comfort Fanger Model PMV': 'PMV',
-                'Zone Thermal Comfort Fanger Model PPD': 'PPD (%)',
-                # The SET of Pierce and the cooling effect of ASHRAE 55 ('Block1:Zone1_SET_Pierce (°C)'...), the
-                # longer names after the shorter ones that they contain
-                **dict(sorted(indoor_adaptation.ENERGYPLUS_OUTPUTS.items(), key=lambda item: len(item[0]))),
-            }
+            df = table_stages.rename_outputs(df, zones, source_frequency,
+                                             table_stages.energy_units(normalised_energy_units, energy_units_in_kwh))
 
-            renaming_criteria = {
-                # 'Date/Time',
-                f'Environment:Site Outdoor Air Drybulb Temperature [C]({SFdict[source_frequency]})':
-                    'Site Outdoor Air Drybulb Temperature (°C)',
-                f'Environment:Site Wind Speed [m/s]({SFdict[source_frequency]})': 'Site Wind Speed (m/s)',
-                f'Environment:Site Outdoor Air Relative Humidity [%]({SFdict[source_frequency]})':
-                    'Site Outdoor Air Relative Humidity (%)',
-                f'EMS:Comfort Temperature [C]({SFdict[source_frequency]})': 'Comfort Temperature (°C)',
-                f'EMS:Adaptive Cooling Setpoint Temperature [C]({SFdict[source_frequency]})': 'Adaptive Cooling Setpoint Temperature (°C)',
-                f'EMS:Adaptive Heating Setpoint Temperature [C]({SFdict[source_frequency]})': 'Adaptive Heating Setpoint Temperature (°C)',
-                f'EMS:Adaptive Cooling Setpoint Temperature_No Tolerance [C]({SFdict[source_frequency]})':
-                    'Adaptive Cooling Setpoint Temperature_No Tolerance (°C)',
-                f'EMS:Adaptive Heating Setpoint Temperature_No Tolerance [C]({SFdict[source_frequency]})':
-                    'Adaptive Heating Setpoint Temperature_No Tolerance (°C)',
-                f'EMS:Ventilation Setpoint Temperature [C]({SFdict[source_frequency]})': 'Ventilation Setpoint Temperature (°C)',
-                f'EMS:Minimum Outdoor Temperature for ventilation [C]({SFdict[source_frequency]})':
-                    'Minimum Outdoor Temperature for ventilation (°C)',
-                'Whole Building:Facility Total HVAC Electricity Demand Rate':
-                    'Whole Building Facility Total HVAC Electricity Demand Rate',
+        # Step: the variables whose values differ between the rows, which can be gathered or compared
+        available_vars_to_gather = table_stages.variables_to_gather(frequency, split_epw_names)
+        cols_to_clean, cols_for_multiindex, suggested_vars_dict = [], [], {}
+        for variable in available_vars_to_gather:
+            if len(df) and _varies(df[variable]):
+                cols_for_multiindex.append(variable)
+                suggested_vars_dict[variable] = list(dict.fromkeys(df[variable]))
+            else:
+                cols_to_clean.append(variable)
 
-            }
-
-            all_cols_renamed = {}
-
-            for col in df.columns:
-                for crit in renaming_criteria_bz:
-                    if '(summed)' not in col and '(mean)' not in col:
-                        if crit.upper() in col.upper():
-                            # The zone of the column, if it is occupied
-                            block_zone = zone_of(col)
-                            if block_zone in occupied_zone_list:
-                                if energy_units.upper() in col.upper():
-                                    temp = {col: block_zone + '_' + renaming_criteria_bz[crit] + ' ' + energy_units}
-                                    all_cols_renamed.update(temp)
-                                else:
-                                    temp = {col: block_zone + '_' + renaming_criteria_bz[crit]}
-                                    all_cols_renamed.update(temp)
-
-            for col in df.columns:
-                for crit in renaming_criteria:
-                    if '(summed)'.upper() not in col and '(mean)' not in col:
-                        if crit.upper() in col.upper():
-                            if energy_units.upper() in col.upper():
-                                temp = {col: renaming_criteria[crit] + ' ' + energy_units}
-                                all_cols_renamed.update(temp)
-                            else:
-                                temp = {col: renaming_criteria[crit]}
-                                all_cols_renamed.update(temp)
-
-            renaming_criteria_block = {
-                'VRF Heat Pump Cooling Electricity Energy': 'Cooling Energy Consumption',
-                'VRF Heat Pump Heating Electricity Energy': 'Heating Energy Consumption',
-                'Heating Coil Heating Rate': 'Heating Energy Demand',
-                'Cooling Coil Total Cooling Rate': 'Cooling Energy Demand'
-            }
-
-            for col in df.columns:
-                for crit in renaming_criteria_block:
-                    for block in block_list:
-                        if block.upper() + '_Total_'.upper() + crit.upper() in col.upper():
-                            if '(summed)' in col:
-                                temp = {col: f'{block}_Total_{renaming_criteria_block[crit]} {energy_units} (summed)'}
-                                all_cols_renamed.update(temp)
-                            elif '(mean)' in col:
-                                temp = {col: f'{block}_Total_{renaming_criteria_block[crit]} {energy_units} (mean)'}
-                                all_cols_renamed.update(temp)
-                    if 'Building_Total_'.upper() + crit.upper() in col.upper():
-                        if '(summed)' in col:
-                            temp = {col: f'Building_Total_{renaming_criteria_block[crit]} {energy_units} (summed)'}
-                            all_cols_renamed.update(temp)
-                        if '(mean)' in col:
-                            temp = {col: f'Building_Total_{renaming_criteria_block[crit]} {energy_units} (mean)'}
-                            all_cols_renamed.update(temp)
-
-            # The outputs of the zones of the setpoints based on the PMV ('EMS:APMV_BLOCK1:ZONE1 [](HOURLY)' is
-            # 'Block1:Zone1_aPMV'; see pmv_index_columns.zone_columns), and the optional outputs of the ACCIS
-            # ('EMS:ATHB_PMV_BLOCK1:ZONE1 [](HOURLY)' is 'Block1:Zone1_ATHB_PMV', and 'EMS:TOUT_METRIC [C](HOURLY)' is
-            # 'Tout_metric (°C)'; see optional_output_columns)
-            for found_columns in (pmv_index_columns.zone_columns(df.columns, zone_of, occupied_zone_list),
-                                  optional_output_columns.zone_columns(df.columns, zone_of, occupied_zone_list)):
-                all_cols_renamed.update({column: f'{zone}_{name}'
-                                         for column, (zone, name, _) in found_columns.items()})
-            all_cols_renamed.update(optional_output_columns.other_columns(df.columns))
-
-            df = df.rename(columns=all_cols_renamed)
-
-        # dropping Operative temperature columns which are 0 for all rows or nan
-        # optemp_df = df.filter(regex='Operative Temperature')
-        # optemp_to_drop = []
-        # optemp_to_drop.extend(optemp_df.columns[optemp_df.isna().any()].tolist())
-        # for i in optemp_df.columns:
-        #     if (optemp_df[i] == 0).all():
-        #         optemp_to_drop.append(i)
-        # df = df.drop(optemp_to_drop, axis=1)
-
-        available_vars_to_gather = [
-            'Model',
-            'ComfStand',
-            'CAT',
-            'ComfMod',
-            'HVACmode',
-            'VentCtrl',
-            'VSToffset',
-            'MinOToffset',
-            'MaxWindSpeed',
-            'ASTtol',
-            'NameSuffix',
-            'EPW'
-        ]
-
-        if split_epw_names:
-            available_vars_to_gather.extend([
-                'EPW_Country_name',
-                'EPW_City_or_subcountry',
-                'EPW_Scenario-Year',
-                'EPW_Scenario',
-                'EPW_Year'
-            ])
-            available_vars_to_gather.remove('EPW')
-
-        if frequency == 'monthly':
-            available_vars_to_gather.extend(['Month'])
-        if frequency == 'daily':
-            available_vars_to_gather.extend(['Month', 'Day'])
-        if frequency == 'hourly':
-            available_vars_to_gather.extend(['Month', 'Day', 'Hour'])
-
-
-
-        # todo Step: remove PMV-PPD columns if the column only have null values
-
-        # df = df.round(decimals=2)
-
-        cols_to_clean = []
-        cols_for_multiindex = []
-        suggested_vars_dict = {}
-
-        for i in available_vars_to_gather:
-            try:
-                if (df[i][0] == df[i]).all():
-                    cols_to_clean.append(i)
-                elif len(list(set([j for j in df[i]]))) == 2 and (('_X' in list(set([j for j in df[i]]))[0]) or ('_X' in list(set([j for j in df[i]]))[1])):
-                    cols_to_clean.append(i)
-                else:
-                    cols_for_multiindex.append(i)
-                    suggested_vars_dict.update({i: list(dict.fromkeys(df[i]))})
-            except KeyError:
-                if (df[i][0] == df[i]).all():
-                    cols_to_clean.append(i)
-                elif len(list(set([j for j in df[i]]))) == 2 and (('_X' in list(set([j for j in df[i]]))[0]) or ('_X' in list(set([j for j in df[i]]))[1])):
-                    cols_to_clean.append(i)
-                else:
-                    cols_for_multiindex.append(i)
-                    suggested_vars_dict.update({i: list(dict.fromkeys(df[i]))})
-
-        checkpoint += 1
-
-        self.hvac_zone_list = hvac_zone_list
-        self.occupied_zone_list = occupied_zone_list
+        self.hvac_zone_list = zones.hvac
+        self.occupied_zone_list = zones.occupied
         self.available_vars_to_gather = available_vars_to_gather
-        self.block_list = block_list
+        self.block_list = zones.blocks
         self.df = df
         self.df_backup = df
-
-        self.frequency = frequency
-
         self.cols_to_clean = cols_to_clean
         self.cols_for_multiindex = cols_for_multiindex
         self.suggested_vars_dict = suggested_vars_dict
@@ -1978,17 +587,13 @@ class Table:
             # that the files of the other tables do not change)
             from accim.data.postprocessing.long_term_discomfort import table_indicators
 
-            self.long_term_indicators = table_indicators(df, occupied_zone_list)
+            self.long_term_indicators = table_indicators(df, zones.occupied)
 
         if indoor_adaptation_indicators:
-            # The indicators of the adaptation to the indoor climate of each simulation (block F, task F3), only in
-            # the tables that ask for them; the zone of each column is that of the table
-            self.indoor_adaptation_indicators = indoor_adaptation.table_indicators(df, occupied_zone_list,
-                                                                                   zone_of=zone_of)
-
-        # df.to_excel('checkpoint_04.xlsx')
-
-        # todo pop up when process ends; by default True
+            # The indicators of the adaptation to the indoor climate of each simulation, only in the tables that ask
+            # for them; the zone of each column is that of the table
+            self.indoor_adaptation_indicators = indoor_adaptation.table_indicators(df, zones.occupied,
+                                                                                   zone_of=zones.zone_of)
 
     #: The attributes of a table that its JSON file shows (see save), in this order
     _JSON_ATTRIBUTES = (
@@ -2106,8 +711,8 @@ class Table:
         # print(*self.cols_for_multiindex, sep='\n')
         for i in self.suggested_vars_dict:
             print(f'{i}: {self.suggested_vars_dict[i]}')
-        if vars_to_gather is not None:
-            temp_df['col_to_pivot'] = temp_df[vars_to_gather].agg('['.join, axis=1)
+        if vars_to_gather:
+            temp_df['col_to_pivot'] = _joined(temp_df, vars_to_gather)
             vars_to_gather_values = list(dict.fromkeys(temp_df['col_to_pivot']))
             print('The available options resulting from the data entered in vars_to_gather would be: ')
             print(*vars_to_gather_values, sep='\n')
@@ -2327,7 +932,9 @@ class Table:
         :param vars_to_gather: A list of the variables to be transposed from rows to columns.
         :type vars_to_gather: list
         :param baseline: The already transposed column you want to use as a baseline for comparisons.
-            If it is not one of them and comparison_cols is entered, you will be asked which one to use.
+            If it is not one of them and comparison_cols is entered, a ValueError names them (since accim 1.2.0;
+            before, it was asked for). The columns of each category are found by their names, so a category
+            whose name contains that of another ('CM_0.1' and 'CM_0') is compared with its own values.
         :type baseline: str
         :param comparison_mode: A list of strings.
             Can be 'others compared to baseline' and/or 'baseline compared to others'.
@@ -2337,7 +944,8 @@ class Table:
             'absolute' to get the difference or 'relative' to get the reduction relative to the baseline, as a
             fraction (the columns '1-(other/baseline)': 0.25 is a reduction of 25 %).
         :type comparison_cols: list
-        :param check_index_and_cols: A boolean. True to check index and cols, False to skip.
+        :param check_index_and_cols: A boolean. True to print the variables of the index and their values, to
+            choose those to keep with vars_to_keep (since accim 1.2.0 nothing is asked).
         :type check_index_and_cols: bool
         :param vars_to_keep: A list of strings.
             To remove all variables from the multiindex except those to be kept
@@ -2391,10 +999,11 @@ class Table:
                                  "with a type_of_table other than 'all'.")
 
             val_cols = list(dict.fromkeys(self.val_cols))
-            gathered = wrangled_df_pivoted[vars_to_gather].astype(str).agg('['.join, axis=1)
+            gathered = _joined(wrangled_df_pivoted, vars_to_gather)
             # In the order of the values (that of custom_order, if it was used)
-            var_to_gather_values = (wrangled_df_pivoted[vars_to_gather].drop_duplicates().sort_values(vars_to_gather)
-                                    .astype(str).agg('['.join, axis=1).tolist())
+            var_to_gather_values = _joined(
+                wrangled_df_pivoted[vars_to_gather].drop_duplicates().sort_values(vars_to_gather),
+                vars_to_gather).tolist()
 
             # With monthly or shorter frequencies, each month gets its columns, and their sum is the run period
             months_in_columns = ('Month' in self.indexcols and 'Month' in wrangled_df_pivoted.columns
@@ -2428,11 +1037,8 @@ class Table:
                       'specified in vars_to_gather argument, are:')
                 for i in index_cols:
                     print(f'{i}: {list(dict.fromkeys(wrangled_df_pivoted[i]))}')
-                proceed = input('If some variable is not relevant for the comparison, it should be removed. '
-                                'Do you want to remove any? [y/n]: ')
-                if 'y' in proceed:
-                    vars_to_keep = list(str(num) for num in input(
-                        "Enter the variables you want to keep separated by semicolon: ").split(';'))
+                print('If some variable is not relevant for the comparison, leave it out with vars_to_keep, the '
+                      'list of the variables to keep.')
             if len(vars_to_keep) > 0:
                 index_cols = [i for i in index_cols if i in vars_to_keep]
 
@@ -2461,11 +1067,9 @@ class Table:
 
             relative = any('relative' in k for k in comparison_cols)
             absolute = any('absolute' in k for k in comparison_cols)
-            if relative or absolute:
-                while baseline not in var_to_gather_values:
-                    print(f'"{baseline}" is not in list of categories you want to compare. The list is:')
-                    print(var_to_gather_values)
-                    baseline = input('Please choose one from the list above (it is case-sensitive) for baseline:')
+            if (relative or absolute) and baseline not in var_to_gather_values:
+                raise ValueError(f'baseline={baseline!r} is not one of the categories to compare, the combinations '
+                                 f'of the values of vars_to_gather: {var_to_gather_values}.')
             other_than_baseline = [i for i in var_to_gather_values if i != baseline]
             comparison_suffixes = suffixes + ['_Runperiod_Total'] if months_in_columns else suffixes
 
@@ -2510,8 +1114,8 @@ class Table:
                     [rename_dict[i] for i in rename_dict]
                 )
                 for i in rename_dict:
-                    wrangled_df_pivoted.rename(columns=lambda s: s.replace(i, rename_dict[i]), inplace=True)
-                    wrangled_df_pivoted.rename(index=lambda s: s.replace(i, rename_dict[i]), inplace=True)
+                    wrangled_df_pivoted = wrangled_df_pivoted.rename(columns=lambda s: s.replace(i, rename_dict[i]))
+                    wrangled_df_pivoted = wrangled_df_pivoted.rename(index=lambda s: s.replace(i, rename_dict[i]))
 
             if transpose:
                 wrangled_df_pivoted = wrangled_df_pivoted.transpose()
@@ -2584,12 +1188,8 @@ class Table:
                     for i in cols_for_multiindex:
                         if all([i not in j for j in vars_to_gather]):
                             print(f'{i}: {list(dict.fromkeys(wrangled_df_unstacked_or_stacked[i]))}')
-                    proceed = input('If some variable is not relevant for the comparison, it should be removed. '
-                                    'Do you want to remove any? [y/n]: ')
-                    if 'y' in proceed:
-                        if len(vars_to_keep) > 0:
-                            print('The variables to keep you specified in the arguments will be overriden.')
-                        vars_to_keep = list(str(num) for num in input("Enter the variables you want to keep separated by semicolon: ").split(';'))
+                    print('If some variable is not relevant for the comparison, leave it out with vars_to_keep, '
+                          'the list of the variables to keep.')
 
             if len(vars_to_keep) > 0:
                 add_vars_to_remove = list(set(cols_for_multiindex) - set(vars_to_gather) - set(vars_to_keep))
@@ -2607,68 +1207,60 @@ class Table:
                 del wrangled_df_unstacked_or_stacked
 
                 wrangled_df_unstacked = wrangled_df_unstacked.unstack(vars_to_gather)
+                if isinstance(wrangled_df_unstacked, pd.Series):
+                    # No other variable changes: one row, with the values of each category
+                    wrangled_df_unstacked = wrangled_df_unstacked.to_frame().T
 
                 checkpoint +=1
 
-                wrangled_df_unstacked.columns = ['['.join(col).strip('[') for col in wrangled_df_unstacked.columns.values]
-
-                var_to_gather_values = [i.split('[', maxsplit=1)[1] for i in wrangled_df_unstacked.columns]
-                var_to_gather_values = list(dict.fromkeys(var_to_gather_values))
+                # Each column is of a value column and of a category (a combination of the values of
+                # vars_to_gather, joined with '['), and is found by them: a name within another one ('CM_0' in
+                # 'CM_0.1') is not taken for it
+                columns = {}
+                for column in wrangled_df_unstacked.columns.values:
+                    value_column = str(column[0]) if isinstance(column, tuple) else str(column)
+                    category = '['.join(str(part) for part in column[1:]) if isinstance(column, tuple) else ''
+                    columns[(value_column, category)] = wrangled_df_unstacked[column]
+                var_to_gather_values = list(dict.fromkeys(category for _, category in columns))
 
                 if len(comparison_cols) == 0:
                     baseline = var_to_gather_values[0]
                     comparison_mode = ['baseline compared to others']
-                else:
-                    if baseline not in var_to_gather_values:
-                        print(f'"{baseline}" is not in list of categories you want to compare. The list is:')
-                        print(var_to_gather_values)
-                        baseline = input('Please choose one from the list above (it is case-sensitive) for baseline:')
-
-                other_than_baseline = [i.split('[', maxsplit=1)[1] for i in wrangled_df_unstacked.columns if baseline not in i]
-                other_than_baseline = list(dict.fromkeys(other_than_baseline))
-
-                # baseline_col = [col for col in wrangled_df_unstacked.columns if baseline in col][0]
+                elif baseline not in var_to_gather_values:
+                    raise ValueError(f'baseline={baseline!r} is not one of the categories to compare, the '
+                                     f'combinations of the values of vars_to_gather: {var_to_gather_values}.')
+                other_than_baseline = [category for category in var_to_gather_values if category != baseline]
+                relative = any('relative' in k for k in comparison_cols)
+                absolute = any('absolute' in k for k in comparison_cols)
+                others_to_baseline = any(['others compared to baseline' in o for o in comparison_mode])
+                baseline_to_others = any(['baseline compared to others' in o for o in comparison_mode])
 
                 # in this case the months are located in rows, so no need to add months to columns
                 for i in cols_for_values:
-                    baseline_col = [col for col in wrangled_df_unstacked.columns if baseline in col and i in col][0]
+                    if (i, baseline) not in columns:
+                        continue
+                    base = columns[(i, baseline)]
                     for j in other_than_baseline:
-                        for x in [col for col in wrangled_df_unstacked.columns if i in col and j in col]:
-                            if any(['others compared to baseline' in o for o in comparison_mode]):
-                                if any('relative' in k for k in comparison_cols):
-                                    wrangled_df_unstacked[f'{i}[1-({j}/{baseline})'] = (
-                                            1 -
-                                            (wrangled_df_unstacked[x] / wrangled_df_unstacked[baseline_col])
-                                    )
-                                if any('absolute' in k for k in comparison_cols):
-                                    wrangled_df_unstacked[f'{i}[{baseline} - {j}'] = (
-                                            wrangled_df_unstacked[baseline_col] - wrangled_df_unstacked[x]
-                                    )
-                            if any(['baseline compared to others' in o for o in comparison_mode]):
-                                if any('relative' in k for k in comparison_cols):
-                                    wrangled_df_unstacked[f'{i}[1-({baseline}/{j})'] = (
-                                            1 -
-                                            (wrangled_df_unstacked[baseline_col] / wrangled_df_unstacked[x])
-                                    )
-                                if any('absolute' in k for k in comparison_cols):
-                                    wrangled_df_unstacked[f'{i}[{j} - {baseline}'] = (
-                                            wrangled_df_unstacked[x] - wrangled_df_unstacked[baseline_col]
-                                    )
+                        if (i, j) not in columns:
+                            continue
+                        other = columns[(i, j)]
+                        if others_to_baseline:
+                            if relative:
+                                columns[(i, f'1-({j}/{baseline})')] = 1 - (other / base)
+                            if absolute:
+                                columns[(i, f'{baseline} - {j}')] = base - other
+                        if baseline_to_others:
+                            if relative:
+                                columns[(i, f'1-({baseline}/{j})')] = 1 - (base / other)
+                            if absolute:
+                                columns[(i, f'{j} - {baseline}')] = other - base
 
-                ordered_columns = []
-                for i in self.val_cols:
-                    for j in wrangled_df_unstacked.columns:
-                        if i in j:
-                            ordered_columns.append(j)
-
-                wrangled_df_unstacked = wrangled_df_unstacked.reindex(columns=ordered_columns)
-
-                wrangled_df_unstacked.columns = pd.MultiIndex.from_arrays(
-                    [
-                        [x[0] for x in wrangled_df_unstacked.columns.get_level_values(0).str.split('[', n=1)],
-                        [x[1] for x in wrangled_df_unstacked.columns.get_level_values(0).str.split('[', n=1)]
-                    ]
-                )
+                # The columns of each value column of the table together, in the order of the value columns
+                ordered_columns = [key for i in dict.fromkeys(self.val_cols) for key in columns if key[0] == i]
+                wrangled_df_unstacked = pd.DataFrame({key: columns[key] for key in ordered_columns},
+                                                     index=wrangled_df_unstacked.index)
+                wrangled_df_unstacked.columns = pd.MultiIndex.from_tuples(ordered_columns) if ordered_columns \
+                    else pd.MultiIndex.from_arrays([[], []])
 
                 wrangled_df_unstacked = wrangled_df_unstacked.round(decimals=2)
 
@@ -2678,8 +1270,8 @@ class Table:
                         [rename_dict[i] for i in rename_dict]
                     )
                     for i in rename_dict:
-                        wrangled_df_unstacked.rename(columns=lambda s: s.replace(i, rename_dict[i]), inplace=True)
-                        wrangled_df_unstacked.rename(index=lambda s: s.replace(i, rename_dict[i]), inplace=True)
+                        wrangled_df_unstacked = wrangled_df_unstacked.rename(columns=lambda s: s.replace(i, rename_dict[i]))
+                        wrangled_df_unstacked = wrangled_df_unstacked.rename(index=lambda s: s.replace(i, rename_dict[i]))
 
                 if transpose:
                     wrangled_df_unstacked = wrangled_df_unstacked.transpose()
@@ -2707,8 +1299,8 @@ class Table:
                         [rename_dict[i] for i in rename_dict]
                     )
                     for i in rename_dict:
-                        wrangled_df_stacked.rename(columns=lambda s: s.replace(i, rename_dict[i]), inplace=True)
-                        wrangled_df_stacked.rename(index=lambda s: s.replace(i, rename_dict[i]), inplace=True)
+                        wrangled_df_stacked = wrangled_df_stacked.rename(columns=lambda s: s.replace(i, rename_dict[i]))
+                        wrangled_df_stacked = wrangled_df_stacked.rename(index=lambda s: s.replace(i, rename_dict[i]))
 
                 if transpose:
                     wrangled_df_stacked = wrangled_df_stacked.transpose()
@@ -2728,8 +1320,8 @@ class Table:
                         [rename_dict[i] for i in rename_dict]
                     )
                     for i in rename_dict:
-                        wrangled_df_multiindex.rename(columns=lambda s: s.replace(i, rename_dict[i]), inplace=True)
-                        wrangled_df_multiindex.rename(index=lambda s: s.replace(i, rename_dict[i]), inplace=True)
+                        wrangled_df_multiindex = wrangled_df_multiindex.rename(columns=lambda s: s.replace(i, rename_dict[i]))
+                        wrangled_df_multiindex = wrangled_df_multiindex.rename(index=lambda s: s.replace(i, rename_dict[i]))
 
                 if transpose:
                     wrangled_df_multiindex = wrangled_df_multiindex.transpose()
@@ -2754,15 +1346,13 @@ class Table:
         if vars_to_gather is None:
             vars_to_gather = []
 
-        while (not (all(elem in self.available_vars_to_gather for elem in vars_to_gather))
-               or len(vars_to_gather) != len(set(vars_to_gather))):
-            print('Some of the variables to be gathered are not available or are duplicated:')
-            print(vars_to_gather)
-            print('The list of available variables to be gathered is:')
-            print(self.available_vars_to_gather)
-            vars_to_gather = (list(str(var)
-                                   for var
-                                   in input("Enter the variables to be gathered separated by semicolon: ").split(';')))
+        vars_to_gather = list(vars_to_gather)
+        unknown = [variable for variable in vars_to_gather if variable not in self.available_vars_to_gather]
+        repeated = sorted({variable for variable in vars_to_gather if vars_to_gather.count(variable) > 1})
+        if unknown or repeated:
+            problems = ([f'not available: {unknown}'] if unknown else []) + ([f'repeated: {repeated}'] if repeated else [])
+            raise ValueError(f"Some of the variables to gather are {' and '.join(problems)}. The variables of this "
+                             f"table that can be gathered are: {self.available_vars_to_gather}.")
         return vars_to_gather
 
 
@@ -2906,20 +1496,22 @@ class Table:
         df_for_graph['col_to_gather_in_cols'] = 'temp'
         df_for_graph['col_to_gather_in_rows'] = 'temp'
 
-        if len(vars_to_gather_rows) == 0:
-            print('In relation to the variables to be gathered in rows,')
-            self.enter_vars_to_gather(vars_to_gather_rows)
-        if len(vars_to_gather_cols) == 0:
-            print('In relation to the variables to be gathered in columns,')
-            self.enter_vars_to_gather(vars_to_gather_cols)
+        for argument, variables in (('vars_to_gather_rows', vars_to_gather_rows),
+                                    ('vars_to_gather_cols', vars_to_gather_cols)):
+            unknown = [variable for variable in variables if variable not in df_for_graph.columns]
+            if len(variables) == 0 or unknown:
+                problem = 'is empty' if len(variables) == 0 else f'has variables that are not columns of the table: {unknown}'
+                raise ValueError(f'{argument} {problem}: give the variables whose values are the '
+                                 f"{'rows' if argument.endswith('rows') else 'columns'} of subplots. The variables "
+                                 f'of this table that can be gathered are: {self.available_vars_to_gather}.')
 
         if len(vars_to_gather_rows) > 1:
-            df_for_graph['col_to_gather_in_rows'] = df_for_graph[vars_to_gather_rows].agg('['.join, axis=1)
+            df_for_graph['col_to_gather_in_rows'] = _joined(df_for_graph, vars_to_gather_rows)
         else:
             df_for_graph['col_to_gather_in_rows'] = df_for_graph[vars_to_gather_rows]
 
         if len(vars_to_gather_cols) > 1:
-            df_for_graph['col_to_gather_in_cols'] = df_for_graph[vars_to_gather_cols].agg('['.join, axis=1)
+            df_for_graph['col_to_gather_in_cols'] = _joined(df_for_graph, vars_to_gather_cols)
         else:
             df_for_graph['col_to_gather_in_cols'] = df_for_graph[vars_to_gather_cols]
 
@@ -2931,24 +1523,12 @@ class Table:
 
         rows.sort()
 
-        while not (all(i in cols for i in detailed_cols)):
-            print('Some of the detailed data to be gathered in columns based on the argument '
-                  'vars_to_gather_cols is not available. '
-                  'Only the following data is available for columns:')
-            print(cols)
-            detailed_cols = (list(str(var)
-                                  for var
-                                  in input("Please enter the requested data to be arranged "
-                                           "in columns separated by semicolon: ").split(';')))
-        while not (all(i in rows for i in detailed_rows)):
-            print('Some of the detailed data to be gathered in rows based on the argument '
-                  'vars_to_gather_rows is not available. '
-                  'Only the following data is available for rows:')
-            print(rows)
-            detailed_rows = (list(str(var)
-                                  for var
-                                  in input("Please enter the requested data to be arranged "
-                                           "in rows separated by semicolon: ").split(';')))
+        for argument, detailed, available in (('detailed_cols', detailed_cols, cols),
+                                              ('detailed_rows', detailed_rows, rows)):
+            unknown = [i for i in detailed if i not in available]
+            if unknown:
+                raise ValueError(f'{argument} has data that the table does not have: {unknown}. With these variables '
+                                 f'to gather, the data available are: {available}.')
 
         if len(detailed_cols) > 0:
             cols = detailed_cols
@@ -2956,15 +1536,9 @@ class Table:
             rows = detailed_rows
 
         if len(data_on_y_axis_baseline_plot) > 0:
-            if baseline is None:
-                print('No baseline has been specified. The list of available baselines is:')
-                print(all_cols)
-                baseline = input('Please choose one from the list above (it is case-sensitive) for baseline:')
-
-            while not (any(baseline in i for i in all_cols)):
-                print(f'"{baseline}" is not in list of categories you want to compare. The list is:')
-                print(all_cols)
-                baseline = input('Please choose one from the list above (it is case-sensitive) for baseline:')
+            if baseline not in all_cols:
+                raise ValueError(f'baseline={baseline!r} is not one of the categories to compare, the combinations '
+                                 f'of the values of vars_to_gather_cols: {all_cols}.')
 
             cols = [x for x in cols if x not in set([baseline])]
 
@@ -2979,8 +1553,13 @@ class Table:
             ]
 
         # if baseline is not None and len(data_on_y_axis_baseline_plot) > 0:
-        df_for_graph['col_to_unstack'] = df_for_graph[
-            ['col_to_gather_in_cols', 'col_to_gather_in_rows']].agg('['.join, axis=1)
+        df_for_graph['col_to_unstack'] = _joined(df_for_graph, ['col_to_gather_in_cols', 'col_to_gather_in_rows'])
+
+        if self.frequency != 'runperiod':
+            # The dates instead of their texts, which put February before January
+            dates = _row_dates(df_for_graph, self.frequency)
+            if dates is not None:
+                df_for_graph['Date/time'] = dates
 
         columns_to_drop = [
             # 'Date/Time',
@@ -3019,7 +1598,7 @@ class Table:
         if self.frequency != 'runperiod':
             multi_index.append('Date/time')
 
-        df_for_graph.set_index(multi_index, inplace=True)
+        df_for_graph = df_for_graph.set_index(multi_index)
         if len(data_on_y_axis_baseline_plot) > 0:
             self.max_value = max([df_for_graph[dataset].max() for dataset in data_on_y_axis_baseline_plot])
 
@@ -3153,97 +1732,17 @@ class Table:
         print('List of rows:')
         print(*rows, sep='\n')
 
-        self.rename_rows = 'n'
-
-        try:
-            if all([i in rows for i in [j for j in rows_renaming_dict]]):
-                self.rows_new_names = []
-                for i in rows:
-                    for j in rows_renaming_dict:
-                        if i == j:
-                            self.rows_new_names.append(rows_renaming_dict[j])
-                print('The renamed rows are going to be:')
-                print(*self.rows_new_names, sep='\n')
-                self.rename_rows = 'y'
-        except TypeError:
-            pass
-
-        rename_rows_user_input = 'n'
-        if rows_renaming_dict is None:
-            rename_rows_user_input = input('Do you want to rename the rows? [y/n]: ')
-        try:
-            if not(all([i in rows for i in [j for j in rows_renaming_dict]])):
-                rename_rows_user_input = input('Not all of the old names you have entered in rows_new_names were found. '
-                                         'Therefore, if you still want to rename the rows, you will have to enter the new names now. '
-                                         'Do you want to rename the rows? [y/n]: ')
-        except TypeError:
-            pass
-        if rename_rows_user_input == 'y':
-            self.rows_new_names = []
-            for i in rows:
-                new_name = input(f'Please enter the new name for {i}: ')
-                self.rows_new_names.append(new_name)
-            print('The renamed rows are going to be:')
-            print(*self.rows_new_names, sep='\n')
-            self.rename_rows = 'y'
-
-        # elif rename_rows:
-        #     if len(self.rows_new_names) == 0:
-        #         self.rename_rows = input('Do you want to rename the rows? [y/n]: ')
-        #         if self.rename_rows == 'y':
-        #             self.rows_new_names = []
-        #             for i in rows:
-        #                 new_name = input(f'Please enter the new name for {i}: ')
-        #                 self.rows_new_names.append(new_name)
-
-        print('The number of columns and the list of these is going to be:')
-        print(f'No. of columns = {len(cols)}')
-        print('List of columns:')
-        print(*cols, sep='\n')
-
-        self.rename_subplot_cols = 'n'
-
-        try:
-            if all([i in cols for i in [j for j in cols_renaming_dict]]):
-                self.cols_new_names = []
-                for i in cols:
-                    for j in cols_renaming_dict:
-                        if i == j:
-                            self.cols_new_names.append(cols_renaming_dict[j])
-                print('The renamed columns are going to be:')
-                print(*self.cols_new_names, sep='\n')
-                self.rename_subplot_cols = 'y'
-        except TypeError:
-            pass
-
-        rename_cols_user_input = 'n'
-        if cols_renaming_dict is None:
-            rename_cols_user_input = input('Column names will be the subplot titles. Do you want to rename them? [y/n]: ')
-        try:
-            if not(all([i in cols for i in [j for j in cols_renaming_dict]])):
-                rename_cols_user_input = input('Not all of the old names you have entered in cols_new_names were found. '
-                                         'Therefore, if you still want to rename the columns, you will have to enter the new names now. '
-                                         'Do you want to rename the columns? [y/n]: ')
-        except TypeError:
-            pass
-
-        if rename_cols_user_input == 'y':
-            self.cols_new_names = []
-            for i in cols:
-                new_name = input(f'Please enter the new name for {i}: ')
-                self.cols_new_names.append(new_name)
-            print('The renamed columns are going to be:')
-            print(*self.cols_new_names, sep='\n')
-            self.rename_subplot_cols = 'y'
-
-        # elif rename_cols:
-        #     if len(self.cols_new_names) == 0:
-        #         self.rename_subplot_cols = input('Column names will be the subplot titles. Do you want to rename them? [y/n]: ')
-        #         if self.rename_subplot_cols == 'y':
-        #             self.cols_new_names = []
-        #             for i in cols:
-        #                 new_name = input(f'Please enter the new name for {i}: ')
-        #                 self.cols_new_names.append(new_name)
+        # The new names of the rows and of the columns of subplots (the titles of the subplots): those of the
+        # dictionaries, and their own names for the ones that the dictionaries do not have
+        for kind, names, renaming in (('rows', rows, rows_renaming_dict), ('cols', cols, cols_renaming_dict)):
+            unknown = [name for name in renaming or {} if name not in names]
+            if unknown:
+                raise ValueError(f'{kind}_renaming_dict has names that are not {kind} of the figure: {unknown}. '
+                                 f'They are: {names}.')
+        self.rename_rows = 'y' if rows_renaming_dict else 'n'
+        self.rows_new_names = [rows_renaming_dict.get(name, name) for name in rows] if rows_renaming_dict else []
+        self.rename_subplot_cols = 'y' if cols_renaming_dict else 'n'
+        self.cols_new_names = [cols_renaming_dict.get(name, name) for name in cols] if cols_renaming_dict else []
 
         self.rows = rows
         self.cols = cols
@@ -3274,7 +1773,8 @@ class Table:
             figsize: float = 1,
             ratio_height_to_width: float = 1,
             dpi: int = 500,
-            confirm_graph: bool = False,
+            confirm_graph: bool = True,
+            show: bool = True,
             set_facecolor: any = (0, 0, 0, 0.10),
             best_fit_background_linewidth: float = 1,
             best_fit_linewidth: float = 0.5,
@@ -3350,8 +1850,11 @@ class Table:
         :type ratio_height_to_width: float
         :param dpi: An integer. The number of dpis for image quality.
         :type dpi: int
-        :param confirm_graph: A bool. True to skip confirmation step.
+        :param confirm_graph: No longer used (the figure is always made; before, False asked whether to make it).
         :type confirm_graph: bool
+        :param show: True to show the figure (``matplotlib.pyplot.show``); False to leave that to the caller, who
+            gets the figure back. The figure is saved in ``<figname>.png`` unless ``figname`` is None.
+        :type show: bool
         :param set_facecolor: Usage is similar to matplotlib.axes.Axes.set_facecolor
         :type set_facecolor: any
         :param best_fit_linestyle: Anything in matplotlib linestyle notation. Use to change the style of the best fit lines.
@@ -3405,12 +1908,8 @@ class Table:
         # print(f'List of columns:')
         # print(*cols, sep='\n')
 
-        if confirm_graph is False:
-            proceed = input('Do you want to proceed? [y/n]:')
-            if 'y' in proceed:
-                confirm_graph = True
-            elif 'n' in proceed:
-                confirm_graph = False
+        # confirm_graph asked whether to make the figure when it was False: the figure is made
+        confirm_graph = True
 
         if confirm_graph:
             fig, ax = plt.subplots(
@@ -3610,13 +2109,16 @@ class Table:
             # plt.subplots_adjust(bottom=0.2)
             # plt.tight_layout()
 
-            plt.savefig(figname + '.png',
-                        dpi=dpi,
-                        format='png',
-                        bbox_extra_artists=bbox_extra_artists_tuple,
-                        bbox_inches='tight')
+            if figname is not None:
+                plt.savefig(figname + '.png',
+                            dpi=dpi,
+                            format='png',
+                            bbox_extra_artists=bbox_extra_artists_tuple,
+                            bbox_inches='tight')
 
-            plt.show()
+            if show:
+                plt.show()
+            return fig
 
         self.rows = rows
 
@@ -3640,7 +2142,8 @@ class Table:
             figsize: int = 1,
             markersize: int = 1,
             dpi: int = 500,
-            confirm_graph: bool = False,
+            confirm_graph: bool = True,
+            show: bool = True,
             set_facecolor: any = (0, 0, 0, 0.10),
             best_fit_background_linewidth: float = 1,
             best_fit_linewidth: float = 0.5,
@@ -3704,8 +2207,11 @@ class Table:
         :type markersize: int
         :param dpi: An integer. The number of dpis for image quality.
         :type dpi: int
-        :param confirm_graph: A bool. True to skip confirmation step.
+        :param confirm_graph: No longer used (the figure is always made; before, False asked whether to make it).
         :type confirm_graph: bool
+        :param show: True to show the figure (``matplotlib.pyplot.show``); False to leave that to the caller, who
+            gets the figure back. The figure is saved in ``<figname>.png`` unless ``figname`` is None.
+        :type show: bool
         :param best_fit_linestyle: Anything in matplotlib linestyle notation.
             Use to change the style of the best fit lines.
         :type best_fit_linestyle: any
@@ -3751,12 +2257,8 @@ class Table:
         # print(f'List of columns:')
         # print(*self.cols, sep='\n')
 
-        if confirm_graph is False:
-            proceed = input('Do you want to proceed? [y/n]:')
-            if 'y' in proceed:
-                confirm_graph = True
-            elif 'n' in proceed:
-                confirm_graph = False
+        # confirm_graph asked whether to make the figure when it was False: the figure is made
+        confirm_graph = True
 
         if confirm_graph:
             fig, ax = plt.subplots(nrows=len(self.rows),
@@ -4185,12 +2687,17 @@ class Table:
 
             # plt.tight_layout()
 
-            plt.savefig(figname + '.png',
-                        dpi=dpi,
-                        format='png',
-                        bbox_extra_artists=(leg, supx, supy),
-                        bbox_inches='tight'
-                        )
+            if figname is not None:
+                plt.savefig(figname + '.png',
+                            dpi=dpi,
+                            format='png',
+                            bbox_extra_artists=(leg, supx, supy),
+                            bbox_inches='tight'
+                            )
+
+            if show:
+                plt.show()
+            return fig
 
     def time_plot(
             self,
@@ -4213,11 +2720,15 @@ class Table:
             figsize: float = 1,
             ratio_height_to_width: float = 1,
             dpi: int = 500,
-            confirm_graph: bool = False,
+            confirm_graph: bool = True,
+            show: bool = True,
             set_facecolor: any = (0, 0, 0, 0.10)
     ):
         """
-        Used to plot a timeplot.
+        Used to plot a timeplot. Each row is drawn at its date in a year of its own: the hours and the timesteps
+        where they end, the days at their beginning and the months on their first day, whatever the order of the rows
+        of the table; the periods that it does not have leave their room. A run period that goes from December to
+        January has January first.
 
         :param vars_to_gather_cols: A list of strings.
             The list should be the variables you want to show in subplot columns.
@@ -4275,14 +2786,16 @@ class Table:
         :type ratio_height_to_width: float
         :param dpi: An integer. The number of dpis for image quality.
         :type dpi: int
-        :param confirm_graph: A bool. True to skip confirmation step.
+        :param confirm_graph: No longer used (the figure is always made; before, False asked whether to make it).
         :type confirm_graph: bool
+        :param show: True to show the figure (``matplotlib.pyplot.show``); False to leave that to the caller, who
+            gets the figure back. The figure is saved in ``<figname>.png`` unless ``figname`` is None.
+        :type show: bool
         :param set_facecolor: Usage is similar to matplotlib.axes.Axes.set_facecolor
         :type set_facecolor: any
         """
         import matplotlib.pyplot as plt
         import pandas as pd
-        import datetime
         import matplotlib.dates as mdates
 
         self.generate_fig_data(
@@ -4311,44 +2824,20 @@ class Table:
         # print(f'List of columns:')
         # print(*self.cols, sep='\n')
 
-        if confirm_graph is False:
-            proceed = input('Do you want to proceed? [y/n]:')
-            if 'y' in proceed:
-                confirm_graph = True
-            elif 'n' in proceed:
-                confirm_graph = False
+        # confirm_graph asked whether to make the figure when it was False: the figure is made
+        confirm_graph = True
 
         if confirm_graph:
+            if self.frequency not in ('timestep', 'hourly', 'daily', 'monthly'):
+                raise ValueError(f"time_plot needs a table with the frequency 'timestep', 'hourly', 'daily' or "
+                                 f"'monthly', not {self.frequency!r}.")
+            # The date of each row, in their order (see _row_dates)
+            if not isinstance(self.df_for_graph.index, pd.DatetimeIndex):
+                raise ValueError('time_plot cannot read the dates of the table: some of its rows have no month, day '
+                                 "or hour in the columns 'Month', 'Day', 'Hour' and 'Minute'.")
             self.df_for_graph['Date/time'] = self.df_for_graph.index
-
-            # Offset objects instead of the aliases 'H' and 'M', which pandas 3 no longer accepts
-            freq_graph_dict = {
-                'timestep': ['X?', "%d/%m %H:%M"],
-                'hourly': [pd.offsets.Hour(), " %d/%m %H:%M:%S"],
-                # 'daily': ['D', "%d/%m"],
-                'daily': [pd.offsets.Day(), " %d/%m %H:%M:%S"],
-                # 'monthly': ['M', "%m"],
-                'monthly': [pd.offsets.MonthEnd(), " %d/%m %H:%M:%S"],
-                # todo WIP
-                'runperiod': ['?', "?"]
-            }
-
-            # The dates have no year: 1900, the default year of strptime, is given explicitly
-            start_date = datetime.datetime.strptime(
-                '1900 ' + self.df_for_graph['Date/time'].iloc[0].strip(),
-                '%Y ' + freq_graph_dict[self.frequency][1].strip()
-            )
-            # end_date = datetime.datetime.strptime(df_for_graph['Date/time'][len(self.df_for_graph)-1], "%d/%m %H:%M")
-            # (end_date-start_date).days
-
-            self.df_for_graph['Date/time'] = pd.date_range(
-                start=start_date,
-                periods=len(self.df_for_graph),
-                # '2017-31-12 23:00',
-                freq=freq_graph_dict[self.frequency][0]
-            )
-
-            self.df_for_graph['Date/time'] = pd.to_datetime(self.df_for_graph['Date/time'])
+            # How the dates are written on the axis (day/month)
+            date_format = '%d/%m %H:%M' if self.frequency == 'timestep' else ' %d/%m %H:%M:%S'
 
             fig, ax = plt.subplots(nrows=len(self.rows),
                                    ncols=len(self.cols),
@@ -4366,7 +2855,7 @@ class Table:
                 for j in range(len(self.cols)):
 
                     current_axis = plt.gca()
-                    current_axis.xaxis.set_major_formatter(mdates.DateFormatter(freq_graph_dict[self.frequency][1]))
+                    current_axis.xaxis.set_major_formatter(mdates.DateFormatter(date_format))
                     current_axis.xaxis.set_major_locator(mdates.MonthLocator())
 
                     main_y_axis_temp_cols = []
@@ -4413,7 +2902,7 @@ class Table:
                     for k in range(len(self.y_list_main[i][j])):
 
                         main_y_axis[i][j][k].xaxis.set_major_formatter(
-                            mdates.DateFormatter(freq_graph_dict[self.frequency][1]))
+                            mdates.DateFormatter(date_format))
                         main_y_axis[i][j][k].xaxis.set_major_locator(mdates.MonthLocator())
 
                         main_y_axis[i][j][k].grid(True, linestyle='-.')
@@ -4541,10 +3030,13 @@ class Table:
             # plt.subplots_adjust(bottom=0.2)
             # plt.tight_layout()
 
-            plt.savefig(figname + '.png',
-                        dpi=dpi,
-                        format='png',
-                        bbox_extra_artists=bbox_extra_artists_tuple,
-                        bbox_inches='tight')
+            if figname is not None:
+                plt.savefig(figname + '.png',
+                            dpi=dpi,
+                            format='png',
+                            bbox_extra_artists=bbox_extra_artists_tuple,
+                            bbox_inches='tight')
 
-            plt.show()
+            if show:
+                plt.show()
+            return fig

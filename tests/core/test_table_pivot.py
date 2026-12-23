@@ -280,7 +280,7 @@ def test_pivot_of_two_gathered_variables(tmp_path, monkeypatch):
     })
 
 
-def test_pivot_keeps_the_variables_of_vars_to_keep_and_sums_the_others(tmp_path, monkeypatch):
+def test_pivot_keeps_the_variables_of_vars_to_keep_and_sums_the_others(tmp_path, monkeypatch, capsys):
     table = _table(tmp_path, monkeypatch, files=_files(scenarios=('Present', 'RCP85-2050')))
 
     table.wrangled_table(reshaping='pivot', vars_to_gather=['ComfMod'])
@@ -301,11 +301,11 @@ def test_pivot_keeps_the_variables_of_vars_to_keep_and_sums_the_others(tmp_path,
         (HEATING, 'CM_3'): [750.0, 600.0],
     })
 
-    # The same variables, chosen when asked
-    asked = _answers(monkeypatch, 'y', 'EPW_City_or_subcountry')
+    # check_index_and_cols shows the variables of the rows, which vars_to_keep chooses: nothing is asked
+    _answers(monkeypatch)
     table.wrangled_table(reshaping='pivot', vars_to_gather=['ComfMod'], check_index_and_cols=True)
-    assert len(asked) == 2
-    pd.testing.assert_frame_equal(table.wrangled_df_pivoted, by_city)
+    assert list(table.wrangled_df_pivoted.index.names) == ['EPW_City_or_subcountry', 'EPW_Scenario', 'EPW_Year']
+    assert "EPW_Scenario: ['Present', 'RCP85']" in capsys.readouterr().out
 
 
 def test_pivot_leaves_out_the_arguments_that_do_not_apply(tmp_path, monkeypatch):
@@ -331,29 +331,40 @@ def test_pivot_leaves_out_the_arguments_that_do_not_apply(tmp_path, monkeypatch)
     })
 
 
-def test_pivot_asks_for_the_baseline_only_to_compare(tmp_path, monkeypatch):
+@pytest.mark.parametrize('reshaping', ['pivot', 'unstack'])
+def test_the_baseline_is_needed_only_to_compare(tmp_path, monkeypatch, reshaping):
     table = _table(tmp_path, monkeypatch)
+    # Nothing is asked
+    _answers(monkeypatch)
+
+    def result():
+        return table.wrangled_df_pivoted if reshaping == 'pivot' else table.wrangled_df_unstacked
 
     # Without comparisons, no baseline is needed
-    _answers(monkeypatch)
-    table.wrangled_table(reshaping='pivot', vars_to_gather=['ComfMod'])
-    assert [c[1] for c in table.wrangled_df_pivoted.columns] == ['CM_0', 'CM_3', 'CM_0', 'CM_3']
+    table.wrangled_table(reshaping=reshaping, vars_to_gather=['ComfMod'])
+    assert [c[1] for c in result().columns] == ['CM_0', 'CM_3', 'CM_0', 'CM_3']
 
-    # A baseline that is not one of the comfort modes is asked again
-    asked = _answers(monkeypatch, 'CM_3')
-    table.wrangled_table(reshaping='pivot', vars_to_gather=['ComfMod'], baseline='CM_9', comparison_cols=['absolute'])
-    assert len(asked) == 1
-    assert table.wrangled_df_pivoted[(COOLING, 'CM_3 - CM_0')].tolist() == [-400.0, -500.0]
+    # A baseline that is not one of the comfort modes is an error that names them (before, it was asked again)
+    with pytest.raises(ValueError, match=r"baseline='CM_9' is not one of the categories to compare.*\['CM_0', 'CM_3'\]"):
+        table.wrangled_table(reshaping=reshaping, vars_to_gather=['ComfMod'], baseline='CM_9',
+                             comparison_cols=['absolute'])
+    table.wrangled_table(reshaping=reshaping, vars_to_gather=['ComfMod'], baseline='CM_3', comparison_cols=['absolute'])
+    assert result()[(COOLING, 'CM_3 - CM_0')].tolist() == [-400.0, -500.0]
 
 
 @pytest.mark.parametrize('reshaping', ['pivot', 'unstack'])
-def test_wrangled_table_uses_the_variables_entered_when_asked(tmp_path, monkeypatch, reshaping):
+def test_wrangled_table_names_the_variables_that_can_be_gathered(tmp_path, monkeypatch, reshaping):
     table = _table(tmp_path, monkeypatch)
-    asked = _answers(monkeypatch, 'ComfMod')
+    # Nothing is asked: a variable that the table does not have is an error that names those that it has (before,
+    # the variables were asked again)
+    _answers(monkeypatch)
 
-    table.wrangled_table(reshaping=reshaping, vars_to_gather=['Comfort mode'])
+    with pytest.raises(ValueError, match=r"not available: \['Comfort mode'\].*'ComfMod'"):
+        table.wrangled_table(reshaping=reshaping, vars_to_gather=['Comfort mode'])
+    with pytest.raises(ValueError, match=r"repeated: \['ComfMod'\]"):
+        table.wrangled_table(reshaping=reshaping, vars_to_gather=['ComfMod', 'ComfMod'])
 
-    assert len(asked) == 1
+    table.wrangled_table(reshaping=reshaping, vars_to_gather=['ComfMod'])
     result = table.wrangled_df_pivoted if reshaping == 'pivot' else table.wrangled_df_unstacked
     assert result[(COOLING, 'CM_0')].tolist() == [600.0, 1000.0]
     assert result[(COOLING, 'CM_3')].tolist() == [200.0, 500.0]
@@ -400,3 +411,28 @@ def test_pivot_explains_what_it_needs(tmp_path, monkeypatch):
     table.format_table(type_of_table='all')
     with pytest.raises(ValueError, match='call format_table first'):
         table.wrangled_table(reshaping='pivot', vars_to_gather=['ComfMod'])
+
+
+def test_the_comparisons_of_unstack_take_each_category_by_its_name(tmp_path, monkeypatch):
+    # Comfort modes whose names contain those of others ('CM_0' in 'CM_0.1'). Before, the columns of the baseline
+    # and of the other categories were those whose names contain the texts, so 'CM_0.1' was not compared, and the
+    # comparison of 'CM_1' took the values of 'CM_1.1'
+    cooling = {'CM_0': 100.0, 'CM_0.1': 80.0, 'CM_1': 60.0, 'CM_1.1': 30.0}
+    files = {_csv_name(mode, 'London'): ([value] * len(DATES), [10.0] * len(DATES)) for mode, value in cooling.items()}
+    table = _table(tmp_path, monkeypatch, files=files)
+    _answers(monkeypatch)
+
+    table.wrangled_table(reshaping='unstack', vars_to_gather=['ComfMod'], baseline='CM_0',
+                         comparison_cols=['relative', 'absolute'])
+
+    unstacked = table.wrangled_df_unstacked
+    # The four comfort modes (in the order of their files), and each of the other three compared with the baseline
+    assert sorted(label for value, label in unstacked.columns if value == COOLING) == sorted([
+        'CM_0', 'CM_0.1', 'CM_1', 'CM_1.1', '1-(CM_0.1/CM_0)', 'CM_0 - CM_0.1', '1-(CM_1/CM_0)', 'CM_0 - CM_1',
+        '1-(CM_1.1/CM_0)', 'CM_0 - CM_1.1'])
+    # Three hours of each rate
+    assert unstacked[(COOLING, 'CM_0 - CM_0.1')].tolist() == [60.0]
+    assert unstacked[(COOLING, 'CM_0 - CM_1')].tolist() == [120.0]
+    assert unstacked[(COOLING, 'CM_0 - CM_1.1')].tolist() == [210.0]
+    assert unstacked[(COOLING, '1-(CM_1/CM_0)')].tolist() == [0.4]
+    assert unstacked[(COOLING, '1-(CM_1.1/CM_0)')].tolist() == [0.7]
