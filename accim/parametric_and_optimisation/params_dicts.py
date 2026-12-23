@@ -273,6 +273,27 @@ def custom_regime_parameter(name):
     return (int(match.group(1)), match.group(2).lower()) if match else None
 
 
+def study_parameter_names(session, df=None):
+    """The names of the parameters of a study: those of accim, those of its problem and those that its results say.
+    They are never energy, although some have 'heating' or 'cooling' in their name.
+
+    :param session: the session (a ``SimulationBase``), whose ``problem`` and ``parameters_names`` are read, if any.
+    :param df: a table of results, whose ``attrs`` may say the names of its parameters.
+    :return: a set of names, without those of the outputs of the problem.
+    """
+    names = set(all_params)
+    outputs = []
+    problem = getattr(session, 'problem', None)
+    if hasattr(problem, 'names'):
+        names.update(problem.names('inputs') or [])
+        outputs = problem.names('outputs') or []
+    names.update(getattr(session, 'parameters_names', None) or [])
+    if df is not None:
+        names.update(df.attrs.get('parameters_names') or [])
+        names.update(column for column in df.columns if custom_regime_parameter(column) is not None)
+    return names - set(outputs)
+
+
 def custom_regime_modifier(name):
     """The modifier of a parameter of the coefficients of the regimes of the custom model
     (:func:`custom_regime_parameter`): ``modify_custom_regime`` of

@@ -44,6 +44,7 @@ from SALib.sample import sobol as sobol_sampler  # noqa: E402
 
 import accim.parametric_and_optimisation.analysis as analysis_module  # noqa: E402
 import accim.parametric_and_optimisation.main as main_module  # noqa: E402
+import accim.parametric_and_optimisation.sampling as sampling_module  # noqa: E402
 from accim.parametric_and_optimisation import sampling_plans  # noqa: E402
 from accim.parametric_and_optimisation.main import ParametricSimulation  # noqa: E402
 
@@ -613,13 +614,16 @@ def test_a_resumed_simulation_says_the_sampling_of_the_plan_of_its_checkpoint(tm
     _quiet(study.sampling_morris, num_samples=4, num_levels=4, seed=1)
     first = study.parameters_values_df.copy()
     _run(study, tmp_path / 'results', batch_size=8, checkpoint_every_batch=True)
-    # Another session draws another plan, with another sampling: the simulation goes on with that of the checkpoint,
-    # and its results say the sampling of the plan that was simulated
+    # Another session draws another plan, with another sampling, which is not that of the checkpoint
     _quiet(study.sampling_lhs, num_samples=16)
+    with pytest.raises(ValueError, match='none of the 16 rows'):
+        _run(study, tmp_path / 'results', resume_from_checkpoint=True)
+    # Asked to, the simulation goes on with that of the checkpoint, and its results say the sampling of the plan that
+    # was simulated
     with pytest.warns(UserWarning, match='does not match the sampling plan'):
         results = study.run_parametric_simulation(out_dir=str(tmp_path / 'results'), processes=1, keep_dirs=False,
                                                   keep_input=True, batch_size=8, checkpoint_every_batch=True,
-                                                  resume_from_checkpoint=True)
+                                                  resume_from_checkpoint=True, resume_plan_source='checkpoint')
     assert np.allclose(results[list(BOUNDS)].astype(float), first[list(BOUNDS)])
     assert results.attrs['sampling'] == {'method': 'morris', 'num_samples': 4, 'num_levels': 4, 'seed': 1}
     assert 'mu_star' in _quiet(study.run_sensitivity_analysis)['out']
@@ -814,7 +818,7 @@ def test_the_comparison_of_two_runs_is_not_that_of_their_samplings(tmp_path, stu
 def _keywords_of_the_calls_to_salib():
     """The keyword arguments that the code of accim gives to each function of SALib, read from its two modules."""
     keywords = {}
-    for module in (main_module, analysis_module):
+    for module in (sampling_module, analysis_module):
         for node in ast.walk(ast.parse(Path(module.__file__).read_text(encoding='utf-8'))):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
                     and isinstance(node.func.value, ast.Name) and (node.func.value.id, node.func.attr) in SALIB_CALLS:

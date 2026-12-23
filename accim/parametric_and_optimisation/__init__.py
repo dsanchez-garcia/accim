@@ -56,8 +56,13 @@ explains each step. Usage Examples::
 
 # besos does not support yet some versions of Python, dask and platypus
 from accim._besos_compat import apply_besos_patches
+from accim.parametric_and_optimisation.patches import _missing_in_besos, check_besos_version
 
-apply_besos_patches()
+check_besos_version()
+try:
+    apply_besos_patches()
+except AttributeError as _error:
+    raise _missing_in_besos(str(_error)) from _error
 
 from .main import (  # noqa: E402
     ParametricSimulation,

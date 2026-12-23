@@ -247,3 +247,99 @@ def test_get_hourly_df_columns_parametric_fallback_to_csv(tmp_path):
     assert any('Zone Operative Temperature' in c for c in cols)
     assert 'Date/Time' not in cols
 
+
+
+# The aggregated tables take the selection of the call, not that of the hourly table that is already there ---------
+
+TEMPERATURES = ['LIVING:Zone Operative Temperature [C](Hourly)', 'BEDROOM:Zone Operative Temperature [C](Hourly)']
+
+
+def _climates(table):
+    return sorted({'Seville' if 'seville' in str(epw).lower() else 'Sydney' for epw in table['epw']})
+
+
+def _session(kind, tmp_path):
+    sim = _build_parametric_session_with_csv_outputs(tmp_path)
+    if kind == 'parametric':
+        return sim
+    optimisation = OptimisationSimulation(parameters_type=None)
+    optimisation.outputs_optimisation = sim.outputs_param_simulation.assign(
+        **{'pareto-optimal': [True, False],
+           'simulation_output_csv_path': [str(tmp_path / name / 'eplusout.csv') for name in ('sim_seville', 'sim_sydney')]})
+    optimisation.last_run_type = 'optimisation'
+    return optimisation
+
+
+KINDS = {'parametric': {}, 'optimisation': {'only_pareto_optimal': False}}
+
+
+@pytest.mark.parametrize('method', ['get_monthly_df', 'get_daily_df', 'get_runperiod_df', 'get_output_df'])
+@pytest.mark.parametrize('kind', list(KINDS))
+def test_each_aggregation_takes_its_own_filters(tmp_path, kind, method):
+    sim = _session(kind, tmp_path)
+    aggregate = getattr(sim, method)
+    options = {'skip_confirmation': True, **KINDS[kind]}
+
+    assert _climates(aggregate(epw_filter='Seville', **options)) == ['Seville']
+    assert _climates(aggregate(epw_filter='Sydney', **options)) == ['Sydney']
+    # Without the filter, every simulation: the table of the last call is not what was asked
+    assert _climates(aggregate(**options)) == ['Seville', 'Sydney']
+    one = aggregate(output_columns=TEMPERATURES[:1], **options)
+    assert TEMPERATURES[0] in one.columns and TEMPERATURES[1] not in one.columns
+    assert _climates(aggregate(simulation_indices=[1], **options)) == ['Sydney']
+
+
+def test_the_aggregation_of_an_optimisation_takes_only_pareto_optimal(tmp_path):
+    sim = _session('optimisation', tmp_path)
+    assert _climates(sim.get_monthly_df(only_pareto_optimal=False, skip_confirmation=True)) == ['Seville', 'Sydney']
+    assert _climates(sim.get_monthly_df(skip_confirmation=True)) == ['Seville']
+
+
+@pytest.mark.parametrize('kind', list(KINDS))
+def test_the_hourly_table_that_the_user_made_is_aggregated_and_kept(tmp_path, monkeypatch, kind):
+    sim = _session(kind, tmp_path)
+    name = 'outputs_param_simulation_hourly' if kind == 'parametric' else 'outputs_optimisation_hourly'
+    hourly = sim.get_hourly_df(epw_filter='Seville', skip_confirmation=True)
+
+    # Without filters, or with those of the table, it is the table that is aggregated: the files are not read again
+    reading = pd.read_csv
+    monkeypatch.setattr(pd, 'read_csv', lambda *args, **kwargs: pytest.fail('the files were read again'))
+    assert _climates(sim.get_monthly_df(skip_confirmation=True)) == ['Seville']
+    assert _climates(sim.get_monthly_df(epw_filter=['Seville'], skip_confirmation=True)) == ['Seville']
+    monkeypatch.setattr(pd, 'read_csv', reading)
+
+    # With others, those of the call, and the table of the user stays
+    monthly = sim.get_monthly_df(epw_filter='Sydney', skip_confirmation=True, **KINDS[kind])
+    assert _climates(monthly) == ['Sydney']
+    assert getattr(sim, name) is hourly and _climates(hourly) == ['Seville']
+    assert _climates(sim.get_monthly_df(skip_confirmation=True)) == ['Seville']
+
+
+def test_an_aggregation_that_cannot_be_made_keeps_the_hourly_table(tmp_path):
+    sim = _session('parametric', tmp_path)
+    hourly = sim.get_hourly_df(epw_filter='Seville')
+    with pytest.raises(ValueError, match='empty selection'):
+        sim.get_monthly_df(epw_filter='Atlantis')
+    assert sim.outputs_param_simulation_hourly is hourly
+
+
+def test_the_filters_are_applied_to_an_hourly_table_given_by_the_user(tmp_path):
+    # A table of which accim does not know the selection (assigned, or loaded with load_outputs_parametric)
+    sim = _session('parametric', tmp_path)
+    given = sim.get_hourly_df().copy()
+    sim.outputs_param_simulation_hourly = given
+    assert _climates(sim.get_monthly_df()) == ['Seville', 'Sydney']
+    assert _climates(sim.get_monthly_df(epw_filter='Sydney')) == ['Sydney']
+    assert sim.outputs_param_simulation_hourly is given
+
+
+def test_the_filtered_aggregation_of_a_normalised_hourly_table_is_in_its_units(tmp_path, monkeypatch):
+    sim = _session('parametric', tmp_path)
+    sim.get_hourly_df(epw_filter='Seville')
+    calls = []
+    monkeypatch.setattr(sim, 'normalize_outputs', lambda df_types: (
+        calls.append(df_types), sim._get_normalized_output_df_types().update(df_types)))
+    sim.normalize_outputs(['parametric_hourly'])
+    sim.get_monthly_df(epw_filter='Sydney')
+    assert calls == [['parametric_hourly']] * 2
+    assert {'parametric_hourly', 'parametric_monthly'} <= sim._get_normalized_output_df_types()

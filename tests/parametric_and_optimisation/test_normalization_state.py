@@ -187,15 +187,19 @@ def test_a_new_parametric_run_resets_the_state_of_its_table(parametric_with_fake
 def test_a_new_parametric_run_keeps_the_state_of_the_other_tables(parametric_with_fake_worker, tmp_path):
     sim = parametric_with_fake_worker
     sim.outputs_param_simulation_hourly = _hourly_table()
-    sim.normalize_outputs(df_types=['parametric_hourly'])
+    sim.outputs_optimisation_hourly = _hourly_table()
+    sim.normalize_outputs(df_types=['parametric_hourly', 'optimisation_hourly'])
 
     sim.run_parametric_simulation(
         df=pd.DataFrame({'x': [1]}), out_dir=str(tmp_path / 'out'),
         processes=1, keep_dirs=False, keep_input=True,
     )
 
-    # The hourly table was not replaced: it is still in kWh/m2 and must not be divided again.
-    assert sim._is_df_type_normalized('parametric_hourly')
+    # The hourly table of the previous parametric results is discarded with them, and its state too
+    assert sim.outputs_param_simulation_hourly is None
+    assert not sim._is_df_type_normalized('parametric_hourly')
+    # That of the optimisation was not replaced: it is still in kWh/m2 and must not be divided again.
+    assert sim._is_df_type_normalized('optimisation_hourly')
 
 
 def test_loaded_parametric_results_reset_the_state_of_their_tables(tmp_path):

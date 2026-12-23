@@ -8,6 +8,7 @@ CEN/TR 16798-2:2019, Annex D, which the ACCIS counts with report_long_term_disco
 of its Annex E, Table E.1); ppd_weighted_hours is Method C, which the setpoints based on the PMV count with
 report_ppd_weighted_hours (task H3 of the review of accim 1.2.0).
 """
+import platform
 import shutil
 import subprocess
 from pathlib import Path
@@ -17,6 +18,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from accim.energyplus import idd_path
 from accim.parametric_and_optimisation.objectives import (WorstPeriodDeviation, average_results,
                                                           checked_sum_results, degree_hours,
                                                           deviation_constraint_bound, fraction_outside_comfort,
@@ -28,7 +30,7 @@ SAMPLE_IDF = (REPO / 'accim' / 'sample_files' / 'sample IDFs' / 'input_IDFs'
               / 'TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf')
 SAMPLE_EPW = (REPO / 'accim' / 'sample_files' / 'jupyter_notebooks' / 'parametric_and_optimisation_examples'
               / 'Seville.epw')
-ENERGYPLUS_25_1 = Path('C:/EnergyPlusV25-1-0/energyplus.exe')
+ENERGYPLUS_25_1 = Path(idd_path('25.1')).parent / ('energyplus.exe' if platform.system() == 'Windows' else 'energyplus')
 CEN_II = 'Zone Thermal Comfort CEN 15251 Adaptive Model Category II Status'
 ASHRAE_80 = 'Zone Thermal Comfort ASHRAE 55 Adaptive Model 80% Acceptability Status'
 

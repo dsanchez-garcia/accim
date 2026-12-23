@@ -125,7 +125,7 @@ def expand_to_hourly_dataframe(
     Parameters
     ----------
     hourly_columns : Any
-        Argument used by `expand_to_hourly_dataframe`.
+        Names of the columns with a list of hourly values in each cell; None (default) finds them.
     
     Usage
     -----
@@ -703,13 +703,15 @@ def apply_data_filter(
     df : Any
         Input dataframe used by this routine.
     data_filter : Any
-        Argument used by `apply_data_filter`.
+        Rows to keep: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict of
+        operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of DataFrame.query).
+        None (default) keeps all.
     case_sensitive : Any
-        Argument used by `apply_data_filter`.
+        If True, the texts of data_filter must match the case of the data (False by default).
     strict : Any
         Boolean or mode flag controlling behaviour.
     on_empty : Any
-        Argument used by `apply_data_filter`.
+        What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
     context : Any
         Label or identifier used for diagnostics and reporting.
     
@@ -801,13 +803,15 @@ def resolve_subplot_order(
     Parameters
     ----------
     values : Any
-        Argument used by `resolve_subplot_order`.
+        Values of the row or the column of subplots, in the order of the data.
     mode : Any
-        Argument used by `resolve_subplot_order`.
+        Order: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending' (numeric if all the
+        values are numbers) or 'custom' (that of custom_values).
     custom_values : Any
-        Argument used by `resolve_subplot_order`.
+        Only with mode='custom': the values in order; the values that it leaves out go last, and one that is not in
+        the data raises a ValueError.
     case_sensitive : Any
-        Argument used by `resolve_subplot_order`.
+        If True, the case of the texts counts when they are sorted or matched with custom_values (False by default).
     
     Usage
     -----
@@ -877,13 +881,14 @@ def resolve_subplot_orders(
     Parameters
     ----------
     dimension_values : Any
-        Argument used by `resolve_subplot_orders`.
+        Dict with the values of each dimension ('row', 'col'); those with None are not used.
     mode : Any
-        Argument used by `resolve_subplot_orders`.
+        Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending' (numeric
+        if all the values are numbers) or 'custom' (that of custom).
     custom : Any
-        Argument used by `resolve_subplot_orders`.
+        Only with mode='custom': dict with the values in order of one or more of the dimensions.
     case_sensitive : Any
-        Argument used by `resolve_subplot_orders`.
+        If True, the case of the texts counts when they are sorted or matched with custom (False by default).
     context : Any
         Label or identifier used for diagnostics and reporting.
     

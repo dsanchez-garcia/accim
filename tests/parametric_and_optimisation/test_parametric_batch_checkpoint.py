@@ -1,4 +1,5 @@
 import os
+import warnings
 
 import pandas as pd
 import pytest
@@ -223,6 +224,7 @@ def test_parametric_resume_auto_reconciles_changed_sampling_plan(tmp_path, monke
 
     sim = _make_lightweight_parametric(epw='Test.epw')
     original_plan = pd.DataFrame({'x': [1.0, 2.0, 3.0, 4.0]})
+    original_plan.attrs['sampling'] = {'method': 'lhs', 'num_samples': 4}  # as sampling_lhs writes it
 
     out_dir = tmp_path / 'resume_reconcile_out'
 
@@ -244,6 +246,7 @@ def test_parametric_resume_auto_reconciles_changed_sampling_plan(tmp_path, monke
     # Simulate a NEW session where a non-deterministic sampler produced a
     # completely different set of values.
     new_plan = pd.DataFrame({'x': [10.0, 20.0, 30.0, 40.0]})
+    new_plan.attrs['sampling'] = {'method': 'lhs', 'num_samples': 4}
 
     with pytest.warns(UserWarning, match='does not match the sampling plan'):
         results = sim.run_parametric_simulation(
@@ -312,3 +315,114 @@ def test_parametric_resume_plan_source_provided_forces_new_plan(tmp_path, monkey
     assert sorted(calls) == [10.0, 20.0, 30.0, 40.0]
 
 
+# The checkpoint of another study in the same folder --------------------------------------------------------------
+
+def _study(monkeypatch, failing=(), inputs=('x',)):
+    """A session whose simulations of the x of ``failing`` fail, and the list with the x that it simulates."""
+    calls = []
+
+    def worker(*args, **kwargs):
+        calls.append(args[10]['x'])
+        if args[10]['x'] in failing:
+            raise ValueError(f"EnergyPlus stopped with x={args[10]['x']}")
+        return _fake_worker(*args, **kwargs)
+    monkeypatch.setattr(main_module, '_run_single_evaluation_worker', worker)
+    monkeypatch.setattr(pd.DataFrame, 'to_excel', lambda self, *args, **kwargs: None, raising=False)
+    sim = _make_lightweight_parametric(epw='Test.epw')
+    if inputs != ('x',):
+        names = sim.problem.names
+        monkeypatch.setattr(sim.problem, 'names', lambda kind: list(inputs) if kind == 'inputs' else names(kind),
+                            raising=False)
+    return sim, calls
+
+
+def _run_plan(sim, xs, out_dir, **options):
+    plan = xs if isinstance(xs, pd.DataFrame) else pd.DataFrame({'x': xs})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        results = sim.run_parametric_simulation(out_dir=str(out_dir), df=plan, processes=1, **options)
+    return results, ' '.join(str(warning.message) for warning in caught)
+
+
+def test_a_failure_does_not_write_over_the_checkpoint_of_another_study(tmp_path, monkeypatch):
+    long_plan = [1, 2, 3, 4, 5, 6]
+    batches = {'batch_size': 2, 'checkpoint_every_batch': True}
+    sim, _ = _study(monkeypatch, failing=(5,))
+    with pytest.raises(ValueError, match='x=5'):
+        _run_plan(sim, long_plan, tmp_path, stop_at_first_failure=True, **batches)
+
+    # A check of two rows in the same folder, one of which fails: its checkpoint is another file, which it names
+    check, said = _run_plan(sim, [5, 7], tmp_path)
+    own = check.attrs['checkpoint_path']
+    assert os.path.basename(own) != 'outputs_param_simulation_checkpoint_latest.pkl' and own in said
+
+    sim, calls = _study(monkeypatch)
+    results, _ = _run_plan(sim, long_plan, tmp_path, resume_from_checkpoint=True, **batches)
+    assert results['x'].tolist() == long_plan and calls == [5, 6]
+    # and that of the check resumes the check
+    sim, calls = _study(monkeypatch)
+    results, _ = _run_plan(sim, [5, 7], tmp_path, resume_from_checkpoint=own)
+    assert results['x'].tolist() == [5, 7] and calls == [5]
+
+
+def test_a_failure_does_not_write_over_the_same_plan_with_other_files(tmp_path, monkeypatch):
+    # The same plan with another EPW is another study: the results of the first one stay in its checkpoint
+    sim, _ = _study(monkeypatch)
+    first, _ = _run_plan(sim, [1, 2], tmp_path, checkpoint_every_batch=True)
+    sim, _ = _study(monkeypatch, failing=(2,))
+    sim.epws = ['Other.epw']
+    second, _ = _run_plan(sim, [1, 2], tmp_path)
+    assert second.attrs['checkpoint_path'] != first.attrs['checkpoint_path']
+    sim, calls = _study(monkeypatch)
+    _run_plan(sim, [1, 2], tmp_path, resume_from_checkpoint=True)
+    assert calls == []
+
+
+def test_a_resume_simulates_the_plan_of_the_call(tmp_path, monkeypatch):
+    # The plan corrected after a failure: before, the resume simulated the old one again
+    sim, _ = _study(monkeypatch, failing=(2,))
+    _run_plan(sim, [1, 2, 3], tmp_path)
+    sim, calls = _study(monkeypatch, failing=(2,))
+    results, said = _run_plan(sim, [1, 3, 4], tmp_path, resume_from_checkpoint=True)
+    assert results['x'].tolist() == [1, 3, 4] and calls == [4]
+    assert '2 of its 3 rows are in it' in said
+
+
+def test_a_resume_of_some_rows_keeps_the_results_of_the_others(tmp_path, monkeypatch):
+    sim, _ = _study(monkeypatch)
+    _run_plan(sim, [1, 2, 3, 4], tmp_path, checkpoint_every_batch=True)
+    _run_plan(sim, [1, 5], tmp_path, resume_from_checkpoint=True)
+    sim, calls = _study(monkeypatch)
+    _run_plan(sim, [1, 2, 3, 4], tmp_path, resume_from_checkpoint=True)
+    assert calls == []
+
+
+def test_a_resume_refuses_the_checkpoint_of_another_study(tmp_path, monkeypatch):
+    sim, calls = _study(monkeypatch)
+    _run_plan(sim, [1, 2], tmp_path, checkpoint_every_batch=True)
+    calls.clear()
+    with pytest.raises(ValueError, match='another plan: none of the 2 rows.*resume_plan_source=.checkpoint'):
+        _run_plan(sim, [8, 9], tmp_path, resume_from_checkpoint=True)
+    results, _ = _run_plan(sim, [8, 9], tmp_path, resume_from_checkpoint=True, resume_plan_source='checkpoint')
+    assert results['x'].tolist() == [1, 2] and calls == []
+
+
+@pytest.mark.parametrize('plan_source', ['auto', 'checkpoint', 'provided'])
+@pytest.mark.parametrize('columns', [['x'], ['x', 'z']])
+def test_a_resume_refuses_a_checkpoint_with_other_parameters(tmp_path, monkeypatch, columns, plan_source):
+    sim, _ = _study(monkeypatch, inputs=('x', 'y'))
+    _run_plan(sim, pd.DataFrame({'x': [1, 2], 'y': [0, 5]}), tmp_path, checkpoint_every_batch=True)
+    sim, calls = _study(monkeypatch, inputs=tuple(columns))
+    with pytest.raises(ValueError, match=r'do not have the same parameters \(\[.*y'):
+        _run_plan(sim, pd.DataFrame({name: [1, 2] for name in columns}), tmp_path, resume_from_checkpoint=True,
+                  resume_plan_source=plan_source)
+    assert calls == []
+
+
+def test_a_run_whose_first_simulations_all_fail_says_it_before_it_ends(tmp_path, monkeypatch):
+    sim, calls = _study(monkeypatch, failing=range(1, 7))
+    results, said = _run_plan(sim, [1, 2, 3, 4, 5, 6, 7], tmp_path)
+    assert calls == [1, 2, 3, 4, 5, 6, 7] and results['energy'].notna().sum() == 1
+    assert said.count('The first 5 simulations failed, out of 7') == 1
+    sim, _ = _study(monkeypatch, failing=(2, 3, 4, 5, 6, 7))
+    assert 'The first 5' not in _run_plan(sim, [1, 2, 3, 4, 5, 6, 7], tmp_path / 'other')[1]

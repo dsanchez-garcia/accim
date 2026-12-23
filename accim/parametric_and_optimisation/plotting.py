@@ -23,6 +23,7 @@ import matplotlib.cm as cm
 from matplotlib.colors import Normalize
 from matplotlib.lines import Line2D
 import seaborn as sns
+from accim.parametric_and_optimisation import params_dicts
 from accim.parametric_and_optimisation.utils import apply_data_filter, resolve_subplot_orders
 from accim.parametric_and_optimisation.analysis import _floor_areas_of_rows
 from accim.parametric_and_optimisation.hourly_plotting import HourlyPlottingMixin
@@ -449,15 +450,18 @@ class PlottingMixin(HourlyPlottingMixin):
         df_source : Any
             Input dataframe used by this routine.
         data_filter : Any
-            Argument used by `PlottingMixin.get_filtered_results_table`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         columns : Any
-            Argument used by `PlottingMixin.get_filtered_results_table`.
+            Names of the columns to return, in order; None (default) returns all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.get_filtered_results_table`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.get_filtered_results_table`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.get_filtered_results_table`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -568,13 +572,14 @@ class PlottingMixin(HourlyPlottingMixin):
                 energy_unit = 'kWh'
 
         unit_map = {}
+        parameters = params_dicts.study_parameter_names(self, df)
         for column in list(dict.fromkeys(columns)):
             if column not in df.columns:
                 continue
             if not pd.api.types.is_numeric_dtype(df[column]):
                 unit_map[column] = None
                 continue
-            if not self._is_energy_like_column(column):
+            if column in parameters or not self._is_energy_like_column(column):
                 unit_map[column] = None
                 continue
 
@@ -890,33 +895,39 @@ class PlottingMixin(HourlyPlottingMixin):
             Columns kept as identifiers in addition to ``id_vars`` (or its default), when
             they are in the hourly results, for example the facet columns of a plot.
         value_vars : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            Hourly columns to put in the long table; None (default) chooses them with value_tokens.
         value_tokens : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            Texts of which the names of the hourly columns must have one, without regard to case; None takes the
+            operative temperature, the setpoints and the PMV.
         epw_filter : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            Text or list of texts: only the rows whose EPW name has one of them, without regard to case. None
+            (default) takes all.
         rmot_pattern : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            Text in the name of the column of the running mean outdoor temperature, kept as an identifier ('Running
+            Average' by default).
         drop_constant_columns : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            If True (default), the columns with only one value are left out, except those of id_vars and value_vars.
         drop_hour_column : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            If True (default), the column 'hour' is left out, unless it is in id_vars.
         datetime_col : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            Name of the column with the date and hour ('datetime' by default).
         categorical_orders : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            Dict {column: values in order}, for the columns whose values must keep an order.
         variable_col : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            Name of the column of the long table with the names of the hourly columns ('variable' by default).
         value_col : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            Name of the column of the long table with the values ('value' by default).
         data_filter : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.prepare_hourly_long_df`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -1070,9 +1081,9 @@ class PlottingMixin(HourlyPlottingMixin):
         df_source : Any
             Input dataframe used by this routine.
         y : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Column of the long table for the vertical axis ('value' by default).
         hue : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Column whose values give the colours ('variable' by default), or None.
         row : Any
             Column of the subplot rows (default ``'custom_slope'``, a parameter of the custom
             model). A column that is not in the plotted data is ignored with a message.
@@ -1083,49 +1094,58 @@ class PlottingMixin(HourlyPlottingMixin):
             `PlottingMixin.prepare_hourly_long_df`). The ``row``, ``col`` and ``hue``
             columns are kept as well when they are in the hourly results.
         value_vars : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Hourly columns to plot; None chooses them with value_tokens. Not used if df_long is given.
         value_tokens : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Texts of which the names of the hourly columns to plot must have one, without regard to case; None takes
+            the operative temperature, the setpoints and the PMV. Not used if df_long is given.
         categorical_orders : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Dict {column: values in order}, for the columns whose values must keep an order. Not used if df_long is
+            given.
         rmot_pattern : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Text in the name of the column of the running mean outdoor temperature, used for the horizontal axis if x
+            is None ('Running Average' by default).
         x_label : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Label of the horizontal axis; None (default) uses the name of the column.
         y_label : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Label of the vertical axis; None (default) uses the name of the column.
         out_dir : Any
             Path-like value used by this routine.
         height : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Height of each subplot, in inches (3.2 by default).
         aspect : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Width of each subplot divided by its height (1.25 by default).
         marker_size : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Size of the points, as the argument s of matplotlib (1.0 by default).
         marker_alpha : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Opacity of the points, from 0 to 1; None (default) leaves that of seaborn.
         legend_loc : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Position of the legend, as in matplotlib ('upper center' by default).
         legend_bbox_to_anchor : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Point of the figure to which the legend is anchored, as in matplotlib ((0.5, 0) by default).
         facet_kws : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Dict of additional arguments for seaborn.FacetGrid, which replace those of this method.
         scatter_kws : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Dict of additional arguments for seaborn.scatterplot, which replace those of this method.
         subplot_order_mode : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending'
+            (numeric if all the values are numbers) or 'custom' (that of subplot_order_custom).
         subplot_order_custom : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Only with subplot_order_mode='custom': dict with the values in order of 'row' and/or 'col'; the values
+            that it leaves out go last.
         subplot_order_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            If True, the case of the texts counts when they are sorted or matched with subplot_order_custom (False by
+            default).
         data_filter : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.plot_hourly_scatter`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -1312,9 +1332,9 @@ class PlottingMixin(HourlyPlottingMixin):
         df_source : Any
             Input dataframe used by this routine.
         y : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Column of the long table for the vertical axis ('value' by default).
         hue : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Column whose values give the colours ('variable' by default), or None.
         row : Any
             Column of the subplot rows (default ``'custom_slope'``, a parameter of the custom
             model). A column that is not in the plotted data is ignored with a message.
@@ -1325,47 +1345,55 @@ class PlottingMixin(HourlyPlottingMixin):
             `PlottingMixin.prepare_hourly_long_df`). The ``row``, ``col`` and ``hue``
             columns are kept as well when they are in the hourly results.
         value_vars : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Hourly columns to plot; None chooses them with value_tokens. Not used if df_long is given.
         value_tokens : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Texts of which the names of the hourly columns to plot must have one, without regard to case; None takes
+            the operative temperature, the setpoints and the PMV. Not used if df_long is given.
         categorical_orders : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Dict {column: values in order}, for the columns whose values must keep an order. Not used if df_long is
+            given.
         x_label : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Label of the horizontal axis; None (default) uses the name of the column.
         y_label : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Label of the vertical axis; None (default) uses the name of the column.
         estimator : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            How seaborn.lineplot joins the values with the same x ('mean' by default).
         errorbar : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Error band of seaborn.lineplot, ('ci', 95) for instance; None (default) leaves that of seaborn.
         out_dir : Any
             Path-like value used by this routine.
         height : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Height of each subplot, in inches (3.2 by default).
         aspect : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Width of each subplot divided by its height (1.25 by default).
         legend_loc : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Position of the legend, as in matplotlib ('upper center' by default).
         legend_bbox_to_anchor : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Point of the figure to which the legend is anchored, as in matplotlib ((0.5, 0) by default).
         facet_kws : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Dict of additional arguments for seaborn.FacetGrid, which replace those of this method.
         line_kws : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Dict of additional arguments for seaborn.lineplot, which replace those of this method.
         subplot_order_mode : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending'
+            (numeric if all the values are numbers) or 'custom' (that of subplot_order_custom).
         subplot_order_custom : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Only with subplot_order_mode='custom': dict with the values in order of 'row' and/or 'col'; the values
+            that it leaves out go last.
         subplot_order_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            If True, the case of the texts counts when they are sorted or matched with subplot_order_custom (False by
+            default).
         data_filter : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.plot_hourly_lines`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -1559,19 +1587,25 @@ class PlottingMixin(HourlyPlottingMixin):
         normalize_per_m2 : Any
             Boolean or mode flag controlling behaviour.
         subplot_order_mode : Any
-            Argument used by `PlottingMixin.plot_best_compromise_solutions`.
+            Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending'
+            (numeric if all the values are numbers) or 'custom' (that of subplot_order_custom).
         subplot_order_custom : Any
-            Argument used by `PlottingMixin.plot_best_compromise_solutions`.
+            Only with subplot_order_mode='custom': dict with the labels of the groups in order, in the key 'col'; the
+            labels that it leaves out go last.
         subplot_order_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_best_compromise_solutions`.
+            If True, the case of the texts counts when they are sorted or matched with subplot_order_custom (False by
+            default).
         data_filter : Any
-            Argument used by `PlottingMixin.plot_best_compromise_solutions`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_best_compromise_solutions`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.plot_best_compromise_solutions`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.plot_best_compromise_solutions`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -2497,19 +2531,25 @@ class PlottingMixin(HourlyPlottingMixin):
         Parameters
         ----------
         subplot_order_mode : Any
-            Argument used by `PlottingMixin.plot_categorical_boxplots`.
+            Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending'
+            (numeric if all the values are numbers) or 'custom' (that of subplot_order_custom).
         subplot_order_custom : Any
-            Argument used by `PlottingMixin.plot_categorical_boxplots`.
+            Only with subplot_order_mode='custom': dict with the values in order of 'row' and/or 'col'; the values
+            that it leaves out go last.
         subplot_order_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_categorical_boxplots`.
+            If True, the case of the texts counts when they are sorted or matched with subplot_order_custom (False by
+            default).
         data_filter : Any
-            Argument used by `PlottingMixin.plot_categorical_boxplots`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_categorical_boxplots`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.plot_categorical_boxplots`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.plot_categorical_boxplots`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -2839,19 +2879,25 @@ class PlottingMixin(HourlyPlottingMixin):
         Parameters
         ----------
         subplot_order_mode : Any
-            Argument used by `PlottingMixin.plot_parametric_scatter`.
+            Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending'
+            (numeric if all the values are numbers) or 'custom' (that of subplot_order_custom).
         subplot_order_custom : Any
-            Argument used by `PlottingMixin.plot_parametric_scatter`.
+            Only with subplot_order_mode='custom': dict with the values in order of 'row' and/or 'col'; the values
+            that it leaves out go last.
         subplot_order_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_scatter`.
+            If True, the case of the texts counts when they are sorted or matched with subplot_order_custom (False by
+            default).
         data_filter : Any
-            Argument used by `PlottingMixin.plot_parametric_scatter`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_scatter`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.plot_parametric_scatter`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.plot_parametric_scatter`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -3054,19 +3100,25 @@ class PlottingMixin(HourlyPlottingMixin):
         Parameters
         ----------
         subplot_order_mode : Any
-            Argument used by `PlottingMixin.plot_parametric_lines`.
+            Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending'
+            (numeric if all the values are numbers) or 'custom' (that of subplot_order_custom).
         subplot_order_custom : Any
-            Argument used by `PlottingMixin.plot_parametric_lines`.
+            Only with subplot_order_mode='custom': dict with the values in order of 'row' and/or 'col'; the values
+            that it leaves out go last.
         subplot_order_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_lines`.
+            If True, the case of the texts counts when they are sorted or matched with subplot_order_custom (False by
+            default).
         data_filter : Any
-            Argument used by `PlottingMixin.plot_parametric_lines`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_lines`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.plot_parametric_lines`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.plot_parametric_lines`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -3235,41 +3287,47 @@ class PlottingMixin(HourlyPlottingMixin):
         Parameters
         ----------
         aggfunc : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            How the values of z in the same cell are joined, as in pandas.pivot_table ('mean' by default).
         col : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            Column whose values give the columns of subplots; None (default) makes one column.
         row : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            Column whose values give the rows of subplots; None (default) makes one row.
         out_dir : Any
             Path-like value used by this routine.
         normalize_per_m2 : Any
             Boolean or mode flag controlling behaviour.
         cmap : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            Name of the colour map of matplotlib ('viridis' by default).
         annot : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            If True, the value is written in each cell (False by default).
         fmt : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            Format of the values written in the cells ('.2f' by default).
         figsize : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            Size of the whole figure, (width, height) in inches; None (default) uses 4.8 x 4.2 per subplot.
         vmin : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            Value of the lowest colour; None (default) takes the lowest of each subplot.
         vmax : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            Value of the highest colour; None (default) takes the highest of each subplot.
         subplot_order_mode : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending'
+            (numeric if all the values are numbers) or 'custom' (that of subplot_order_custom).
         subplot_order_custom : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            Only with subplot_order_mode='custom': dict with the values in order of 'row' and/or 'col'; the values
+            that it leaves out go last.
         subplot_order_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            If True, the case of the texts counts when they are sorted or matched with subplot_order_custom (False by
+            default).
         data_filter : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.plot_parametric_heatmap`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -3441,35 +3499,41 @@ class PlottingMixin(HourlyPlottingMixin):
         Parameters
         ----------
         col : Any
-            Argument used by `PlottingMixin.plot_parametric_contour`.
+            Column whose values give the columns of subplots; None (default) makes one column.
         row : Any
-            Argument used by `PlottingMixin.plot_parametric_contour`.
+            Column whose values give the rows of subplots; None (default) makes one row.
         levels : Any
-            Argument used by `PlottingMixin.plot_parametric_contour`.
+            Number of levels of the contours, or a list with them (12 by default).
         out_dir : Any
             Path-like value used by this routine.
         normalize_per_m2 : Any
             Boolean or mode flag controlling behaviour.
         cmap : Any
-            Argument used by `PlottingMixin.plot_parametric_contour`.
+            Name of the colour map of matplotlib ('viridis' by default).
         scatter_overlay : Any
-            Argument used by `PlottingMixin.plot_parametric_contour`.
+            If True (default), the simulations are drawn as points on the contours.
         figsize : Any
-            Argument used by `PlottingMixin.plot_parametric_contour`.
+            Size of the whole figure, (width, height) in inches; None (default) uses 5.2 x 4.6 per subplot.
         subplot_order_mode : Any
-            Argument used by `PlottingMixin.plot_parametric_contour`.
+            Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending'
+            (numeric if all the values are numbers) or 'custom' (that of subplot_order_custom).
         subplot_order_custom : Any
-            Argument used by `PlottingMixin.plot_parametric_contour`.
+            Only with subplot_order_mode='custom': dict with the values in order of 'row' and/or 'col'; the values
+            that it leaves out go last.
         subplot_order_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_contour`.
+            If True, the case of the texts counts when they are sorted or matched with subplot_order_custom (False by
+            default).
         data_filter : Any
-            Argument used by `PlottingMixin.plot_parametric_contour`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_contour`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.plot_parametric_contour`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.plot_parametric_contour`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -3646,49 +3710,57 @@ class PlottingMixin(HourlyPlottingMixin):
         Parameters
         ----------
         y_vars : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            Columns to plot, one figure for each; None (default) takes the first with 'Heating' and the first with
+            'Cooling' in its name.
         df_source : Any
             Input dataframe used by this routine.
         hue : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            Column whose values give the colours; None (default) uses one colour.
         col : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            Column whose values give the columns of subplots; None (default) makes one column.
         row : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            Column whose values give the rows of subplots; None (default) makes one row.
         out_dir : Any
             Path-like value used by this routine.
         normalize_per_m2 : Any
             Boolean or mode flag controlling behaviour.
         inner : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            What is drawn inside the violins, as in seaborn.violinplot ('box' by default); only for kind='violin'.
         cut : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            How far the violins go beyond the data, in bandwidths (0 by default, not beyond them); only for
+            kind='violin'.
         sharey : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            If True (default), the subplots share the vertical axis.
         show_points : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            If True, the simulations are drawn as points too (False by default).
         legend_out : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            If True, the legend is drawn outside the subplots (False by default).
         height : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            Height of each subplot, in inches (4 by default).
         aspect : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            Width of each subplot divided by its height (1.2 by default).
         figsize : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            Size of the whole figure, (width, height) in inches; None (default) leaves that of height and aspect.
         subplot_order_mode : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending'
+            (numeric if all the values are numbers) or 'custom' (that of subplot_order_custom).
         subplot_order_custom : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            Only with subplot_order_mode='custom': dict with the values in order of 'row' and/or 'col'; the values
+            that it leaves out go last.
         subplot_order_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            If True, the case of the texts counts when they are sorted or matched with subplot_order_custom (False by
+            default).
         data_filter : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.plot_parametric_distributions`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -3856,37 +3928,43 @@ class PlottingMixin(HourlyPlottingMixin):
         Parameters
         ----------
         hue : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            Column whose values give the colours; None (default) uses one colour.
         col : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            Column whose values give the columns of subplots; None (default) makes one column.
         row : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            Column whose values give the rows of subplots; None (default) makes one row.
         complementary : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            If True, 1 - F(x) is drawn instead of F(x) (False by default).
         out_dir : Any
             Path-like value used by this routine.
         normalize_per_m2 : Any
             Boolean or mode flag controlling behaviour.
         height : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            Height of each subplot, in inches (4 by default).
         aspect : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            Width of each subplot divided by its height (1.2 by default).
         figsize : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            Size of the whole figure, (width, height) in inches; None (default) leaves that of height and aspect.
         subplot_order_mode : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending'
+            (numeric if all the values are numbers) or 'custom' (that of subplot_order_custom).
         subplot_order_custom : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            Only with subplot_order_mode='custom': dict with the values in order of 'row' and/or 'col'; the values
+            that it leaves out go last.
         subplot_order_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            If True, the case of the texts counts when they are sorted or matched with subplot_order_custom (False by
+            default).
         data_filter : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.plot_parametric_ecdf`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -4026,45 +4104,51 @@ class PlottingMixin(HourlyPlottingMixin):
         df_source : Any
             Input dataframe used by this routine.
         hue : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            Column whose values give the colours, only for kind='kde'; None (default) uses the colour map.
         col : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            Column whose values give the columns of subplots; None (default) makes one column.
         row : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            Column whose values give the rows of subplots; None (default) makes one row.
         out_dir : Any
             Path-like value used by this routine.
         normalize_per_m2 : Any
             Boolean or mode flag controlling behaviour.
         cmap : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            Name of the colour map of matplotlib ('viridis' by default); not used for kind='kde' with hue.
         gridsize : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            Number of hexagons along the horizontal axis (28 by default); only for kind='hexbin'.
         mincnt : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            Fewest simulations of a hexagon for it to be drawn (1 by default); only for kind='hexbin'.
         levels : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            Number of levels of the contours, or a list with them (12 by default); only for kind='kde'.
         fill : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            If True (default), the areas between the contours are filled; only for kind='kde'.
         alpha : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            Opacity, from 0 to 1 (0.85 by default); not used for kind='kde' without hue.
         scatter_overlay : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            If True, the simulations are drawn as points on the density (False by default).
         figsize : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            Size of the whole figure, (width, height) in inches; None (default) uses 5.0 x 4.5 per subplot.
         subplot_order_mode : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending'
+            (numeric if all the values are numbers) or 'custom' (that of subplot_order_custom).
         subplot_order_custom : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            Only with subplot_order_mode='custom': dict with the values in order of 'row' and/or 'col'; the values
+            that it leaves out go last.
         subplot_order_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            If True, the case of the texts counts when they are sorted or matched with subplot_order_custom (False by
+            default).
         data_filter : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.plot_parametric_density_2d`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -4253,25 +4337,29 @@ class PlottingMixin(HourlyPlottingMixin):
         Parameters
         ----------
         metrics : Any
-            Argument used by `PlottingMixin.plot_parametric_radar`.
+            Numeric columns to plot, at least 3; None (default) takes up to 6 columns of energy or, if there are fewer
+            than 3, the first 6 numeric ones.
         aggfunc : Any
-            Argument used by `PlottingMixin.plot_parametric_radar`.
+            How the values of each group are joined, as in DataFrame.agg ('mean' by default).
         out_dir : Any
             Path-like value used by this routine.
         normalize_per_m2 : Any
             Boolean or mode flag controlling behaviour.
         figsize : Any
-            Argument used by `PlottingMixin.plot_parametric_radar`.
+            Size of the figure, (width, height) in inches ((8, 8) by default).
         fill_alpha : Any
-            Argument used by `PlottingMixin.plot_parametric_radar`.
+            Opacity of the areas, from 0 to 1 (0.12 by default).
         data_filter : Any
-            Argument used by `PlottingMixin.plot_parametric_radar`.
+            Rows to use: a dict with any of the keys 'include' and 'exclude' ({column: value, list of values or dict
+            of operators such as 'between', 'ge' or 'contains'}) and 'query' (one or several expressions of
+            DataFrame.query). None (default) uses all.
         data_filter_case_sensitive : Any
-            Argument used by `PlottingMixin.plot_parametric_radar`.
+            If True, the texts of data_filter must match the case of the data (False by default).
         data_filter_strict : Any
-            Argument used by `PlottingMixin.plot_parametric_radar`.
+            If True (default), a column of data_filter that is not in the data raises a KeyError; if False, it is
+            ignored.
         data_filter_on_empty : Any
-            Argument used by `PlottingMixin.plot_parametric_radar`.
+            What to do if no row is left: 'error' (default, a ValueError), 'warn' (a printed message) or 'ignore'.
         
         Usage
         -----
@@ -4291,7 +4379,8 @@ class PlottingMixin(HourlyPlottingMixin):
 
         if metrics is None:
             numeric_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
-            energy_cols = [c for c in numeric_cols if self._is_energy_like_column(c)]
+            parameters = params_dicts.study_parameter_names(self, df)
+            energy_cols = [c for c in numeric_cols if c not in parameters and self._is_energy_like_column(c)]
             if len(energy_cols) >= 3:
                 metrics = energy_cols[:6]
             else:

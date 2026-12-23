@@ -382,7 +382,12 @@ def _record_saved_grids(monkeypatch):
 
 def _suptitle_gap(grid):
     """Pixels between the top of the facet titles and the bottom of the suptitle (< 0: overlap)."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
     fig = grid.figure
+    # The plotting methods close their figures, and matplotlib 3.11 leaves a closed figure without the canvas of
+    # its backend ('FigureCanvasBase' has no renderer): it gets one to measure its texts
+    FigureCanvasAgg(fig)
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
     facet_titles_top = max(ax.title.get_window_extent(renderer).y1 for ax in grid.axes.flat if ax.get_title())

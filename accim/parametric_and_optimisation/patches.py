@@ -23,14 +23,69 @@ import contextlib
 import os
 import json
 import functools
+import importlib.metadata
+import multiprocessing
 import shutil
+import warnings
 from accim.parametric_and_optimisation.file_cleanup import prune_simulation_output_files
 
+#: The versions of besos with which the patches of accim were tested. They replace functions of besos in the whole
+#: process, those of this module and those of accim/_besos_compat.py, so another version may need others.
+TESTED_BESOS_VERSIONS = ('2.2.3',)
+#: True once the version of besos was checked in this process (``check_besos_version``)
+_BESOS_VERSION_CHECKED = False
 #: True while BESOS simulates the models with the setpoints of a hook as the others (``_without_setpoint_hooks``)
 _SETPOINT_HOOKS_BYPASSED = False
+#: Size of the objectives of the candidates whose simulation failed (``_results_of_a_failure``)
+FAILED_OBJECTIVE = 1e30
 #: The arguments of ``besos.eplus_funcs.run_energyplus`` after the path of the model, in their order
 _RUN_ENERGYPLUS_ARGUMENTS = ('out_dir', 'epw', 'err_dir', 'schema_file', 'error_mode', 'version', 'ep_path',
                              'expand_objects')
+
+def _besos_version() -> str:
+    """The version of the besos that is installed, or 'unknown'."""
+    try:
+        return importlib.metadata.version('besos')
+    except importlib.metadata.PackageNotFoundError:
+        return 'unknown'
+
+
+def check_besos_version() -> None:
+    """Warn, once in each session, if the patches of accim were not tested with the besos that is installed.
+
+    Called by :mod:`accim.parametric_and_optimisation` before the first patch. The worker processes do not repeat the
+    warning of the process that started them.
+    """
+    global _BESOS_VERSION_CHECKED
+    if _BESOS_VERSION_CHECKED:
+        return
+    _BESOS_VERSION_CHECKED = True
+    version = _besos_version()
+    if version not in TESTED_BESOS_VERSIONS and multiprocessing.parent_process() is None:
+        warnings.warn(
+            f'The installed version of besos is {version}, and accim replaces some of its functions with patches that '
+            f"were only tested with {', '.join(TESTED_BESOS_VERSIONS)}: they may not apply to this version, and the "
+            f"results may be wrong. Install the tested one: pip install besos=={TESTED_BESOS_VERSIONS[-1]}",
+            UserWarning,
+            stacklevel=2,
+        )
+
+
+def _missing_in_besos(what: str) -> RuntimeError:
+    """The error for a name of besos that a patch of accim needs and this version of besos does not have."""
+    return RuntimeError(
+        f'accim cannot patch besos {_besos_version()}: {what}. The patches of accim were tested with besos '
+        f"{', '.join(TESTED_BESOS_VERSIONS)}: pip install besos=={TESTED_BESOS_VERSIONS[-1]}"
+    )
+
+
+def _from_besos(owner, name: str):
+    """The attribute of a module or a class of besos that a patch uses, or an error that names besos and its version."""
+    try:
+        return getattr(owner, name)
+    except AttributeError as error:
+        raise _missing_in_besos(f"'{owner.__name__}' has no '{name}'") from error
+
 
 class GlobalAllCapsDict(dict):
     """Dictionary wrapper that resolves keys case-insensitively in uppercase.
@@ -278,7 +333,11 @@ def _ensure_run_energyplus_runs_setpoint_hooks():
     if getattr(eplus_funcs, '_accim_setpoint_hooks_patched', False):
         return
 
-    original_run_energyplus = eplus_funcs.run_energyplus
+    original_run_energyplus = _from_besos(eplus_funcs, 'run_energyplus')
+    # Those that the patch reads when it simulates a model with a hook: now, and not in the middle of a run
+    from besos import config
+    for name in ('out_dir', 'files', 'err_dir'):
+        _from_besos(config, name)
 
     @functools.wraps(original_run_energyplus)
     def _patched_run_energyplus(building_path, *args, **kwargs):
@@ -333,7 +392,7 @@ def _ensure_run_energyplus_copies_in_idf():
     if getattr(eplus_funcs, '_accim_copy_in_idf_patched', False):
         return
 
-    original_run_energyplus = eplus_funcs.run_energyplus
+    original_run_energyplus = _from_besos(eplus_funcs, 'run_energyplus')
 
     def _patched_run_energyplus(building_path, weather_path=None, out_dir=None, **kwargs):
         """Copy executed IDF into ``out_dir`` before delegating to BESOS.
@@ -368,10 +427,16 @@ def _ensure_run_energyplus_copies_in_idf():
             src = os.fspath(building_path)
             dst = os.path.join(out_dir, 'in.idf')
             try:
-                shutil.copy2(src, dst)
-            except Exception:
+                # (not if the model is already the in.idf of the folder)
+                if not (os.path.exists(dst) and os.path.samefile(src, dst)):
+                    shutil.copy2(src, dst)
+            except OSError as error:
                 # Never fail the simulation because of a copy issue.
-                pass
+                warnings.warn(
+                    f"The model '{src}' could not be copied to '{dst}' ({type(error).__name__}: {error}): the folder of "
+                    'the simulation will not have its in.idf.',
+                    UserWarning,
+                )
 
         if weather_path is not None:
             return original_run_energyplus(building_path, weather_path, out_dir=out_dir, **kwargs)
@@ -417,7 +482,7 @@ def _ensure_run_building_writes_all_digits():
     if getattr(eplus_funcs, '_accim_all_digits_patched', False):
         return
 
-    original_run_building = eplus_funcs.run_building
+    original_run_building = _from_besos(eplus_funcs, 'run_building')
 
     @functools.wraps(original_run_building)
     def _patched_run_building(*args, **kwargs):
@@ -489,6 +554,96 @@ def _ensure_idd_of_model(building, iddname) -> None:
     cls(StringIO(''))
 
 
+def _error_text(error) -> str:
+    """The type and the message of an exception, in a text that fits a cell of a table.
+
+    Parameters
+    ----------
+    error : Exception
+        The exception.
+
+    Returns
+    -------
+    str
+        Text such as 'ValueError: wrong value', of 2000 characters at most.
+
+    Usage
+    -----
+    Fills the column ``simulation_error`` of the results.
+
+    Examples
+    --------
+    text = _error_text(ValueError('wrong value'))
+    """
+    return f'{type(error).__name__}: {error}'[:2000]
+
+
+def _results_of_a_failure(problem) -> tuple:
+    """The objectives and constraints that the algorithm gets for a candidate whose simulation failed: much worse
+    than those of any simulation, and against the constraints. They are finite because the algorithms subtract and
+    divide the objectives, and infinite ones would give them NaN.
+
+    Parameters
+    ----------
+    problem : besos.problem.Problem
+        Problem of the evaluator.
+
+    Returns
+    -------
+    tuple
+        A value for each output and then one for each constraint.
+
+    Usage
+    -----
+    Called by ``_patched_eval_func``.
+
+    Examples
+    --------
+    results = _results_of_a_failure(evaluator.problem)
+    """
+    from platypus import Constraint
+
+    n_outputs = len(problem.names('outputs'))
+    minimize = getattr(problem, 'minimize_outputs', None) or [True] * n_outputs
+    objectives = tuple(FAILED_OBJECTIVE if flag else -FAILED_OBJECTIVE for flag in minimize)
+    constraints = []
+    for bound in list(getattr(problem, 'constraint_bounds', None) or []):
+        constraint = Constraint.to_constraint(bound)
+        constraints.append(next((value for value in (FAILED_OBJECTIVE, -FAILED_OBJECTIVE) if constraint(value)),
+                                FAILED_OBJECTIVE))
+    return objectives + tuple(constraints)
+
+
+def without_failed_solutions(solutions, output_names):
+    """The solutions of an algorithm without those whose simulation failed (``_results_of_a_failure``).
+
+    Parameters
+    ----------
+    solutions : pd.DataFrame
+        Solutions that BESOS returns.
+    output_names : list
+        Names of the columns of the objectives.
+
+    Returns
+    -------
+    pd.DataFrame
+        The rows whose objectives come from a simulation.
+
+    Usage
+    -----
+    Called by ``run_optimisation`` with the solutions of each case.
+
+    Examples
+    --------
+    solutions = without_failed_solutions(solutions, problem.names('outputs'))
+    """
+    columns = [name for name in output_names if name in solutions.columns]
+    if len(solutions) == 0 or not columns:
+        return solutions
+    failed = (solutions[columns].astype(float).abs() >= FAILED_OBJECTIVE).all(axis=1)
+    return solutions[~failed].copy() if failed.any() else solutions
+
+
 def _patched_eval_func(evaluator, all_outputs):
     """Evaluate one candidate while storing ACCIM optimisation metadata.
 
@@ -532,12 +687,30 @@ def _patched_eval_func(evaluator, all_outputs):
 
     # eppy writes the model of the evaluation as the idf_writer of the simulation says (set_evaluator gives it to the
     # evaluator, for the processes of platypus)
-    with units_from_table(getattr(evaluator, '_accim_idf_writer', IDF_WRITERS[0])):
-        results = evaluator(all_outputs, keep_dirs=keep_dirs)
+    error = None
+    add_outputs_records = len(getattr(getattr(evaluator, 'problem', None), 'add_outputs_list', None) or [])
+    try:
+        with units_from_table(getattr(evaluator, '_accim_idf_writer', IDF_WRITERS[0])):
+            results = evaluator(all_outputs, keep_dirs=keep_dirs)
+    except Exception as exc:
+        if getattr(evaluator, '_accim_stop_at_first_failure', True):
+            raise
+        # The other evaluations go on: this one is recorded without results, with its error
+        error = _error_text(exc)
+        if getattr(evaluator, '_accim_first_error', None) is None:
+            evaluator._accim_first_error = exc
+        n_results = len(evaluator.problem.names('outputs')) + len(evaluator.problem.names('constraints'))
+        results = (float('nan'),) * n_results + ((None,) if keep_dirs else ())
+        # besos looks in add_outputs_list for the additional outputs of each solution of its table, one record for each
+        records = getattr(evaluator.problem, 'add_outputs_list', None)
+        if records is not None:
+            inputs = list(all_outputs)
+            if not any(list(record[:len(inputs)]) == inputs for record in records):
+                records.append(inputs + [float('nan')] * len(evaluator.problem.add_outputs))
     if not hasattr(evaluator, '_optimisation_eval_records'):
         evaluator._optimisation_eval_records = []
     store_records_in_memory = bool(getattr(evaluator, '_store_optimisation_records_in_memory', True))
-    eval_record = {'inputs': tuple(all_outputs)}
+    eval_record = {'inputs': tuple(all_outputs), 'error': error}
     if keep_dirs:
         eval_record['results'] = tuple(results[:-1])
         eval_record['sim_dir'] = results[-1]
@@ -580,21 +753,25 @@ def _patched_eval_func(evaluator, all_outputs):
                         return squeezed.tolist()
                 if hasattr(data, 'tolist'):
                     return data.tolist()
-        except Exception:
-            pass
+        except (AttributeError, KeyError, TypeError, ValueError):
+            pass  # Not a table nor an array: the value is kept as it is
         if hasattr(value, 'tolist'):
             try:
                 return value.tolist()
-            except Exception:
-                pass
+            except (AttributeError, TypeError, ValueError):
+                pass  # The value is kept as it is
         return value
 
     add_outputs_values = []
     try:
         add_outputs_list = getattr(evaluator.problem, 'add_outputs_list', None)
-        if add_outputs_list:
+        if add_outputs_list and error is None:
             last_record = add_outputs_list[-1]
             n_inputs = len(all_outputs)
+            if len(add_outputs_list) == add_outputs_records:
+                # BESOS answered with its cache, without a new record: that of the same inputs
+                last_record = next((record for record in reversed(add_outputs_list)
+                                    if list(record[:n_inputs]) == list(all_outputs)), [])
             add_outputs_values = [_normalize_add_output_value(v) for v in list(last_record[n_inputs:])]
     except Exception:
         add_outputs_values = []
@@ -609,7 +786,7 @@ def _patched_eval_func(evaluator, all_outputs):
                 sim_files_extensions=sim_files_extensions,
                 sim_files_policy=sim_files_policy,
             )
-        except Exception:
+        except OSError:
             # Never fail optimisation because post-run cleanup failed.
             pass
 
@@ -658,6 +835,7 @@ def _patched_eval_func(evaluator, all_outputs):
             'results': _json_safe(list(eval_record['results'])),
             'sim_dir': _json_safe(eval_record['sim_dir']),
             'add_outputs_values': _json_safe(list(eval_record.get('add_outputs_values', ()))),
+            'error': eval_record['error'],
         }
         log_path = f'{log_base}_{os.getpid()}.jsonl'
         with open(log_path, 'a', encoding='utf-8') as logfile:
@@ -689,9 +867,13 @@ def _patched_eval_func(evaluator, all_outputs):
                 if sim_dir is not None and os.path.exists(sim_dir):
                     try:
                         shutil.rmtree(sim_dir)
-                    except Exception:
+                    except OSError:
+                        # Best-effort clean-up (a file open in another program, for instance): what is left of the
+                        # folder stays on the disk
                         pass
                     records[i]['sim_dir'] = None
+    if error is not None:
+        results = _results_of_a_failure(evaluator.problem)
     return evaluator.package_for_platypus(results)
 
 
