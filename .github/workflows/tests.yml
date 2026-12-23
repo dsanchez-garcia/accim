@@ -1,9 +1,10 @@
 # The tests that need no EnergyPlus installation, and the build of the distribution, on each push and pull request.
 #
-# Written on 2026-12-22. On Windows with Python 3.14 (the environment in which the whole suite is run by hand) the
-# same commands pass (2,352 passed in 49 min on 2026-12-22); the other jobs are informative (continue-on-error) until
-# they are seen to pass: Linux, where the suite has not been run since the tests stopped looking for EnergyPlus in
-# C:/EnergyPlusVx-y-z, and Python 3.9, the oldest version that setup.py accepts, which nobody tests.
+# Written on 2026-12-22. Its first run, with pull request 13 on 2026-12-23, built the distribution and failed in
+# the three jobs of the tests with the same 20 tests, which read a model with the IDD of EnergyPlus 25.1 and have no
+# skipif that says it (2,502 passed on Windows with Python 3.14, 2,450 on Linux with 3.12 and 2,466 on Windows with
+# 3.9, in 4 to 5 minutes); tests/conftest.py now reports such tests as skipped. The jobs of Linux and of Python 3.9,
+# the oldest version that setup.py accepts, are informative (continue-on-error) until they are seen to pass.
 name: tests
 
 on:
