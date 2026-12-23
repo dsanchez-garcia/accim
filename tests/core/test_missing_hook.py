@@ -10,6 +10,7 @@ the comfort standard of its zones, and the outputs of the hook are 0: before, wi
 ``tests/core/test_sun2026_set.py`` simulates such a model with EnergyPlus.
 """
 import shutil
+import subprocess
 import warnings
 from pathlib import Path
 
@@ -169,3 +170,100 @@ def test_a_simulation_without_its_hook_does_not_warn_twice(tmp_path, monkeypatch
         runner.run_simulations([(hooked, EPW)], processes=0)
     assert calls == [str(hooked)]
     assert len([w for w in caught if issubclass(w.category, hs.MissingHookWarning)]) == 1
+
+
+# The severe error of EnergyPlus alone (finding ROB-11 of the review of 2026-12-22) -------------------------------------
+
+SEVERE = f'error code = {hs.MISSING_HOOK_CODE}.00'
+
+
+def _prepared(folder, prepare):
+    """The sample model with the ACCIS, simulated on one day of July, prepared for a hook with a function; the path of
+    its IDF file and what the function returns."""
+    from accim.sim.accis import add_accis_to_idf, load_idf, modify_accis, units_from_table
+
+    shutil.copy(SAMPLE_IDF, folder / 'model.idf')
+    idf = load_idf(folder / 'model.idf')
+    run_period = idf.idfobjects['RunPeriod'][0]
+    run_period.Begin_Month, run_period.Begin_Day_of_Month = 7, 15
+    run_period.End_Month, run_period.End_Day_of_Month = 7, 15
+    add_accis_to_idf(idf, script_type='vrf_ac', supply_air_temp_input_method='temperature difference',
+                     output_type='simplified', output_frequencies=['hourly'], keep_existing_outputs=False,
+                     setpoint_type='temperature', verbose=False)
+    modify_accis(idf, comfort_standard=1, category=2, comfort_mode=3, hvac_mode=0)
+    hook = prepare(idf)
+    with units_from_table():
+        idf.saveas(str(folder / 'prepared.idf'))
+    return idf, folder / 'prepared.idf', hook
+
+
+def _lines(idf, name):
+    [program] = [p for p in idf.idfobjects['EnergyManagementSystem:Program'] if p.Name == name]
+    return [str(line).strip() for line in program.fieldvalues[2:]]
+
+
+@needs_idd
+def test_only_the_models_that_need_a_hook_have_the_program_of_its_severe_error(tmp_path):
+    from accim.sim import comfort_hooks
+
+    idf, _, _ = _prepared(tmp_path, comfort_hooks.apply_athb_setpoints)
+    zone = hs.hook_zones(idf)[0]
+    assert _lines(idf, hs.MISSING_HOOK_PROGRAM) == hs.missing_hook_program_lines(zone)
+    lines = _lines(idf, f'RunACCIS_{zone}')
+    start = lines.index('run SetAST')
+    assert lines[start + 1:start + 3] == ['run WarnMissingHook', f'run ApplyHookSetpoints_{zone}']
+    # Written again, it is there once
+    hs.set_hook_setpoints_code(idf, hs.hook_zones(idf))
+    assert _lines(idf, f'RunACCIS_{zone}').count('run WarnMissingHook') == 1
+    assert _lines(idf, hs.INIT_PROGRAM).count('set HookMissing = 0') == 1
+
+    idf, _, _ = _prepared(tmp_path, lambda model: comfort_hooks.apply_sun2026_setpoints(
+        model, comfort_mode=1, ems_fallback=True))
+    lines = [str(value).upper() for kind in ('Program', 'GlobalVariable')
+             for obj in idf.idfobjects[f'EnergyManagementSystem:{kind}'] for value in obj.fieldvalues]
+    assert not [line for line in lines if 'MISSINGHOOK' in line or 'HOOKMISSING' in line]
+
+
+@pytest.mark.parametrize('fallback', [False, True])
+@needs_idd
+def test_energyplus_alone_writes_a_severe_error_without_the_hook(tmp_path, fallback):
+    from accim.sim import comfort_hooks
+
+    def prepare(model):
+        if fallback:
+            return comfort_hooks.apply_sun2026_setpoints(model, comfort_mode=1, ems_fallback=True)
+        return comfort_hooks.apply_athb_setpoints(model)
+
+    _, path, _ = _prepared(tmp_path, prepare)
+    result = subprocess.run([str(IDD_25_1.parent / 'energyplus.exe'), '-d', str(tmp_path / 'out'), '-w', str(EPW),
+                             str(path)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    errors = (tmp_path / 'out' / 'eplusout.err').read_text(errors='replace')
+    assert result.returncode == 0, errors[-3000:]
+    if fallback:
+        assert errors.count(SEVERE) == 0, errors[-3000:]
+    else:
+        # Once in each environment at most, not in each timestep
+        assert 1 <= errors.count(SEVERE) <= 5, errors[-3000:]
+
+
+@pytest.mark.parametrize('met', [1.1, None])
+@needs_idd
+def test_the_simulation_with_the_hook_has_no_severe_error(tmp_path, met):
+    # met=None: that of the People objects, which is 0 in the timesteps in which the hook gives no setpoints
+    from accim.sim import comfort_hooks
+    from accim.sim.energyplus_api import run_simulation
+
+    def prepare(model):
+        if met is None:
+            model.newidfobject('Schedule:Constant', Name='No activity', Hourly_Value=0)
+            for people in model.idfobjects['People']:
+                people.Activity_Level_Schedule_Name = 'No activity'
+        return comfort_hooks.apply_athb_setpoints(model, met=met)
+
+    _, path, hook = _prepared(tmp_path, prepare)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        result = run_simulation(path, EPW, output_directory=tmp_path / 'api', before_programs=[hook])
+    assert result.success, result.error
+    [err] = (tmp_path / 'api').glob('*.err')
+    assert SEVERE not in err.read_text(errors='replace')

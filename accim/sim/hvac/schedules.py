@@ -17,6 +17,7 @@ __all__ = [
     'add_compact_schedule',
     'add_design_day_schedule',
     'add_radiative_fraction_schedule',
+    'has_schedule',
     'is_always_on',
     'schedule_values',
 ]
@@ -65,6 +66,11 @@ def add_design_day_schedule(model: AccimModel) -> None:
 
 def _schedules(idf, types: Iterable[str]) -> Dict[str, object]:
     return {obj.Name.upper(): obj for object_type in types for obj in idf.idfobjects[object_type]}
+
+
+def has_schedule(idf, name: str) -> bool:
+    """Whether the model has a schedule with a name, of any type (in any case)."""
+    return name.strip().upper() in _schedules(idf, _SCHEDULE_TYPES)
 
 
 def _number(value) -> Optional[float]:

@@ -16,8 +16,9 @@ from pathlib import Path
 
 import pytest
 
+from accim.energyplus import idd_path
 from accim.sim import accis, accis_single_idf, accis_single_idf_funcs
-from accim.sim.ems.inputs import input_programs, read_inputs
+from accim.sim.ems.inputs import input_programs, input_values, read_inputs, set_inputs
 from accim.sim.ems.setast import get_setpoint_lines, subprograms
 from accim.sim.ems.programs import indent_lines, set_program_lines
 
@@ -26,7 +27,7 @@ SAMPLE_IDF = (REPO / 'accim' / 'sample_files' / 'jupyter_notebooks' / 'parametri
               / 'OSM_TestResidentialUnit_v01_onlygeometry_SchNatVent_v2520.idf')
 # An output IDF of accim 0.x (before SetAST_Master), with one program SetInputData for all the zones
 LEGACY_IDF = next((REPO / 'accim' / 'sample_files' / 'jupyter_notebooks' / 'runEp').glob('TestModel_V2510*.idf'), None)
-IDD_25_2 = Path('C:/EnergyPlusV25-2-0/Energy+.idd')
+IDD_25_2 = Path(idd_path('25.2'))
 
 ADD_ACCIS_ARGS = dict(
     script_type='vrf_mm',
@@ -118,10 +119,93 @@ def test_modify_accis_sets_the_input_data_and_none_keeps_it(building):
             'set StaticAHST = 20.0', 'set StaticACST = 28.0', 'set MaxTempDiffVOF = 6',
             'set MinTempDiffVOF = 1', 'set MultiplierVOF = 0.25']
 
-    accis.modify_accis(building, comfort_standard=1)
+    accis.modify_accis(building, comfort_standard=1, category=2)
     for zone in input_programs(building):
         assert _program_lines(building, f'SetInputData_{zone}')[:5] == [
-            'set ComfStand = 1', 'set CAT = 80', 'set ComfMod = 3', 'set HVACmode = 2', 'set VentCtrl = 1']
+            'set ComfStand = 1', 'set CAT = 2', 'set ComfMod = 3', 'set HVACmode = 2', 'set VentCtrl = 1']
+
+
+def test_modify_accis_keeps_all_the_arguments_that_are_not_given(building):
+    # Finding ROB-15 of the review of 2026-12-22: the arguments not given went back to their defaults in every call
+    accis.add_accis_to_idf(building, **ADD_ACCIS_ARGS)
+    given = dict(comfort_standard=99, category=80, comfort_mode=3, hvac_mode=2, ventilation_control=0,
+                 category_cooling_offset=0.5, category_heating_offset=-0.4, setpoint_accuracy=2, custom_slope=0.31,
+                 custom_intercept=17.8, custom_cooling_offset=3.5, custom_heating_offset=-3.4,
+                 custom_cooling_upper_limit=33, custom_cooling_lower_limit=11, custom_heating_upper_limit=32,
+                 custom_heating_lower_limit=12, cooling_season_start=100, cooling_season_end=200,
+                 opening_factor_max_temp_diff=8, opening_factor_min_temp_diff=2, min_opening_factor=0.4,
+                 ventilation_setpoint_offset=1, min_outdoor_temp_offset=20, max_wind_speed=9, setpoint_tolerance=0.3)
+    accis.modify_accis(building, **given)
+    before = _zone_inputs(building)
+    assert {values['MaxWindSpeed'] for values in before.values()} == {9}
+
+    accis.modify_accis(building)
+    assert _zone_inputs(building) == before
+    accis.modify_accis(building, max_wind_speed=5)
+    assert _zone_inputs(building) == {zone: {**values, 'MaxWindSpeed': 5} for zone, values in before.items()}
+
+
+def test_modify_accis_keeps_the_values_given_that_are_those_of_a_new_model(building):
+    from accim.sim.ems.inputs import INPUT_VARIABLES
+    from accim.sim.generation import NO_VENTILATION
+
+    accis.add_accis_to_idf(building, **ADD_ACCIS_ARGS)
+    # On purpose, the values that the inputs have after add_accis_to_idf
+    optional = ('static_heating_setpoint', 'static_cooling_setpoint', 'custom_outdoor_metric', 'custom_alpha',
+                'custom_days')
+    given = {item.argument: abs(item.default) if item.argument == 'setpoint_tolerance' else item.default
+             for item in INPUT_VARIABLES if item.default is not None and item.argument not in optional}
+    accis.modify_accis(building, **given)
+    before = _zone_inputs(building)
+    accis.modify_accis(building, category=2)
+    assert _zone_inputs(building) == {zone: {**values, 'CAT': 2} for zone, values in before.items()}
+    assert {(values['AHSTtol'], values['MinOToffset'], values['m']) for values in before.values()} == {(0.25, 7, 0.31)}
+
+    # And those of the ventilation of the output IDFs without it
+    accis.modify_accis(building, hvac_mode=0, setpoint_tolerance=0.2, **NO_VENTILATION)
+    accis.modify_accis(building, hvac_mode=2)
+    assert {(values['MinOToffset'], values['MaxWindSpeed']) for values in _zone_inputs(building).values()} == {(7, 6)}
+
+
+def test_only_the_zones_that_need_it_get_the_mark_of_their_values(building):
+    accis.add_accis_to_idf(building, **ADD_ACCIS_ARGS)
+    accis.modify_accis(building, comfort_standard=2, category=80, comfort_mode=3, setpoint_tolerance=0.25)
+    accis.modify_accis(building, hvac_mode=0)
+    assert not [values for values in _zone_inputs(building).values() if 'InputsGiven' in values]
+
+
+def test_modify_accis_checks_the_combination_that_results(building):
+    accis.add_accis_to_idf(building, **ADD_ACCIS_ARGS)
+    accis.modify_accis(building, comfort_standard=2, category=80, comfort_mode=3, hvac_mode=2, ventilation_control=2)
+    before = _zone_inputs(building)
+    with pytest.raises(ValueError, match=r'category 80 is not a category of comfort_standard 1 .*It keeps category=80, '
+                                         r'comfort_mode=3'):
+        accis.modify_accis(building, comfort_standard=1)
+    with pytest.raises(ValueError, match=r'category 2 is not a category of comfort_standard 2 \(valid: \[80, 90\]\)'):
+        accis.modify_accis(building, category=2)
+    with pytest.raises(ValueError, match='has no setpoints with comfort_mode 7'):
+        accis.modify_accis(building, comfort_mode=7)
+    with pytest.raises(ValueError, match='ventilation_control 2 is not valid with hvac_mode 1'):
+        accis.modify_accis(building, hvac_mode=1)
+    with pytest.raises(ValueError, match='The zone Floor_2_Residential_Living_Occupants would have'):
+        accis.modify_accis(building, zone_arguments={'Floor_2_Zone': {'comfort_standard': 1}})
+    assert _zone_inputs(building) == before
+    # Category 0 (no offset) of EN 16798-1 is valid in AddAccis
+    accis.modify_accis(building, comfort_standard=1, category=0, hvac_mode=2)
+    assert {values['CAT'] for values in _zone_inputs(building).values()} == {0}
+
+
+def test_modify_accis_gives_the_ventilation_arguments_to_a_zone_without_ventilation(building):
+    from accim.sim.generation import NO_VENTILATION
+
+    accis.add_accis_to_idf(building, **ADD_ACCIS_ARGS)
+    accis.modify_accis(building, comfort_standard=2, category=80, comfort_mode=3, hvac_mode=0, setpoint_tolerance=0.2)
+    # As the output IDFs of AddAccis with HVACmode 0, whose values nobody has given
+    for program in input_programs(building).values():
+        set_inputs(program, input_values(NO_VENTILATION))
+    accis.modify_accis(building, hvac_mode=2)
+    for values in _zone_inputs(building).values():
+        assert [values[name] for name in ('HVACmode', 'MinOToffset', 'MaxWindSpeed', 'AHSTtol')] == [2, 50, 50, 0.2]
 
 
 def test_parametric_setters_set_the_inputs_of_all_the_zones(building):
@@ -181,7 +265,22 @@ def test_modify_accis_updates_the_subprograms_of_esp_cte_and_int_iso7730_of_earl
                                            *get_setpoint_lines(comfort_standard, 0), 'endif'])
     others = {name: _program_lines(building, name) for name in ['SetAST_Master', 'SetAST_CS1_0', 'SetAST_CS13_0']}
 
+    with pytest.raises(ValueError, match='The model would have arguments that are not valid: category 3'):
+        accis.modify_accis(building, comfort_standard=2)
+    # The arguments that are not given keep their values (finding ROB-15 of the review of 2026-12-22)
+    accis.modify_accis(building, custom_slope=0.3, custom_intercept=18, custom_cooling_offset=3.5,
+                       custom_cooling_upper_limit=33, max_wind_speed=9, setpoint_accuracy=2, min_opening_factor=0.4)
+    kept = ['SetComfTemp', 'SetAppLimits', 'ApplyCAT', 'SetAST', 'SetVOFinputData']
+    before = {name: _program_lines(building, name) for name in kept}
+    assert 'set ComfTemp = PMOT*0.3+18' in [line.strip() for line in before['SetComfTemp']]
+    assert 'set ACSToffset = 3.5 + 0' in [line.strip() for line in before['ApplyCAT']]
+    accis.modify_accis(building, category_cooling_offset=1)
+    assert 'set ACSToffset = 3.5 + 1' in [line.strip() for line in _program_lines(building, 'ApplyCAT')]
+    accis.modify_accis(building, category_cooling_offset=0)
+
     accis.modify_accis(building, comfort_standard=0, comfort_mode=3)
+    assert {name: _program_lines(building, name) for name in kept} == before
+    assert 'set MaxWindSpeed = 9' in _program_lines(building, 'SetInputData')
 
     for name, lines in subprograms([0, 22]).items():
         assert _program_lines(building, name) == indent_lines(lines)

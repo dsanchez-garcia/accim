@@ -66,6 +66,9 @@ __all__ = [
     'COOLING_PREFIX',
     'HUMIDITY_PREFIX',
     'INIT_PROGRAM',
+    'MISSING_HOOK_CODE',
+    'MISSING_HOOK_PROGRAM',
+    'MISSING_HOOK_VARIABLE',
     'MissingHookWarning',
     'PROGRAM_PREFIX',
     'VENTILATION_FLAG_PREFIX',
@@ -74,8 +77,10 @@ __all__ = [
     'hook_zones_of_file',
     'init_program_lines',
     'missing_hook_message',
+    'missing_hook_program_lines',
     'program_lines',
     'set_hook_setpoints_code',
+    'set_missing_hook_code',
     'ventilation_program_lines',
     'zone_variables',
 ]
@@ -102,6 +107,14 @@ VENTILATION_FLAG_PREFIX = 'HookVST_'
 #: The program of mixed mode that sets the ventilation setpoint, after which ApplyHookVST_<zone> runs
 _VENTILATION_SETPOINT_PROGRAM = 'SetVST'
 _RUN_PREFIX = 'run '
+
+
+#: The program that writes a severe error in the .err file of EnergyPlus when no hook runs before the EMS programs (see
+#: :func:`set_missing_hook_code`), its EMS global variable (not 0 once it has written it in the environment), and the
+#: error code of the message, the only text of it that the EMS can choose
+MISSING_HOOK_PROGRAM = 'WarnMissingHook'
+MISSING_HOOK_VARIABLE = 'HookMissing'
+MISSING_HOOK_CODE = 404
 
 
 def zone_variables(zone: str) -> Tuple[str, str, str]:
@@ -134,6 +147,61 @@ def init_program_lines(zones: Sequence[str], mixed_mode: bool = False) -> List[s
     if mixed_mode:
         lines += [f'set {VENTILATION_FLAG_PREFIX}{zone} = 0' for zone in zones]
     return lines
+
+
+def missing_hook_program_lines(zone: str) -> List[str]:
+    """The lines of the program WarnMissingHook: once in each environment, after its warm-up days, a severe error in the
+    .err file if no hook has run before the EMS programs of the timestep (the hooks set the flag of the zone to 1, or to
+    -1 if they give it no setpoints)."""
+    flag = zone_variables(zone)[0]
+    return ['! This model is prepared for the setpoints of a hook of the Python API of EnergyPlus and needs accim to',
+            "! run it: accim.run.run_ep(backend='api'). Without the hook, the setpoints are those of the comfort",
+            f'! standard of the zones, and the .err file has a severe error with error code = {MISSING_HOOK_CODE}.00',
+            f'if ({flag} == 0) && ({MISSING_HOOK_VARIABLE} == 0) && (WarmupFlag == 0)',
+            f'set {MISSING_HOOK_VARIABLE} = @SevereWarnEP {MISSING_HOOK_CODE}', 'endif']
+
+
+def set_missing_hook_code(idf) -> None:
+    """Make a model prepared for the setpoints of a hook say it when EnergyPlus simulates it without the hook (EnergyPlus
+    alone, EP-Launch, DesignBuilder...), which gives results with the setpoints of the comfort standard of its zones and
+    ends without errors otherwise (finding ROB-11 of the review of 2026-12-22): the program WarnMissingHook, which
+    RunACCIS_<zone> of the first zone that needs a hook runs right before ApplyHookSetpoints_<zone>, writes a severe
+    error in the .err file (EnergyPlus goes on: the test simulations of the parametric module, and the backend of the
+    API, which warns, run these models without their hook on purpose). The models whose zones have all the fallback of
+    the EMS (:mod:`accim.sim.ems.set_feedback`) need no hook: they do not have the program, or lose it."""
+    from accim.sim.ems.programs import add_program, set_program_lines
+    from accim.sim.ems.set_feedback import feedback_zones, zones_needing_a_hook
+    from accim.sim.ems.setpoint_limits import _insert_run_line
+
+    run_line = f'{_RUN_PREFIX}{MISSING_HOOK_PROGRAM}'
+    init_line = f'set {MISSING_HOOK_VARIABLE} = 0'
+    programs = idf.idfobjects['EnergyManagementSystem:Program']
+
+    def without(program, line: str) -> List[str]:
+        return [text for text in (str(value).strip() for value in program.fieldvalues[2:]) if text != line]
+
+    # Written again from the start: the zones that need a hook may be others
+    for program in list(programs):
+        name = str(program.Name).upper()
+        if name == MISSING_HOOK_PROGRAM.upper():
+            idf.removeidfobject(program)
+        elif name.startswith('RUNACCIS_') and run_line in [str(v).strip() for v in program.fieldvalues[2:]]:
+            set_program_lines(program, without(program, run_line))
+        elif name == INIT_PROGRAM.upper() and init_line in [str(v).strip() for v in program.fieldvalues[2:]]:
+            set_program_lines(program, without(program, init_line))
+    for variable in list(idf.idfobjects['EnergyManagementSystem:GlobalVariable']):
+        if str(variable.Erl_Variable_1_Name).upper() == MISSING_HOOK_VARIABLE.upper():
+            idf.removeidfobject(variable)
+    zones = zones_needing_a_hook(hook_zones(idf), feedback_zones(idf))
+    if not zones:
+        return
+    zone = zones[0]
+    # An object of its own, which goes with the program
+    idf.newidfobject('EnergyManagementSystem:GlobalVariable', Erl_Variable_1_Name=MISSING_HOOK_VARIABLE)
+    add_program(idf, MISSING_HOOK_PROGRAM, missing_hook_program_lines(zone))
+    _insert_run_line(idf, zone, run_line, 'run SetAST')
+    init = idf.getobject('EnergyManagementSystem:Program', INIT_PROGRAM)
+    set_program_lines(init, without(init, init_line) + [init_line])
 
 
 def hook_zones(idf) -> List[str]:
@@ -249,3 +317,4 @@ def set_hook_setpoints_code(idf, zones: Sequence[str]) -> None:
     if idf.getobject('EnergyManagementSystem:ProgramCallingManager', INIT_PROGRAM) is None:
         idf.newidfobject('EnergyManagementSystem:ProgramCallingManager', Name=INIT_PROGRAM,
                          EnergyPlus_Model_Calling_Point='BeginNewEnvironment', Program_Name_1=INIT_PROGRAM)
+    set_missing_hook_code(idf)

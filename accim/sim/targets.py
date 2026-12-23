@@ -11,7 +11,7 @@ from typing import Dict, List, Tuple
 
 from accim.utils.people import get_energyplus_spaces, get_people_instances
 
-__all__ = ['Target', 'resolve_targets', 'sanitize_ems_name']
+__all__ = ['Target', 'begins_as_ems_name', 'resolve_targets', 'sanitize_ems_name']
 
 
 def sanitize_ems_name(name: str) -> str:
@@ -21,6 +21,14 @@ def sanitize_ems_name(name: str) -> str:
     :return: The sanitised name (e.g. 'Zone_1__Space_A').
     """
     return re.sub(r'[^a-zA-Z0-9_]', '_', name)
+
+
+def begins_as_ems_name(name: str) -> bool:
+    """Whether a name begins as the EMS of EnergyPlus needs the names of its variables to begin: with a letter without
+    accents. Measured with EnergyPlus 25.1: a sensor whose name begins with a digit is refused ("Invalid variable name
+    entered"), and one that begins with '_' is accepted, but the programs that read it are not ("EMS ParseExpression");
+    both end the simulation before it begins."""
+    return re.match('[A-Za-z]', name) is not None
 
 
 @dataclass(frozen=True)

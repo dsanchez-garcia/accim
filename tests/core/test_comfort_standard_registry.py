@@ -602,6 +602,26 @@ def test_modify_accis_with_a_comfort_standard_of_the_registry(tmp_path):
 
 
 @needs_idd
+def test_modify_accis_keeps_a_comfort_standard_that_is_not_registered_in_the_session(tmp_path):
+    from accim.sim.accis import modify_accis
+    from accim.sim.ems.inputs import input_programs, read_inputs
+
+    idf = _model(tmp_path)
+    st.load_comfort_standards(AQILAH)
+    modify_accis(idf, comfort_standard=101, category=90, comfort_mode=3, epw=str(EPW))
+    st.unregister_comfort_standard(101)
+    # The model has its EMS code: its other arguments can change, without its categories and comfort modes
+    modify_accis(idf, comfort_mode=2, setpoint_tolerance=0.2)
+    for program in input_programs(idf).values():
+        inputs = read_inputs(program)
+        assert [inputs[name] for name in ('ComfStand', 'CAT', 'ComfMod', 'AHSTtol')] == [101, 90, 2, 0.2]
+        assert inputs['CustAST_metric'] == 2
+    # The call that gives it needs its data
+    with pytest.raises(ValueError, match=r'comfort_standard 101 is not a comfort standard .*load_comfort_standards'):
+        modify_accis(idf, comfort_standard=101)
+
+
+@needs_idd
 def test_the_registry_does_not_change_the_models_of_the_built_in_comfort_standards(tmp_path, monkeypatch):
     from accim.sim.accis import modify_accis
 

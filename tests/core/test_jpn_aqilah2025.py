@@ -480,8 +480,10 @@ def test_modify_accis_warns_when_its_zones_lose_the_weather_file(tmp_path):
                      setpoint_type='temperature', verbose=False)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
+        # The custom model only has comfort mode 3 (with another one, its zone has no setpoints: a ValueError)
         modify_accis(idf, comfort_standard=23, category=80, comfort_mode=1, epw=str(EPW),
-                     zone_arguments={'Block1:Zone2': {'comfort_standard': 99, 'custom_outdoor_metric': 'ndrm'}})
+                     zone_arguments={'Block1:Zone2': {'comfort_standard': 99, 'comfort_mode': 3,
+                                                      'custom_outdoor_metric': 'ndrm'}})
     assert not _rmot_warnings(caught) and not _pmot_start_warnings(caught)
     assert begins_with_weather_file(idf)
     assert 'set ComfTemp = Tout_metric*0.38+16.9' in _programs(idf)['SetComfTemp']

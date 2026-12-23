@@ -225,6 +225,7 @@ def set_set_feedback_code(idf, people: Dict[str, str], heating_set: float, cooli
         (``SET_Act``: the sensor of each zone is the prefix, '_' and the zone), whose timesteps with 0 or less the
         feedback skips; None for none.
     """
+    from accim.sim.ems.hook_setpoints import set_missing_hook_code
     from accim.sim.ems.programs import add_program, set_program_lines
     from accim.sim.ems.setpoint_limits import _insert_run_line
 
@@ -243,6 +244,8 @@ def set_set_feedback_code(idf, people: Dict[str, str], heating_set: float, cooli
         else:
             set_program_lines(existing, lines)
         _insert_run_line(idf, zone, f'{_RUN_PREFIX}{name}', 'run SetAST')
+    # The zones with the feedback need no hook, so the model does not say that it is missing
+    set_missing_hook_code(idf)
 
 
 def zones_needing_a_hook(hook_zones: Sequence[str], feedback: Sequence[str]) -> List[str]:

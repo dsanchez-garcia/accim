@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from accim.sim.arguments import MIXED_MODE_SCRIPT_TYPES
-from accim.sim.targets import Target, resolve_targets, sanitize_ems_name
+from accim.sim.targets import Target, begins_as_ems_name, resolve_targets, sanitize_ems_name
 from accim.sim.windows import (
     afn_openings,
     control_ventilation_objects,
@@ -95,7 +95,10 @@ class AccimModel:
     :param hvac_zone_map: Not used (deprecated since accim 1.0.0): 'ex_mm' no longer needs the zone of each existing
         HVAC object.
     :param name: The name of the model in the messages.
-    :raises ValueError: If the model has no People or People:Instance objects.
+    :param ems_names_begin_with_zone: Whether the names of some EMS variables that the model gets begin with that of
+        their zone, as those of the ACCIS (the default); False for the setpoints based on the PMV (:mod:`accim.sim.apmv`).
+    :raises ValueError: If the model has no People or People:Instance objects, or its occupied zones cannot name their
+        EMS objects (:meth:`_check_ems_names`).
     :ivar targets: The targets of the EMS (one per occupied zone).
     :ivar occupied_zones_orig: The names of the occupied zones.
     :ivar occupied_zones: The same names with '_' instead of ' ' and ':'.
@@ -123,8 +126,10 @@ class AccimModel:
         verbose: bool = True,
         hvac_zone_map: Optional[Dict[str, str]] = None,
         name: Optional[str] = None,
+        ems_names_begin_with_zone: bool = True,
     ):
         self.idf = idf
+        self._names_begin_with_zone = ems_names_begin_with_zone
         self.script_type = script_type
         self.setpoint_type = setpoint_type
         self.verbose = verbose
@@ -180,11 +185,54 @@ class AccimModel:
         self.ems_names = [t.ems_suffix for t in self.targets]
         self.ems_keys = [t.sensor_key for t in self.targets]
         self.ems_zones = [t.zone_name for t in self.targets]
+        self._check_ems_names()
         # The occupancy of a zone with several occupant instances is the 'Zone People Occupant Count' of the zone
         self.occupancy_keys = [t.occupancy_key for t in self.targets]
         self.occupancy_variables = [t.occupancy_variable for t in self.targets]
         # The Space and SpaceList objects exist since EnergyPlus 9.6 (the keys of idfobjects are in capitals)
         self.uses_spaces = bool(self.idf.idfobjects.get('SPACELIST')) or bool(self.idf.idfobjects.get('SPACE'))
+
+    def _check_ems_names(self) -> None:
+        """Check that the occupied zones can name their EMS objects.
+
+        accim names EMS objects after each occupied zone, with the characters that the EMS does not accept replaced by
+        '_'. In the flows of the ACCIS (:class:`accim.sim.accis.AddAccis` and
+        :func:`accim.sim.accis.add_accis_to_idf`, also with ``setpoint_type`` 'pmv'), some EMS variables begin with the
+        name of the zone ('<zone>_OpT', '<zone>_CoolCoil'...), which must then begin with a letter: with another
+        character, EnergyPlus ends before simulating (:func:`accim.sim.targets.begins_as_ems_name`). In that of the
+        setpoints based on the PMV (:func:`accim.sim.apmv.add_vrf_system`, before
+        :func:`accim.sim.apmv.apply_apmv_setpoints` and the others of its module), the names only end with that of the
+        zone ('PMV_<zone>', 'AHST_Sch_<zone>'...), so it can begin with any character (``ems_names_begin_with_zone``
+        False). In all of them, two zones whose names are the same once replaced would share their objects.
+
+        :raises ValueError: If the EMS name of an occupied zone does not begin with a letter, where it must, or two
+            zones give the same name.
+        """
+        wrong = [t for t in self.targets if not begins_as_ems_name(t.ems_suffix)] if self._names_begin_with_zone else []
+        if wrong:
+            names = []
+            for target in wrong:
+                origin = f'the zone {target.zone_name!r}'
+                if target.df_key.upper() != target.zone_name.upper():
+                    origin = f'the space and the People object {target.df_key!r}, in {origin}'
+                names.append(f'{target.ems_suffix!r}, from {origin}')
+            raise ValueError(
+                f'The EMS names of some occupied zones of the model {self.name} do not begin with a letter (without '
+                f"accents): {'; '.join(names)}. accim names EMS objects after them ('<name>_OpT'...; every character "
+                f"but letters, digits and '_' becomes '_'), and EnergyPlus does not accept EMS variables that begin "
+                f'with another character: rename the zone or space in the model, in all the objects that name it (for '
+                f'instance, beginning with {"Z" + wrong[0].df_key.split()[0]!r}).')
+        zones_of_names: Dict[str, List[str]] = {}
+        for zone, name in zip(self.ems_zones, self.ems_names):
+            zones = zones_of_names.setdefault(name.upper(), [])
+            if zone.upper() not in [other.upper() for other in zones]:
+                zones.append(zone)
+        repeated = [zones for zones in zones_of_names.values() if len(zones) > 1]
+        if repeated:
+            raise ValueError(
+                f'The occupied zones {repeated[0]} of the model {self.name} would have the same name in the EMS '
+                f'objects of accim ({sanitize_ems_name(repeated[0][0])!r}: every character but letters, digits and '
+                f"'_' becomes '_'), so they would share them: rename one of them in the model.")
 
     def _scan_windows(self) -> None:
         """Find the windows and doors that open in the occupied zones, and give the EMS their control (see
@@ -263,6 +311,13 @@ class AccimModel:
     def _add_window(self, window: str, zone: str) -> None:
         """Add a window or door that opens, with a name for the EMS objects that is valid and unique."""
         ems_name = sanitize_ems_name(window)
+        if not begins_as_ems_name(ems_name):
+            raise ValueError(
+                f'The EMS name {ems_name!r}, from the window or door {window!r} of the model {self.name}, does not '
+                f"begin with a letter (without accents). accim names EMS objects after it ('<name>_OpT'...; every "
+                f"character but letters, digits and '_' becomes '_'), and EnergyPlus does not accept EMS variables that "
+                f'begin with another character: rename the window or door in the model (for instance, as '
+                f'{"W" + window!r}).')
         used = {name.upper() for name in self.windows}
         number = 1
         while (ems_name if number == 1 else f'{ems_name}_{number}').upper() in used:

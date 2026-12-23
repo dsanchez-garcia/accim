@@ -407,13 +407,28 @@ def test_run_ep_writes_the_copies_in_the_context(run_folder, monkeypatch):
     from accim.run import run
 
     ran = []
-    monkeypatch.setattr(run, 'runIDFs', lambda runs, processes: ran.append(('pool', accis.active_idf_writer())))
-    monkeypatch.setattr(run, '_run_idfs_in_this_process',
-                        lambda runs: ran.append(('current', accis.active_idf_writer())))
-    monkeypatch.setattr(run, 'IDF', lambda idf, epw: SimpleNamespace(
-        idfname=str(run_folder / idf), idfobjects={'version': [SimpleNamespace(Version_Identifier='25.1')]}))
+
+    class FakeIDF:
+        def __init__(self, idf):
+            self.idfname = idf
+            self.idfobjects = {'version': [SimpleNamespace(Version_Identifier='25.1')]}
+
+        def saveas(self, path):
+            ran.append((kinds[-1], accis.active_idf_writer()))
+            Path(path).write_text('Version, 25.1;\n')
+
+    kinds = []
+
+    def run_all(simulations, total, processes):
+        kinds.append('pool' if processes else 'current')
+        assert [simulation.error for simulation in simulations] == [None] * total
+
+    monkeypatch.setattr(run, 'run_all', run_all)
+    monkeypatch.setattr(run, 'IDF', FakeIDF)
+    monkeypatch.setattr(run, 'find_energyplus', lambda version: run_folder)
     monkeypatch.setattr(run, 'get_iddfile_from_idfs', lambda names: None)
-    # eppy writes the copies in this process (prepare_run), in the pool of processes or without it
+    monkeypatch.setattr('accim.sim.schedule_files.absolute_schedule_files', lambda model: {})
+    # The copies are written in this process, with threads that run EnergyPlus or without them
     run.run_ep(only_accim_idfs=True, confirm=True, processes=2, energyplus_version='auto')
     run.run_ep(only_accim_idfs=True, confirm=True, processes=0, energyplus_version='auto', idf_writer='eppy')
     run.run_ep(only_accim_idfs=True, confirm=True, processes=2, energyplus_version='auto', idf_writer='eppy')
@@ -598,3 +613,27 @@ def test_the_task_of_the_apmv_setpoints_of_the_gui_writes_in_the_context(tmp_pat
     assert tasks.apply_apmv(arguments) == 'model_aPMV.idf'
     # The interface writes with the default of accim
     assert saved == [('model_aPMV.idf', ['eppy_units_table'])]
+
+
+# The objects that the output IDFs share (finding PERF-03 of the review of 2026-12-22) ----------------------------------
+
+def test_the_texts_kept_are_those_that_eppy_writes():
+    from eppy.bunch_subclass import EpBunch
+
+    from accim.sim.accis import _texts_kept
+
+    names = ['key', 'Name', 'Value']
+    idd = [{'idfobj': 'Test'}, {'field': ['Name']}, {'field': ['Value'], 'units': ['C']}]
+    objects = [EpBunch(['TEST', 'a', value], names, idd) for value in (1, 1.0, '1', '1.0', 1.5, 'x', '')]
+    expected = [repr(obj) for obj in objects]
+    write = EpBunch.__repr__
+    texts = {}
+    for _ in range(2):
+        with _texts_kept(texts):
+            assert [repr(obj) for obj in objects] == expected
+    assert len(texts) == 7
+    # A value that changes is written again
+    objects[0].obj[2] = 7
+    with _texts_kept(texts):
+        assert '    7;' in repr(objects[0])
+    assert EpBunch.__repr__ is write

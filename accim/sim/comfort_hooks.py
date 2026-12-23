@@ -128,6 +128,7 @@ the parametric module (``clothing_insulation``, ``activity_level_cooling_season`
 
 import functools
 import importlib
+import inspect
 import math
 import numbers
 import os
@@ -466,6 +467,14 @@ def _give_setpoints(controller, zone: str, heating: float, cooling: float) -> No
     controller.set(flag, 1.0)
 
 
+def _give_no_setpoints(controller, zone: str) -> None:
+    """Tell the EMS that a hook has run and gives no setpoints to a zone in the timestep (its flag at -1): the ACCIS
+    keeps those of the comfort standard, and the program WarnMissingHook does not write that the hook is missing."""
+    from accim.sim.ems.hook_setpoints import zone_variables
+
+    controller.set(zone_variables(zone)[0], -1.0)
+
+
 def _bisect(index, targets: Tuple[float, float], temperature_range: Tuple[float, float], tolerance: float,
             max_iterations: int) -> Tuple[float, float]:
     """The operative temperatures at which an index that grows with them is each of two targets, by one bisection of
@@ -751,10 +760,12 @@ class AthbSetpointHook:
             # again (0: the hook did not have the values of its sensors)
             controller.set(f'{HUMIDITY_PREFIX}{zone}', humidity if known else 0.0)
             if not known:
+                _give_no_setpoints(controller, zone)
                 continue
             inputs = self.zone_inputs(controller, zone)
             if inputs is None:
                 # No setpoints of the hook (those of the ACCIS apply), and no hours at a limit (the output is summed)
+                _give_no_setpoints(controller, zone)
                 controller.set(f'{ATHB_SATURATED}_{zone}', 0.0)
                 continue
             met, air_speed = inputs
@@ -1008,14 +1019,24 @@ def _set_tmp():
     return set_tmp
 
 
+@functools.lru_cache(maxsize=None)
+def _unlimited(set_tmp) -> dict:
+    """The arguments with which a ``set_tmp`` of pythermalcomfort gives the SET out of the ranges of the inputs of
+    ASHRAE 55: ``limit_inputs=False`` for the versions that give NaN there unless they are told not to
+    (``limit_inputs`` is True by default); none for the later ones, in which that argument is deprecated or missing."""
+    argument = inspect.signature(set_tmp).parameters.get('limit_inputs')
+    return {'limit_inputs': False} if argument is not None and argument.default is True else {}
+
+
 def _set_tmp_set(air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo, position):
     """The SET (°C) of ``set_tmp`` of pythermalcomfort, without the limits of its inputs and without rounding (see
     :func:`standard_effective_temperature`).
 
     :raises ImportError: If pythermalcomfort is not installed.
     """
-    return _set_tmp()(tdb=air_temperature, tr=mean_radiant_temperature, v=air_speed, rh=relative_humidity, met=met,
-                      clo=clo, position=position, limit_inputs=False, round_output=False).set
+    set_tmp = _set_tmp()
+    return set_tmp(tdb=air_temperature, tr=mean_radiant_temperature, v=air_speed, rh=relative_humidity, met=met,
+                   clo=clo, position=position, round_output=False, **_unlimited(set_tmp)).set
 
 
 def _two_node_functions():
@@ -1651,10 +1672,8 @@ class SetSetpointHook:
         hook ran and gave no setpoints: the program ApplyHookSetpoints_<zone> keeps those of the ACCIS (and sets the
         flag back to 0), and the fallback of the EMS of the setpoints of the SET does nothing, so that the model with
         it gives the results of the model without it (:mod:`accim.sim.ems.set_feedback`; the review of 2026-11-18)."""
-        from accim.sim.ems.hook_setpoints import zone_variables
-
         controller.set(f'{self._saturated_output}_{zone}', 0.0)
-        controller.set(zone_variables(zone)[0], -1.0)
+        _give_no_setpoints(controller, zone)
         self._skipped(controller, zone)
 
     def zone_set(self, air_temperature, mean_radiant_temperature, relative_humidity, met: Optional[float] = None,

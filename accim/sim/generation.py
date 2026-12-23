@@ -27,14 +27,14 @@ from accim.sim.ems.programs import set_program_lines
 from accim.sim.ems.setast import has_setpoints
 from accim.sim.standards import COMFORT_STANDARDS, HOOK_COMFORT_STANDARDS
 
-__all__ = ['Combination', 'GenerationArguments', 'OutputIdfs', 'combinations', 'hook_setpoints_arguments',
-           'hook_zone_arguments_errors', 'output_name', 'set_combination', 'zone_arguments_errors',
-           'zone_input_arguments']
+__all__ = ['Combination', 'GenerationArguments', 'OutputIdfs', 'check_combinations', 'combinations',
+           'generates_output_idf', 'hook_setpoints_arguments', 'hook_zone_arguments_errors', 'output_name',
+           'set_combination', 'valid_values', 'zone_arguments_errors', 'zone_input_arguments']
 
 Number = Union[int, float]
 _STATIC_MODES = (0.1, 0.2, 0.3, 0.4, 0.5, 1.1, 1.2, 1.3, 1.4, 1.5)
 #: The ventilation arguments of the zones with HVACmode 0 in the output IDFs, where ventilation is not used
-_NO_VENTILATION = {'ventilation_control': 0, 'ventilation_setpoint_offset': 0, 'min_outdoor_temp_offset': 7,
+NO_VENTILATION = {'ventilation_control': 0, 'ventilation_setpoint_offset': 0, 'min_outdoor_temp_offset': 7,
                    'max_wind_speed': 6}
 #: The comfort mode of comfort standard 24 whose setpoints need ``set_offset`` ('SET neutral +/- offset',
 #: :data:`accim.sim.comfort_hooks.SUN2026_COMFORT_MODES`); that of the band of TSV, 1, does not take it
@@ -215,6 +215,13 @@ def _ventilation(args: GenerationArguments, comfort_standard, category, comfort_
                                               min_outdoor_temp_offset, max_wind_speed, tol)
 
 
+def generates_output_idf(comfort_standard: int, category: Number, comfort_mode: Number) -> bool:
+    """Whether :class:`accim.sim.accis.AddAccis` makes output IDFs of a comfort standard with a category and a comfort
+    mode."""
+    return (comfort_standard in COMFORT_STANDARDS and _generates(comfort_standard, category, comfort_mode)
+            and has_setpoints(comfort_standard, comfort_mode))
+
+
 def combinations(args: GenerationArguments, setpoint_type: str = 'temperature') -> Iterator[Combination]:
     """The combinations of the arguments, in the order of the output IDFs.
 
@@ -250,6 +257,101 @@ def combinations(args: GenerationArguments, setpoint_type: str = 'temperature') 
         warnings.warn(f'The combinations of (ComfStand, ComfMod) {sorted(set(without_offset))} need set_offset, the '
                       f'offset of their setpoints from the neutral SET (K), so no output IDF has been generated for '
                       f'them.', UserWarning, stacklevel=3)
+
+
+def valid_values(comfort_standard: int):
+    """The categories and the comfort modes of a comfort standard that give output IDFs.
+
+    :param comfort_standard: The number of the comfort standard.
+    :return: The list of its categories and that of its comfort modes.
+    """
+    standard = COMFORT_STANDARDS[comfort_standard]
+    categories = sorted(set(standard.categories) | {1, 2, 3, 80, 85, 90})
+    comfort_modes = sorted(set(standard.comfort_modes) | {0, 1, 2, 3} | set(_STATIC_MODES))
+    pairs = [(category, comfort_mode) for category in categories for comfort_mode in comfort_modes
+             if generates_output_idf(comfort_standard, category, comfort_mode)]
+    return sorted({category for category, _ in pairs}), sorted({comfort_mode for _, comfort_mode in pairs})
+
+
+def _needs_set_offset(args: GenerationArguments, comfort_standard: int) -> bool:
+    """Whether a comfort standard gives no output IDF because its comfort mode needs ``set_offset``, although its
+    category and comfort mode are valid: :func:`combinations` has already told it with a warning."""
+    comfort_mode = _SET_OFFSET_COMFORT_MODES.get(comfort_standard)
+    return (args.set_offset is None and comfort_mode in args.comfort_mode
+            and any(generates_output_idf(comfort_standard, category, comfort_mode) for category in args.category))
+
+
+def _why_no_ventilation(args: GenerationArguments) -> str:
+    """Why the arguments of the HVAC mode, the ventilation and the tolerance give no combination, whatever the comfort
+    standard; '' if they give some."""
+    if any(True for _ in _ventilation(args, 0, None, None)):
+        return ''
+    if not list(args.tolerances()):
+        return (f'setpoint_tolerance_start={args.setpoint_tolerance_start}, setpoint_tolerance_end='
+                f'{args.setpoint_tolerance_end} and setpoint_tolerance_step={args.setpoint_tolerance_step} give no '
+                f'tolerance of the setpoints: the start must not be above the end')
+    empty = [name for name in ('hvac_mode', 'ventilation_control', 'ventilation_setpoint_offset',
+                               'min_outdoor_temp_offset', 'max_wind_speed') if not list(getattr(args, name))]
+    if 'hvac_mode' in empty or (empty and all(mode != 0 for mode in args.hvac_mode)):
+        return f'{", ".join(empty)} {"is an empty list" if len(empty) == 1 else "are empty lists"}'
+    return (f'hvac_mode={list(args.hvac_mode)} has natural ventilation only (HVAC mode 1), whose ventilation controls '
+            f'are 0 and 1, and ventilation_control={list(args.ventilation_control)}')
+
+
+def check_combinations(args: GenerationArguments, combos, setpoint_type: str = 'temperature') -> None:
+    """Check that the arguments give output IDFs.
+
+    The categories and the comfort modes given are tried with each comfort standard, and each one takes those that
+    it has, so a comfort standard may be left without any. That is told with a warning if other comfort standards
+    give output IDFs, and with an error, which says why, if no output IDF would be generated at all: a number that
+    is not that of a comfort standard, categories or comfort modes that the comfort standard does not have, or
+    arguments of the HVAC mode, the ventilation or the tolerance of the setpoints that give no combination. Comfort
+    mode 2 of comfort standard 24 without ``set_offset`` is not an error: :func:`combinations` tells it with a warning.
+
+    :param args: The arguments.
+    :param combos: Their combinations (:func:`combinations`).
+    :param setpoint_type: 'pmv' for the setpoints based on the PMV, which have no comfort standard.
+    :raises ValueError: If the arguments give no output IDF.
+    """
+    if setpoint_type == 'pmv':
+        return
+    combos = list(combos)
+    generated = {combination.comfort_standard for combination in combos}
+    given = f'category={list(args.category)} and comfort_mode={list(args.comfort_mode)}'
+    ventilation = _why_no_ventilation(args)
+    unknown, told, details = [], [], []
+    for number in dict.fromkeys(args.comfort_standard):
+        if number in generated:
+            continue
+        if number not in COMFORT_STANDARDS:
+            unknown.append(number)
+        elif ventilation:
+            continue
+        elif _needs_set_offset(args, number):
+            # combinations has told it with a warning
+            told.append(f'comfort standard {COMFORT_STANDARDS[number].title} needs set_offset with comfort mode '
+                        f'{_SET_OFFSET_COMFORT_MODES[number]}')
+        else:
+            categories, comfort_modes = valid_values(number) if number != 0 else ([], [])
+            details.append(f'comfort standard {COMFORT_STANDARDS[number].title} has the categories {categories} and '
+                           f'the comfort modes {comfort_modes}, and {given}')
+    if unknown:
+        details.insert(0, f'{unknown} {"is not the number of a comfort standard" if len(unknown) == 1 else "are not numbers of comfort standards"} '
+                          f'(they are {sorted(COMFORT_STANDARDS)}; those defined by their data are loaded with '
+                          f'accim.sim.standards.load_comfort_standards)')
+    if ventilation:
+        details.insert(0, ventilation)
+    if not list(args.comfort_standard):
+        details.insert(0, 'comfort_standard is an empty list')
+    if not combos and (details or not told):
+        raise ValueError(f'No output IDF can be generated with comfort_standard={list(args.comfort_standard)}: '
+                         f'{"; ".join(details + told)}.')
+    if not combos:
+        # Only the comfort modes that need set_offset: combinations has told it with a warning, as before
+        return
+    if details:
+        warnings.warn(f'No output IDF is generated for some of comfort_standard={list(args.comfort_standard)}: '
+                      f'{"; ".join(details)}.', UserWarning, stacklevel=3)
 
 
 def _x(value) -> str:
@@ -305,9 +407,9 @@ def zone_input_arguments(args: GenerationArguments, combination: Combination,
     if arguments['comfort_standard'] == 0:
         arguments.update(category=1, comfort_mode=0)
     if arguments['hvac_mode'] == 0:
-        arguments.update(_NO_VENTILATION)
+        arguments.update(NO_VENTILATION)
     else:
-        for name in _NO_VENTILATION:
+        for name in NO_VENTILATION:
             if arguments[name] is None:
                 arguments[name] = getattr(args, name)[0]
     return arguments

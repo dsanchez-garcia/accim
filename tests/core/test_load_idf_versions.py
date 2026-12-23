@@ -66,3 +66,16 @@ def test_load_idf_reads_the_models_with_eppy(tmp_path):
 
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     assert result.stdout.strip() == f'True {idd_path("25.2")}'
+
+
+def test_a_version_that_is_not_that_of_the_file_is_an_error(tmp_path):
+    # Before, the model was read with the IDD of the version given, and the fields of its objects were taken for
+    # those that the other IDD has in their places
+    model = tmp_path / 'model.idf'
+    model.write_text('Version,\n    25.1;\n\nZone,\n    Zone 1;\n')
+
+    from accim.sim.accis import load_idf
+
+    with pytest.raises(ValueError, match=r"energyplus_version='25.2', but the Version object of model.idf says "
+                                         r"EnergyPlus 25.1.*energyplus_version='auto' \(or '25.1'\)"):
+        load_idf(model, '25.2')

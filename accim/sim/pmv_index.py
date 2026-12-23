@@ -769,7 +769,9 @@ def apply_pmv_index_setpoints(
         operative and air temperatures).
     :param pmv_cooling_setpoint: The cooling setpoint, on the scale of the index: one number, or a dict
         {zone: number} (see :func:`accim.sim.apmv.get_available_target_names`).
-    :param pmv_heating_setpoint: The heating setpoint, on the scale of the index. Number or dict.
+    :param pmv_heating_setpoint: The heating setpoint, on the scale of the index. Number or dict. The thermostat heats
+        up to neutral at most, and cools down to neutral at most: a heating setpoint that is above 0 with its tolerance,
+        or a cooling setpoint below 0, is 0 in the thermostat, with a warning.
     :param cooling_setpoint_tolerance_cooling_season: The tolerance added to the cooling setpoint in the cooling
         season. Number or dict.
     :param cooling_setpoint_tolerance_heating_season: The tolerance added to the cooling setpoint in the heating
@@ -844,6 +846,7 @@ def apply_pmv_index_setpoints(
          default_heating_setpoint_tolerance_heating_season),
     ]
     df_arguments = arguments_table(df_keys, ems_suffixes, arguments)
+    _warn_setpoints_across_neutral(df_arguments)
 
     # --- 5. EMS OBJECTS ---
     # A. Sensors: the PMV ('Zone Thermal Comfort Fanger Model PMV') and the occupants ('People Occupant Count').
@@ -874,6 +877,21 @@ def apply_pmv_index_setpoints(
 # ==============================================================================
 # ARGUMENTS
 # ==============================================================================
+
+def _warn_setpoints_across_neutral(df_arguments: pd.DataFrame) -> None:
+    """Warn of the zones whose heating setpoint is above 0 with its tolerance, or whose cooling setpoint is below 0, in
+    some season: the program apply_<index>_<zone> gives 0 (neutral) to the thermostat instead, since the inverse of the
+    index converts each setpoint with the coefficient of its side of the scale, while the hour counters keep the
+    setpoints given (finding RES-16 of the review of 2026-12-22)."""
+    for side, sign, position in (('heating', 1, 'above'), ('cooling', -1, 'below')):
+        tolerances = [f'{side}_setpoint_tolerance_{season}_season' for season in ('cooling', 'heating')]
+        zones = [zone for zone, row in df_arguments.iterrows()
+                 if any(round(sign * (row[f'pmv_{side}_setpoint'] + row[name]), 9) > 0 for name in tolerances)]
+        if zones:
+            warnings.warn(f'The {side} setpoint (pmv_{side}_setpoint) of the zones {zones} is {position} 0 with its '
+                          f'tolerance in some season: the thermostat gets 0 (neutral) then, not that setpoint, while '
+                          f'the hour counters use the setpoint given.', UserWarning, stacklevel=3)
+
 
 def arguments_table(target_keys: Sequence[str], ems_suffixes: Sequence[str],
                     arguments: Sequence[Tuple[str, Any, Any]]) -> pd.DataFrame:
@@ -1305,7 +1323,10 @@ def _add_programs(building: IDF, pmv_index: PmvIndex, options: Mapping[str, Any]
             f'set {sp_h} = {name}_H_SP_noTol_{suffix}+tolerance_heating_sp_{suffix}',
             f'set {sp_c} = {name}_C_SP_noTol_{suffix}+tolerance_cooling_sp_{suffix}',
             # 4. Actuate Schedules (Only if occupied). The Fanger thermostat controls the PMV, so each setpoint is
-            # converted with the inverse of the index: the PMV whose index is the setpoint.
+            # converted with the inverse of the index: the PMV whose index is the setpoint. The inverse is only valid on
+            # the side of the scale of the setpoint (the coefficients of the aPMV are those of the cool or warm
+            # sensations), so a heating setpoint of 0 or more, or a cooling one of 0 or less, is 0 (neutral):
+            # _warn_setpoints_across_neutral warns of it.
             f'if People_Occupant_Count_{suffix} > 0',
             # Heating Logic
             f'if {sp_h} < 0',
@@ -1509,37 +1530,37 @@ def _add_outputs(building: IDF, pmv_index: PmvIndex, output_frequencies: Sequenc
                 else:
                     warnings.warn(f"Output:Variable already exists for '{item}' ({freq_cap}). Skipping.")
 
-        # 3. Add Output:Meter objects
-        meter_objects = [
-            'EnergyTransfer:HVAC',
-            'Heating:EnergyTransfer',
-            'Cooling:EnergyTransfer',
-            'Heating:Electricity',
-            'Cooling:Electricity',
-            'Electricity:HVAC',
-            'DistrictHeating:Facility',
-            'DistrictCooling:Facility'
+    # 3. Add Output:Meter objects
+    meter_objects = [
+        'EnergyTransfer:HVAC',
+        'Heating:EnergyTransfer',
+        'Cooling:EnergyTransfer',
+        'Heating:Electricity',
+        'Cooling:Electricity',
+        'Electricity:HVAC',
+        'DistrictHeating:Facility',
+        'DistrictCooling:Facility'
+    ]
+
+    for freq in output_frequencies:
+        # Get existing meters for this frequency to avoid duplicates
+        # Note: Key_Name is the field for the meter name
+        current_meters = [
+            m.Key_Name for m in building.idfobjects['Output:Meter']
+            if m.Reporting_Frequency.upper() == freq.upper()
         ]
 
-        for freq in output_frequencies:
-            # Get existing meters for this frequency to avoid duplicates
-            # Note: Key_Name is the field for the meter name
-            current_meters = [
-                m.Key_Name for m in building.idfobjects['Output:Meter']
-                if m.Reporting_Frequency.upper() == freq.upper()
-            ]
-
-            for meter in meter_objects:
-                if meter not in current_meters:
-                    building.newidfobject(
-                        'Output:Meter',
-                        Key_Name=meter,
-                        Reporting_Frequency=freq.capitalize()
-                    )
-                    if verbose:
-                        print(f"Added Output:Meter for {meter} ({freq})")
-                else:
-                    warnings.warn(f"Output:Meter '{meter}' ({freq}) already exists. Skipping.")
+        for meter in meter_objects:
+            if meter not in current_meters:
+                building.newidfobject(
+                    'Output:Meter',
+                    Key_Name=meter,
+                    Reporting_Frequency=freq.capitalize()
+                )
+                if verbose:
+                    print(f"Added Output:Meter for {meter} ({freq})")
+            else:
+                warnings.warn(f"Output:Meter '{meter}' ({freq}) already exists. Skipping.")
 
     # 4. Ensure OutputControl:Files is present
     if not building.idfobjects['OutputControl:Files']:

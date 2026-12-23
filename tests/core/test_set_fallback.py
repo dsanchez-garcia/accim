@@ -193,7 +193,11 @@ def test_apply_set_setpoints_with_the_fallback_of_the_ems(tmp_path):
     assert not {'ems_fallback', 'ems_relaxation', 'ems_slope'} & set(ha.hook_arguments(plain))
     assert {name: value for name, value in kept.items() if not name.startswith('ems_')} == ha.hook_arguments(plain)
     for kind in ('EnergyManagementSystem:Program', 'EnergyManagementSystem:Sensor'):
-        assert len(building.idfobjects[kind]) == len(plain.idfobjects[kind]) + len(ZONES), kind
+        # The model without the fallback also has the program that tells that the hook is missing
+        missing = 1 if kind == 'EnergyManagementSystem:Program' else 0
+        assert len(building.idfobjects[kind]) == len(plain.idfobjects[kind]) + len(ZONES) - missing, kind
+    assert building.getobject('EnergyManagementSystem:Program', 'WarnMissingHook') is None
+    assert plain.getobject('EnergyManagementSystem:Program', 'WarnMissingHook') is not None
     assert not [o for o in plain.idfobjects['Output:Variable'] if str(o.Variable_Name) == PIERCE_SET]
 
     # Its relaxation and its slope

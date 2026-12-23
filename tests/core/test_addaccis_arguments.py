@@ -65,6 +65,17 @@ def test_invalid_arguments_are_rejected_before_reading_the_idfs(monkeypatch, arg
         accis.AddAccis(idfs=['model.idf'], verbose=False, **arguments, **FIRST_STAGE_ARGS_WITHOUT_SUPPLY_AIR)
 
 
+@pytest.mark.parametrize('script_type', ['ex_ac', 'ex_mm'])
+def test_the_setpoints_based_on_the_pmv_need_the_vrf_systems_of_accim(monkeypatch, script_type):
+    # Before, the output IDF was named after the PMV ('[CS_PMV[...'), but kept the temperature thermostats of the
+    # model, with the setpoints of the default inputs of the EMS: only the VRF systems get the Fanger thermostats
+    monkeypatch.setattr(accis, 'load_idf', _stub_load_idf)
+    arguments = dict(FIRST_STAGE_ARGS_WITHOUT_SUPPLY_AIR, setpoint_type='pmv')
+
+    with pytest.raises(ValueError, match=rf"setpoint_type='pmv' needs the VRF systems of accim .*not '{script_type}'"):
+        accis.AddAccis(idfs=['model.idf'], script_type=script_type, verbose=False, **arguments)
+
+
 def test_input_files_skip_the_output_idfs(tmp_path, monkeypatch):
     for name in ['b.idf', 'a.idf', 'a[CS_INT EN16798[NS_X.idf', 'a_pymod.idf', 'notes.txt']:
         (tmp_path / name).write_text('')
