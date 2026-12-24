@@ -15,6 +15,78 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-23 — After the changeover, without the author: check 2 with what the EMS reads, the tests whatever their order, the changeover in the interface and in other climates (same branch; committed on 2026-12-24)
+
+- **Objective**: the author asked to look at `TODO.md` for more work ("hay que consumir la cuota") and then could
+  not attend: "Toma las mejores decisiones que consideres y apúntalas, no te puedo atender, trabaja de forma
+  autónoma". And: no email nor message to anyone.
+- **Affected files**: `accim/sim/outputs.py`, `accim/utils/verification.py`, `accim/sim/ems/changeover.py`,
+  `accim/gui/forms.py` and `app.py`, `tests/core/conftest.py`, `tests/core/test_verification.py`,
+  `test_changeover.py`, `test_gui.py` and `test_drift_limiter.py`, seven golden files, `tools/README.md`, sections
+  4.1, 4.2.8, 4.6.1 and that of the interface of the detailed use, `CHANGELOG.md`,
+  `CAMBIOS_CODIGO_v1.2.0.md` (107 and 108), `DEVLOG.md`, `TODO.md`, `notes/decisions.md`,
+  `notes/code-review-2026-12-22.md` and this file.
+- **Finding or decision**
+  ([[decisions.md#2026-12-23 — Check 2 of the verification with what the EMS reads, and the IDD of the session of the tests (decided without the author)|the choices]],
+  provisional):
+  - The two entries that the changeover had left in [[../TODO.md]] are done: with the detailed outputs, the models of
+    mixed mode report what the EMS reads of the HVAC system of each zone, and check 2 takes it (939 false mismatches
+    in a year, none with them); and the tests of `tests/core` read a model of EnergyPlus 25.1 first.
+  - The tab of `AddAccis` of the graphical user interface has the fields of the changeover.
+  - The changeover was measured in three climates more (Guangzhou, Sydney and Montreal): where the windows of a
+    model cannot take the load of its coils it costs comfort in the four, and `changeover_max_air_changes=10` gives
+    it back for 2 to 6 points of the saving. Its default stays 0, for the author to decide
+    ([[decisions.md#2026-12-23 — The changeover from the cooling to the windows in mixed mode, in the package: the choices of the implementation|choice 3]]).
+  - A second independent review, on what was written after the first one: the outputs of what the EMS reads were
+    those of its sensors, which have another value in a model with an EMS program of its own later in the timestep
+    (a program of accim copies them at the beginning of the timestep now); check 2 could pass a zone with the
+    changeover without a timestep checked; and three smaller defects. All fixed, with tests.
+  - A third independent review, on what changed after the second one: no false mismatch and no wrong reading. Its
+    findings, fixed: three lines of the replay of check 2 that no test pinned, the outputs in a model that already
+    has a part of their objects, the number 0 of three more forms, and, with `min_opening_factor=0`, a zone without
+    a cooling setpoint while the windows that its program has open are shut by an opening factor of 0 (it keeps its
+    cooling setpoint in those timesteps now).
+  - With `min_opening_factor=0` the changeover is of little use in the sample model (−4.5 % of the electricity of
+    the HVAC system for 75 and 79 h above the cooling setpoint), measured and documented.
+  - The tests run EnergyPlus with ExpandObjects in the working folder of pytest: two processes of pytest in the same
+    folder can crash it (found when two scratch scripts stopped; open in
+    [[code-review-2026-12-22.md]], 7.21).
+- **Validation**: in [[../DEVLOG.md]], the two entries of that day above that of the changeover, and that one (the
+  interface, the other climates, and everything run again on the final code).
+- **Next step**: the verdicts of the author. The work of this entry and of the one below was committed, by subject,
+  and pushed on 2026-12-24, when the author asked for it ("haz commit y push"); no pull request is open.
+
+## 2026-12-23 — The changeover from the cooling to the windows in mixed mode, in the package (on the branch `claude/set-data-in-eso-and-mixed-mode-rules`, on the PC of the author; committed on 2026-12-24)
+
+- **Objective**: the author asked for the changeover of the comparison below in the package, as an option of mixed
+  mode whose difference and whose lock the user gives.
+- **Affected files**: `accim/sim/ems/changeover.py` (new), `accim/sim/ems/inputs.py`, `accim/sim/generation.py`,
+  `accim/sim/accis.py`, `accim/utils/verification.py`, the three files of the parameters of the parametric module,
+  `accim/gui/forms.py`, `tools/mixed_mode_rules.py`; `tests/core/test_changeover.py` and
+  `tests/parametric_and_optimisation/test_changeover_parameters.py` (new), three test files more, the golden master
+  (two configurations more); section 4.2.8 of the detailed use, `CHANGELOG.md`, `CAMBIOS_CODIGO_v1.2.0.md` (106),
+  `DEVLOG.md`, `TODO.md`, `notes/decisions.md`, `notes/code-review-2026-12-22.md` (7.21) and this file.
+- **Finding or decision**:
+  - `changeover_temp_diff` (with four arguments more) of `AddAccis`, `modify_accis` and `zone_arguments`
+    ([[decisions.md#2026-12-23 — The changeover from the cooling to the windows in mixed mode, in the package: the choices of the implementation|the choices]],
+    provisional but for what the author decided: an option, with the difference and the lock of the user). The
+    zones without it, and their results, do not change.
+  - The first version stopped the heating too while the windows were open, as the rule that had been measured. A
+    year of the sample model with ventilation control 3 showed a zone that alternated in every timestep of the
+    winter mornings between the windows open, with its air at 9 °C, and the heating: the option stops the cooling
+    only now, and the heating off stays as a change for the author to decide, measured.
+  - An independent review found that check 2 of the verification took the inputs of the changeover of all the zones
+    together, and three smaller defects; all fixed, with tests.
+  - Found on the way, in the code that was there, and fixed afterwards (the entry above): check 2 reported false
+    mismatches when a coil works in a part of a timestep only (939 in a year of the sample model with ventilation
+    control 3, without the changeover), and the tests of `tests/core` passed or failed by which model their process
+    read first.
+- **Validation**: in [[../DEVLOG.md]]: the changeover of the package gives the results of the same rule as the study
+  script writes it, column by column, in a year of five cases; its tests; check 2 in a year of three
+  configurations; the whole suite.
+- **Next step**: the verdict of the author on the choices (the defaults and the heating above all); committed on
+  2026-12-24, when the author asked for it (the entry above).
+
 ## 2026-12-23 — Mixed mode: the rule of the windows against candidates, in a year in Seville (a study for the author; on `master`, not committed, on the PC of the author)
 
 - **Objective**: the author said to go on with the pending tasks autonomously; the next entry of [[../TODO.md]] that

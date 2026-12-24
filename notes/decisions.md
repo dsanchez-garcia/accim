@@ -11,6 +11,146 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-23 — Check 2 of the verification with what the EMS reads, and the IDD of the session of the tests (decided without the author)
+
+- **Status**: **provisional, pending author**. The author could not attend that evening and said: "Toma las mejores
+  decisiones que consideres y apúntalas, no te puedo atender, trabaja de forma autónoma" (and, before, to look at
+  `TODO.md` for more work, "hay que consumir la cuota"). These are the choices of Claude Code (the model Claude
+  Fable 5.2) for the two entries of `TODO.md` that the work on the changeover had left that day.
+- **Context**: (1) check 2 of `verify_accim_simulation` took whether the HVAC system of a zone was off from the
+  outputs of its coils at timestep frequency, the means of the timestep, and the EMS reads the last system timestep:
+  939 false mismatches in a year of the sample model with ventilation control 3, without the changeover
+  (`DEVLOG.md`). (2) The tests of `tests/core` passed or failed by which model their process read first.
+- **Decision**:
+  1. **The models report what the EMS reads of the HVAC system of each zone, and check 2 takes it**: outputs of the
+     EMS of copies of its sensors (`<zone>_CoolCoil`, `<zone>_HeatCoil`; `<zone>_LoadToSetpoint` with the existing
+     HVAC systems) that a new program, `ReadHVACSensors`, makes when the programs of the ACCIS run, at the beginning
+     of each timestep. Not outputs of the sensors themselves, which was the first version: with the ACCIS alone they
+     have the same values (measured: 432 timesteps of 432), but EnergyPlus reads the sensors again at every calling
+     point at which an EMS program runs, so in a model with a program of its own later in the timestep they have
+     what the coil does in the timestep itself (the second review of that day: 63 timesteps of 432, and 24 false
+     mismatches). Their names: `Cooling Coil Rate Read by the EMS_<zone>`, `Heating Coil Rate Read by the
+     EMS_<zone>` and `Load to Setpoint Read by the EMS_<zone>`. Each of those objects is added if the model lacks
+     it, and a model that runs a program of the name of that one at another calling point too gets a warning (the
+     third review of that day).
+  2. **Only with `output_type='detailed'`, in mixed mode**, as the outdoor air temperature and the wind speed of the
+     zones of the windows, which are there for the same check: the output IDFs of the other output types, and their
+     results, do not change. (The standard outputs request every output of the EMS that the model has, so the new
+     ones are made with the detailed ones, not before.)
+  3. **Without them, check 2 keeps taking the means and reporting those windows**, with a note in its summary, as
+     the documentation had chosen (accepting both states wherever a coil worked would hide a window opened with the
+     HVAC system on).
+  4. **The state of the changeover (its lock and its trial) is not reported**: the check leaves the first timesteps
+     of an environment unchecked until that state cannot matter (the entry of the changeover, below, choice 9).
+  5. **The tests of `tests/core` read a model of EnergyPlus 25.1 first** (a fixture of the session in their
+     `conftest.py`, where that version is installed), which is what happens when their files run in their
+     alphabetical order in one process: no test changes, and a split in processes no longer decides the result.
+     Those of `tests/parametric_and_optimisation` are left as they are (no failure was seen in them).
+- **Consequences**: the output IDFs of `output_type='detailed'` in mixed mode have two outputs more for each zone
+  (one with `ex_mm`) at each frequency, and their golden files change. A model made before, or with the standard
+  outputs, is checked as before, with the note. The models of another version than 25.1 that a test reads first
+  with `load_idf` in its own process (none today) would need the fixture to step aside.
+
+## 2026-12-23 — The changeover from the cooling to the windows in mixed mode, in the package: the choices of the implementation
+
+- **Status**: asked by the author on 2026-12-23 ("Perdona, sí, implementalo"), who had decided that day that the
+  changeover is a new option of mixed mode, that its lock is an option whose length the user gives, and that the
+  difference between the temperatures is the user's too (the statuses of the entry of mixed mode of `TODO.md` that
+  quote the author). The other choices, below, are those of Claude Code (the model Claude Fable 5.2):
+  **provisional, pending author**.
+- **Context**: the comparison of the entry below measured three changes of the rule of the windows of mixed mode,
+  with a script that wrote them in the EMS programs of its models. The author asked for one of them, the changeover,
+  in the package, with its difference and its lock as arguments of the user.
+- **Decision**:
+  1. **Arguments of their own, not a new ventilation control**: `changeover_temp_diff` is the switch (None, the
+     default, for no changeover) and the difference. The ventilation controls choose the ventilation setpoint and the
+     opening factor, and the changeover works with the four of them.
+  2. **With the changeover, the zone is not cooled while its windows are open, in every opening** (its thermostat
+     has no cooling setpoint), not only after a changeover: a changeover needs the cooling stopped, and a thermostat
+     that stops it in some openings and keeps the setpoint of another timestep in the others would be harder to
+     explain than either. **The heating does not change**: the heating setpoint is not written while the windows are
+     open, as in the programs of accim. The first version of this day stopped the heating too (the rule `chg2` of the
+     comparison, as it was measured, which was the recommendation of that entry); a year of the sample model through
+     `AddAccis` changed it (`DEVLOG.md`): with the heating off, the windows that the rule opens in winter (with any
+     outdoor temperature, unless `min_outdoor_temp_offset` says otherwise) take a zone below its heating setpoint
+     before they close: 18 to 175 h of the occupants 0.5 K or more below it in the year (2 to 44 without the
+     changeover), and, with ventilation control 3, a zone that alternated in every timestep of the mornings of
+     January between the windows open with its air at 9 °C and the heating. It saved 53 to 76 % of the electricity
+     for heating, most of which heats with the windows open in the present rule. But the author asked for the
+     changeover of the cooling, and the heating off with the windows open is change (a) of the comparison, which
+     `TODO.md` leaves for the author: it stays out of the option, measured, for the author to decide.
+  3. **Five arguments, with the values of the rule that was measured as their defaults**: the difference (no
+     default: it is the switch; the examples and the measurements have 2 K), `changeover_lock_time` (60 minutes; 0
+     for none), `changeover_trial_time` (20 minutes) and `changeover_trial_tolerance` (0.5 K), and
+     `changeover_max_air_changes` (0, no condition on the load). The lock has a default above 0 because without it a
+     changeover that fails is tried again as soon as the cooling comes back; the condition on the load is off by
+     default because the number of air changes that the windows of a building give is not known to accim.
+     **Measured afterwards in four climates** (Seville, Guangzhou, Sydney and Montreal; `DEVLOG.md`), that default
+     is the one that costs comfort where the windows cannot take the load of the coils: in the sample model, the
+     occupants are 120 to 384 h of the year above the cooling limit with it (10 to 33 h without the changeover), and
+     10 to 50 h with 10 air changes per hour, which gives up 1.5 to 5.6 points of a saving of 6 to 37 %; in the
+     office of the validation study, 12 h or less (41 with the setpoints of the PMV in Sydney) without the
+     condition. **It stays 0** (decided without the author, who could not attend: "Toma las mejores decisiones que
+     consideres y apúntalas"): the author asked for a changeover by the difference between the temperatures, a
+     default of 10 would put in every model an estimate of what its windows ventilate that accim cannot check, and
+     the documentation recommends 10 for the models whose windows do not hold their zones (section 4.2.8). For the
+     author: whether 10, or another number, is the default.
+  4. **The times in minutes, rounded to whole timesteps by the EMS** (`@Round` of the time by the minutes of the
+     timestep), so that a model keeps its lock when its timestep changes; the measured rule counted timesteps.
+  5. **An optional feature of each zone, as the limiter of the drift**: only the zones with `changeover_temp_diff`
+     have its inputs in SetInputData_<zone> and its lines in their programs, so the output IDFs without it, and the
+     golden files that there were, do not change; `modify_accis` keeps its arguments, and cannot remove it. The
+     arguments of `AddAccis` are numbers, not lists: the names of the output IDFs do not change.
+  6. **Its lines go into the programs of accim** (`ApplyAST_<zone>` and `SetWindowOperation_<window>`, written again
+     from `APPLY_AST_MIXED_MODE` and `SET_WINDOW_OPERATION` with them), and only where the programs of the model are
+     those of this version of accim; the windows follow what the program of their zone decides, since the trial and
+     the lock are a state of the zone.
+  7. **The lock is set whenever the open windows close at the cooling setpoint**, also after an opening that was not
+     a changeover, as in the measured rule: the windows could not keep the zone below it in either case. A lock of
+     several hours can then delay the changeover of the evening (the documentation says so).
+  8. **With the existing HVAC systems (`ex_mm`), the cooling is the negative part of the load to the setpoints of
+     the thermostat of the zone**, which the programs of mixed mode already read to know whether the system is off;
+     the condition on the load takes it (the sensible load) where the VRF systems take the total rate of the coil.
+  9. **Check 2 of `verify_accim_simulation` follows the changeover** one timestep after the other, by the inputs of
+     each zone, rather than reporting the windows of those zones as not checked. The state that the warm-up days of
+     an environment leave is not in the outputs, so the check leaves its first timesteps unchecked until that state
+     cannot matter: as many timesteps in a row as the longer of the lock and the trial, and one more, in which no
+     changeover could be tried and no lock could be set (a fixed number of timesteps, the first version, is not
+     enough: a state of the check that is not that of the programs can set a lock of its own later than them, which
+     the review of that day suspected and a test shows). A window counts as closed in those timesteps when the
+     outdoor air or the occupancy do not allow an opening, or when it is shut and an open one would have an opening
+     factor above 0; and a window without a timestep checked (a run shorter than its lock) is reported as not
+     checked, not as a pass (the second review of that day). The state as outputs of the EMS would make this exact,
+     and is left out.
+  10. **Its arguments are parameters of the parametric module** (the accim predefined and custom models, and the
+      setpoints of the hooks), with modifiers whose inputs wait for the switch, as those of the limiter; the tab of
+      the parametric study of the graphical user interface lists them, as it must list every parameter, and its tab
+      of `AddAccis` has their fields with those of mixed mode (none with the field of the difference empty).
+  11. **No changeover to windows that would stay shut, and no cooling off for windows that are**: with ventilation
+      controls 2 and 3 and a minimum opening factor of 0, the windows are shut when the outdoor air is
+      `opening_factor_max_temp_diff` cooler than the zone or more (at that difference exactly too). The changeover
+      is not tried then (found by the first review: the cooling stopped for nothing), and in the timesteps in which
+      the windows that the program of the zone has open are shut so, the zone has its cooling setpoint, as with its
+      windows closed (found by the third review: the outdoor air can get that much cooler in the timestep after a
+      changeover, and the openings of the rule of accim with the HVAC system off have that opening factor too).
+  12. **A model is checked before anything of it is written**: `modify_accis` and the modifiers of the parametric
+      module raise their ValueError (programs of mixed mode that are not those of this version of accim) with the
+      model as it was (found by the review: the inputs and a part of the programs were left written).
+- **Consequences**: left out, for the author to decide: the hysteresis below the ventilation setpoint of the
+  comparison (with a narrow band, as that of the setpoints of the PMV, about half of the changeovers are followed by
+  cooling within the hour without it); the heating off with the windows open, with the changeover or without it;
+  outputs of its own (the changeovers, the lock); `print_setpoint_ems_code`; a way to remove it from a model; and the
+  defaults, which are first guesses measured in two models and four climates (`DEVLOG.md`). With
+  `min_opening_factor=0` the changeover is of little use in the sample model (−4.5 % for 75 and 79 h above the cooling
+  setpoint, since its windows open little when the outdoor air is a few K cooler than the zone; choice 11 covers the
+  windows that are shut, not those that are nearly shut): the documentation says so, and a condition on the opening
+  factor (in the condition on the load, for instance) is left for the author. The heating with the windows open of the
+  present rule stays, and the changeover adds to it where the windows overshoot below the heating setpoint (with the
+  setpoints of the PMV, in Seville: 483 h of the year, 286 without it, and a quarter more heat; in Sydney, 708 h
+  instead of 466, and 41 % more heat). `modify_accis` takes the changeover in a model whose setpoints are those of the
+  PMV (`setpoint_type='pmv'` of `add_accis_to_idf`), which `AddAccis` refuses: it does not know the setpoint type of a
+  model, as with the limiter of the drift.
+
 ## 2026-12-23 — Mixed mode: candidates for the rule that switches between the windows and the air conditioning, compared in a year in Seville (no rule chosen)
 
 - **Status**: evidence for the author, who chooses the rule (the entry of `TODO.md` "Mixed mode: another rule to
@@ -20,7 +160,8 @@ template]] to add a new entry.
   that day: **provisional, pending author**. Nothing of the package changes. The same day, in another session, the
   author asked for the changeover of (b) below as a new option of mixed mode, and decided that its lock is an
   option whose length the user gives, not an hour by rule (the two statuses of that entry of `TODO.md` that quote
-  the author): the rest stays open.
+  the author); and, in this session, that the difference of the changeover is the user's too, not 2 K by rule (the
+  status of the difference, in the same entry): the rest stays open.
 - **Context**: in HVAC mode 2, the windows of an occupied zone open only if its coils had no load in the previous
   timestep, and while they are open its thermostat keeps the setpoints of the last timestep with them closed
   (`accim/sim/ems/program_lines.py`). Measured in a year of the model of the validation study in Seville

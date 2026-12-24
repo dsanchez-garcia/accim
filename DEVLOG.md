@@ -36,6 +36,340 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-23
+#### [done] Check 2 of `verify_accim_simulation` with what the EMS reads of the HVAC system: no false mismatch when a coil works in a part of a timestep (on the same branch; committed on 2026-12-24)
+- Context: found that day with the year simulations of the changeover (the entry below): check 2 took whether the
+  HVAC system of a zone was off from the outputs of its coils at timestep frequency, the means of the timestep, and
+  the EMS reads the last system timestep, so a window that the EMS opens after a timestep in which a coil worked in
+  a part of it only was reported as a mismatch (939 in a year of the sample model with ASHRAE 55 and ventilation
+  control 3, without the changeover). The author could not attend and said to take the decisions and write them down
+  (`notes/decisions.md`, the entry of this day: provisional).
+- Changes:
+  - `accim/sim/outputs.py`: with `output_type='detailed'` in mixed mode, the models report what the EMS reads of the
+    HVAC system of each zone at the beginning of each timestep (`HVAC_READING_OUTPUTS`: `Cooling Coil Rate Read by
+    the EMS_<zone>` and `Heating Coil Rate Read by the EMS_<zone>`; with `ex_mm`, `Load to Setpoint Read by the
+    EMS_<zone>`): the program `ReadHVACSensors`, with its calling manager at BeginTimestepBeforePredictor, copies the
+    sensors into global variables (`CoolCoilRead_<zone>`...), and the outputs of the EMS are those of the copies,
+    with their Output:Variable objects. Each of those objects is added if the model lacks it (a program of that
+    name gets the lines that it lacks, and an output of one of those names reports the copy), with a warning if the
+    model runs that program at another calling point too. The other output types do not change.
+  - `accim/utils/verification.py`: check 2 takes them where the outputs have them (also the cooling that the
+    changeover reads, and its condition on the load); without them it takes the means of the previous timestep, as
+    before, and says so in a note of its summary.
+  - Documentation: sections 4.1 (the output types) and 4.6.1 of the detailed use, `CHANGELOG.md`,
+    `CAMBIOS_CODIGO_v1.2.0.md` (107).
+- Files: those above, `tests/core/test_verification.py`, five golden files, `TODO.md` (its entry, removed),
+  `notes/decisions.md`, `notes/code-review-2026-12-22.md` (7.21).
+- Verification:
+  - What the programs read (EnergyPlus 25.1; the sample model with ventilation control 3, 1 to 3 January, with the
+    rates of the coils at each system timestep besides): the copy that a program makes of the sensor of a coil at
+    the beginning of a timestep is the rate of the last system timestep of the previous one, in its 432 timesteps,
+    and the operative temperature of its sensor is that of the previous timestep in the 431 of 431. An output of
+    the EMS of the sensor itself, which was the first version, has the same values with the ACCIS alone, and others
+    in a model with an EMS program of its own later in the timestep (the second review, below): so the copy.
+    With both backends the CSV files are the same, the new columns among them (`tools/compare_backends.py`, three
+    days of January of that model with the program that copies the sensors and another one of its own at the end of
+    each timestep: 118 columns).
+  - The year in Seville of the sample model with ASHRAE 55 and ventilation control 3: 939 mismatches of check 2
+    without the new outputs, none with them; and with the changeover (no lock, and a zone with 10 air changes per
+    hour), 960 and none. The windows open in the same timesteps as before (7,751 and 8,063; 11,167 and 11,929): the
+    outputs do not change the simulation.
+  - `tests/core/test_verification.py`: a new test simulates 2 and 3 January of that model with the standard outputs
+    (check 2 reports the windows that open after the coil worked in a part of a timestep, 12 or more, with its
+    note) and with the detailed ones, in a model that has besides an EMS program of its own at the end of each
+    timestep (none); the tests of check 2 of the sample model and of the existing HVAC systems have the new outputs.
+  - **A second independent review** (a subagent with a mirror of the final tree and EnergyPlus, on what was written
+    after the first one; `notes/code-review-2026-12-22.md`, 7.21). Confirmed and fixed: the outputs of what the EMS
+    reads were those of the sensors themselves, which have another value in a model with an EMS program of its own
+    later in the timestep (63 timesteps of 432 with a program at the end of each timestep, and 24 false mismatches
+    of check 2; none with the ACCIS alone); a zone with the changeover could be left without a timestep checked, as
+    a pass (ventilation controls 2 and 3 with a minimum opening factor of 0, in which a shut window was never taken
+    as a closed one: it is now where an open one would have an opening above 0, or where the outdoor air or the
+    occupancy do not allow an opening; and a window without a timestep checked is reported as not checked); the
+    replay of the guard of the shut windows did not mirror it for a negative minimum opening factor, nor the guard
+    the exact limit; and the form of the interface took a number 0 as an empty field. Left as it is: a
+    `modify_accis` in which the code of the limits of the setpoints or of the limiter of the drift raises (a
+    RunACCIS edited by hand) leaves the inputs of that call written, as before this work. Found correct by it: the
+    replay against the programs in 6,600 random sequences from arbitrary states (no false mismatch in a checked
+    timestep), the writing all or nothing, the form and the window of the interface, and the fixture of the tests.
+  - **A third independent review**, on what changed after the second one only. It found no false mismatch and no
+    wrong reading: the outputs are what the programs of accim copy themselves in ten simulations (VRF and `ex_mm`,
+    programs of the model at the same calling point and at nine others, the design days: 5,328 rows, where the
+    output of the sensor itself differs in up to 708 of a run), and the replay gives no false mismatch in an
+    exhaustive search of 280 sets of parameters against the real programs (41.8 million transitions) nor in 8,100
+    random sequences. Confirmed and fixed: three lines of the replay had no test that pinned them (a wrong variant
+    of each passed every test), so `test_check_2_with_windows_that_an_opening_factor_of_0_shuts` has six sequences
+    with the real program of the opening factor, and the ten wrong variants that the review tried fail a test now;
+    a model with a program of the name of that of the copies got their outputs without their global variables, and
+    EnergyPlus stopped (each object is added if the model lacks it now); the forms of the limiter of the drift, of
+    the limits of the setpoints and of INT Sun2026 SET took a number 0 as an empty field too (`forms._field_text`
+    for all of them); and the summary of `AccimSimulationVerifier` ended as a pass when no window had been checked.
+    And its last finding, fixed afterwards: with a minimum opening factor of 0, the guard of the windows that would
+    stay shut acted when a changeover begins only, and the zone had no cooling setpoint while its program had its
+    windows open, whatever their opening factor (a zone 1.9 K above its cooling setpoint in the timestep after a
+    changeover, its windows shut by the outdoor air that had got cooler). In the zones with the changeover, the
+    cooling setpoint is 100 °C only while the open windows have an opening above 0 now (the entry of the
+    changeover, below). In the simulation of the review (the sample model with a minimum opening factor of 0 and
+    ventilation control 2, 5 to 18 May): the 16 and 11 timesteps of its two zones with the windows open by a factor
+    of 0 had no cooling setpoint, and the zones ended them up to 1.90 and 1.78 K above it (28.09 → 29.54 °C on 10
+    May at 16:00, with a setpoint of 27.64); with the fix, none of the 15 and 9 is without it, and they end them
+    0.30 and 0.17 K above it at most (28.09 → 27.69 °C in that timestep).
+  - The golden master: the five configurations with the detailed outputs in mixed mode change (`b02_vrf_mm_grid`,
+    `b10_ex_mm_osm_office`, `b13_vrf_mm_scheduled_vent`, `b22_ex_mm_osm_office_existing_hvac_options` and
+    `s02_add_modify`), and no other; their golden files were written again, and differ from those of before in the
+    new objects only (no line of the old ones is missing: the program that copies the sensors, with its calling
+    manager and its global variables, 4 to 520 outputs of the EMS, and their Output:Variable objects).
+  - The whole suite, on the last code of the day: `tests/core`, 2,393 passed and 6 skipped (they need another
+    eppy, a code page other than cp1252, pyfwg and the jar of the Future Weather Generator) in five processes, each
+    in a working folder of its own and without the plugin of the IDD, in 74 to 83 minutes;
+    `tests/parametric_and_optimisation`, 879 passed in two processes. (The docstring of `tools/mixed_mode_rules.py`
+    changed after that run began: the nine tests that import it passed again.) Before the fixes of the third
+    review, in four processes that shared their folder: 2,390 passed and 6 skipped, and 879 passed; and after them,
+    before the last change of the programs, the 13 test files that they touch: 453 passed, 1 skipped, and one test
+    failed by the crash of EnergyPlus of "Found on the way" of the entry of the changeover (it passes alone).
+  - The documentation builds as before (`python -m sphinx -E -b html`: succeeded, 52 warnings, the same lines).
+- Not done: the state of the changeover as outputs (the check leaves the first timesteps of an environment
+  unchecked until it cannot matter); the standard outputs do not have what the EMS reads, so their models are
+  checked as before, with the note.
+
+#### [done] The tests of `tests/core` read a model of EnergyPlus 25.1 first: they no longer pass or fail by the split of their files (on the same branch; committed on 2026-12-24)
+- Context: found that day (the entry of the changeover below): eppy reads all the models of a Python session with
+  the IDD of the first one, and `load_idf` and `AddAccis` refuse a model of another version; a process that began
+  with `test_apmv_defaults.py`, which reads the sample model of EnergyPlus 25.2, failed the 104 tests after it that
+  read a model of 25.1.
+- Changes: `tests/core/conftest.py`: the fixture `idd_of_the_session` (of the session, for every test of
+  `tests/core`) reads a model of EnergyPlus 25.1 before the first test, where that version is installed, which is
+  what happens with the files in their alphabetical order in one process. No test changes.
+- Files: `tests/core/conftest.py`, `TODO.md` (its entry, removed), `notes/decisions.md`,
+  `notes/code-review-2026-12-22.md` (7.21).
+- Verification: `test_apmv_defaults.py`, `test_chile_funcs.py` and `test_ems_names.py` in that order in one process,
+  which failed 3 of their 5 first tests: 15 passed. And the whole of `tests/core` in four processes without the
+  plugin that read a model of 25.1 first in each (the split whose third process failed 104 tests): 2,390 passed, 6
+  skipped, none failed; and 2,393 in five processes with the last code of the day.
+- Not done: `tests/parametric_and_optimisation` (no failure was seen in its two processes).
+
+#### [done] The changeover from the cooling to the windows in mixed mode, as an option of the ACCIS: `changeover_temp_diff` (on the branch `claude/set-data-in-eso-and-mixed-mode-rules`; committed on 2026-12-24)
+- Context: after the comparison of the rules of mixed mode (the entry of this day below), the author asked for the
+  changeover in the package ("Perdona, sí, implementalo", 2026-12-23), having decided that day that it is a new option
+  of mixed mode, that its lock is an option whose length the user gives, and that the difference between the
+  temperatures is the user's too (`TODO.md`, the statuses of the entry of mixed mode that quote the author). The
+  other choices are those of Claude Code, provisional (`notes/decisions.md`).
+- Changes:
+  - `accim/sim/ems/changeover.py` (new), with the pattern of the limiter of the drift: the arguments
+    `changeover_temp_diff` (the switch: None for none), `changeover_lock_time`, `changeover_trial_time`,
+    `changeover_trial_tolerance` and `changeover_max_air_changes`; five optional inputs of SetInputData_<zone>
+    (`ChangeoverTempDiff`...), which only the zones with the changeover have; `zone_program_lines` and
+    `window_program_lines`, which put the lines of the changeover in those of accim (`APPLY_AST_MIXED_MODE` and
+    `SET_WINDOW_OPERATION`, and those of the existing HVAC systems: 45 lines more in the program of a zone); and
+    `set_changeover_code`, which writes the programs of the zones with the input (ApplyAST_<zone>, the
+    SetWindowOperation_<window> of its windows, the global variables, and InitChangeover with its calling manager),
+    only where they are those of this version of accim, and all or nothing (`check_changeover_code`: `modify_accis`
+    and the modifiers of the parametric module check the programs before they write an input). The windows follow
+    what the program of their zone decides, since the changeover has a state.
+  - **What the thermostat does**: in the zones with the changeover, no cooling while the windows are open (the
+    cooling setpoint of the thermostat is 100 °C in every timestep with them open); the heating setpoint is not
+    written, as in the programs of accim. The first version of this day stopped the heating too (the rule `chg2` of
+    the comparison, as it was measured), and was changed after a year of the sample model: see "Found on the way".
+    And, after the third review (the entry of check 2, above): while the windows that the program of the zone has
+    open have an opening factor of 0 (ventilation controls 2 and 3 with a minimum opening factor of 0, and the
+    outdoor air `opening_factor_max_temp_diff` cooler than the zone or more), the zone has its cooling setpoint, as
+    with its windows closed.
+  - `accim/sim/ems/inputs.py` (the inputs, and `input_values`), `accim/sim/generation.py` (the arguments of the
+    output IDFs) and `accim/sim/accis.py`: the five arguments of `AddAccis` (a ValueError without mixed mode or with
+    `setpoint_type='pmv'`; a warning for the other arguments without the switch) and of `modify_accis` (which keeps
+    those that are None, and raises a ValueError without mixed mode or without the switch in any zone), also in
+    `zone_arguments`.
+  - `accim/utils/verification.py`: check 2 follows the changeover of the zones that have it, by the inputs of each
+    zone (`_changeover_ventilates`), one timestep after the other, and does not check the first timesteps of an
+    environment until the state that its warm-up days left cannot matter (below).
+  - The parametric module: the modifiers `modify_ChangeoverTempDiff`... (`param_accis.py`, whose inputs wait for the
+    switch, as those of the limiter), their wrapper classes (`parameters.py`) and their names in the parameters of
+    the accim predefined and custom models and of the hooks (`params_dicts.py`).
+  - The graphical user interface (`accim/gui/forms.py` and `app.py`): the fields of the five arguments in the tab of
+    `AddAccis`, with those of mixed mode (`CHANGEOVER_FIELDS`, `changeover_arguments`: none with the field of the
+    difference empty; disabled with the other script types and with the setpoints based on the PMV), and their
+    names in the lists of the parameters of the tab of the parametric study, which two tests of
+    `tests/core/test_gui.py` compare with those of the parametric module.
+  - `tools/mixed_mode_rules.py`: the thermostat `no_cooling` (no cooling while the windows are open; the heating
+    setpoint is kept), its rules (`nocool`, `ncchg05`, `ncchg1`, `ncchg2`, `ncchg3`, `ncchg2_lock18`,
+    `ncchg2_hyst10`, `ncchg2_ach10`), which are the changeover of accim as the script writes it, and the rules
+    `accim_chg2`, `accim_chg2_lock18` and `accim_chg2_ach10`, which call `modify_accis`.
+  - Documentation: section 4.2.8 of the detailed use (new), 4.1.2, the table of the arguments and the arguments of
+    each zone of 4.2, check 2 in 4.6.1, `docs/source/parametric_and_optimisation.rst`, `tools/README.md`;
+    `CHANGELOG.md`; `CAMBIOS_CODIGO_v1.2.0.md` (106).
+- Files: those above, and `tests/core/test_changeover.py`,
+  `tests/parametric_and_optimisation/test_changeover_parameters.py` (new),
+  `tests/core/test_mixed_mode_rules_study.py`, `tests/parametric_and_optimisation/test_legacy_names.py` and
+  `test_set_fallback_parameters.py` (the count of the parameters: 42 and 84), `tests/core/golden_master/configs.py`
+  and its `README.md`, the golden files `b25_vrf_mm_changeover` and `b26_ex_mm_ptac_changeover` (new), `TODO.md`,
+  `notes/decisions.md`, `notes/work-log.md`, `notes/code-review-2026-12-22.md`.
+- Measured (EnergyPlus 25.1, 6 timesteps per hour, a year in Seville; 2 K and the defaults, against the same models
+  without the changeover, `stock`):
+  - The office of the validation study (`iii_model`, the causal band / `ii_en16798` / `i_pmv`): the electricity of
+    the HVAC system, 14,923 → 10,741 kWh (−28.0 %) / 13,744 → 12,594 (−8.4 %) / 26,767 → 20,606 (−23.0 %); hours
+    with cooling, 2,430 → 1,210 / 1,626 → 1,178 / 3,869 → 1,825; hours above the cooling limit, 0 → 2.5 / 0 → 6.5 /
+    0.2 → 8.3 (0.2, 0.2 and 0.5 K at most); below the heating limit, 0 → 0 / 0 → 0 / 31.8 → 34; changeovers, 122 /
+    139 / 577, of which 0 / 0 / 302 were followed by cooling within the hour. With the setpoints of the PMV the
+    heating coils give 9,155 kWh instead of 7,346, and work 483 h with the windows open instead of 286: the windows
+    open more, and overshoot below the heating setpoint of its band of 2 K. With 0.5 K: −30.3 / −10.4 / −25.4 %
+    and 7.8 / 14.7 / 45 h above the limit; with 3 K: −26.8 / −6.8 / −20.5 % and 2.3 / 6.7 / 6.2 h.
+  - The sample model (`iii_model` / `ii_en16798`): 7,236 → 5,974 kWh (−17.4 %) / 8,392 → 6,019 (−28.3 %); hours
+    with cooling, 3,274 → 2,264 / 3,889 → 2,071; above the cooling limit, 24.5 → 149 / 32 → 171 h (2.1 and 2.2 K at
+    most); 339 of 538 changeovers, and 512 of 946, followed by cooling within the hour. With a lock of 180 minutes:
+    −15.8 / −26.1 % and 76 / 83 h. With `changeover_max_air_changes=10`: −15.1 / −25.7 %, 48 / 50 h, and 28 of 212
+    changeovers (131 of 542) followed by cooling within the hour.
+  - The sample model through `AddAccis`, with its detailed outputs (the electricity of the HVAC system; that for
+    heating; the hours of the occupants of each zone 0.5 K or more below the heating setpoint, and above the cooling
+    one): EN 16798-1 with ventilation control 2 and the defaults, 7,746 → 5,572 kWh (−28.1 %); 269 → 260 kWh; 3.0
+    and 1.7 → 2.3 and 1.3 h; 1.5 and 1.5 → 25.3 and 23.5 h. With ventilation control 0, 1 K, a lock of 180 minutes
+    and a trial of 40: 8,657 → 5,990 kWh (−30.8 %); 867 → 875; 43.5 and 41.7 → 36.0 and 36.3 h; 1.5 and 1.5 → 7.2
+    and 8.0 h. ASHRAE 55 (80 %) with ventilation control 3, no lock, and one zone with 3 K, 10 air changes per hour
+    and a tolerance of 0.2 K: 8,386 → 6,763 kWh (−19.4 %); 1,102 → 1,116; 30.5 and 23.5 → 30.7 and 23.7 h; 2.2 and
+    2.2 → 97.3 (the zone without a lock) and 2.2 h.
+  - **In other climates** (the same two models and cases, a year, 2 K and the defaults against `stock`; the models
+    of the office and the weather files of three more cities of the validation study). Guangzhou: the office, 33,901
+    → 27,710 kWh (−18.3 %) / 13,361 → 10,887 (−18.5 %) / 41,155 → 35,032 (−14.9 %), with 12.3 / 2.5 / 10.3 h above
+    the cooling limit (0.2 / 0 / 0.2 without it; 0.5 K at most), and the longest run of cooling of the first from
+    3,058 to 160 h; the sample model, 7,799 → 7,300 kWh (−6.4 %) / 7,649 → 5,887 (−23.0 %), with 120 / 124 h above
+    the limit (33 / 19 without it), and −4.9 / −19.5 % with 41 / 35 h with `changeover_max_air_changes=10`. Sydney:
+    the office, 4,124 → 3,454 kWh (−16.3 %) / 5,462 → 5,110 (−6.4 %) / 18,573 → 9,797 (−47.3 %), with 1.7 / 5.0 /
+    40.8 h above the limit (0 / 0 / 0.2) and, with the setpoints of the PMV, 45.8 h below the heating limit instead
+    of 36.3, 9,212 kWh of the heating coils instead of 6,530 and 708 h of heating with the windows open instead of
+    466; the sample model, 7,207 → 6,125 kWh (−15.0 %) / 8,230 → 5,154 (−37.4 %), with 300 / 384 h above the limit
+    (31 / 21), and −10.8 / −31.8 % with 40 / 34 h with 10 air changes. Montreal: the office, 18,659 → 18,300 kWh
+    (−1.9 %) / 19,757 → 19,630 (−0.6 %) / 41,314 → 38,041 (−7.9 %; its coils give 1,141, 1,145 and 7,356 kWh of
+    cooling in the year, and 16,043, 16,917 and 35,148 of heating), with 0 / 0.3 / 1.0 h above the limit; the sample
+    model, 4,689 → 3,864 kWh (−17.6 %) / 6,879 → 5,303 (−22.9 %), with 121 / 164 h above the limit (10 / 14), and
+    −13.8 / −19.6 % with 10 / 16 h with 10 air changes. So in the four climates the changeover costs comfort in the
+    model whose windows cannot take the load of its coils, and the condition on the load gives it back for 1.5 to
+    5.6 points of the saving. With the heating off too while the windows are open (`chg2`, the first version), the
+    office with the setpoints of the PMV is 200 h (Guangzhou), 479 h (Sydney) and 218 h (Montreal) below the heating
+    limit, instead of 1.3, 45.8 and 13.3 h. With a hysteresis of 1 K below the ventilation setpoint besides
+    (`ncchg2_hyst10`, not in the package): −18.5 / −21.1 / −15.4 % (Guangzhou), −17.4 / −7.8 / −48.9 % (Sydney) and
+    −2.0 / −1.0 / −8.2 % (Montreal).
+  - **With a minimum opening factor of 0** (`min_opening_factor=0`; the sample model through `AddAccis`, EN 16798-1
+    with ventilation control 2, a year in Seville): the windows are shut when the outdoor air is 6 K cooler than the
+    zone or more, and open less than with the default (0.25) below that. Without the changeover they do not open in
+    the whole year: without their ventilation the zones need no heating, and their coils hold them at the cooling
+    setpoint (9,998 kWh of the HVAC system, 7,746 with the default; 2,826 h with cooling in each zone). With the
+    changeover (2 K and the defaults) they open 152 and 139 h in about 500 openings of two timesteps, most of them
+    changeovers that fail: 9,546 kWh (−4.5 %), with 75.2 and 78.7 h of the occupants 0.5 K or more above the cooling
+    setpoint (1.5 and 1.5 without it). With `changeover_max_air_changes=10`, 9,926 kWh (−0.7 %) and 4.3 and 11.0 h;
+    with 5, no changeover in the year. With ASHRAE 55 and ventilation control 3 (1 K and a lock of 120 minutes):
+    10,402 → 10,047 kWh (−3.4 %), with 64.8 and 67.5 h above instead of 2.3 and 2.7. So with that minimum opening
+    factor the changeover is of little use in this model, and the documentation says so. (Those are the numbers of
+    the last code of the day. Before the fix that the third review brought, the zones had no cooling setpoint in
+    the timesteps in which their program has their windows open with an opening factor of 0 either, 292 h of the
+    year of each occupied zone, with 0.7 and 1.2 h of them 0.5 K or more above the cooling setpoint: 9,540 kWh,
+    75.8 and 79.8 h. With the fix no occupied zone is without a cooling setpoint and with its windows shut.)
+- Found on the way:
+  - **The heating off while the windows are open, which the first version had, and why it is not in the option.**
+    In the same three configurations of the sample model, with the thermostat without setpoints while the windows
+    are open: 5,449, 5,324 and 6,006 kWh of the HVAC system (−29.7, −38.5 and −28.4 %), with 127, 209 and 363 kWh
+    for heating (−53, −76 and −67 %: in the present rule, 61 to 89 % of the hours of heating of this model are with
+    the windows open), and 18.5 and 20.7, 70.5 and 73.2, and 175 and 175 h of the occupants 0.5 K or more below the
+    heating setpoint, up to 6.4 K. With ventilation control 3 (the ventilation setpoint is the heating setpoint, and
+    no minimum outdoor temperature that matters) a zone alternated in every timestep of the mornings of January
+    between the windows open without heating (its air at 9 °C, its operative temperature at 14.8 °C, with 7.5 °C
+    outdoors) and the windows closed with heating. The author asked for the changeover of the cooling; the heating
+    off is change (a) of the comparison, which `TODO.md` leaves for the author: it stays out, measured.
+  - **The present rule with ventilation control 3 in winter** (no changeover; the detailed frequency of the
+    outputs, 2 January): from 07:40 to 07:50 the heating coil gives 558 W in the first third of the timestep and
+    nothing afterwards; the EMS reads no load and opens the windows; from 07:50 to 08:00, with them open, the coil
+    gives 13.8 to 14.0 kW the whole timestep and the air of the zone goes from 17.4 to 16.4 °C; and so on every 20
+    minutes. For the author: `min_outdoor_temp_offset` (50 K by default in `AddAccis`) is what avoids it.
+  - **False mismatches of check 2 in models without the changeover**: 939 in that year (ASHRAE 55, ventilation
+    control 3), all of a window found open after a timestep with the HVAC system on by the mean of the timestep,
+    which the EMS read as off in its last system timestep (above). The documentation said that none had been found
+    (section 4.6.1, a year of 2026-11-18); none with EN 16798-1 and ventilation controls 0 and 2 this day either.
+    Fixed afterwards (the entry of check 2, above).
+  - **The tests of `tests/core` depend on which model their process reads first**: 104 failed and 1 error in one
+    of four processes, none of the changeover. Fixed afterwards (the entry of the tests, above).
+  - The warm-up of the sample model with EN 16798-1 and ventilation control 0 does not converge on 1 January (two
+    severe errors of the loads, the same without the changeover).
+  - **The tests run EnergyPlus with ExpandObjects in the working folder of pytest** (33 calls in 25 files, without
+    a `cwd`): two runs that begin at once in the same folder crash EnergyPlus (exit code 0xC0000409, no `.err`
+    file; 11 of 16 runs that began four at a time, none of 16 with a folder for each), which stopped two of four
+    scratch scripts that ran side by side, and failed one test of three processes of pytest that shared their
+    folder (`test_check_2_of_a_simulation_of_the_sample_model_in_mixed_mode[standard-2-0]`, which passes alone). One
+    process of pytest runs them one after the other, so nothing fails in it; left as it is, in
+    `notes/code-review-2026-12-22.md` (7.21, TEST, open). pytest runs from another folder with `--rootdir` and
+    `-c`: the last run of the whole suite of this entry gave each of its processes a working folder of its own.
+- Verification:
+  - The changeover of the package gives the results of the same changeover as the study script writes it, in every
+    column of the 52,560 rows of a year in Seville: `accim_chg2` against `ncchg2`, `accim_chg2_lock18` against
+    `ncchg2_lock18` and `accim_chg2_ach10` against `ncchg2_ach10`, in the three cases of the model of the validation
+    study and in the two of the sample model (15 pairs, 120 to 218 columns, all those of the model of the package;
+    the script reports two or four columns more); and in 200,000 random timesteps in the Erl interpreter. The models
+    without it are those of before: the changeover changes none of the golden files of the 33 configurations that
+    there were (five of them were written again that day for the outputs of the entry of check 2, above), and
+    `stock` of the tree with the first version of this day gave the results of `stock` of the study of the entry
+    below (five cases, every column of those runs). The 15 pairs were simulated again after the fixes of the second
+    review, and once more with the last code of the day, as the 200,000 random timesteps: no column differs.
+  - With an existing HVAC system (`ex_mm`, the PTAC model of the golden master, four days of July in Seville, 6
+    timesteps per hour): the load to the setpoints is negative in every timestep in which the system cools (−18 to
+    −8,320 W in the two zones with cooling), the windows open right after a timestep with a negative load 4 times
+    (never without the changeover), no timestep has the windows open and cooling (1 and 2 without it), and the
+    sensible cooling of the two zones goes from 37.1 and 60.6 kWh to 28.7 and 57.4 kWh; no severe errors.
+  - With EnergyPlus 9.4 (the sample model of that version, the changeover in its two zones with other arguments in
+    one, 6 to 8 July): no severe errors (the longest line of its programs has 130 characters, and the changeover
+    nests five IF blocks, the most that EnergyPlus allows), check 2 without a mismatch in 423 and 426 timesteps of
+    each window (the last code of the day, with the program that copies what the EMS reads and the cooling setpoint
+    that stays with an opening factor of 0), three changeovers, and no timestep with the windows open and cooling.
+  - Check 2 of `verify_accim_simulation` in a year of the sample model through `AddAccis` with the detailed outputs
+    (EnergyPlus alone; 52,560 timesteps; the code after the second review, and, for the first one and those with a
+    minimum opening factor of 0, the last code of the day too): EN 16798-1 with ventilation control 2 and the
+    defaults, no mismatch in the 52,552 timesteps that it checks of each of the six windows; ventilation control 0
+    with 1 K, a lock of 180 minutes and a trial of 40, none in 52,540; ASHRAE 55 with ventilation control 3, no
+    lock, and a zone with the condition on the load, none in 52,556 (960 before the outputs of what the EMS reads,
+    the entry of check 2 above: 951 of a window found open after a timestep in which the heating coil worked in a
+    part of it only, as the 939 of the same model without the changeover, and 9 of three changeovers at the limit
+    of the condition on the load); with a minimum opening factor of 0, EN 16798-1 with ventilation control 2, none
+    in 52,552 (nor with the condition on the load at 10 and at 5 air changes per hour), and ASHRAE 55 with
+    ventilation control 3, 1 K and a lock of 120 minutes, none in 52,546; and the models without the changeover
+    with ASHRAE 55 and ventilation control 3 (the 939 of before) and with a minimum opening factor of 0, none in
+    52,559. And in runs of two days that begin on fifteen days of the summer (every five days from 19 June), whose
+    first timestep has the state of the changeover that the warm-up days leave: no mismatch in any of the 60, and
+    no window left without a timestep checked (the defaults; 1 K with a lock of 180 minutes and a trial of 40; 0.5 K
+    with a lock of 120 minutes, a trial of 30 and a tolerance of 1 K; and the defaults with a minimum opening factor
+    of 0), nor in the 30 of the first and the last of those cases with the last code of the day.
+  - `tests/core/test_changeover.py` (new, 26 tests, 6 of them with EnergyPlus): the arguments; the lines against those
+    of accim; out of the changeover, the programs give what those of accim give in every HVAC mode and ventilation
+    control but for the cooling setpoint of the thermostat with the windows open (9,600 cases with each of the two
+    kinds of HVAC system); the changeover step by step (the difference, the trial, the lock, the timesteps of 15
+    minutes, no lock, no trial, no tolerance); the existing HVAC systems; the condition on the load; the windows that
+    would stay shut, and the cooling setpoint that stays while the open windows have an opening factor of 0;
+    `modify_accis` and `AddAccis` (the zones, the values kept, the models without mixed mode, a program that is not
+    that of accim, after which the model is as it was); check 2 against the programs in 6,000 timesteps, in run
+    periods that begin in each of them with the state that the programs have there, and in a sequence in which a state
+    from zeros would outlast the lock; a zone that its coil holds at its setpoint with a minimum opening factor of 0,
+    which is checked; six sequences with the real program of the opening factor that pin the lines of the replay (the
+    ten wrong variants of them that the third review tried fail a test); the fields of the interface; and, with
+    EnergyPlus, three days of July of the sample model (the results of `ncchg2`, column by column),
+    `verify_accim_simulation` of an output IDF of `AddAccis` with the changeover in one of its two zones, simulated by
+    EnergyPlus alone, and a run shorter than its lock, whose windows are reported as not checked.
+  - `tests/parametric_and_optimisation/test_changeover_parameters.py` (new, 2 tests), and
+    `tests/core/test_golden_master.py` (40 passed: the 33 golden files that there were did not change).
+  - The whole suite, the documentation and the two reviews of what was written after this entry: in the entry of
+    check 2, above (3,272 tests passed, 6 skipped, none failed, with the last code of the day).
+  - **An independent review** (a subagent with a mirror of the tree and EnergyPlus; `notes/code-review-2026-12-22.md`,
+    7.21), before the heating was left as it is. Confirmed and fixed: check 2 took the inputs of the changeover from
+    those of all the zones together, so a zone without it was checked as one with it (171 false rows in a run with
+    the changeover in one zone of two); a `modify_accis` that could not write the changeover left the inputs written
+    and a part of the programs; infinity passed as a number of minutes; and, with a minimum opening factor of 0, a
+    changeover stopped the cooling for windows that stayed shut. Suspected by it, and fixed: the timesteps that check
+    2 left unchecked at the beginning of an environment (as many as the lock and the trial, and one more) were not
+    always enough. Left as it is: `modify_accis` takes the changeover in a model of `setpoint_type='pmv'` of
+    `add_accis_to_idf`, as it takes the limiter of the drift (it does not know the setpoint type of a model). It
+    found nothing wrong in the EMS programs: 15 short simulations (the defaults, no lock, no tolerance, all the
+    arguments at 0, 1, 4 and 12 timesteps per hour, HVAC modes 0 and 1, `ex_mm`, the design days) with check 2
+    without a mismatch.
+- Not done: the hysteresis below the ventilation setpoint of the comparison (with a narrow band, as that of the
+  setpoints of the PMV, about half of the changeovers are followed by cooling within the hour without it); the
+  heating off with the windows open, as an option of its own; `print_setpoint_ems_code`; outputs of its own (the
+  changeovers, the lock, which would also let check 2 read the state); removing it from a model. Nothing was
+  committed when this was written: the author asked for the commit and the push on 2026-12-24 ("haz commit y
+  push").
+
 #### [done] The access violation that stopped a part of the suite in `test_pierce_set.py`: a test that simulated with the API inside the process of pytest (on `master`, not committed)
 - Context: in the run of the whole suite for the entry below (the data of the causal comfort zone), one of the four
   processes of `tests/core` ended with `Windows fatal exception: access violation` in

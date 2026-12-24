@@ -5605,3 +5605,159 @@ año tarda de 62 a 64 s (antes, de 55 a 57 s), el archivo ESO ocupa 20,6 MB (17,
 PC), ninguno fallido; uno de los cuatro procesos de `tests/core` terminó con un *access violation* en
 `test_pierce_set.py`, que no es de este cambio (`DEVLOG.md`, la entrada de ese día: un test de otro archivo simulaba
 con la API dentro del proceso de pytest; corregido). La documentación compila con los mismos 52 avisos que `master`.
+
+## 106. El relevo de la refrigeración a las ventanas en modo mixto (`changeover_temp_diff`)
+
+El autor lo pidió el 23 de diciembre, tras comparar reglas en un año en Sevilla (sección anterior del DEVLOG de ese
+día y `tools/mixed_mode_rules.py`). Las elecciones de la implementación son de Claude Code y están en
+`notes/decisions.md`, provisionales.
+
+**El problema.** En modo mixto (modo HVAC 2) las ventanas de una zona solo se abren si su sistema no calentó ni enfrió
+en el paso anterior. Una zona que su batería mantiene en la consigna de refrigeración tiene carga en todos los pasos,
+así que sus ventanas no se abren aunque fuera haga más fresco, y el frío sigue toda la noche.
+
+**La opción.** Sin `changeover_temp_diff` (`None`, por defecto) nada cambia: los IDF de salida y sus resultados son
+los de antes. Con él:
+
+- `changeover_temp_diff` (K, 0 o más): las ventanas se abren también cuando la batería enfrió en el paso anterior y el
+  aire exterior está esa diferencia, o más, por debajo de la zona (con las demás condiciones de las ventanas). El frío
+  se para: con el relevo, el termostato de la zona se queda sin consigna de refrigeración (100 °C) en todos los pasos
+  con las ventanas abiertas, también en las aperturas que no son un relevo. La calefacción no cambia: como sin el
+  relevo, el termostato conserva la consigna de calefacción del último paso con las ventanas cerradas.
+- `changeover_trial_tolerance` (K, 0,5) y `changeover_trial_time` (minutos, 20): la zona que una batería mantiene en
+  su consigna está en ella o un poco por encima, así que el relevo se intenta con la zona hasta esa tolerancia por
+  encima de la consigna, y durante la prueba las ventanas siguen abiertas con la zona hasta ahí.
+- `changeover_lock_time` (minutos, 60; 0 para ninguno): cuando las ventanas abiertas se cierran porque la zona llega a
+  su consigna de refrigeración, no se intenta otro relevo durante ese tiempo.
+- `changeover_max_air_changes` (renovaciones por hora; 0, sin condición): el relevo solo se intenta si ese caudal de
+  aire exterior podría llevarse la carga que tuvo la batería (carga × 3600 ≤ renovaciones × 1206 J/m³K × diferencia de
+  temperaturas × volumen de la zona).
+
+Los tiempos se redondean a pasos enteros. Solo actúa en el modo HVAC 2; en los días de diseño las zonas se climatizan
+con las ventanas cerradas, como sin él. Vale para `vrf_mm` (la potencia de la batería de la zona) y para `ex_mm` (la
+carga a la consigna de refrigeración que pide el termostato, que es negativa). No se intenta el relevo hacia unas
+ventanas que no se abrirían (controles de ventilación 2 y 3 con `min_opening_factor=0` y el aire exterior
+`opening_factor_max_temp_diff` o más por debajo de la zona).
+
+**Cómo está hecho.** Módulo nuevo `accim/sim/ems/changeover.py`, con el patrón del limitador de la deriva: cinco
+entradas opcionales de `SetInputData_<zona>` (`ChangeoverTempDiff`, `ChangeoverLockTime`, `ChangeoverTrialTime`,
+`ChangeoverTrialTol`, `ChangeoverMaxACH`), que solo tienen las zonas con el relevo, y `set_changeover_code(idf)`, que
+reescribe `ApplyAST_<zona>` y los `SetWindowOperation_<ventana>` de sus ventanas a partir de los de accim, con las
+líneas del relevo. Las ventanas siguen lo que decide el programa de su zona (`ChangeoverVent_<zona>`), porque el
+relevo tiene estado: los pasos que quedan de la prueba y del bloqueo y si las ventanas estaban abiertas, que el
+programa `InitChangeover` pone a 0 al empezar cada entorno. `AddAccis` y `modify_accis` tienen los cinco argumentos
+(también por zona, con `zone_arguments`); `modify_accis` conserva los que no se dan y no puede quitar el relevo. Si
+los programas de modo mixto de una zona no son los de esta versión de accim, la llamada da un `ValueError` y deja el
+modelo como estaba.
+
+**La verificación y el módulo paramétrico.** La comprobación 2 de `verify_accim_simulation` sigue el relevo de las
+zonas que lo tienen (con las entradas de cada zona), paso a paso. El estado que dejan los días de calentamiento de un
+entorno no está en los resultados, así que sus primeros pasos no se comprueban hasta que ese estado ya no puede
+influir: tantos pasos seguidos como dure el mayor del bloqueo y la prueba, y uno más, sin que se pudiera intentar un
+relevo ni fijar un bloqueo. Una ventana de la que no queda ningún paso comprobado (una simulación más corta que su
+bloqueo) se informa como no comprobada, no como correcta. Los cinco argumentos son parámetros del módulo paramétrico,
+y la pestaña del estudio paramétrico de la interfaz gráfica los lista.
+
+**Lo que se encontró de paso en la comprobación 2, sin el relevo.** La documentación decía que una ventana que el EMS
+abre tras un paso en el que la batería trabajó solo una parte daría una discrepancia falsa, y que no se había
+encontrado ninguna. En un año del modelo de ejemplo con ASHRAE 55 y el control de ventilación 3 hay 939: la batería
+de calor da 558 W en el primer tercio de un paso y nada después; el EMS lee su último subpaso (sin carga) y abre las
+ventanas, y la comprobación lee la media (186 W) y las espera cerradas. Con EN 16798-1 y los controles de ventilación
+0 y 2 no hay ninguna. Se corrigió ese mismo día, con las salidas detalladas: sección 107.
+
+**Medido** (un año en Sevilla, 2 K y los valores por defecto, contra los mismos modelos sin relevo): en la oficina
+del estudio de validación, la electricidad del sistema HVAC baja un 28 % (banda causal), un 8,4 % (EN 16798-1) y un
+23 % (consignas del PMV), con 2,5 a 8,3 h por encima del límite de refrigeración (0,5 K como mucho). En el modelo de
+ejemplo, cuya temperatura radiante media está 6 K por encima de la de su aire mientras la batería enfría (2 K en la
+oficina), baja un 17 % y un 28 %, pero las ventanas no pueden sustituir a la batería en la mayoría de los relevos
+(149 y 171 h por encima del límite, frente a 25 y 32); con `changeover_max_air_changes=10`, 48 y 50 h, y un 15 % y un
+26 % menos.
+
+**En otros climas** (los mismos dos modelos, un año): en Guangzhou, la oficina baja un 18 %, un 19 % y un 15 %, y el
+modelo de ejemplo un 6 % y un 23 %; en Sídney, un 16 %, un 6 % y un 47 %, y un 15 % y un 37 %; en Montreal, donde la
+refrigeración es una parte pequeña del consumo de la oficina, un 1,9 %, un 0,6 % y un 7,9 %, y un 18 % y un 23 %. El
+patrón se repite en los cuatro climas: en la oficina el confort apenas cambia (12 h o menos por encima del límite, 41
+con las consignas del PMV en Sídney), y en el modelo de ejemplo, cuyas ventanas no pueden con la carga de sus
+baterías, el relevo cuesta de 120 a 384 h por encima del límite (de 10 a 33 sin él), que
+`changeover_max_air_changes=10` deja en 10 a 50 h a cambio de 2 a 6 puntos del ahorro. El valor por defecto de ese
+argumento sigue siendo 0 (sin condición), y es la primera decisión provisional que el autor debería revisar.
+
+**Con `min_opening_factor=0`.** Con los controles de ventilación 2 y 3, ese ajuste cierra las ventanas cuando el aire
+exterior está 6 K o más por debajo de la zona, y las abre poco justo por debajo. El relevo no se intenta hacia
+ventanas que se quedarían cerradas, y mientras las ventanas que la regla tiene "abiertas" están cerradas así (factor
+de apertura 0) la zona conserva su consigna de refrigeración, como con las ventanas cerradas (lo encontró la tercera
+revisión: sin eso, una zona se fue 1,9 K por encima de su consigna en el paso siguiente a un relevo). Con las ventanas
+que se abren poco el relevo sirve de poco: en un año del modelo de ejemplo (que sin el relevo no abre las ventanas en
+todo el año), un 4,5 % menos de electricidad con 75 y 79 h de sus ocupantes 0,5 K o más por encima de la consigna de
+refrigeración, frente a 1,5 h.
+
+**Por qué la calefacción no se apaga.** La primera versión de ese día apagaba el termostato entero con las ventanas
+abiertas (la regla `chg2` del estudio). Un año del modelo de ejemplo mostró el coste: la regla de las ventanas las
+abre con cualquier temperatura exterior (salvo que `min_outdoor_temp_offset` lo limite), y sin calefacción la zona cae
+por debajo de su consigna antes de que se cierren: de 18 a 175 h de sus ocupantes 0,5 K o más por debajo de la
+consigna de calefacción en el año (de 2 a 44 sin el relevo), y, con el control de ventilación 3, una zona que en las
+mañanas de invierno alternaba en cada paso entre las ventanas abiertas, con su aire a 9 °C, y la calefacción. Ahorraba
+del 53 al 76 % de la electricidad de calefacción (que en la regla actual calienta, sobre todo, con las ventanas
+abiertas), pero eso es otro cambio, que el autor no ha pedido y que queda para él. Con la calefacción como está, el
+relevo no cambia nada en invierno; con la banda estrecha de las consignas del PMV, al abrirse más las ventanas, la
+batería de calor trabaja más horas con ellas abiertas (483 h, 286 sin el relevo).
+
+**Qué no cambia y qué no está.** Los modelos sin el relevo son los de antes (el relevo no cambia ninguno de los 33
+archivos del golden master que ya había; cinco se reescribieron ese día por las salidas nuevas de la sección 107; hay
+dos configuraciones nuevas, `b25` y `b26`). No hay histéresis en la consigna de ventilación
+(una de las tres cosas que se compararon) y `print_setpoint_ems_code` no imprime sus programas. En la interfaz
+gráfica, la pestaña de `AddAccis` tiene los campos de sus cinco argumentos, con los de modo mixto, y la del estudio
+paramétrico los tiene como parámetros.
+
+**Verificación.** El relevo del paquete da, columna a columna, los resultados de la misma regla tal como la escribe
+el script del estudio (`tools/mixed_mode_rules.py`): 15 pares de simulaciones de un año en Sevilla (cinco casos, 52.560
+filas, de 120 a 218 columnas), repetidos con el último código del día, y 200.000 pasos aleatorios en el intérprete de
+Erl. La comprobación 2 no encuentra ninguna discrepancia en un año del modelo de ejemplo con el relevo en cinco
+configuraciones (dos de ellas con `min_opening_factor=0`) ni en 60 simulaciones de dos días que empiezan en quince
+días del verano, cuyo primer paso tiene el estado que dejan los días de calentamiento. Con EnergyPlus 9.4, sin errores
+graves y sin discrepancias. Tres revisiones independientes (subagentes con una copia del árbol y EnergyPlus)
+encontraron defectos, corregidos todos con tests (`notes/code-review-2026-12-22.md`, 7.21). La suite entera, con el
+último código del día: 3.272 tests pasados, 6 omitidos por el entorno y ningún fallo. La documentación se construye
+como antes (52 avisos, los mismos).
+
+## 107. La comprobación de las ventanas, sin discrepancias falsas: lo que el EMS lee del sistema HVAC
+
+Decidido sin el autor el 23 de diciembre (no podía atender y dijo que se tomaran las decisiones y se apuntaran): está
+en `notes/decisions.md`, como provisional.
+
+**El problema.** La comprobación 2 de `verify_accim_simulation` necesita saber si el sistema HVAC de la zona estaba
+parado, porque el programa de las ventanas solo las abre entonces. Lo tomaba de la potencia de las baterías en el paso
+anterior, que en los resultados es la media del paso. El EMS, en cambio, lee el último subpaso del sistema. Cuando una
+batería trabaja solo una parte del paso (la media es mayor que 0 y el último subpaso es 0), el EMS abre las ventanas y
+la comprobación las esperaba cerradas: una discrepancia falsa. La documentación lo daba como posible y no
+encontrado; en un año del modelo de ejemplo con ASHRAE 55 y el control de ventilación 3 hay 939 (el 2 de enero, la
+batería de calor da 558 W en el primer tercio de un paso y nada después).
+
+**El cambio.** Con `output_type='detailed'`, en modo mixto, los modelos informan de lo que el EMS lee del sistema HVAC
+de cada zona al empezar cada paso: `Cooling Coil Rate Read by the EMS_<zona>` y `Heating Coil Rate Read by the
+EMS_<zona>` (con `ex_mm`, `Load to Setpoint Read by the EMS_<zona>`). Un programa nuevo, `ReadHVACSensors`, copia los
+sensores cuando corren los programas del ACCIS, y las salidas son las de esas copias (cada objeto se añade si el
+modelo no lo tiene, de modo que un modelo que ya tenga una parte de ellos acaba con todos). La comprobación 2 las usa
+donde están. Sin ellas hace lo de antes, y lo dice en una nota del resumen. Los otros tipos de salidas no cambian, ni
+los resultados de las simulaciones.
+
+**Por qué una copia y no el sensor.** La primera versión informaba del sensor directamente, y con el ACCIS solo era
+correcto (432 pasos de 432). La segunda revisión independiente de ese día mostró que falla si el modelo tiene un
+programa EMS propio más tarde en el paso: EnergyPlus vuelve a leer los sensores en cada punto en el que corre algún
+programa, y la salida del sensor pasa a tener lo que hace la batería en el propio paso (63 pasos de 432 distintos, y
+24 discrepancias falsas). La copia la hace accim al empezar el paso y nadie más la toca.
+
+**Medido.** Con las salidas nuevas, el año de las 939 discrepancias no tiene ninguna, y el mismo modelo con el relevo
+(960 sin ellas), tampoco. Los dos motores de simulación dan los mismos resultados.
+
+**Archivos de referencia.** Cambian, a propósito, los cinco del golden master con salidas detalladas en modo mixto
+(`b02`, `b10`, `b13`, `b22` y `s02`), solo en estas salidas.
+
+## 108. Los tests de `tests/core` ya no dependen de qué modelo lee primero su proceso
+
+eppy lee todos los modelos de una sesión de Python con el IDD del primero, y `load_idf` y `AddAccis` rechazan un modelo
+de otra versión. Casi todos los tests leen modelos de EnergyPlus 25.1; unos pocos leen primero el modelo de ejemplo de
+25.2. Con los archivos en orden alfabético y en un solo proceso se lee primero uno de 25.1 y todo pasa; en un reparto
+en varios procesos, el que empezaba por `test_apmv_defaults.py` fallaba los 104 tests siguientes con modelos de 25.1.
+Ahora `tests/core/conftest.py` lee un modelo de 25.1 antes del primer test (donde esa versión está instalada), que es
+lo que ya ocurría en el orden habitual. No cambia ningún test.
