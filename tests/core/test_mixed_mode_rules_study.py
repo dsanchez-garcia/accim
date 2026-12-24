@@ -66,17 +66,29 @@ def test_the_rules_of_the_study():
 
     # The model as accim writes it, the present rule written again, and the candidates: each one changes something
     assert rules.RULES['stock'] is None and rules.RULES['present'] == {}
+    package = {name: rule['package'] for name, rule in rules.RULES.items() if rule and 'package' in rule}
     assert all(rule and set(rule) <= set(rules.DEFAULTS) for name, rule in rules.RULES.items()
-               if name not in ('stock', 'present'))
+               if name not in ('stock', 'present', *package))
     assert rules.DEFAULTS['thermostat'] == 'keep' and rules.DEFAULTS['changeover'] is None
-    # With a changeover the coil stops while the windows are open; the air changes are those of a changeover
-    assert all(rule['thermostat'] == 'off' for rule in rules.RULES.values() if rule and 'changeover' in rule)
+    # With a changeover the cooling stops while the windows are open (with the heating or without it); the air
+    # changes are those of a changeover
+    assert all(rule['thermostat'] in ('off', 'no_cooling') for rule in rules.RULES.values()
+               if rule and 'changeover' in rule)
+    # The changeover that accim has since 2026-12-23, by its arguments of modify_accis: the rules of the script that
+    # it must give the results of
+    from accim.sim.ems.changeover import ARGUMENTS
+
+    assert sorted(package) == ['accim_chg2', 'accim_chg2_ach10', 'accim_chg2_lock18']
+    assert all(set(arguments) <= set(ARGUMENTS) and arguments['changeover_temp_diff'] == 2.0
+               for arguments in package.values())
     for wrong in (dict(thermostat='on'), dict(changeover=2.0), dict(changeover=2.0, thermostat='refresh'),
                   dict(thermostat='off', ach=10.0), dict(thermostat='off', changeover=0.0, ach=10.0)):
         with pytest.raises(ValueError):
             rules.zone_lines('Z', **wrong)
     # EnergyPlus allows five levels of nested IF blocks
-    for rule in rules.RULES.values():
+    for name, rule in rules.RULES.items():
+        if name in package:
+            continue
         depth = most = 0
         for line in rules.zone_lines('Z', **dict(rules.DEFAULTS, **(rule or {}))):
             word = line.split()[0].lower()
@@ -116,8 +128,10 @@ def test_the_thermostat_of_a_zone_with_its_windows_open():
     assert _timestep(_rule(rules), programs, 26.0, 20.0) == (55.0, -55.0, 1 / 6, 0.4)
     assert _timestep(_rule(rules, thermostat='refresh'), programs, 26.0, 20.0) == (ACST, AHST, 1 / 6, 0.4)
     assert _timestep(_rule(rules, thermostat='off'), programs, 26.0, 20.0) == (100.0, -100.0, 1 / 6, 0.4)
+    # ... or stop its cooling only, with the heating setpoint that it had (the changeover of accim)
+    assert _timestep(_rule(rules, thermostat='no_cooling'), programs, 26.0, 20.0) == (100.0, -55.0, 1 / 6, 0.4)
     # With the windows closed (the coil cooled, or the zone is at its cooling setpoint), the setpoints of the rule
-    for rule in ({}, {'thermostat': 'refresh'}, {'thermostat': 'off'}):
+    for rule in ({}, {'thermostat': 'refresh'}, {'thermostat': 'off'}, {'thermostat': 'no_cooling'}):
         assert _timestep(_rule(rules, **rule), programs, 26.0, 20.0, cooling=500.0) == (ACST, AHST, 0.0, 0.0)
         assert _timestep(_rule(rules, **rule), programs, 28.0, 20.0) == (ACST, AHST, 0.0, 0.0)
 

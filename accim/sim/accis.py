@@ -56,6 +56,11 @@ from accim.sim.arguments import (
     to_day_of_year,
 )
 from accim.sim.build import add_accis_objects, add_outputs
+from accim.sim.ems.changeover import ARGUMENTS as CHANGEOVER_ARGUMENTS
+from accim.sim.ems.changeover import DEFAULTS as CHANGEOVER_DEFAULTS
+from accim.sim.ems.changeover import INPUTS as CHANGEOVER_INPUTS
+from accim.sim.ems.changeover import changeover_inputs, check_changeover_arguments, check_changeover_code
+from accim.sim.ems.changeover import has_changeover, set_changeover_code
 from accim.sim.ems.custom_regimes import set_custom_regimes, set_standard_regimes, uses_hvac_conditions
 from accim.sim.ems.drift_limiter import ARGUMENTS as DRIFT_ARGUMENTS
 from accim.sim.ems.drift_limiter import DEFAULTS as DRIFT_DEFAULTS
@@ -845,7 +850,7 @@ _SUN2026_ARGUMENTS = ('tsv_limit', 'set_offset', 'ems_relaxation', 'ems_slope')
 _NOT_ASKED_ARGUMENTS = (('custom_outdoor_metric', 'pmot'), ('custom_alpha', 0.8), ('custom_days', 30),
                         ('heating_setpoint_minimum', None), ('cooling_setpoint_maximum', None),
                         *zip(STATIC_SETPOINT_ARGUMENTS, STATIC_SETPOINT_DEFAULTS), *DRIFT_DEFAULTS.items(),
-                        *((name, None) for name in _SUN2026_ARGUMENTS))
+                        *((name, None) for name in _SUN2026_ARGUMENTS), *CHANGEOVER_DEFAULTS.items())
 
 
 #: The text of :func:`_warn_rmot_start` for the zones of JPN Aqilah 2025 that lose the running mean of the weather file
@@ -964,6 +969,37 @@ def _warn_unused_drift_arguments(arguments: Dict[str, Any], zone_arguments: Dict
     if given:
         warnings.warn(f'The arguments of the limiter of the drift of the setpoints {given} are not used: no zone has '
                       f'drift_mode, so the output IDFs have no limiter.', UserWarning, stacklevel=3)
+
+
+def _check_changeover_arguments(arguments: Dict[str, Any], zone_arguments: Dict[Any, Dict[str, Any]]) -> bool:
+    """Check the arguments of the changeover from the cooling to the windows of mixed mode
+    (:mod:`accim.sim.ems.changeover`), of all the zones and of those of ``zone_arguments``; return True if a zone has
+    ``changeover_temp_diff``.
+
+    :param arguments: The arguments of the call (``changeover_temp_diff``, ``changeover_lock_time``...; None is not
+        given).
+    :raises ValueError: If they are not valid.
+    """
+    check_changeover_arguments(**arguments)
+    found = arguments.get('changeover_temp_diff') is not None
+    for zone, own in zone_arguments.items():
+        given = {name: own[name] for name in CHANGEOVER_ARGUMENTS if name in own}
+        if given:
+            check_changeover_arguments(**given, where=str(zone))
+            found = found or given.get('changeover_temp_diff') is not None
+    return found
+
+
+def _warn_unused_changeover_arguments(arguments: Dict[str, Any], zone_arguments: Dict[Any, Dict[str, Any]]) -> None:
+    """Warn if :class:`AddAccis` gets arguments of the changeover (other than their defaults, or in
+    ``zone_arguments``) without ``changeover_temp_diff`` in any zone: they are not used, and the output IDFs have no
+    changeover (``modify_accis`` raises a ValueError instead, since it keeps the arguments of the zones)."""
+    given = [name for name in CHANGEOVER_ARGUMENTS[1:] if arguments.get(name) != CHANGEOVER_DEFAULTS[name]]
+    given += [f'{name} ({zone})' for zone, own in zone_arguments.items() for name in CHANGEOVER_ARGUMENTS[1:]
+              if name in own]
+    if given:
+        warnings.warn(f'The arguments of the changeover from the cooling to the windows {given} are not used: no zone '
+                      f'has changeover_temp_diff, so the output IDFs have no changeover.', UserWarning, stacklevel=3)
 
 
 def _warn_window_drift_mode(arguments: Dict[str, Any], zone_arguments: Dict[Any, Dict[str, Any]]) -> None:
@@ -1393,6 +1429,28 @@ class AddAccis:
         (:mod:`accim.sim.ems.set_feedback`).
     :param ems_slope: INT Sun2026 SET: the growth of the SET per K of operative temperature with which the feedback of
         the EMS estimates the setpoints (K/K), greater than 0; None (the default) for 1.0.
+    :param changeover_temp_diff: Mixed mode (HVAC mode 2 of the script types 'vrf_mm' and 'ex_mm'): the changeover
+        from the cooling to the windows (:mod:`accim.sim.ems.changeover`). None (the default) for none, and the output
+        IDFs are those without it: the windows of a zone open only if its HVAC system neither heated nor cooled in the
+        previous timestep, so they stay closed while its coil holds the zone at its cooling setpoint, although the
+        outdoor air is cooler. With a number (K, 0 or more), they also open when the coil cooled in the previous
+        timestep and the outdoor air is cooler than the zone by this difference or more (with the other conditions of
+        the windows), and the cooling stops: the thermostats of the zones with the changeover have no cooling setpoint
+        while their windows are open, in every opening (the heating is as without it). Also for each zone in
+        ``zone_arguments``, as the four arguments that follow, which only the zones with this one use (a warning if no
+        zone has it).
+    :param changeover_lock_time: The time (minutes; 60 by default) without another changeover after the open windows
+        of a zone close because it reaches its cooling setpoint (they could not keep it below it); 0 for no lock, with
+        which a zone can alternate between the windows and the cooling in every timestep. The times of the changeover
+        are rounded to whole timesteps.
+    :param changeover_trial_time: The time (minutes; 20 by default) after a changeover in which the windows stay open
+        with the zone up to ``changeover_trial_tolerance`` above its cooling setpoint.
+    :param changeover_trial_tolerance: How far above its cooling setpoint (K; 0.5 by default) a zone can be for a
+        changeover to be tried, and during its trial: the zone that a coil holds at its cooling setpoint is at it or
+        slightly above it.
+    :param changeover_max_air_changes: 0 (the default) for no condition; with a number above 0 (air changes per hour),
+        a changeover is tried only if that number of air changes per hour of outdoor air could take the load that the
+        coil had in the previous timestep (for the buildings whose windows cannot take the place of their coils).
     :ivar arguments: The arguments, after asking the missing ones.
     :ivar input_idfs: The input IDFs, {'input IDF name': IDF object}.
     :ivar occupied_zones: The occupied zones of each input IDF, as in the EMS objects.
@@ -1495,6 +1553,11 @@ class AddAccis:
         set_offset: Optional[Number] = None,
         ems_relaxation: Optional[Number] = None,
         ems_slope: Optional[Number] = None,
+        changeover_temp_diff: Optional[Number] = CHANGEOVER_DEFAULTS['changeover_temp_diff'],
+        changeover_lock_time: Number = CHANGEOVER_DEFAULTS['changeover_lock_time'],
+        changeover_trial_time: Number = CHANGEOVER_DEFAULTS['changeover_trial_time'],
+        changeover_trial_tolerance: Number = CHANGEOVER_DEFAULTS['changeover_trial_tolerance'],
+        changeover_max_air_changes: Number = CHANGEOVER_DEFAULTS['changeover_max_air_changes'],
     ):
         check_idf_writer(idf_writer)
         files = _input_files(idfs)
@@ -1515,6 +1578,13 @@ class AddAccis:
         has_drift = _check_drift_arguments(drift, checked_zone_arguments)
         if not has_drift:
             _warn_unused_drift_arguments(drift, checked_zone_arguments)
+        changeover = dict(changeover_temp_diff=changeover_temp_diff, changeover_lock_time=changeover_lock_time,
+                          changeover_trial_time=changeover_trial_time,
+                          changeover_trial_tolerance=changeover_trial_tolerance,
+                          changeover_max_air_changes=changeover_max_air_changes)
+        with_changeover = _check_changeover_arguments(changeover, checked_zone_arguments)
+        if not with_changeover:
+            _warn_unused_changeover_arguments(changeover, checked_zone_arguments)
         hours_below = check_hours_below(report_hours_below)
         regimes = check_custom_regimes(custom_regimes)
         (existing_hvac_operative_temperature_control, existing_hvac_widen_outdoor_temperature_limits,
@@ -1553,6 +1623,12 @@ class AddAccis:
         if regimes and uses_hvac_conditions(regimes) and not is_mixed_mode(script_type):
             raise ValueError("The conditions 'hvac_off' and 'hvac_on' of custom_regimes need mixed mode (script_type "
                              f"'vrf_mm' or 'ex_mm'), not {script_type!r}.")
+        if with_changeover and not is_mixed_mode(script_type):
+            raise ValueError("changeover_temp_diff (the changeover from the cooling to the windows) needs mixed mode "
+                             f"(script_type 'vrf_mm' or 'ex_mm'), not {script_type!r}.")
+        if with_changeover and setpoint_type == 'pmv':
+            raise ValueError("changeover_temp_diff needs setpoint_type 'temperature': with 'pmv', the Fanger "
+                             "thermostats control the zones and accim does not open their windows.")
         if epw is None and any(regime.outdoor_metric == 'monthly_mean' for regime in regimes):
             raise ValueError("The outdoor metric 'monthly_mean' of a regime of custom_regimes needs the weather file "
                              "of the simulations (argument epw), whose monthly means the EMS programs keep.")
@@ -1690,7 +1766,7 @@ class AddAccis:
             name_suffix=name_suffix, custom_outdoor_metric=custom_outdoor_metric, custom_alpha=custom_alpha,
             custom_days=custom_days, heating_setpoint_minimum=heating_setpoint_minimum,
             cooling_setpoint_maximum=cooling_setpoint_maximum, static_heating_setpoint=static_heating_setpoint,
-            static_cooling_setpoint=static_cooling_setpoint, **drift, **sun2026)
+            static_cooling_setpoint=static_cooling_setpoint, **drift, **sun2026, **changeover)
         self.arguments.update({k: v for k, v in vars(generation).items()})
         _warn_unused_sun2026_arguments(sun2026, generation, setpoint_type)
         if has_drift:
@@ -1822,6 +1898,8 @@ class AddAccis:
                 set_combination(idf, generation, combination, self.zone_arguments.get(stem))
                 set_setpoint_limits_code(idf)
                 set_drift_limiter_code(idf, _ems_output_frequencies(idf))
+                if has_changeover(idf):
+                    set_changeover_code(idf)
                 set_custom_regimes(idf, regimes)
                 set_comfort_standard_code(idf, zone_comfort_standards(idf), epw)
                 if hook_arguments is not None:
@@ -2017,6 +2095,11 @@ def modify_accis(
     delta_cool: Optional[Number] = None,
     delta_heat: Optional[Number] = None,
     initial_T_rm_in: Optional[Number] = None,  # noqa: N803
+    changeover_temp_diff: Optional[Number] = None,
+    changeover_lock_time: Optional[Number] = None,
+    changeover_trial_time: Optional[Number] = None,
+    changeover_trial_tolerance: Optional[Number] = None,
+    changeover_max_air_changes: Optional[Number] = None,
 ) -> None:
     """Set the arguments of the ACCIS of an IDF object (one value of each argument of :class:`AddAccis`), in all
     its occupied zones or, with ``zone_arguments``, in some of them.
@@ -2104,6 +2187,14 @@ def modify_accis(
     ApplyDriftLimiter_<zone>, and the other arguments change those of the zones that have it (the other zones ignore
     them; a ValueError if no zone has it). It cannot be removed.
 
+    The changeover from the cooling to the windows of mixed mode (``changeover_temp_diff``, ``changeover_lock_time``,
+    ``changeover_trial_time``, ``changeover_trial_tolerance`` and ``changeover_max_air_changes``, see
+    :class:`AddAccis` and :mod:`accim.sim.ems.changeover`) is kept as the limiter: its arguments stay if they are None
+    (the models without it have none); ``changeover_temp_diff``, here or in ``zone_arguments``, gives it to the zones
+    (with the arguments given, those that they have, or the defaults), whose programs ApplyAST_<zone> and
+    SetWindowOperation_<window> are written again with it, and the other arguments change those of the zones that
+    have it (a ValueError if no zone has it, or in a model without mixed mode). It cannot be removed.
+
     The regimes of the custom model (``custom_regimes``, see :class:`AddAccis`) are kept if it is None: a list gives
     them to the zones whose comfort standard is the custom model (99) once the arguments are set, and removes them
     from the other zones (:func:`accim.sim.ems.custom_regimes.set_custom_regimes`); an empty list removes them from
@@ -2139,6 +2230,16 @@ def modify_accis(
     :param delta_cool: 'window': the largest distance of the setpoints above T_rm_in (K), or None to keep it.
     :param delta_heat: 'window': the largest distance of the setpoints below T_rm_in (K), or None to keep it.
     :param initial_T_rm_in: 'window': the first T_rm_in (°C), or None to keep it.
+    :param changeover_temp_diff: Mixed mode: the difference between the temperatures of a zone and of the outdoor air
+        (K, 0 or more) from which its windows take over from its cooling coil, or None to keep it (none, in the
+        zones without the changeover).
+    :param changeover_lock_time: The time without another changeover after the windows fail to keep a zone below its
+        cooling setpoint (minutes; 0 for none), or None to keep it.
+    :param changeover_trial_time: The time of the trial of a changeover (minutes), or None to keep it.
+    :param changeover_trial_tolerance: How far above its cooling setpoint a zone can be for a changeover and during
+        its trial (K), or None to keep it.
+    :param changeover_max_air_changes: The air changes per hour of outdoor air that must be able to take the load of
+        the coil for a changeover to be tried (0 for no condition), or None to keep it.
     :raises ValueError: If the model has no ACCIS, setpoint_accuracy is negative, zone_arguments is not valid (or
         is given for a model of an earlier version of accim), a zone would have a category or a comfort mode that
         its comfort standard does not have, an argument of the outdoor metric is not valid (or is
@@ -2147,8 +2248,10 @@ def modify_accis(
         of JPN Aqilah 2025 or of INT Sun2026 SET are not valid, the regimes are not valid (or no zone has the custom
         model, or a condition 'hvac_off' or 'hvac_on' is given without mixed mode, or for a model of an earlier version
         of accim), the arguments of the limiter of the drift are not valid (or no zone has or gets it, or they are
-        given for a model of an earlier version of accim), or a zone would get comfort standard 24 (INT Sun2026 SET),
-        or another category or comfort mode in a zone that has it.
+        given for a model of an earlier version of accim), those of the changeover are not valid (or no zone has or
+        gets it, or the model is not in mixed mode, or its programs of mixed mode are not those of this version of
+        accim), or a zone would get comfort standard 24 (INT Sun2026 SET), or another category or comfort mode in a
+        zone that has it.
     """
     arguments = dict(
         comfort_standard=comfort_standard, category=category, category_cooling_offset=category_cooling_offset,
@@ -2179,7 +2282,14 @@ def modify_accis(
     drift = {name: value for name, value in zip(DRIFT_ARGUMENTS, (drift_mode, max_drift_rate, alpha_indoor, delta_cool,
                                                                   delta_heat, initial_T_rm_in))
              if value is not None}
+    changeover = {name: value for name, value in zip(
+        CHANGEOVER_ARGUMENTS, (changeover_temp_diff, changeover_lock_time, changeover_trial_time,
+                               changeover_trial_tolerance, changeover_max_air_changes)) if value is not None}
     if not zone_programs:
+        if changeover:
+            raise ValueError('The model has the ACCIS of an earlier version of accim, which has no changeover from '
+                             'the cooling to the windows. Add the ACCIS with this version of accim to the model '
+                             'without it.')
         if drift:
             raise ValueError('The model has the ACCIS of an earlier version of accim, which has no limiter of the '
                              'drift of the setpoints. Add the ACCIS with this version of accim to the model without '
@@ -2242,6 +2352,22 @@ def modify_accis(
                    for zone, program in zone_programs.items()):
             raise ValueError('The arguments of the limiter of the drift of the setpoints need drift_mode: no zone has '
                              'the limiter, nor gets it in this call.')
+    changeover_given = (bool(changeover)
+                        or any(name in own for own in resolved.values() for name in CHANGEOVER_ARGUMENTS))
+    if changeover_given:
+        _check_changeover_arguments(changeover, resolved)
+        if not mixed_mode:
+            raise ValueError("The changeover from the cooling to the windows (changeover_temp_diff) needs a model in "
+                             "mixed mode (the script types 'vrf_mm' and 'ex_mm').")
+        if not any(CHANGEOVER_INPUTS[0] in read_inputs(program)
+                   or {**changeover, **resolved.get(zone, {})}.get('changeover_temp_diff') is not None
+                   for zone, program in zone_programs.items()):
+            raise ValueError('The arguments of the changeover from the cooling to the windows need '
+                             'changeover_temp_diff: no zone has the changeover, nor gets it in this call.')
+        # The programs of the zones that get it must be those of this version of accim: checked before anything
+        # changes, so that a call that cannot write the changeover leaves the model as it was
+        check_changeover_code(idf, [zone for zone in zone_programs if {**changeover, **resolved.get(zone, {})}.get(
+            'changeover_temp_diff') is not None])
     # The window of the limiter of each zone with it, after this call, against its tolerance of the setpoints (finding
     # A9 of the self-audit of 2026-11-11), before anything changes
     for zone, program in zone_programs.items():
@@ -2271,6 +2397,11 @@ def modify_accis(
         values = {name: value for name, value in values.items() if name not in DRIFT_INPUTS}
         values.update(drift_inputs({name: value for name, value in {**drift, **resolved.get(zone, {})}.items()
                                     if name in DRIFT_ARGUMENTS}, current))
+        # The changeover from the cooling to the windows: its arguments given, or those of the zone
+        # (accim.sim.ems.changeover)
+        values = {name: value for name, value in values.items() if name not in CHANGEOVER_INPUTS}
+        values.update(changeover_inputs({name: value for name, value in {**changeover, **resolved.get(zone, {})}.items()
+                                         if name in CHANGEOVER_ARGUMENTS}, current))
         # The zones that keep a comfort standard with its own outdoor metric keep it: those defined by their data
         # (accim.sim.standards), and IND IMAC R 7DRM (9)
         own_metric = own_metric_inputs(current.get('ComfStand')) if 'ComfStand' not in values else None
@@ -2288,7 +2419,8 @@ def modify_accis(
         # The inputs of the outdoor metric of the models without its EMS code, and the minimum and maximum of the
         # setpoints of the zones without them
         new_lines = [f'set {name} = {values[name]}' for name in not_set
-                     if name in OUTDOOR_METRIC_INPUTS or name in SETPOINT_LIMIT_INPUTS or name in DRIFT_INPUTS]
+                     if name in OUTDOOR_METRIC_INPUTS or name in SETPOINT_LIMIT_INPUTS or name in DRIFT_INPUTS
+                     or name in CHANGEOVER_INPUTS]
         # The static setpoints of the zones of JPN Aqilah 2025 (or of INT Sun2026 SET) without them: those given, or
         # the defaults
         if has_static_setpoints(values.get('ComfStand', current.get('ComfStand'))):
@@ -2307,6 +2439,8 @@ def modify_accis(
         set_setpoint_limits_code(idf)
     if drift_given:
         set_drift_limiter_code(idf, _ems_output_frequencies(idf))
+    if changeover_given:
+        set_changeover_code(idf)
     regimes_changed = False
     if regimes is not None:
         set_custom_regimes(idf, regimes)

@@ -31,6 +31,8 @@ __all__ = [
     'APMV_ZONE_FIELDS',
     'ATHB_SETPOINTS_PARAMETERS',
     'BACKENDS',
+    'CHANGEOVER_FIELDS',
+    'CHANGEOVER_PARAMETERS',
     'CUSTOM_MODEL_FIELDS',
     'CUSTOM_OUTDOOR_METRICS',
     'CUSTOM_OUTDOOR_METRIC_FIELDS',
@@ -98,6 +100,7 @@ __all__ = [
     'apmv_zone_row_text',
     'apmv_zone_setpoints',
     'categories_hint',
+    'changeover_arguments',
     'check_output_idfs',
     'comfort_modes_hint',
     'comfort_standard_choices',
@@ -226,6 +229,16 @@ DRIFT_FIELDS = {
     'delta_heat': ('window: distance below T_rm_in (K)', '1.0'),
     'initial_T_rm_in': ('window: first T_rm_in (°C; empty: the first occupied day)', ''),
 }
+#: The changeover from the cooling to the windows of mixed mode (accim.sim.ems.changeover, 2026-12-23): argument ->
+#: (label, default); with changeover_temp_diff empty there is no changeover, and the other fields are not used.
+CHANGEOVER_FIELDS = {
+    'changeover_temp_diff': ('Changeover from the cooling to the windows: the outdoor air cooler by (K; empty: none)',
+                             ''),
+    'changeover_lock_time': ('changeover: lock after the windows fail (minutes; 0: none)', '60'),
+    'changeover_trial_time': ('changeover: trial (minutes)', '20'),
+    'changeover_trial_tolerance': ('changeover: tolerance above the cooling setpoint in its trial (K)', '0.5'),
+    'changeover_max_air_changes': ('changeover: only the loads that these air changes per hour take (0: any)', '0'),
+}
 #: The static setpoints of JPN Aqilah 2025 (accim.sim.ems.static_setpoints), whose paper gives none, which are also
 #: those of INT Sun2026 SET in the timesteps without the setpoints of its hook (since 2026-12-10): argument -> (label,
 #: default).
@@ -326,6 +339,7 @@ ADD_ACCIS_DEFAULTS = {
     **{name: default for name, (_, default) in STATIC_SETPOINT_FIELDS.items()},
     **{name: default for name, (_, default) in SUN2026_FIELDS.items()},
     **{name: default for name, (_, default) in DRIFT_FIELDS.items()},
+    **{name: default for name, (_, default) in CHANGEOVER_FIELDS.items()},
     'report_hours_below': '',
     'report_long_term_discomfort': False,
     'long_term_range': '',
@@ -531,6 +545,9 @@ FIGURE_TYPES = {'scatter': 'Scatter plot (x axis: a column of the table)',
 FIGURE_COLORS = ('tab:blue', 'tab:orange', 'tab:green', 'tab:red', 'tab:purple', 'tab:brown', 'tab:pink', 'tab:gray',
                  'tab:olive', 'tab:cyan')
 
+#: The parameters of the changeover from the cooling to the windows of mixed mode (accim.sim.ems.changeover, since
+#: 2026-12-23), which the parameters types of the models of accim and of the setpoints of the hooks have
+CHANGEOVER_PARAMETERS = tuple(CHANGEOVER_FIELDS)
 #: The parameters of the accim predefined models and of the accim custom models of the parametric module (those of
 #: accim.parametric_and_optimisation.params_dicts, which imports besos: the interface does not import it to start).
 PREDEFINED_MODEL_PARAMETERS = (
@@ -540,13 +557,14 @@ PREDEFINED_MODEL_PARAMETERS = (
     'ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed', 'setpoint_tolerance',
     'heating_setpoint_minimum', 'cooling_setpoint_maximum', 'static_heating_setpoint', 'static_cooling_setpoint',
     'drift_mode', 'max_drift_rate', 'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in',
+    *CHANGEOVER_PARAMETERS,
 )
 CUSTOM_MODEL_PARAMETERS = (
     'custom_cooling_upper_limit', 'custom_cooling_lower_limit', 'custom_heating_upper_limit',
     'custom_heating_lower_limit', 'custom_upper_limit', 'custom_lower_limit', 'custom_slope', 'custom_intercept',
     'custom_cooling_offset', 'custom_heating_offset', 'custom_offset', 'heating_setpoint_minimum',
     'cooling_setpoint_maximum', 'custom_outdoor_metric', 'custom_alpha', 'custom_days', 'drift_mode', 'max_drift_rate',
-    'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in',
+    'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in', *CHANGEOVER_PARAMETERS,
 )
 #: The parameters of the parameters types of the setpoints of a hook of the parametric module (since 2026-12-12; those
 #: of accim.parametric_and_optimisation.params_dicts too): those of the ACCIS that act on the setpoints that a hook
@@ -555,7 +573,7 @@ HOOK_ACCIS_PARAMETERS = (
     'setpoint_accuracy', 'setpoint_tolerance', 'heating_setpoint_minimum', 'cooling_setpoint_maximum', 'hvac_mode',
     'ventilation_control', 'opening_factor_max_temp_diff', 'opening_factor_min_temp_diff', 'min_opening_factor',
     'ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed', 'drift_mode', 'max_drift_rate',
-    'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in',
+    'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in', *CHANGEOVER_PARAMETERS,
 )
 PEOPLE_INPUT_PARAMETERS = (
     'clothing_insulation', 'clothing_insulation_heating_season', 'clothing_insulation_cooling_season',
@@ -1063,6 +1081,7 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
             **{name: parse_number(form.get(name, ''), name)
                for name in ('opening_factor_max_temp_diff', 'opening_factor_min_temp_diff', 'min_opening_factor')},
         )
+        arguments.update(changeover_arguments(form))
     else:
         arguments.update(hvac_mode=[0], ventilation_control=[0])
     arguments.update({name: parse_number(form.get(name, ''), name)
@@ -1184,6 +1203,14 @@ def weather_file_standards(standards: Iterable[Any]) -> List[int]:
             and (int(number) in found or int(number) in WEATHER_FILE_METRICS)]
 
 
+def _field_text(form: Mapping[str, Any], name: str) -> str:
+    """The text of a field of the form of AddAccis (that of its default of :data:`ADD_ACCIS_DEFAULTS` without it, if
+    it has one). A number is a value, 0 among them: only None and an empty text are an empty field (a form made by a
+    program can have numbers; the window gives texts)."""
+    value = form.get(name, ADD_ACCIS_DEFAULTS.get(name, ''))
+    return '' if value is None else str(value).strip()
+
+
 def sun2026_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     """The arguments of the output IDFs of INT Sun2026 SET (comfort standard 24) of
     :class:`accim.sim.accis.AddAccis` (``tsv_limit``, ``set_offset``, ``ems_relaxation`` and ``ems_slope``:
@@ -1196,7 +1223,7 @@ def sun2026_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
 
     arguments: Dict[str, Any] = {}
     for name in SUN2026_FIELDS:
-        text = str(form.get(name, ADD_ACCIS_DEFAULTS[name]) or '').strip()
+        text = _field_text(form, name)
         if text:
             arguments[name] = parse_number(text, name)
     try:
@@ -1321,7 +1348,7 @@ def setpoint_limit_arguments(form: Mapping[str, Any], hours_below: bool = True) 
 
     arguments: Dict[str, Any] = {}
     for name in SETPOINT_LIMIT_FIELDS:
-        text = str(form.get(name, ADD_ACCIS_DEFAULTS[name]) or '').strip()
+        text = _field_text(form, name)
         if text:
             arguments[name] = parse_number(text, name)
     if arguments and form.get('setpoint_type', ADD_ACCIS_DEFAULTS['setpoint_type']) != 'temperature':
@@ -1331,7 +1358,7 @@ def setpoint_limit_arguments(form: Mapping[str, Any], hours_below: bool = True) 
         check_setpoint_limits(arguments.get('heating_setpoint_minimum'), arguments.get('cooling_setpoint_maximum'))
     except ValueError as error:
         raise FormError(str(error)) from None
-    text = str(form.get('report_hours_below', '') or '').strip()
+    text = _field_text(form, 'report_hours_below')
     if hours_below and text:
         temperatures = parse_numbers(text, 'report_hours_below')
         try:
@@ -1358,11 +1385,39 @@ def drift_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         raise FormError('drift_mode: the PMV-based setpoints have no limiter of the drift (leave this field empty).')
     arguments: Dict[str, Any] = {'drift_mode': mode}
     for name in ('max_drift_rate', 'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in'):
-        text = str(form.get(name, ADD_ACCIS_DEFAULTS[name]) or '').strip()
+        text = _field_text(form, name)
         if text:
             arguments[name] = parse_number(text, name)
     try:
         check_drift_arguments(**arguments)
+    except ValueError as error:
+        raise FormError(str(error)) from None
+    return arguments
+
+
+def changeover_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
+    """The arguments of the changeover from the cooling to the windows of mixed mode of
+    :class:`accim.sim.accis.AddAccis` (:mod:`accim.sim.ems.changeover`) from the values of its form: none if
+    ``changeover_temp_diff`` is empty; otherwise it and the numbers of the other fields (those that are empty are
+    left to their defaults). The form gives them with the script types of mixed mode only.
+
+    :raises FormError: If a value is not valid, or the changeover is given with the PMV-based setpoints (setpoint_type
+        'pmv'), whose zones accim does not ventilate.
+    """
+    from accim.sim.ems.changeover import check_changeover_arguments
+
+    if not _field_text(form, 'changeover_temp_diff'):
+        return {}
+    if form.get('setpoint_type', ADD_ACCIS_DEFAULTS['setpoint_type']) != 'temperature':
+        raise FormError('changeover_temp_diff: the PMV-based setpoints have no changeover from the cooling to the '
+                        'windows (leave this field empty).')
+    arguments: Dict[str, Any] = {}
+    for name in CHANGEOVER_FIELDS:
+        text = _field_text(form, name)
+        if text:
+            arguments[name] = parse_number(text, name)
+    try:
+        check_changeover_arguments(**arguments)
     except ValueError as error:
         raise FormError(str(error)) from None
     return arguments

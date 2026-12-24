@@ -11,7 +11,8 @@ which 'ex_mm' rejected until it read the loads of the thermostats instead of the
 with the arguments of the existing HVAC systems (``existing_hvac_*``), which accim 0.x does not have (``runner.py
 write --legacy`` leaves them out: b21 is then b11). b23 and b24 came with comfort standard 24 (INT Sun2026 SET) in
 ``AddAccis`` (2026-12-10), which accim 0.x does not have either: ``runner.py write --legacy`` does not run them
-(``NOT_IN_LEGACY``).
+(``NOT_IN_LEGACY``). b25 and b26 came with the changeover from the cooling to the windows of mixed mode (2026-12-23,
+``accim.sim.ems.changeover``), whose arguments ``runner.py write --legacy`` leaves out (``NEW_ARGUMENTS``).
 """
 
 ALL_CS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 99]
@@ -132,6 +133,18 @@ BATCH = {
         BASE, script_type='vrf_mm', comfort_standard=[24], category=[80], comfort_mode=[1, 2], hvac_mode=[0, 2],
         ventilation_control=[0, 2], tsv_limit=0.7, set_offset=2.5, ems_relaxation=0.4, ems_slope=0.9,
         static_heating_setpoint=19, static_cooling_setpoint=27, heating_setpoint_minimum=18)),
+    # the changeover from the cooling to the windows of mixed mode (2026-12-23), with the VRF systems of accim (in one
+    # zone with its defaults, and in the other with its arguments) and with an existing HVAC system (the load to the
+    # setpoints of its thermostats), in HVAC modes 0 and 2
+    'b25_vrf_mm_changeover': dict(models=['vrf2zones'], kwargs=dict(
+        BASE, script_type='vrf_mm', comfort_standard=[1], category=[2], comfort_mode=[3], hvac_mode=[2],
+        ventilation_control=[0, 2], changeover_temp_diff=2,
+        zone_arguments={'Block1:Zone2': dict(changeover_temp_diff=1.5, changeover_lock_time=30,
+                                             changeover_trial_time=10, changeover_trial_tolerance=0.3,
+                                             changeover_max_air_changes=10)})),
+    'b26_ex_mm_ptac_changeover': dict(models=['exptac'], kwargs=dict(
+        BASE, script_type='ex_mm', comfort_standard=[2], category=[80], comfort_mode=[3], hvac_mode=[0, 2],
+        ventilation_control=[2], changeover_temp_diff=3, changeover_lock_time=0)),
 }
 
 _ADD = dict(supply_air_temp_input_method='temperature difference', output_type='standard', output_frequencies=['hourly'],
@@ -194,7 +207,11 @@ NOT_IN_LEGACY = ('b23_vrf_ac_sun2026', 'b24_vrf_mm_sun2026_arguments')
 # The arguments that accim 0.x does not have, which runner.py write --legacy leaves out (their values in the
 # configurations b21 and b22; accim 0.x controlled the air temperature, as b21)
 NEW_ARGUMENTS = ('existing_hvac_operative_temperature_control', 'existing_hvac_availability_schedule',
-                 'existing_hvac_widen_outdoor_temperature_limits', 'existing_hvac_ideal_loads_backup')
+                 'existing_hvac_widen_outdoor_temperature_limits', 'existing_hvac_ideal_loads_backup',
+                 # those of the changeover of mixed mode (b25 and b26, which accim 0.x runs without it, and without
+                 # the arguments of each zone of b25)
+                 'changeover_temp_diff', 'changeover_lock_time', 'changeover_trial_time', 'changeover_trial_tolerance',
+                 'changeover_max_air_changes', 'zone_arguments')
 
 # The names of the arguments in accim 0.x (accim.sim.arguments.LEGACY_ARGUMENT_NAMES, reversed)
 LEGACY_NAMES = {

@@ -59,8 +59,9 @@ class InputVariable:
     :ivar outdoor_metric_only: True for the inputs of the outdoor metric of the custom model, which only the models
         with the EMS code of the custom model have (:mod:`accim.sim.ems.outdoor_metric`).
     :ivar optional: True for the inputs that SetInputData_<zone> only has if they are given (the minimum of the heating
-        setpoint and the maximum cooling setpoint, :mod:`accim.sim.ems.setpoint_limits`, and the limiter of the drift
-        of the setpoints, :mod:`accim.sim.ems.drift_limiter`); their default is None.
+        setpoint and the maximum cooling setpoint, :mod:`accim.sim.ems.setpoint_limits`, the limiter of the drift of
+        the setpoints, :mod:`accim.sim.ems.drift_limiter`, and the changeover from the cooling to the windows in mixed
+        mode, :mod:`accim.sim.ems.changeover`); their default is None.
     :ivar static_only: True for the inputs of the static setpoints of the comfort standards whose standard does not
         give them (JPN Aqilah 2025, :mod:`accim.sim.ems.static_setpoints`; also those of INT Sun2026 SET in the
         timesteps without the setpoints of its hook), which only the zones of these comfort standards have.
@@ -119,6 +120,13 @@ INPUT_VARIABLES = (
     InputVariable('MaxTempDiffVOF', 'opening_factor_max_temp_diff', 6, mixed_mode_only=True),
     InputVariable('MinTempDiffVOF', 'opening_factor_min_temp_diff', 1, mixed_mode_only=True),
     InputVariable('MultiplierVOF', 'min_opening_factor', 0.25, mixed_mode_only=True),
+    # The changeover from the cooling to the windows in mixed mode (accim.sim.ems.changeover): only the zones with
+    # changeover_temp_diff have them
+    InputVariable('ChangeoverTempDiff', 'changeover_temp_diff', None, optional=True),
+    InputVariable('ChangeoverLockTime', 'changeover_lock_time', None, optional=True),
+    InputVariable('ChangeoverTrialTime', 'changeover_trial_time', None, optional=True),
+    InputVariable('ChangeoverTrialTol', 'changeover_trial_tolerance', None, optional=True),
+    InputVariable('ChangeoverMaxACH', 'changeover_max_air_changes', None, optional=True),
 )
 
 #: The arguments that can be given for each zone (``zone_arguments`` of AddAccis and modify_accis). The tolerance of
@@ -136,17 +144,19 @@ def input_values(arguments: Mapping) -> Dict[str, Any]:
     its data (:mod:`accim.sim.standards`), or with IND IMAC R 7DRM (9), the inputs of the outdoor metric are those of
     the comfort standard (:func:`accim.sim.ems.standard_lines.own_metric_inputs`). The inputs of the limiter of the
     drift of the setpoints are only those of a ``drift_mode`` given, with the defaults of the arguments not given
-    (:func:`accim.sim.ems.drift_limiter.drift_inputs`).
+    (:func:`accim.sim.ems.drift_limiter.drift_inputs`), and so are those of the changeover from the cooling to the
+    windows, with ``changeover_temp_diff`` (:func:`accim.sim.ems.changeover.changeover_inputs`).
 
     :param arguments: The arguments, ``{'comfort_standard': 1, 'setpoint_tolerance': 0.1...}``.
     :return: The values, ``{'ComfStand': 1, 'ACSTtol': -0.1, 'AHSTtol': 0.1...}``.
     """
+    from accim.sim.ems.changeover import INPUTS as CHANGEOVER_INPUTS, changeover_inputs
     from accim.sim.ems.drift_limiter import INPUTS as DRIFT_INPUTS, drift_inputs
 
     values = {}
     for item in INPUT_VARIABLES:
         value = arguments.get(item.argument)
-        if value is None or item.variable in DRIFT_INPUTS:
+        if value is None or item.variable in DRIFT_INPUTS or item.variable in CHANGEOVER_INPUTS:
             continue
         if item.variable == 'ACSTtol':
             value = -value
@@ -157,6 +167,7 @@ def input_values(arguments: Mapping) -> Dict[str, Any]:
             value = metric_code(value)
         values[item.variable] = value
     values.update(drift_inputs(arguments))
+    values.update(changeover_inputs(arguments))
     # The zones of a comfort standard with its own outdoor metric have it: those defined by their data
     # (accim.sim.standards), and IND IMAC R 7DRM (9), whose 7-day running mean the EMS calculates
     from accim.sim.ems.standard_lines import own_metric_inputs

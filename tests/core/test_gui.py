@@ -431,6 +431,12 @@ def test_int_sun_2026_set_in_the_form(tmp_path):
                  set_offset='2.5', ems_relaxation='0.4', ems_slope='0.9', static_heating_setpoint='19')
     assert forms.sun2026_arguments(form) == dict(tsv_limit=0.7, set_offset=2.5, ems_relaxation=0.4, ems_slope=0.9)
     assert forms.sun2026_arguments(_form(tmp_path)) == {}
+    # A number 0 of a form made by a program is a value, which the check of the arguments gets (it was taken as an
+    # empty field); and so in the limits of the setpoints and in the temperatures of report_hours_below
+    with pytest.raises(forms.FormError, match='set_offset must be greater than 0'):
+        forms.sun2026_arguments(dict(form, set_offset=0))
+    assert forms.setpoint_limit_arguments(_form(tmp_path, heating_setpoint_minimum=0, report_hours_below=0)) == dict(
+        heating_setpoint_minimum=0, report_hours_below=[0])
     arguments = forms.add_accis_arguments(form)
     assert {name: arguments[name] for name in (*forms.SUN2026_FIELDS, *forms.STATIC_SETPOINT_FIELDS)} == dict(
         tsv_limit=0.7, set_offset=2.5, ems_relaxation=0.4, ems_slope=0.9, static_heating_setpoint=19,
@@ -1897,10 +1903,22 @@ def test_the_fields_follow_the_script_type_and_the_comfort_standards(app):
     tab.update_state()
     assert tab.selected_standards() == [1, 99] and not tab.custom_widgets[0].instate(['disabled'])
     assert '99 = CUSTOM' in tab.categories.cget('text')
+    # The fields of the changeover from the cooling to the windows are those of mixed mode (since 2026-12-23)
+    assert len(tab.changeover_widgets) == len(forms.CHANGEOVER_FIELDS) == 5
+    assert not any(widget.instate(['disabled']) for widget in tab.changeover_widgets)
+    tab.vars['changeover_temp_diff'].set('2')
+    assert forms.add_accis_arguments(dict(tab.form(), folder='.', idfs=['model.idf']))['changeover_temp_diff'] == 2
     # The options of the setpoints need the adaptive setpoint temperatures
     tab.vars['setpoint_type'].set('pmv')
     assert all(widget.instate(['disabled']) for widget in tab.existing_hvac_temperature_widgets)
     assert not tab.existing_hvac_widgets[-1].instate(['disabled'])
+    # ... and so does the changeover, which the form leaves out with the setpoints based on the PMV
+    assert all(widget.instate(['disabled']) for widget in tab.changeover_widgets)
+    assert tab.form()['changeover_temp_diff'] == '' and tab.vars['changeover_temp_diff'].get() == '2'
+    tab.vars['setpoint_type'].set('temperature')
+    tab.vars['script_type'].set('vrf_ac')
+    assert all(widget.instate(['disabled']) for widget in tab.changeover_widgets)
+    assert 'changeover_temp_diff' not in forms.add_accis_arguments(dict(tab.form(), folder='.', idfs=['model.idf']))
 
 
 def test_the_window_gives_the_arguments_of_int_sun_2026_set(app, tmp_path):

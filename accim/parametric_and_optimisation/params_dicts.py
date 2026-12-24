@@ -87,6 +87,12 @@ accim_predef_model_params = {
     'delta_cool': param_accis.modify_DeltaCool,
     'delta_heat': param_accis.modify_DeltaHeat,
     'initial_T_rm_in': param_accis.modify_InitTrmIn,
+    # The changeover from the cooling to the windows of mixed mode (accim.sim.ems.changeover, 2026-12-23)
+    'changeover_temp_diff': param_accis.modify_ChangeoverTempDiff,
+    'changeover_lock_time': param_accis.modify_ChangeoverLockTime,
+    'changeover_trial_time': param_accis.modify_ChangeoverTrialTime,
+    'changeover_trial_tolerance': param_accis.modify_ChangeoverTrialTol,
+    'changeover_max_air_changes': param_accis.modify_ChangeoverMaxACH,
 }
 accim_custom_model_params = {
     # accim custom models parameters
@@ -115,6 +121,12 @@ accim_custom_model_params = {
     'delta_cool': param_accis.modify_DeltaCool,
     'delta_heat': param_accis.modify_DeltaHeat,
     'initial_T_rm_in': param_accis.modify_InitTrmIn,
+    # The changeover from the cooling to the windows of mixed mode (accim.sim.ems.changeover, 2026-12-23)
+    'changeover_temp_diff': param_accis.modify_ChangeoverTempDiff,
+    'changeover_lock_time': param_accis.modify_ChangeoverLockTime,
+    'changeover_trial_time': param_accis.modify_ChangeoverTrialTime,
+    'changeover_trial_tolerance': param_accis.modify_ChangeoverTrialTol,
+    'changeover_max_air_changes': param_accis.modify_ChangeoverMaxACH,
 }
 apmv_setpoints_params = {
     # apmv setpoints parameters
@@ -164,6 +176,11 @@ hook_accis_params = {name: accim_predef_model_params[name] for name in (
     'delta_cool',
     'delta_heat',
     'initial_T_rm_in',
+    'changeover_temp_diff',
+    'changeover_lock_time',
+    'changeover_trial_time',
+    'changeover_trial_tolerance',
+    'changeover_max_air_changes',
 )}
 #: The inputs of the occupants in the schedules of the People objects (accim 1.2.0): the clothing insulation (clo), the
 #: activity level (W/person) and the air velocity (m/s) of 'apmv setpoints', with their modifiers, and the value of

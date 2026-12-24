@@ -1554,3 +1554,147 @@ def modify_InitTrmIn(idf: besos.IDF_class, value: float):
 
     check_drift_arguments(initial_T_rm_in=value)
     _set_drift_input(idf, 'InitTrmIn', value)
+
+
+def _set_changeover_input(idf, variable: str, value) -> None:
+    """Set an input of the changeover from the cooling to the windows of mixed mode
+    (:mod:`accim.sim.ems.changeover`) in all the zones of a model of this version of accim, adding the line to the
+    programs SetInputData_<zone> that do not have it, and write the EMS code of the changeover of the zones with
+    ChangeoverTempDiff, with the defaults of the inputs that they lack (the other inputs wait in the zones without it
+    for a parameter ``changeover_temp_diff``, which can come later in the plan).
+
+    :raises ValueError: If the model has the ACCIS of an earlier version, or is not in mixed mode.
+    """
+    from accim.sim.ems.changeover import ARGUMENTS, DEFAULTS, INPUTS, check_changeover_code, set_changeover_code
+
+    zone_programs = input_programs(idf)
+    if not zone_programs:
+        raise ValueError('The model has the ACCIS of an earlier version of accim, which has no changeover from the '
+                         'cooling to the windows. Add the ACCIS with this version of accim to the model without it.')
+    if idf.getobject('EnergyManagementSystem:Program', 'SetVST') is None:
+        raise ValueError("The changeover from the cooling to the windows needs a model in mixed mode (the script types "
+                         "'vrf_mm' and 'ex_mm').")
+    # Before anything changes: the programs of the zones that get the changeover must be those of this version
+    check_changeover_code(idf, list(zone_programs) if variable == INPUTS[0] else [])
+    for program in zone_programs.values():
+        if set_inputs(program, {variable: value}):
+            set_program_lines(program, [str(line).strip() for line in program.fieldvalues[2:]]
+                              + [f'set {variable} = {value}'])
+        current = read_inputs(program)
+        if INPUTS[0] in current:
+            missing = [f'set {name} = {DEFAULTS[argument]}' for argument, name in zip(ARGUMENTS[1:], INPUTS[1:])
+                       if name not in current]
+            if missing:
+                set_program_lines(program, [str(line).strip() for line in program.fieldvalues[2:]] + missing)
+    set_changeover_code(idf)
+
+
+def modify_ChangeoverTempDiff(idf: besos.IDF_class, value: float):
+    """Modifies the difference between the temperatures of a zone and of the outdoor air from which its windows take
+    over from its cooling coil (K, 0 or more), which gives the changeover to the zones without it, of the changeover
+    from the cooling to the windows of mixed mode (``changeover_temp_diff``, the input ChangeoverTempDiff) of all the
+    zones.
+
+    :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
+    :param value: The difference (K).
+
+    Usage
+    -----
+    Use `modify_ChangeoverTempDiff` within ACCIM parametric and optimisation workflows.
+
+    Examples
+    --------
+    result = modify_ChangeoverTempDiff(idf=..., value=2)
+    """
+    from accim.sim.ems.changeover import check_changeover_arguments
+
+    check_changeover_arguments(changeover_temp_diff=value)
+    _set_changeover_input(idf, 'ChangeoverTempDiff', value)
+
+
+def modify_ChangeoverLockTime(idf: besos.IDF_class, value: float):
+    """Modifies the time without another changeover after the windows fail to keep a zone below its cooling setpoint
+    (minutes; 0 for none; 60 by default), of the changeover from the cooling to the windows of mixed mode
+    (``changeover_lock_time``, the input ChangeoverLockTime) of all the zones.
+
+    :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
+    :param value: The time (minutes).
+
+    Usage
+    -----
+    Use `modify_ChangeoverLockTime` within ACCIM parametric and optimisation workflows.
+
+    Examples
+    --------
+    result = modify_ChangeoverLockTime(idf=..., value=30)
+    """
+    from accim.sim.ems.changeover import check_changeover_arguments
+
+    check_changeover_arguments(changeover_lock_time=value)
+    _set_changeover_input(idf, 'ChangeoverLockTime', value)
+
+
+def modify_ChangeoverTrialTime(idf: besos.IDF_class, value: float):
+    """Modifies the time of the trial of a changeover, in which the windows stay open with the zone up to the tolerance
+    above its cooling setpoint (minutes; 20 by default), of the changeover from the cooling to the windows of mixed
+    mode (``changeover_trial_time``, the input ChangeoverTrialTime) of all the zones.
+
+    :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
+    :param value: The time (minutes).
+
+    Usage
+    -----
+    Use `modify_ChangeoverTrialTime` within ACCIM parametric and optimisation workflows.
+
+    Examples
+    --------
+    result = modify_ChangeoverTrialTime(idf=..., value=30)
+    """
+    from accim.sim.ems.changeover import check_changeover_arguments
+
+    check_changeover_arguments(changeover_trial_time=value)
+    _set_changeover_input(idf, 'ChangeoverTrialTime', value)
+
+
+def modify_ChangeoverTrialTol(idf: besos.IDF_class, value: float):
+    """Modifies how far above its cooling setpoint a zone can be for a changeover to be tried, and during its trial (K;
+    0.5 by default), of the changeover from the cooling to the windows of mixed mode (``changeover_trial_tolerance``,
+    the input ChangeoverTrialTol) of all the zones.
+
+    :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
+    :param value: The tolerance (K).
+
+    Usage
+    -----
+    Use `modify_ChangeoverTrialTol` within ACCIM parametric and optimisation workflows.
+
+    Examples
+    --------
+    result = modify_ChangeoverTrialTol(idf=..., value=0.3)
+    """
+    from accim.sim.ems.changeover import check_changeover_arguments
+
+    check_changeover_arguments(changeover_trial_tolerance=value)
+    _set_changeover_input(idf, 'ChangeoverTrialTol', value)
+
+
+def modify_ChangeoverMaxACH(idf: besos.IDF_class, value: float):
+    """Modifies the air changes per hour of outdoor air that must be able to take the load of the coil for a changeover
+    to be tried (0, the default, for no condition), of the changeover from the cooling to the windows of mixed mode
+    (``changeover_max_air_changes``, the input ChangeoverMaxACH) of all the zones.
+
+    :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
+    :param value: The air changes per hour.
+
+    Usage
+    -----
+    Use `modify_ChangeoverMaxACH` within ACCIM parametric and optimisation workflows.
+
+    Examples
+    --------
+    result = modify_ChangeoverMaxACH(idf=..., value=10)
+    """
+    from accim.sim.ems.changeover import check_changeover_arguments
+
+    check_changeover_arguments(changeover_max_air_changes=value)
+    _set_changeover_input(idf, 'ChangeoverMaxACH', value)

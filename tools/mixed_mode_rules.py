@@ -21,10 +21,12 @@ thermostat of the zone keeps the setpoints of the last timestep in which they we
 
 The candidates change one of three things, or several:
 
-- ``thermostat``: what the thermostat of a zone does while its windows are open: ``keep`` (the present rule), ``refresh``
-  (it takes the setpoints of the rule in every timestep) or ``off`` (no heating nor cooling while the windows are open);
+- ``thermostat``: what the thermostat of a zone does while its windows are open: ``keep`` (the present rule),
+  ``refresh`` (it takes the setpoints of the rule in every timestep), ``off`` (no heating nor cooling while the
+  windows are open) or ``no_cooling`` (no cooling; the heating setpoint is kept, as in the present rule);
 - ``changeover``: the windows open although the coil cooled in the previous timestep, if the outdoor air is cooler
-  than the zone by this difference (K) or more; the cooling stops (so ``thermostat`` is ``off``). The zone is then
+  than the zone by this difference (K) or more; the cooling stops (so ``thermostat`` is ``off``, the rules ``chg``,
+  or ``no_cooling``, the rules ``ncchg``, which are the changeover that accim has). The zone is then
   allowed ``eps`` K above the cooling setpoint for ``grace`` timesteps; if the windows cannot keep it below the cooling
   setpoint after them, they close, the cooling comes back and no changeover is tried for ``lock`` timesteps;
 - ``hysteresis``: the open windows close when the operative temperature is this difference (K) below the ventilation
@@ -34,7 +36,14 @@ The candidates change one of three things, or several:
   difference between the temperatures: what the windows have to give to replace the coil).
 
 ``stock`` is the model as accim writes it, and ``present`` is the present rule written again by this script, as the
-candidates are: their results must be the same, which is the check of the script.
+candidates are: their results must be the same, which is the check of the script. The rules ``accim_chg2``,
+``accim_chg2_lock18`` and ``accim_chg2_ach10`` are not of the script: they are the changeover that accim has since
+2026-12-23 (``accim.sim.ems.changeover``; ``modify_accis(model, changeover_temp_diff=2)``...), whose results must be
+those of ``ncchg2``, ``ncchg2_lock18`` and ``ncchg2_ach10`` at six timesteps per hour: in the zones with it, accim
+stops the cooling while the windows are open, and leaves the heating as it is. (With the windows that an opening
+factor of 0 shuts, those of ventilation controls 2 and 3 with a minimum opening factor of 0 when the outdoor air is
+much cooler than the zone, accim tries no changeover and keeps the cooling setpoint of the zone, which the rules of
+this script do not: its models have a minimum opening factor of 0.25.)
 
 The models are those of the cases of ``tools/indoor_adaptation_study.py`` (the validation study of block F), in mixed
 mode with the VRF systems of accim, HVAC mode 2 and ventilation control 2 (``--ventilation-control``), without a
@@ -79,6 +88,21 @@ RULES = {
     'chg2_ach10': {'thermostat': 'off', 'changeover': 2.0, 'ach': 10.0},
     'chg2_ach20': {'thermostat': 'off', 'changeover': 2.0, 'ach': 20.0},
     'chg1_ach10': {'thermostat': 'off', 'changeover': 1.0, 'ach': 10.0},
+    # The same, with the heating as in the present rule while the windows are open (no cooling only): the changeover
+    # of accim
+    'nocool': {'thermostat': 'no_cooling'},
+    'ncchg05': {'thermostat': 'no_cooling', 'changeover': 0.5},
+    'ncchg1': {'thermostat': 'no_cooling', 'changeover': 1.0},
+    'ncchg2': {'thermostat': 'no_cooling', 'changeover': 2.0},
+    'ncchg3': {'thermostat': 'no_cooling', 'changeover': 3.0},
+    'ncchg2_lock18': {'thermostat': 'no_cooling', 'changeover': 2.0, 'lock': 18},
+    'ncchg2_hyst10': {'thermostat': 'no_cooling', 'changeover': 2.0, 'hysteresis': 1.0},
+    'ncchg2_ach10': {'thermostat': 'no_cooling', 'changeover': 2.0, 'ach': 10.0},
+    # The changeover of the package (accim.sim.ems.changeover, since 2026-12-23), which modify_accis writes: with its
+    # defaults it is ncchg2, with a lock of 180 minutes ncchg2_lock18, and with 10 air changes per hour ncchg2_ach10
+    'accim_chg2': {'package': {'changeover_temp_diff': 2.0}},
+    'accim_chg2_lock18': {'package': {'changeover_temp_diff': 2.0, 'changeover_lock_time': 180}},
+    'accim_chg2_ach10': {'package': {'changeover_temp_diff': 2.0, 'changeover_max_air_changes': 10.0}},
 }
 #: The defaults of a rule
 DEFAULTS = {'thermostat': 'keep', 'changeover': None, 'eps': 0.5, 'grace': 2, 'lock': 6, 'hysteresis': 0.0,
@@ -122,10 +146,10 @@ def study():
 def zone_lines(zone, thermostat='keep', changeover=None, eps=0.5, grace=2, lock=6, hysteresis=0.0, ach=None):
     """The lines of ApplyAST_<zone> of a rule, for HVAC mode 2 and the VRF systems of accim (see the module). With the
     defaults, the present rule: what ``accim.sim.ems.program_lines.APPLY_AST_MIXED_MODE`` does in HVAC mode 2."""
-    if thermostat not in ('keep', 'refresh', 'off'):
+    if thermostat not in ('keep', 'refresh', 'off', 'no_cooling'):
         raise ValueError(f'unknown thermostat: {thermostat!r}')
-    if changeover is not None and thermostat != 'off':
-        raise ValueError('with a changeover, the thermostat is off while the windows are open')
+    if changeover is not None and thermostat not in ('off', 'no_cooling'):
+        raise ValueError('with a changeover, the zone is not cooled while the windows are open')
     if ach is not None and not (changeover and changeover > 0):
         raise ValueError('the air changes are those of a changeover with a difference above 0')
     lines = [
@@ -175,6 +199,8 @@ def zone_lines(zone, thermostat='keep', changeover=None, eps=0.5, grace=2, lock=
         lines += [f'set ACST_Act_{zone} = roundedACST', f'set AHST_Act_{zone} = roundedAHST']
     elif thermostat == 'off':
         lines += [f'set ACST_Act_{zone} = 100', f'set AHST_Act_{zone} = -100']
+    elif thermostat == 'no_cooling':
+        lines += [f'set ACST_Act_{zone} = 100']
     lines += ['else', f'set VentHours_{zone} = 0', f'set ACST_Act_{zone} = roundedACST',
               f'set AHST_Act_{zone} = roundedAHST', 'endif', 'endif',
               # The design days, as the ACCIS: air-conditioned, with the windows closed
@@ -242,8 +268,8 @@ def apply_rule(model, **rule):
             set_program_lines(programs[f'SetWindowOperation_{window}'], window_lines(window, zone))
         state += [f'MMvent_{zone}', f'MMopen_{zone}', f'MMlock_{zone}', f'MMtrial_{zone}']
     for start in range(0, len(state), 10):
-        model.newidfobject('EnergyManagementSystem:GlobalVariable',
-                           **{f'Erl_Variable_{n}_Name': name for n, name in enumerate(state[start:start + 10], start=1)})
+        names = {f'Erl_Variable_{n}_Name': name for n, name in enumerate(state[start:start + 10], start=1)}
+        model.newidfobject('EnergyManagementSystem:GlobalVariable', **names)
     add_program(model, 'InitMixedModeRule', [f'set {name} = 0' for name in state])
     model.newidfobject('EnergyManagementSystem:ProgramCallingManager', Name='InitMixedModeRule',
                        EnergyPlus_Model_Calling_Point='BeginNewEnvironment', Program_Name_1='InitMixedModeRule')
@@ -425,7 +451,10 @@ def main():
     arguments = parser.parse_args()
     if arguments.list:
         for name, rule in RULES.items():
-            print(f'{name}: {"the model as accim writes it" if rule is None else dict(DEFAULTS, **rule)}')
+            if rule is not None and 'package' in rule:
+                print(f'{name}: modify_accis(model, **{rule["package"]})')
+            else:
+                print(f'{name}: {"the model as accim writes it" if rule is None else dict(DEFAULTS, **rule)}')
         return 0
     chosen = list(RULES) if arguments.rules == 'all' else [name.strip() for name in arguments.rules.split(',')]
     cases = [name.strip() for name in arguments.cases.split(',')]
@@ -433,7 +462,7 @@ def main():
     if unknown or not arguments.epw:
         parser.error(f'unknown rules {unknown}' if unknown else 'give a weather file (--epw)')
 
-    from accim.sim.accis import load_idf, units_from_table
+    from accim.sim.accis import load_idf, modify_accis, units_from_table
     from accim.sim.energyplus_api import keeps_a_hook, run_simulations
     from accim.sim.standards import definition_from_mapping, register_comfort_standard
 
@@ -457,7 +486,9 @@ def main():
                 path = out / 'models' / f'{name}.idf'
                 if not arguments.only_indicators:
                     model = load_idf(base)
-                    if RULES[rule] is not None:
+                    if RULES[rule] is not None and 'package' in RULES[rule]:
+                        modify_accis(model, **RULES[rule]['package'])
+                    elif RULES[rule] is not None:
                         apply_rule(model, **RULES[rule])
                     add_timestep_outputs(model)
                     with units_from_table():

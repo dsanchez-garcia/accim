@@ -146,7 +146,10 @@ the object does to each model when it is created:
        0, none; 1, ``'rate'``, the recommended mode; 2, ``'window'``, an experimental one that keeps both
        setpoints around the recent temperature of the zone, with much more energy: section 4.2.7 of
        :doc:`4_detailed use`; as options), ``max_drift_rate``, ``alpha_indoor``,
-       ``delta_cool``, ``delta_heat`` and ``initial_T_rm_in``
+       ``delta_cool``, ``delta_heat`` and ``initial_T_rm_in``; and, in mixed mode, the changeover from the
+       cooling to the windows (section 4.2.8 of :doc:`4_detailed use`): ``changeover_temp_diff`` (K, which
+       gives it to the models without it), ``changeover_lock_time`` and ``changeover_trial_time`` (minutes),
+       ``changeover_trial_tolerance`` (K) and ``changeover_max_air_changes``
    * - ``'accim custom model'``
      - Adds accim to each model, with the custom adaptive model
      - ``custom_slope`` (slope of the comfort temperature), ``custom_intercept`` (intercept),
