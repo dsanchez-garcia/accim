@@ -15,6 +15,31 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-24 — Neither heating nor cooling while the windows are open in mixed mode, as an option (same branch; committed at the request of the author of 2026-12-24)
+
+- **Objective**: the author asked for a way to avoid the timesteps with the windows open and the zone cooled, then for
+  the option proposed ("impleméntala así"), for a complete review of the work, and for tasks in [[../TODO.md]] where
+  it can be applied to the adaptive setpoints and to those of the aPMV.
+- **Affected files**: `accim/sim/ems/hvac_off.py` (new), `accim/sim/ems/inputs.py`, `accim/sim/generation.py`,
+  `accim/sim/accis.py`, the three files of the parameters of the parametric module, `accim/gui/forms.py` and `app.py`,
+  `tools/mixed_mode_rules.py`; `tests/core/test_hvac_off.py` and
+  `tests/parametric_and_optimisation/test_hvac_off_parameters.py` (new), four test files more, the golden master (two
+  configurations more); section 4.2.9 of the detailed use and the API reference, `CHANGELOG.md`,
+  `CAMBIOS_CODIGO_v1.2.0.md` (109), `DEVLOG.md`, `TODO.md`, `notes/decisions.md`, `notes/code-review-2026-12-22.md`
+  (7.22) and this file.
+- **Finding or decision**:
+  - `hvac_off_with_windows_open` of `AddAccis`, `modify_accis` and `zone_arguments` ([[decisions.md#2026-12-24 —
+    Neither heating nor cooling while the windows are open in mixed mode, as an option: the choices of the
+    implementation|the choices]], provisional but for what the author decided: an option of its own, for the heating
+    and the cooling, off by default). The zones without it, and their results, do not change.
+  - It costs hours below the heating limit in cold weather, above all with a narrow band (244 h instead of 32 with the
+    setpoints of the PMV in a year in Seville).
+  - The adaptive setpoints and those of the hooks have it, since they share the EMS programs. The setpoints of the
+    aPMV have no mixed mode: in a year of the sample model their coils work about 550 h in each zone with the windows
+    open. Two tasks in [[../TODO.md]].
+- **Validation**: in [[../DEVLOG.md]], the entry of this day.
+- **Next step**: the verdict of the author on the provisional choices.
+
 ## 2026-12-23 — After the changeover, without the author: check 2 with what the EMS reads, the tests whatever their order, the changeover in the interface and in other climates (same branch; committed on 2026-12-24)
 
 - **Objective**: the author asked to look at `TODO.md` for more work ("hay que consumir la cuota") and then could

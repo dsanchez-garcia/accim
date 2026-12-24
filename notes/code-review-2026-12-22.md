@@ -1055,3 +1055,42 @@ attend and said to take the decisions and write them down (`notes/decisions.md`,
   the default `min_outdoor_temp_offset` of `AddAccis` (50 K, no limit), the windows of the present rule open on the
   mornings of January every other timestep, and the heating coil gives 13.8 to 14.0 kW with them open (2 January,
   5.8 °C outdoors); 87 and 89 % of the hours of heating of its two zones in that year are with the windows open.
+
+### 7.22 The heating and the cooling off while the windows are open, in mixed mode: the review of its work (2026-12-24)
+
+New code too (`accim/sim/ems/hvac_off.py` and what it touches; `DEVLOG.md`, the entry of that day, not committed when
+this was written). **Not independent**: the author asked for a review of everything, and the session that wrote the
+change read its whole diff again, twice, with the programs that it touches, and tested it against an implementation
+that is not its own, the rule `off` of `tools/mixed_mode_rules.py`. Nobody else has reviewed it.
+
+- **Found, and fixed**:
+  - the API reference of the documentation had neither the module of the option nor, since the day before, that of the
+    changeover (7.21): `sphinx-apidoc` adds the two, and gives every other page as it was;
+  - the README of the golden master and the docstring of its test still gave the number of configurations of before
+    the changeover (33; they were 35, and are 37).
+- **Found correct** (**M**): the option gives the results of the rule `off`, in every column that the models share, in
+  a year in Seville with five cases of setpoints, those of two hooks among them, and, in the sample model (1 to 5
+  November and 1 to 5 July; its two zones), with the limiter of the drift, with a minimum heating setpoint and a
+  maximum cooling setpoint, with regimes of the custom model that read whether the HVAC system was on (`hvac_on` and
+  `hvac_off`), with 4 timesteps per hour, with ventilation controls 0 to 3, and with EnergyPlus 26.2 (scripts
+  that are not in the repository). No timestep has the windows open and load.
+- **Found in the tests, not changed (TEST, L)**: four of them depend on the computer; on that of this session they
+  fail with the code of `64138c1d` too. `test_the_error_of_an_eso_file_that_besos_cannot_read`
+  (`tests/parametric_and_optimisation/test_outputs_with_schedule.py`) asks that the word "schedule" is not in a
+  message that has the path of its temporary folder, so it fails if that path has the word (a `--basetemp` named after
+  the test file), and `test_every_supported_version_has_an_idd_path[25.1]` (`tests/core/test_energyplus_versions.py`)
+  expects the default folder of EnergyPlus, so it fails if `ACCIM_ENERGYPLUS_DIR` points to another: both pass without
+  that. Two of `tests/core/test_run_unattended.py` expect what Windows does, and fail on Linux:
+  `test_the_backend_of_the_api_warns_without_a_csv_file` (the simulation with a weather file named `Türkiye.epw`
+  writes its CSV file there) and `test_a_process_of_the_api_that_crashes_does_not_lose_the_others` (the `.err` file of
+  the process that crashes is empty there).
+- **Found in the code that was there**: the windows of the models of the setpoints of the aPMV, of the ePMV and of the
+  PMV with Fanger thermostats work against their coils, since nothing relates them (in a year of the sample model in
+  Seville, 541 and 568 h of its two zones with the windows open and load). Two tasks in `TODO.md`.
+- **The tests**: the whole suite, on Linux with EnergyPlus 25.1, and 25.2 and 26.2 where it needs them: 3,283 passed,
+  22 skipped (`DEVLOG.md` says why), and the two above failed. The golden master compares its 37 configurations, and
+  none of those that there were changes.
+- **Not covered**: any version of EnergyPlus but 25.1 and, for ten days of the sample model, 26.2; Windows, and with
+  it the user interface as its user sees it (its tab was looked at on Linux); the existing HVAC systems (`ex_mm`) for
+  more than three days. (The option alone in other climates was in this list, and was simulated later that day: 15
+  climates, four cases of setpoints, no timestep with the windows open and load; `DEVLOG.md`.)

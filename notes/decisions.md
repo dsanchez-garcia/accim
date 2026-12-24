@@ -11,6 +11,58 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-24 — Neither heating nor cooling while the windows are open in mixed mode, as an option: the choices of the implementation
+
+- **Status**: asked by the author on 2026-12-24 ("impleméntala así"), in answer to the proposal of an option of accim
+  of its own, «sin HVAC con las ventanas abiertas», for the heating and the cooling, off by default so that the
+  existing models do not change, to be used in all the strategies of the study when it is simulated again. So choices
+  1 to 3 are of the author. The others are those of Claude (the model Claude Opus 5.6): **provisional, pending
+  author**.
+- **Context**: in HVAC mode 2 the thermostat of a zone keeps, while its windows are open, the setpoints of the last
+  timestep with them closed, so its coil can start with the windows open, which close in the next timestep because the
+  coil had load. The author saw it in a figure of two days of July: "se abren las ventanas y se refrigera a la vez (lo
+  cual no debería pasar nunca, si lo podemos evitar; o se refrigera con las ventanas cerradas, o se ventila sin HVAC
+  activo)". It is change (a) of the comparison of 2026-12-23 (below), which the changeover, of the same day, left out,
+  measured, for the author.
+- **Decision**:
+  1. **An option of its own, apart from the changeover**. `changeover_temp_diff` changes when the windows open, and
+     takes the cooling setpoint away while they are open; this one does not change when they open or close, and takes
+     both setpoints away. A zone can have one of them, both or none.
+  2. **One option for the heating and the cooling**, not one for each.
+  3. **Off by default**: the output IDFs without it, and the golden files that there were, do not change.
+  4. **Its name**: `hvac_off_with_windows_open`, True or False (the input `HVACoffVent` of the EMS, 1 in the zones
+     with it; the parametric module gives it 1 and 0, since its parameters are numbers).
+  5. **It takes the setpoints away from the thermostat** (100 °C for cooling and −100 °C for heating, those that accim
+     gives to a zone without occupants), rather than the availability of the systems: it needs no object more, it is
+     the same for the VRF systems of accim and for the existing ones, and it stops what the author asked for, the
+     heating and the cooling. The fan of a VRF system keeps running, as it does in the other timesteps without load
+     (440 W in the office of the study: 905 kWh in the hours of the year with the windows open with the causal band, 6
+     % of the electricity of its HVAC system); to stop it is another change, left for the author.
+  6. **A program of its own for each zone, after those of its windows** (`ApplyHVACoff_<zone>`), rather than other
+     lines in ApplyAST_<zone>, where the script of the comparison has them: it reads the opening factors that the
+     windows have in the timestep, it goes with the programs of accim and with those of the changeover without another
+     version of each, and the models without it have nothing new. The results are the same (`DEVLOG.md`).
+  7. **The windows that an opening factor of 0 shuts count as closed** (ventilation controls 2 and 3 with
+     `min_opening_factor=0`): the zone has its two setpoints then, or it would have neither windows nor HVAC system.
+     It is choice 11 of the changeover, for both setpoints.
+  8. **HVAC mode 2 only**: in mode 1 the thermostats have no setpoints, in mode 0 the windows do not open, and on the
+     design days they are closed.
+  9. **`modify_accis` takes it away with `False`**, which it cannot do with the changeover: the option is a program
+     and a line, so the model without them is that of before.
+  10. **Errors and warnings**: a ValueError with a script type without mixed mode, with `setpoint_type='pmv'` in
+      `AddAccis` and in a model with the ACCIS of an earlier version; a warning if no output IDF has HVAC mode 2, and
+      if the zones that get it have no windows that accim opens.
+- **Consequences**: measured in a year in Seville of the office of the study (`DEVLOG.md`): no hour with the windows
+  open and heating or cooling, for −1.2 % of the electricity of the HVAC system with the causal band, −0.5 to −0.6 %
+  with ASHRAE 55, EN 16798-1 and fixed setpoints, and −8.2 % with those of the PMV, whose band of 2 K has 244 h below
+  the heating limit instead of 32: nothing closes the windows within a timestep, and the heating with them open hid a
+  part of it. A minimum outdoor temperature that matters (`min_outdoor_temp_offset`) limits that. Since the saving of
+  a strategy with a narrow band is larger, the option changes the comparisons between strategies: all of them need it,
+  or none. Left for the author: the name; whether it becomes the default (it would change every model in mixed mode);
+  the default of `min_outdoor_temp_offset`; and the fan. The setpoints of the aPMV, of the ePMV and of the PMV with
+  Fanger thermostats have no mixed mode, so they do not have the option: the author asked for tasks for them, which
+  are in `TODO.md`.
+
 ## 2026-12-23 — Check 2 of the verification with what the EMS reads, and the IDD of the session of the tests (decided without the author)
 
 - **Status**: **provisional, pending author**. The author could not attend that evening and said: "Toma las mejores
@@ -138,7 +190,8 @@ template]] to add a new entry.
       model as it was (found by the review: the inputs and a part of the programs were left written).
 - **Consequences**: left out, for the author to decide: the hysteresis below the ventilation setpoint of the
   comparison (with a narrow band, as that of the setpoints of the PMV, about half of the changeovers are followed by
-  cooling within the hour without it); the heating off with the windows open, with the changeover or without it;
+  cooling within the hour without it); the heating off with the windows open, with the changeover or without it
+  (asked by the author on 2026-12-24, as another option: `hvac_off_with_windows_open`, the entry of that day, above);
   outputs of its own (the changeovers, the lock); `print_setpoint_ems_code`; a way to remove it from a model; and the
   defaults, which are first guesses measured in two models and four climates (`DEVLOG.md`). With
   `min_opening_factor=0` the changeover is of little use in the sample model (−4.5 % for 75 and 79 h above the cooling
@@ -161,7 +214,8 @@ template]] to add a new entry.
   author asked for the changeover of (b) below as a new option of mixed mode, and decided that its lock is an
   option whose length the user gives, not an hour by rule (the two statuses of that entry of `TODO.md` that quote
   the author); and, in this session, that the difference of the changeover is the user's too, not 2 K by rule (the
-  status of the difference, in the same entry): the rest stays open.
+  status of the difference, in the same entry). On 2026-12-24 the author asked for (a) too, for the heating and the
+  cooling, as another option (`hvac_off_with_windows_open`, the entry of that day, above). The rest stays open.
 - **Context**: in HVAC mode 2, the windows of an occupied zone open only if its coils had no load in the previous
   timestep, and while they are open its thermostat keeps the setpoints of the last timestep with them closed
   (`accim/sim/ems/program_lines.py`). Measured in a year of the model of the validation study in Seville

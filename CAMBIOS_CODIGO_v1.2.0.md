@@ -5761,3 +5761,57 @@ de otra versión. Casi todos los tests leen modelos de EnergyPlus 25.1; unos poc
 en varios procesos, el que empezaba por `test_apmv_defaults.py` fallaba los 104 tests siguientes con modelos de 25.1.
 Ahora `tests/core/conftest.py` lee un modelo de 25.1 antes del primer test (donde esa versión está instalada), que es
 lo que ya ocurría en el orden habitual. No cambia ningún test.
+
+## 109. Ni calefacción ni refrigeración con las ventanas abiertas en modo mixto (`hvac_off_with_windows_open`)
+
+El autor lo pidió el 24 de diciembre, al ver en una figura de la oficina del estudio de validación (dos días de julio
+en Sevilla, con la banda causal) pasos en los que las ventanas se abren y la zona se refrigera a la vez, y tras los
+que las ventanas se cierran. Lo que decidió (una opción propia, para la calefacción y la refrigeración, desactivada
+por defecto) y las elecciones de Claude, provisionales, están en `notes/decisions.md`.
+
+**El problema.** En el modo HVAC 2, `ApplyAST_<zona>` no escribe consignas en los pasos con las ventanas abiertas, así
+que el termostato conserva las del último paso con ellas cerradas, que puede ser de hace horas. Cuando la zona llega a
+una de ellas, su batería calienta o enfría con las ventanas abiertas, y en el paso siguiente las ventanas se cierran,
+porque la batería tuvo carga, aunque la zona esté lejos de las consignas de ese momento.
+
+**La opción.** `hvac_off_with_windows_open=True`, argumento de `AddAccis`, de `modify_accis` y de `zone_arguments` en
+modo mixto (`vrf_mm` y `ex_mm`): en todos los pasos en los que alguna ventana de la zona está abierta, su termostato
+tiene las consignas de una zona sin ocupantes (100 °C para la refrigeración y −100 °C para la calefacción). Con
+`False`, el valor por defecto, los IDF de salida y sus resultados son los de antes. No cambia las condiciones con las
+que se abren y se cierran las ventanas. Es independiente del relevo de la sección 106, que solo quita la consigna de
+refrigeración: una zona puede tener una de las dos opciones, las dos o ninguna.
+
+**Cómo está hecho.** Módulo nuevo `accim/sim/ems/hvac_off.py`: una entrada opcional de `SetInputData_<zona>`
+(`HVACoffVent`), que solo tienen las zonas con la opción, y un programa propio de cada una de ellas,
+`ApplyHVACoff_<zona>`, que `RunACCIS_<zona>` ejecuta justo después de los de sus ventanas. Suma los factores de
+apertura que esos programas acaban de dar a las ventanas de la zona: si la suma es mayor que 0, quita las dos
+consignas; si no, y hay ocupantes, escribe las de la norma de confort (hace falta con los controles de ventilación 2 y
+3 y `min_opening_factor=0`, cuando el programa de la zona tiene las ventanas abiertas y un factor de apertura 0 las
+cierra). Ningún programa de accim cambia, y por eso funciona igual con los del relevo. `modify_accis` con `False`
+borra la entrada, el programa y su línea, y el modelo queda como antes de tenerla.
+
+**Lo que la acompaña.** Es un parámetro del módulo paramétrico (1 y 0), una casilla de la pestaña de `AddAccis` de la
+interfaz gráfica (y `True` o `False` en los argumentos de cada zona) y dos reglas de `tools/mixed_mode_rules.py`
+(`accim_off` y `accim_off_chg2`). Con un tipo de script sin modo mixto, o con `setpoint_type='pmv'`, hay un
+`ValueError`; si ningún IDF de salida tiene el modo HVAC 2, o si las zonas no tienen ventanas que accim abra, un
+aviso.
+
+**Medido** (un año en Sevilla, la oficina del estudio, sin la opción y con ella): las horas con las ventanas abiertas
+y calefacción o refrigeración pasan a 0 en los cinco casos (eran 21,5 con la banda causal y 289 con las consignas del
+PMV), y la electricidad del sistema HVAC baja un 1,2 % (banda causal), un 0,6 % (ASHRAE 55 y EN 16798-1), un 0,5 %
+(consignas fijas) y un 8,2 % (consignas del PMV). El coste es el frío: nada cierra las ventanas dentro de un paso de
+tiempo, y con las consignas del PMV, cuya banda es de 2 K, las horas por debajo del límite de calefacción pasan de 32
+a 244; una temperatura exterior mínima que cuente (`min_outdoor_temp_offset`) lo limita. El ventilador de los sistemas
+VRF sigue en marcha con las ventanas abiertas, como sin la opción.
+
+**Las consignas adaptativas y las del aPMV.** Las adaptativas y las de los hooks ya la tienen, porque comparten los
+programas. Las del aPMV, del ePMV y del PMV con termostatos de Fanger (secciones 2 y 3) no tienen modo mixto, así que
+tampoco la opción: en un año del modelo de ejemplo en Sevilla, las baterías de cada zona trabajan unas 550 h con las
+ventanas abiertas. `TODO.md` tiene dos tareas nuevas, que pidió el autor.
+
+**Verificación.** La opción da, columna a columna y en los 52.560 pasos del año, los resultados de la misma regla tal
+como la escribe el script del estudio (`off` y, con el relevo, `chg2`). Tests nuevos: `tests/core/test_hvac_off.py`
+(22, tres de ellos con EnergyPlus) y `tests/parametric_and_optimisation/test_hvac_off_parameters.py` (2). Dos archivos
+de referencia nuevos, `b27` y `b28`; ninguno de los que había cambia. La suite completa, en Linux y con EnergyPlus
+25.1 (y 25.2 y 26.2 donde los pide): 3.283 tests pasan, 22 se omiten (casi todos necesitan Windows, EnergyPlus 9.6 o
+el jar del generador de climas futuros) y 2 fallan, también sin este cambio, porque esperan lo que hace Windows.
