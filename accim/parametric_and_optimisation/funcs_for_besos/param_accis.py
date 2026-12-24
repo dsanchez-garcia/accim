@@ -1698,3 +1698,35 @@ def modify_ChangeoverMaxACH(idf: besos.IDF_class, value: float):
 
     check_changeover_arguments(changeover_max_air_changes=value)
     _set_changeover_input(idf, 'ChangeoverMaxACH', value)
+
+
+def modify_HVACoffVent(idf: besos.IDF_class, value: int):
+    """Modifies whether the HVAC system of a zone is off, with neither heating nor cooling, while its windows are open
+    in mixed mode (``hvac_off_with_windows_open``, the input HVACoffVent, :mod:`accim.sim.ems.hvac_off`) of all the
+    zones: 1 gives the option to the zones, and 0 takes it away, so that their programs are those without it.
+
+    :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
+    :param value: 1 (or True) or 0 (or False).
+    :raises ValueError: If the value is another one, or the model has the ACCIS of an earlier version or is not in
+        mixed mode.
+
+    Usage
+    -----
+    Use `modify_HVACoffVent` within ACCIM parametric and optimisation workflows.
+
+    Examples
+    --------
+    result = modify_HVACoffVent(idf=..., value=1)
+    """
+    from accim.sim.ems.hvac_off import ARGUMENT, check_hvac_off, set_hvac_off_code, set_hvac_off_input
+
+    hvac_off = check_hvac_off(value)
+    zone_programs = input_programs(idf)
+    if not zone_programs:
+        raise ValueError(f'The model has the ACCIS of an earlier version of accim, which has no {ARGUMENT}. Add the '
+                         f'ACCIS with this version of accim to the model without it.')
+    if idf.getobject('EnergyManagementSystem:Program', 'SetVST') is None:
+        raise ValueError(f"{ARGUMENT} needs a model in mixed mode (the script types 'vrf_mm' and 'ex_mm').")
+    for program in zone_programs.values():
+        set_hvac_off_input(program, hvac_off)
+    set_hvac_off_code(idf)

@@ -93,6 +93,9 @@ accim_predef_model_params = {
     'changeover_trial_time': param_accis.modify_ChangeoverTrialTime,
     'changeover_trial_tolerance': param_accis.modify_ChangeoverTrialTol,
     'changeover_max_air_changes': param_accis.modify_ChangeoverMaxACH,
+    # Neither heating nor cooling while the windows are open in mixed mode (accim.sim.ems.hvac_off, 2026-12-24; it
+    # takes 1 and 0)
+    'hvac_off_with_windows_open': param_accis.modify_HVACoffVent,
 }
 accim_custom_model_params = {
     # accim custom models parameters
@@ -127,6 +130,9 @@ accim_custom_model_params = {
     'changeover_trial_time': param_accis.modify_ChangeoverTrialTime,
     'changeover_trial_tolerance': param_accis.modify_ChangeoverTrialTol,
     'changeover_max_air_changes': param_accis.modify_ChangeoverMaxACH,
+    # Neither heating nor cooling while the windows are open in mixed mode (accim.sim.ems.hvac_off, 2026-12-24; it
+    # takes 1 and 0)
+    'hvac_off_with_windows_open': param_accis.modify_HVACoffVent,
 }
 apmv_setpoints_params = {
     # apmv setpoints parameters
@@ -181,6 +187,7 @@ hook_accis_params = {name: accim_predef_model_params[name] for name in (
     'changeover_trial_time',
     'changeover_trial_tolerance',
     'changeover_max_air_changes',
+    'hvac_off_with_windows_open',
 )}
 #: The inputs of the occupants in the schedules of the People objects (accim 1.2.0): the clothing insulation (clo), the
 #: activity level (W/person) and the air velocity (m/s) of 'apmv setpoints', with their modifiers, and the value of

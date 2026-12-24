@@ -32,6 +32,7 @@ __all__ = [
     'input_programs',
     'input_values',
     'read_inputs',
+    'remove_inputs',
     'resolve_zone_arguments',
     'set_inputs',
     'zone_comfort_standards',
@@ -60,8 +61,9 @@ class InputVariable:
         with the EMS code of the custom model have (:mod:`accim.sim.ems.outdoor_metric`).
     :ivar optional: True for the inputs that SetInputData_<zone> only has if they are given (the minimum of the heating
         setpoint and the maximum cooling setpoint, :mod:`accim.sim.ems.setpoint_limits`, the limiter of the drift of
-        the setpoints, :mod:`accim.sim.ems.drift_limiter`, and the changeover from the cooling to the windows in mixed
-        mode, :mod:`accim.sim.ems.changeover`); their default is None.
+        the setpoints, :mod:`accim.sim.ems.drift_limiter`, and, in mixed mode, the changeover from the cooling to the
+        windows, :mod:`accim.sim.ems.changeover`, and the HVAC system off while the windows are open,
+        :mod:`accim.sim.ems.hvac_off`); their default is None.
     :ivar static_only: True for the inputs of the static setpoints of the comfort standards whose standard does not
         give them (JPN Aqilah 2025, :mod:`accim.sim.ems.static_setpoints`; also those of INT Sun2026 SET in the
         timesteps without the setpoints of its hook), which only the zones of these comfort standards have.
@@ -127,6 +129,9 @@ INPUT_VARIABLES = (
     InputVariable('ChangeoverTrialTime', 'changeover_trial_time', None, optional=True),
     InputVariable('ChangeoverTrialTol', 'changeover_trial_tolerance', None, optional=True),
     InputVariable('ChangeoverMaxACH', 'changeover_max_air_changes', None, optional=True),
+    # Neither heating nor cooling while the windows are open in mixed mode (accim.sim.ems.hvac_off): 1 in the zones
+    # with hvac_off_with_windows_open=True, the only ones that have it
+    InputVariable('HVACoffVent', 'hvac_off_with_windows_open', None, optional=True),
 )
 
 #: The arguments that can be given for each zone (``zone_arguments`` of AddAccis and modify_accis). The tolerance of
@@ -145,13 +150,16 @@ def input_values(arguments: Mapping) -> Dict[str, Any]:
     the comfort standard (:func:`accim.sim.ems.standard_lines.own_metric_inputs`). The inputs of the limiter of the
     drift of the setpoints are only those of a ``drift_mode`` given, with the defaults of the arguments not given
     (:func:`accim.sim.ems.drift_limiter.drift_inputs`), and so are those of the changeover from the cooling to the
-    windows, with ``changeover_temp_diff`` (:func:`accim.sim.ems.changeover.changeover_inputs`).
+    windows, with ``changeover_temp_diff`` (:func:`accim.sim.ems.changeover.changeover_inputs`). The input of
+    ``hvac_off_with_windows_open`` is 1 if it is True, and is left out if it is False
+    (:mod:`accim.sim.ems.hvac_off`).
 
     :param arguments: The arguments, ``{'comfort_standard': 1, 'setpoint_tolerance': 0.1...}``.
     :return: The values, ``{'ComfStand': 1, 'ACSTtol': -0.1, 'AHSTtol': 0.1...}``.
     """
     from accim.sim.ems.changeover import INPUTS as CHANGEOVER_INPUTS, changeover_inputs
     from accim.sim.ems.drift_limiter import INPUTS as DRIFT_INPUTS, drift_inputs
+    from accim.sim.ems.hvac_off import INPUT as HVAC_OFF_INPUT, check_hvac_off
 
     values = {}
     for item in INPUT_VARIABLES:
@@ -165,6 +173,10 @@ def input_values(arguments: Mapping) -> Dict[str, Any]:
         elif item.variable == 'CustAST_metric':
             from accim.sim.ems.outdoor_metric import metric_code
             value = metric_code(value)
+        elif item.variable == HVAC_OFF_INPUT:
+            if not check_hvac_off(value):
+                continue
+            value = 1
         values[item.variable] = value
     values.update(drift_inputs(arguments))
     values.update(changeover_inputs(arguments))
@@ -249,6 +261,23 @@ def set_inputs(program, values: Mapping[str, Any]) -> List[str]:
             setattr(program, f'Program_Line_{number}', f'set {match.group(1)} = {value}')
             found.add(match.group(1).upper())
     return [name for key, (name, _) in wanted.items() if key not in found]
+
+
+def remove_inputs(program, names: Iterable[str]) -> None:
+    """Remove the lines ``set <variable> = ...`` of some variables of a program (the optional inputs of a zone that no
+    longer has them); the program does not change if it has none.
+
+    :param program: A program SetInputData_<zone>.
+    :param names: The EMS variables (the names are case-insensitive, as in the EMS).
+    """
+    from accim.sim.ems.programs import set_program_lines
+
+    removed = {str(name).upper() for name in names}
+    lines = [str(line).strip() for line in program.fieldvalues[2:]]
+    kept = [line for line in lines
+            if not (_SET_LINE.match(line) and _SET_LINE.match(line).group(1).upper() in removed)]
+    if kept != lines:
+        set_program_lines(program, kept)
 
 
 def check_zone_arguments(zone_arguments: Optional[Mapping]) -> Dict[Any, Dict[str, Any]]:

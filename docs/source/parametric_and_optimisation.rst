@@ -149,7 +149,9 @@ the object does to each model when it is created:
        ``delta_cool``, ``delta_heat`` and ``initial_T_rm_in``; and, in mixed mode, the changeover from the
        cooling to the windows (section 4.2.8 of :doc:`4_detailed use`): ``changeover_temp_diff`` (K, which
        gives it to the models without it), ``changeover_lock_time`` and ``changeover_trial_time`` (minutes),
-       ``changeover_trial_tolerance`` (K) and ``changeover_max_air_changes``
+       ``changeover_trial_tolerance`` (K) and ``changeover_max_air_changes``, and
+       ``hvac_off_with_windows_open`` (1, neither heating nor cooling in a zone while its windows are open; 0,
+       without it: section 4.2.9; as options)
    * - ``'accim custom model'``
      - Adds accim to each model, with the custom adaptive model
      - ``custom_slope`` (slope of the comfort temperature), ``custom_intercept`` (intercept),

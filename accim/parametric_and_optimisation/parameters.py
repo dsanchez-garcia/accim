@@ -2693,6 +2693,62 @@ class ChangeoverMaxAirChanges:
         """
         param_accis.modify_ChangeoverMaxACH(idf, value)
 
+
+class HVACOffWithWindowsOpen:
+    """OO wrapper for the ACCIS parameter ``hvac_off_with_windows_open``: whether the HVAC system of a zone is off,
+    with neither heating nor cooling, while its windows are open in mixed mode (1 or 0; the input ``HVACoffVent``) of
+    all the zones.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = HVACOffWithWindowsOpen()
+    p.modify(idf, 1)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        HVACOffWithWindowsOpen().name
+        'hvac_off_with_windows_open'
+        """
+        self.name = 'hvac_off_with_windows_open'
+
+    def modify(self, idf, value):
+        """Apply parameter ``hvac_off_with_windows_open`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS of this version of accim, in mixed mode.
+        value : int
+            1 or 0, written by ``param_accis.modify_HVACoffVent``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        HVACOffWithWindowsOpen().modify(idf, 1)
+        """
+        param_accis.modify_HVACoffVent(idf, value)
+
+
 class Clo:
     """OO wrapper for the parameter ``clothing_insulation``: the clothing insulation of all the People objects (clo),
     with :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Clo_<people>``); it warns outside 0 to 2

@@ -254,6 +254,8 @@ def test_arguments_of_each_zone(tmp_path):
     ([('Zone1', 'comf_stand=2')], "'comf_stand' is not an argument of a zone"),
     ([('Zone1', 'category=80, category=90')], 'category is given twice'),
     ([('Zone1', 'category=eighty')], "'eighty' is not a number"),
+    ([('Zone1', 'hvac_off_with_windows_open=2')], "hvac_off_with_windows_open: write True or False, not '2'"),
+    ([('Zone1', 'hvac_off_with_windows_open=')], "hvac_off_with_windows_open: write True or False, not ''"),
     ([('Zone1', '')], 'give at least one argument'),
     ([('', 'category=80')], 'a row has no zone'),
     ([('Zone1', 'category=80'), ('ZONE1', 'category=90')], "the zone 'ZONE1' is given twice"),
@@ -1908,17 +1910,25 @@ def test_the_fields_follow_the_script_type_and_the_comfort_standards(app):
     assert not any(widget.instate(['disabled']) for widget in tab.changeover_widgets)
     tab.vars['changeover_temp_diff'].set('2')
     assert forms.add_accis_arguments(dict(tab.form(), folder='.', idfs=['model.idf']))['changeover_temp_diff'] == 2
+    # ... and so is the box of the HVAC system off while the windows are open (since 2026-12-24), which is not checked
+    assert not tab.hvac_off_check.instate(['disabled']) and tab.form()['hvac_off_with_windows_open'] is False
+    tab.vars['hvac_off_with_windows_open'].set(True)
+    arguments = forms.add_accis_arguments(dict(tab.form(), folder='.', idfs=['model.idf']))
+    assert arguments['hvac_off_with_windows_open'] is True
     # The options of the setpoints need the adaptive setpoint temperatures
     tab.vars['setpoint_type'].set('pmv')
     assert all(widget.instate(['disabled']) for widget in tab.existing_hvac_temperature_widgets)
     assert not tab.existing_hvac_widgets[-1].instate(['disabled'])
-    # ... and so does the changeover, which the form leaves out with the setpoints based on the PMV
-    assert all(widget.instate(['disabled']) for widget in tab.changeover_widgets)
+    # ... and so do the changeover and the HVAC system off, which the form leaves out with the setpoints based on the
+    # PMV
+    assert all(widget.instate(['disabled']) for widget in [*tab.changeover_widgets, tab.hvac_off_check])
     assert tab.form()['changeover_temp_diff'] == '' and tab.vars['changeover_temp_diff'].get() == '2'
+    assert tab.form()['hvac_off_with_windows_open'] is False and tab.vars['hvac_off_with_windows_open'].get() is True
     tab.vars['setpoint_type'].set('temperature')
     tab.vars['script_type'].set('vrf_ac')
-    assert all(widget.instate(['disabled']) for widget in tab.changeover_widgets)
-    assert 'changeover_temp_diff' not in forms.add_accis_arguments(dict(tab.form(), folder='.', idfs=['model.idf']))
+    assert all(widget.instate(['disabled']) for widget in [*tab.changeover_widgets, tab.hvac_off_check])
+    arguments = forms.add_accis_arguments(dict(tab.form(), folder='.', idfs=['model.idf']))
+    assert not {'changeover_temp_diff', 'hvac_off_with_windows_open'} & set(arguments)
 
 
 def test_the_window_gives_the_arguments_of_int_sun_2026_set(app, tmp_path):

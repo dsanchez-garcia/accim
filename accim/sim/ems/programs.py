@@ -9,9 +9,10 @@ program RunACCIS_<zone>, which runs in each timestep: SetInputData_<zone>; SetAp
 (the applicability limits, the offsets of the category and the comfort temperature); SetAST (which runs
 SetAST_Master and the subprograms of the comfort standard) and SetASTnoTol; CountHours_<zone> and
 CountHoursNoApp_<zone> (the hour counters, with the setpoints of the timestep); in mixed mode, SetVST;
-ApplyAST_<zone>; and, in mixed mode, the programs of the windows of the zone. This is the order in which the programs
-of accim 0.x ran for all the zones at once, except that CountHours ran before SetAST, with the setpoints of the
-previous timestep.
+ApplyAST_<zone>; and, in mixed mode, the programs of the windows of the zone (and then ApplyHVACoff_<zone>, in the
+zones with ``hvac_off_with_windows_open``, :mod:`accim.sim.ems.hvac_off`). This is the order in which the programs of
+accim 0.x ran for all the zones at once, except that CountHours ran before SetAST, with the setpoints of the previous
+timestep.
 
 The programs that do not belong to a zone (SetAppLimits, ApplyCAT, SetComfTemp, SetAST, SetASTnoTol and SetVST) use
 the variables of the zone that is running (ComfStand, ACST...). Some of these variables keep their value from one

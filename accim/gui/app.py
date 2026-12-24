@@ -629,7 +629,7 @@ class AddAccisTab(_Tab):
                      'long_term_range'):
             self.vars[name] = tk.StringVar(value=defaults[name])
         for name in ('keep_existing_outputs', 'add_building_averages', 'debug_ems', 'report_long_term_discomfort',
-                     *forms.EXISTING_HVAC_OPTIONS):
+                     'hvac_off_with_windows_open', *forms.EXISTING_HVAC_OPTIONS):
             self.vars[name] = tk.BooleanVar(value=defaults[name])
         self.vars['existing_hvac_availability_schedule'] = tk.StringVar(
             value=defaults['existing_hvac_availability_schedule'])
@@ -799,6 +799,15 @@ class AddAccisTab(_Tab):
                               'difference or more, and the zone is not cooled while its windows are open. Without '
                               'it, they open only if its HVAC system neither heated nor cooled.',
                   wraplength=340, foreground='gray25').grid(row=13, column=0, columnspan=2, sticky='w', pady=(2, 0))
+        # Neither heating nor cooling while the windows are open (accim.sim.ems.hvac_off)
+        self.hvac_off_check = ttk.Checkbutton(frame, text='Neither heating nor cooling in a zone while its windows are '
+                                                          'open',
+                                              variable=self.vars['hvac_off_with_windows_open'])
+        self.hvac_off_check.grid(row=14, column=0, columnspan=2, sticky='w', pady=(6, 0))
+        self.mixed_mode_widgets.append(self.hvac_off_check)
+        ttk.Label(frame, text='Without it, the thermostat of a zone keeps its last setpoints while the windows are '
+                              'open, and its HVAC system can start with them open (hvac_off_with_windows_open).',
+                  wraplength=340, foreground='gray25').grid(row=15, column=0, columnspan=2, sticky='w', pady=(2, 0))
         return frame
 
     def _custom_frame(self, parent) -> ttk.LabelFrame:
@@ -1028,8 +1037,9 @@ class AddAccisTab(_Tab):
         _set_state([self.ems_code_button], temperature)
         # The PMV-based setpoints have neither minimum nor maximum (decision D5 of accim 1.2.0)
         _set_state(self.limit_widgets, temperature)
-        # ... nor the changeover of mixed mode, whose zones accim does not ventilate with them
-        _set_state(self.changeover_widgets, mixed_mode and temperature)
+        # ... nor the changeover and the box of the HVAC system off of mixed mode, whose zones accim does not ventilate
+        # with them
+        _set_state([*self.changeover_widgets, self.hvac_off_check], mixed_mode and temperature)
         self.zone_table.set_state(temperature, () if mixed_mode else ('hvac_mode', 'ventilation_control'))
         standards = self.selected_standards() if temperature else []
         _set_state(self.custom_widgets, 99 in standards)
@@ -1087,7 +1097,7 @@ class AddAccisTab(_Tab):
             # long-term discomfort are disabled
             values.update(dict.fromkeys(forms.SETPOINT_LIMIT_FIELDS, ''), custom_regimes='',
                           report_long_term_discomfort=False, long_term_range='', drift_mode='',
-                          changeover_temp_diff='')
+                          changeover_temp_diff='', hvac_off_with_windows_open=False)
         return values
 
     def state(self) -> Dict[str, Any]:

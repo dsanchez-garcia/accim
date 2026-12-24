@@ -20,7 +20,8 @@ not have (their programs, and so their output IDFs and their results, are those 
   also in the openings that are not a changeover (without it, the thermostat keeps the setpoints of the last timestep
   with the windows closed, and the coil can cool with them open). The heating is as without the changeover: the
   thermostat keeps the heating setpoint of the last timestep with the windows closed, and the coil can heat with them
-  open.
+  open; another option, ``hvac_off_with_windows_open`` (:mod:`accim.sim.ems.hvac_off`), takes both setpoints away while
+  the windows are open.
 - ``changeover_trial_time`` (minutes, 20 by default; ``ChangeoverTrialTime``) and ``changeover_trial_tolerance`` (K,
   0.5 by default; ``ChangeoverTrialTol``): a zone that its coil holds at its cooling setpoint is at it or slightly
   above it, not below it, so the changeover is tried with the zone up to the tolerance above the cooling setpoint, and

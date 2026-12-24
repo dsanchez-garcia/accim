@@ -69,8 +69,9 @@ def test_the_parameters_of_the_fallback_are_those_of_the_setpoints_of_the_set_to
     simulation = _empty_simulation('set setpoints')
     assert simulation.get_available_parameters() == names == parameters.get_available_params_set_setpoints()
     # The parameters of all the parameters types are the same ones (with the five of the changeover from the cooling
-    # to the windows of mixed mode since 2026-12-23)
-    assert len(params_dicts.set_setpoints_params) == 42 and len(params_dicts.all_params) == 84
+    # to the windows of mixed mode since 2026-12-23, and that of the HVAC system off with the windows open since
+    # 2026-12-24)
+    assert len(params_dicts.set_setpoints_params) == 43 and len(params_dicts.all_params) == 85
 
 
 @needs_idd

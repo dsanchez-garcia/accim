@@ -4,6 +4,14 @@ accim.sim.ems package
 Submodules
 ----------
 
+accim.sim.ems.changeover module
+-------------------------------
+
+.. automodule:: accim.sim.ems.changeover
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.ems.custom\_regimes module
 ------------------------------------
 
@@ -48,6 +56,14 @@ accim.sim.ems.hook\_setpoints module
 ------------------------------------
 
 .. automodule:: accim.sim.ems.hook_setpoints
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.sim.ems.hvac\_off module
+------------------------------
+
+.. automodule:: accim.sim.ems.hvac_off
    :members:
    :show-inheritance:
    :undoc-members:

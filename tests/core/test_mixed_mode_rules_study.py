@@ -74,13 +74,18 @@ def test_the_rules_of_the_study():
     # changes are those of a changeover
     assert all(rule['thermostat'] in ('off', 'no_cooling') for rule in rules.RULES.values()
                if rule and 'changeover' in rule)
-    # The changeover that accim has since 2026-12-23, by its arguments of modify_accis: the rules of the script that
-    # it must give the results of
+    # The changeover that accim has since 2026-12-23, and its option with neither heating nor cooling while the windows
+    # are open, of the next day, by their arguments of modify_accis: the rules of the script that they must give the
+    # results of
     from accim.sim.ems.changeover import ARGUMENTS
+    from accim.sim.ems.hvac_off import ARGUMENT
 
-    assert sorted(package) == ['accim_chg2', 'accim_chg2_ach10', 'accim_chg2_lock18']
-    assert all(set(arguments) <= set(ARGUMENTS) and arguments['changeover_temp_diff'] == 2.0
-               for arguments in package.values())
+    assert sorted(package) == ['accim_chg2', 'accim_chg2_ach10', 'accim_chg2_lock18', 'accim_off', 'accim_off_chg2']
+    changeover = {name: arguments for name, arguments in package.items() if name != 'accim_off'}
+    assert all(set(arguments) <= {*ARGUMENTS, ARGUMENT} and arguments['changeover_temp_diff'] == 2.0
+               for arguments in changeover.values())
+    assert {name for name, arguments in package.items() if ARGUMENT in arguments} == {'accim_off', 'accim_off_chg2'}
+    assert package['accim_off'] == {ARGUMENT: True} and package['accim_off_chg2'][ARGUMENT] is True
     for wrong in (dict(thermostat='on'), dict(changeover=2.0), dict(changeover=2.0, thermostat='refresh'),
                   dict(thermostat='off', ach=10.0), dict(thermostat='off', changeover=0.0, ach=10.0)):
         with pytest.raises(ValueError):

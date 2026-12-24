@@ -103,6 +103,9 @@ class GenerationArguments:
     changeover_trial_time: Number = 20
     changeover_trial_tolerance: Number = 0.5
     changeover_max_air_changes: Number = 0
+    #: Neither heating nor cooling in the zones while their windows are open in mixed mode (see
+    #: :mod:`accim.sim.ems.hvac_off`; the zones without it do not have its input)
+    hvac_off_with_windows_open: bool = False
     #: The arguments of the output IDFs of comfort standard 24, INT Sun2026 SET (since 2026-12-10), which are those of
     #: :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`: the half-width of its band of TSV, the offset of the
     #: setpoints from the neutral SET (comfort mode 2 only), and the relaxation and the slope of the feedback of the
@@ -410,6 +413,7 @@ def zone_input_arguments(args: GenerationArguments, combination: Combination,
         changeover_temp_diff=a.changeover_temp_diff, changeover_lock_time=a.changeover_lock_time,
         changeover_trial_time=a.changeover_trial_time, changeover_trial_tolerance=a.changeover_trial_tolerance,
         changeover_max_air_changes=a.changeover_max_air_changes,
+        hvac_off_with_windows_open=a.hvac_off_with_windows_open,
         opening_factor_max_temp_diff=a.opening_factor_max_temp_diff,
         opening_factor_min_temp_diff=a.opening_factor_min_temp_diff, min_opening_factor=a.min_opening_factor,
     )

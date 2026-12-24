@@ -12,7 +12,8 @@ with the arguments of the existing HVAC systems (``existing_hvac_*``), which acc
 write --legacy`` leaves them out: b21 is then b11). b23 and b24 came with comfort standard 24 (INT Sun2026 SET) in
 ``AddAccis`` (2026-12-10), which accim 0.x does not have either: ``runner.py write --legacy`` does not run them
 (``NOT_IN_LEGACY``). b25 and b26 came with the changeover from the cooling to the windows of mixed mode (2026-12-23,
-``accim.sim.ems.changeover``), whose arguments ``runner.py write --legacy`` leaves out (``NEW_ARGUMENTS``).
+``accim.sim.ems.changeover``), and b27 and b28 with the HVAC system off with the windows open (2026-12-24,
+``accim.sim.ems.hvac_off``): ``runner.py write --legacy`` leaves out their arguments (``NEW_ARGUMENTS``).
 """
 
 ALL_CS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 99]
@@ -145,6 +146,16 @@ BATCH = {
     'b26_ex_mm_ptac_changeover': dict(models=['exptac'], kwargs=dict(
         BASE, script_type='ex_mm', comfort_standard=[2], category=[80], comfort_mode=[3], hvac_mode=[0, 2],
         ventilation_control=[2], changeover_temp_diff=3, changeover_lock_time=0)),
+    # the HVAC system off, neither heating nor cooling, with the windows open in mixed mode (2026-12-24): with the VRF
+    # systems of accim (one zone also with the changeover, and the other without the option but with the changeover),
+    # and with an existing HVAC system in HVAC modes 0 and 2
+    'b27_vrf_mm_hvac_off': dict(models=['vrf2zones'], kwargs=dict(
+        BASE, script_type='vrf_mm', comfort_standard=[1], category=[2], comfort_mode=[3], hvac_mode=[2],
+        ventilation_control=[0, 2], hvac_off_with_windows_open=True, changeover_temp_diff=2,
+        zone_arguments={'Block1:Zone2': dict(hvac_off_with_windows_open=False)})),
+    'b28_ex_mm_ptac_hvac_off': dict(models=['exptac'], kwargs=dict(
+        BASE, script_type='ex_mm', comfort_standard=[2], category=[80], comfort_mode=[3], hvac_mode=[0, 2],
+        ventilation_control=[2], hvac_off_with_windows_open=True)),
 }
 
 _ADD = dict(supply_air_temp_input_method='temperature difference', output_type='standard', output_frequencies=['hourly'],
@@ -209,9 +220,9 @@ NOT_IN_LEGACY = ('b23_vrf_ac_sun2026', 'b24_vrf_mm_sun2026_arguments')
 NEW_ARGUMENTS = ('existing_hvac_operative_temperature_control', 'existing_hvac_availability_schedule',
                  'existing_hvac_widen_outdoor_temperature_limits', 'existing_hvac_ideal_loads_backup',
                  # those of the changeover of mixed mode (b25 and b26, which accim 0.x runs without it, and without
-                 # the arguments of each zone of b25)
+                 # the arguments of each zone of b25), and of the HVAC system off with the windows open (b27 and b28)
                  'changeover_temp_diff', 'changeover_lock_time', 'changeover_trial_time', 'changeover_trial_tolerance',
-                 'changeover_max_air_changes', 'zone_arguments')
+                 'changeover_max_air_changes', 'hvac_off_with_windows_open', 'zone_arguments')
 
 # The names of the arguments in accim 0.x (accim.sim.arguments.LEGACY_ARGUMENT_NAMES, reversed)
 LEGACY_NAMES = {

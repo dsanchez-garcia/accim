@@ -340,6 +340,7 @@ ADD_ACCIS_DEFAULTS = {
     **{name: default for name, (_, default) in SUN2026_FIELDS.items()},
     **{name: default for name, (_, default) in DRIFT_FIELDS.items()},
     **{name: default for name, (_, default) in CHANGEOVER_FIELDS.items()},
+    'hvac_off_with_windows_open': False,
     'report_hours_below': '',
     'report_long_term_discomfort': False,
     'long_term_range': '',
@@ -557,7 +558,7 @@ PREDEFINED_MODEL_PARAMETERS = (
     'ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed', 'setpoint_tolerance',
     'heating_setpoint_minimum', 'cooling_setpoint_maximum', 'static_heating_setpoint', 'static_cooling_setpoint',
     'drift_mode', 'max_drift_rate', 'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in',
-    *CHANGEOVER_PARAMETERS,
+    *CHANGEOVER_PARAMETERS, 'hvac_off_with_windows_open',
 )
 CUSTOM_MODEL_PARAMETERS = (
     'custom_cooling_upper_limit', 'custom_cooling_lower_limit', 'custom_heating_upper_limit',
@@ -565,6 +566,7 @@ CUSTOM_MODEL_PARAMETERS = (
     'custom_cooling_offset', 'custom_heating_offset', 'custom_offset', 'heating_setpoint_minimum',
     'cooling_setpoint_maximum', 'custom_outdoor_metric', 'custom_alpha', 'custom_days', 'drift_mode', 'max_drift_rate',
     'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in', *CHANGEOVER_PARAMETERS,
+    'hvac_off_with_windows_open',
 )
 #: The parameters of the parameters types of the setpoints of a hook of the parametric module (since 2026-12-12; those
 #: of accim.parametric_and_optimisation.params_dicts too): those of the ACCIS that act on the setpoints that a hook
@@ -574,6 +576,7 @@ HOOK_ACCIS_PARAMETERS = (
     'ventilation_control', 'opening_factor_max_temp_diff', 'opening_factor_min_temp_diff', 'min_opening_factor',
     'ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed', 'drift_mode', 'max_drift_rate',
     'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in', *CHANGEOVER_PARAMETERS,
+    'hvac_off_with_windows_open',
 )
 PEOPLE_INPUT_PARAMETERS = (
     'clothing_insulation', 'clothing_insulation_heating_season', 'clothing_insulation_cooling_season',
@@ -644,6 +647,8 @@ PARAMETRIC_DEFAULTS = {
 
 _SEPARATORS = re.compile(r'[\s,;]+')
 _DAY_ARGUMENTS = ('cooling_season_start', 'cooling_season_end')
+#: The arguments of a zone that are True or False
+_BOOLEAN_ARGUMENTS = ('hvac_off_with_windows_open',)
 
 
 class FormError(ValueError):
@@ -784,7 +789,8 @@ def _folder(form: Mapping[str, Any], what: str) -> str:
 
 def _pairs(text: Any, label: str, allowed: Iterable[str], what: str) -> Dict[str, Any]:
     """The arguments of a text of pairs ``name=value`` separated by commas, semicolons or new lines, one value each
-    (the dates of the cooling season can be 'dd/mm').
+    (the dates of the cooling season can be 'dd/mm', and the arguments of :data:`_BOOLEAN_ARGUMENTS` are True or
+    False).
 
     :param label: The name of the field, for the messages.
     :param allowed: The names of the arguments that the text can have.
@@ -809,6 +815,8 @@ def _pairs(text: Any, label: str, allowed: Iterable[str], what: str) -> Dict[str
             raise FormError(f'{label}: {name} is given twice.')
         if name in _DAY_ARGUMENTS:
             arguments[name] = _day_value(value, name)
+        elif name in _BOOLEAN_ARGUMENTS:
+            arguments[name] = _boolean_value(value, f'{label}: {name}')
         elif name == 'custom_outdoor_metric':
             arguments[name] = _metric_value(value, f'{label}: {name}')
         else:
@@ -816,6 +824,14 @@ def _pairs(text: Any, label: str, allowed: Iterable[str], what: str) -> Dict[str
     if not arguments:
         raise FormError(f'{label}: give at least one argument (name=value).')
     return arguments
+
+
+def _boolean_value(text: Any, label: str) -> bool:
+    """True or False, from its text ('True' or 'False', in any case, or 1 or 0)."""
+    value = {'true': True, '1': True, 'false': False, '0': False}.get(str(text).strip().lower())
+    if value is None:
+        raise FormError(f'{label}: write True or False, not {str(text).strip()!r}.')
+    return value
 
 
 def _metric_value(text: Any, label: str) -> str:
@@ -857,7 +873,8 @@ def _field_value(text: Any) -> str:
 def parse_zone_arguments(text: Any, zone: str = '') -> Dict[str, Any]:
     """The arguments of a zone, from a text such as ``'comfort_standard=2, category=80, hvac_mode=0'``: pairs
     ``name=value`` separated by commas, semicolons or new lines, with the arguments of
-    :func:`accim.sim.accis.modify_accis` (one value each; the dates of the cooling season can be 'dd/mm').
+    :func:`accim.sim.accis.modify_accis` (one value each; the dates of the cooling season can be 'dd/mm', and
+    ``hvac_off_with_windows_open`` is True or False).
 
     :raises FormError: If an argument is not one of a zone, is repeated, or its value is not valid.
     """
@@ -992,7 +1009,8 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         choices (``script_type``, ``supply_air_temp_input_method``, ``setpoint_type``, ``energyplus_version``,
         ``output_type``), the lists of the checked boxes or selected items (``output_frequencies``,
         ``comfort_standard``, ``hvac_mode``, ``ventilation_control``), the booleans (``keep_existing_outputs``,
-        ``add_building_averages``, ``debug_ems`` and those of :data:`EXISTING_HVAC_OPTIONS`), the texts of the other
+        ``add_building_averages``, ``debug_ems``, ``hvac_off_with_windows_open``, which the form gives if it is
+        checked with the script types of mixed mode, and those of :data:`EXISTING_HVAC_OPTIONS`), the texts of the other
         fields (lists of numbers separated by commas or spaces, or numbers, ``vrf_availability_schedule`` and
         ``existing_hvac_availability_schedule``), as in :data:`ADD_ACCIS_DEFAULTS`, and ``zone_arguments``, the rows
         of the table of the zones (see :func:`zone_arguments`; none by default).
@@ -1005,9 +1023,9 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         is checked, with its ``long_term_range`` if the field ``long_term_range`` (a label of
         :data:`LONG_TERM_RANGE_CHOICES`) is not empty.
     :raises FormError: If a value is missing or not valid, the arguments of a zone give no setpoints in some
-        output IDFs (:func:`zone_arguments_problems`), ``report_long_term_discomfort`` is checked with the
-        PMV-based setpoints, ``long_term_range`` is chosen without it, or the PMV-based setpoints are chosen with the
-        existing HVAC systems.
+        output IDFs (:func:`zone_arguments_problems`), ``report_long_term_discomfort`` or
+        ``hvac_off_with_windows_open`` (in mixed mode) is checked with the PMV-based setpoints, ``long_term_range`` is
+        chosen without the first one, or the PMV-based setpoints are chosen with the existing HVAC systems.
     """
     _folder(form, 'the input IDFs')
     idfs = list(form.get('idfs') or [])
@@ -1082,6 +1100,11 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
                for name in ('opening_factor_max_temp_diff', 'opening_factor_min_temp_diff', 'min_opening_factor')},
         )
         arguments.update(changeover_arguments(form))
+        if form.get('hvac_off_with_windows_open'):
+            if setpoint_type != 'temperature':
+                raise FormError('hvac_off_with_windows_open: with the PMV-based setpoints, accim does not open the '
+                                'windows of the zones (setpoint_type temperature); uncheck it.')
+            arguments['hvac_off_with_windows_open'] = True
     else:
         arguments.update(hvac_mode=[0], ventilation_control=[0])
     arguments.update({name: parse_number(form.get(name, ''), name)

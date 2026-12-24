@@ -30,6 +30,8 @@ PARAMETERS_WITHOUT_LEGACY_NAMES = {'expectancy_factor', 'clothing_insulation', '
                                    # The changeover from the cooling to the windows of mixed mode (2026-12-23)
                                    'changeover_temp_diff', 'changeover_lock_time', 'changeover_trial_time',
                                    'changeover_trial_tolerance', 'changeover_max_air_changes',
+                                   # Neither heating nor cooling while the windows are open (2026-12-24)
+                                   'hvac_off_with_windows_open',
                                    # The setpoints of the SET (parameters types 'set setpoints' and 'sun2026
                                    # setpoints')
                                    'set_cooling_setpoint', 'set_heating_setpoint', 'set_midpoint', 'set_band',
