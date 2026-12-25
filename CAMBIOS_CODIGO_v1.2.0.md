@@ -5815,3 +5815,287 @@ como la escribe el script del estudio (`off` y, con el relevo, `chg2`). Tests nu
 de referencia nuevos, `b27` y `b28`; ninguno de los que había cambia. La suite completa, en Linux y con EnergyPlus
 25.1 (y 25.2 y 26.2 donde los pide): 3.283 tests pasan, 22 se omiten (casi todos necesitan Windows, EnergyPlus 9.6 o
 el jar del generador de climas futuros) y 2 fallan, también sin este cambio, porque esperan lo que hace Windows.
+
+## 110. Modo mixto con las consignas basadas en el PMV (aPMV, ePMV y PMV), con su relevo (`mixed_mode`)
+
+Son las dos tareas que la sección 109 dejó en `TODO.md`. El autor las pidió el 24 de diciembre: «Haz las tareas del
+todo sobre el modo mixto con consignas adaptativas y apmv setpoints; mantén el funcionamiento actual, y añade el
+funcionamiento del todo». Las consignas adaptativas no necesitaban nada (ya tienen `hvac_off_with_windows_open` y
+`changeover_temp_diff`, secciones 106 y 109). El diseño es la opción (1) de la tarea; el resto son elecciones de
+Claude Code, que están en `notes/decisions.md`: el autor aprobó ese mismo día las que se le plantearon (los valores
+por defecto, las ventanas solo con la zona ocupada y los ventiladores en marcha), y las demás son provisionales.
+
+**El problema.** Los modelos de `apply_apmv_setpoints()`, `apply_epmv_setpoints()` y `apply_pmv_setpoints()` (secciones
+2 y 3) están totalmente climatizados: sus ventanas siguen el control del modelo y nada las relaciona con las baterías.
+En un año del modelo de ejemplo en Sevilla con las consignas del aPMV, las baterías de sus dos zonas tuvieron carga
+con las ventanas abiertas durante 466 y 495 horas (490 y 510 en esta sección hasta la tercera revisión, sección 114:
+eran sus horas de calefacción más las de refrigeración).
+
+**La opción.** `mixed_mode=True` en cualquiera de esas tres funciones (y en `apply_pmv_index_setpoints()`): el EMS
+toma las ventanas de las zonas ocupadas (las mismas que toma el modo mixto del ACCIS) y las abre si la zona está
+ocupada, su sistema HVAC no calentó ni enfrió en el paso anterior, su índice (el aPMV, el ePMV o el PMV) está por
+encima de la consigna de ventilación y por debajo de la de refrigeración, el aire exterior está más frío que la zona y
+más caliente que `min_outdoor_temp`, y el viento no supera `max_wind_speed`. La consigna de ventilación es el punto
+medio de las dos consignas del índice más `ventilation_setpoint_offset`; el factor de apertura baja de 1 a
+`min_opening_factor` entre `opening_factor_min_temp_diff` y `opening_factor_max_temp_diff`, como con los controles de
+ventilación 2 y 3 del ACCIS. En los días de diseño están cerradas. Con `False`, el valor por defecto, los modelos y
+sus resultados son los de antes.
+
+**Sin HVAC con las ventanas abiertas, siempre.** Mientras las ventanas de una zona tienen apertura, su termostato no
+tiene consignas. No es un argumento: este modo mixto no tiene resultados anteriores que conservar. Hizo falta algo más
+que las consignas PMV de una zona sin ocupantes (−100 y 100): con ellas un termostato de Fanger mantiene el aire entre
+sus temperaturas mínima y máxima (12,8 y 40 °C en los sistemas VRF de accim), y en enero las ventanas abiertas
+enfriaban el aire hasta 12,8 °C y la batería calentaba con ellas abiertas. Por eso el EMS pone también las consignas
+de temperatura del aire del termostato a −100 y 100 °C (los actuadores `Zone Comfort Control`) y se las devuelve en
+los demás pasos.
+
+**El relevo.** `changeover_temp_diff` (con `changeover_lock_time`, `changeover_trial_time`,
+`changeover_trial_tolerance` y `changeover_max_air_changes`) es el relevo de la sección 106 para estas consignas: las
+ventanas se abren también cuando la batería enfrió en el paso anterior y el aire exterior está más frío que la zona en
+esa diferencia o más, y la refrigeración se detiene. La tolerancia de la prueba está en la escala del índice (0,1 por
+defecto; en el ACCIS son 0,5 K), porque el EMS no conoce la temperatura que el termostato da a cada consigna PMV.
+
+**Cómo está hecho.** Módulo nuevo `accim/sim/pmv_mixed_mode.py`. Las entradas son líneas del programa
+`set_zone_input_data_<zona>` (`mixed_mode_<zona>`, `vent_sp_offset_<zona>`...; las del relevo, solo en las zonas que
+lo tienen). Cada zona con ventanas tiene un programa propio, `apply_mixed_mode_<zona>`, que se ejecuta al principio de
+cada paso después de los del índice, así que ningún programa de las consignas cambia. Lee lo que hizo el sistema HVAC
+de las baterías del VRF de accim, o de la carga a las consignas del termostato con otro sistema. El programa
+`CloseWindowsOnDesignDays` de `add_vrf_system()` deja de cerrar las ventanas de una AirflowNetwork que toma el modo
+mixto, que las cierra él mismo en los días de diseño; sin AirflowNetwork conserva sus actuadores del caudal de los
+objetos de ventilación natural (el modo mixto los abre con su horario, y en los días de diseño el caudal es 0 con
+ambos), salvo los de un objeto asignado a una lista de zonas, que el modo mixto sustituye por un objeto por zona.
+`add_mixed_mode()` se lo da a un modelo que ya tiene las consignas; en uno que ya lo tiene, las entradas pasan a ser
+las de esa llamada (una zona sin `changeover_temp_diff` en ella pierde su relevo, con su salida del volumen de aire).
+`set_mixed_mode_inputs()` cambia algunas entradas de todas las zonas, en cualquier orden, para el módulo paramétrico.
+El modo mixto en sí no se puede quitar de un modelo.
+
+**Lo que lo acompaña.** Sus salidas (`Ventilation Hours_<zona>`, `<índice> Ventilation Setpoint_<zona>`,
+`Window Opening Factor_<zona>` y lo que el EMS leyó en cada paso); la comprobación 2 de `verify_accim_simulation()`,
+que sigue la regla y el relevo de cada zona y comprueba que nada calienta ni enfría con las ventanas abiertas (con lo
+que el EMS leyó del sistema al empezar el paso siguiente); los nombres de `Table`; los parámetros `pmv_mixed_mode`,
+`pmv_min_outdoor_temp`, `pmv_changeover_temp_diff`... de `'apmv setpoints'` y `'epmv setpoints'` del módulo
+paramétrico (con el prefijo `pmv_` porque los nombres sin él son los del ACCIS); una casilla y sus campos en la
+pestaña de las consignas basadas en el PMV de la interfaz gráfica; y la sección 4.8.3 del uso detallado.
+
+**Medido** (un año en Sevilla, el modelo de ejemplo con las consignas del aPMV, −0,5 y 0,5): con la opción, ningún
+paso del año tiene una ventana abierta y una batería con carga. Sin el relevo, la electricidad del sistema HVAC es un
+4 % menor que la del modelo con las ventanas siempre cerradas y un 9 % mayor que la del modelo sin modo mixto, cuyas
+ventanas se abren también en las horas sin ocupantes (el modo mixto, como el del ACCIS, solo las abre con ocupantes).
+Con el relevo a 2 K, un 22 % menor que la del modo mixto sin él (un 15 % menor que la del modelo sin modo mixto), con
+82 y 37 horas por encima del límite de refrigeración en lugar de 17 y 10; con la condición de 10 renovaciones por
+hora, un 20 % menor y sin esas horas de más. El coste es el frío, sobre todo con el relevo, que también abre las
+ventanas en invierno: 93 y 102 horas por debajo del límite de calefacción (56 y 84 sin él), que `min_outdoor_temp=12`
+reduce a la mitad.
+
+**La revisión independiente.** Otro agente, que no había escrito el código, lo revisó con su propia copia y sus
+propias simulaciones (`notes/code-review-2026-12-22.md`, 7.23). Encontró diez cosas, todas corregidas, cada una con su
+prueba. Las dos principales: EnergyPlus se detenía con un error fatal en un modelo sin AirflowNetwork cuyo objeto de
+ventilación natural está asignado a una lista de zonas, después de `add_vrf_system()` (quedaban actuadores del
+programa de los días de diseño sin su objeto); y la comprobación 2 daba por buena una simulación en la que la batería
+calentaba con las ventanas abiertas, porque necesitaba salidas que los modelos no piden. También encontró algo
+anterior a este trabajo, arreglado después (sección 111): EnergyPlus rechazaba cualquier modelo con el ACCIS
+(`setpoint_type='pmv'`) al que después se le aplicaban estas consignas, con o sin modo mixto, porque tres variables
+globales del EMS quedaban declaradas dos veces.
+
+**En otros climas.** El mismo modelo se simuló un año con otros 13 ficheros climáticos (58 años en total, de Aberdeen
+y Chicago a Palmas y Ahmedabad). Con la opción, en ninguno hay un paso con una ventana abierta y una batería con
+carga, y la comprobación 2 no da discrepancias en los cuatro años que se verificaron enteros. En los ocho climas más
+fríos el modelo sin modo mixto tiene las ventanas abiertas con las baterías en carga entre 1.100 y 2.100 horas al año
+por zona, así que el modo mixto reduce allí la electricidad del sistema HVAC entre un 21 y un 71 % (salvo en Shimla,
++7 %), y el relevo otro 22 a 52 %. La contrapartida es el frío: `min_outdoor_temp` no tiene límite por defecto, las
+ventanas se abren con cualquier temperatura exterior y el aire de las zonas ocupadas llegó a −5 °C en Chicago. Con
+`min_outdoor_temp=12` las horas por debajo del límite de calefacción quedan entre una décima y una tercera parte, por
+un 1 a 11 % más de electricidad. La sección 4.8.3 del uso detallado tiene la tabla y recomienda darlo en esos climas.
+
+**Verificación.** `tests/core/test_pmv_mixed_mode.py` (36 pruebas, 5 con EnergyPlus: sin ventana abierta con una
+batería con carga en enero; el programa sin las consignas de temperatura del aire, que la comprobación 2 delata; el
+ePMV con objetos de ventilación natural, la carga y el relevo; los dos motores, EMS y API de Python, con los mismos
+resultados cifra a cifra; y `verify_accim_simulation()`),
+`tests/parametric_and_optimisation/test_pmv_mixed_mode_parameters.py` (21 pruebas), 16 pruebas más de la interfaz y 3
+de `Table`, y dos configuraciones nuevas del golden master (39; las 37 que había no cambian). La batería completa en
+el árbol final, en Windows: `tests/core`, 2.485 pruebas pasadas y 6 omitidas;
+`tests/parametric_and_optimisation`, 903 pruebas pasadas; y las pruebas como las ejecuta el flujo de GitHub, sin
+EnergyPlus, 2.586 pasadas y 211 omitidas. La documentación compila con los 52 avisos de antes. Además, con EnergyPlus
+y fuera de las pruebas: un año de cada fila de la tabla de la sección 4.8.3, las consignas del ePMV y del PMV, la
+carga en lugar de las baterías, y EnergyPlus 9.4 y 26.2 (cinco días de mayo cada uno). Todo ello en `DEVLOG.md`.
+
+## 111. Las consignas basadas en el PMV en un modelo del ACCIS (`setpoint_type='pmv'`): EnergyPlus lo rechazaba
+
+Lo encontró la revisión independiente de la sección 110, en código anterior a ella (accim 1.1.0 también lo tiene).
+
+**El problema.** EnergyPlus se detenía con cualquier modelo de `add_accis_to_idf(..., setpoint_type='pmv')` (o de
+`AddAccis`), con `vrf_ac` o `vrf_mm`, al que después se le aplicaban `apply_apmv_setpoints()`,
+`apply_epmv_setpoints()` o `apply_pmv_setpoints()`: «Name conflicts with an existing global variable name». El ACCIS
+declara las variables globales del EMS de la temporada de refrigeración (`CoolingSeason`, `CoolSeasonStart` y
+`CoolSeasonEnd`) junto con otras, varias en cada objeto, y las funciones de las consignas solo miraban el primer
+nombre de cada objeto, así que las declaraban otra vez.
+
+**El arreglo.** `_add_global_variables` (`accim/sim/pmv_index.py`) mira ahora todos los nombres de todos los objetos,
+sin distinguir mayúsculas de minúsculas (EnergyPlus no las distingue), y declara cada variable una sola vez. Los
+modelos sin el ACCIS no cambian.
+
+**Por qué así y no con un error.** La alternativa era que las funciones de las consignas rechazasen con un
+`ValueError` cualquier modelo con el ACCIS. Antes de decidir se midió: con las variables declaradas una vez, el modelo
+del ACCIS (`vrf_ac`) con las consignas del aPMV da, en todos los pasos de una semana de julio y de una de enero, los
+mismos resultados que las mismas consignas después de `add_vrf_system()` con el mismo método del aire de impulsión
+(aPMV, temperaturas operativas, consignas del termostato y electricidad del sistema HVAC: ninguna diferencia). Un
+modelo de `AddAccis` con `setpoint_type='pmv'` es el de `add_vrf_system()` más los programas del ACCIS, que no actúan
+sobre sus termostatos de Fanger; no había motivo para rechazarlo. Cada grupo de programas fija la temporada para sí
+mismo en cada paso antes de leerla, así que cada uno tiene la de sus propios argumentos. El autor aprobó la elección
+ese mismo día (`notes/decisions.md`).
+
+**Verificación.** `tests/core/test_pmv_setpoints_after_accis.py` (8 pruebas; una con EnergyPlus, que compara los dos
+modelos paso a paso en dos periodos, uno de ellos a caballo del inicio de la temporada de las consignas). El golden
+master compara sus 39 configuraciones con el arreglo y ninguna de las que había cambia; la batería completa está en la
+sección 110.
+
+## 112. Dos mejoras menores encontradas de paso
+
+Salieron al escribir y revisar el modo mixto de las consignas basadas en el PMV (secciones 110 y 111).
+
+**El agregado por defecto de los resultados horarios del módulo paramétrico.** Las tablas diarias, mensuales y del
+periodo de simulación (`get_output_df()` y las demás) suman en el tiempo las columnas cuyo nombre tiene una palabra de
+magnitud extensiva o ninguna que la función conozca, y promedian las temperaturas, los índices de confort, las
+potencias y los coeficientes. Con esa regla se sumaban cosas que no son sumas: lo que lee el EMS
+(`... Read by the EMS_<zona>`, incluida la carga a las consignas, por la palabra «load»), los factores de apertura de
+las ventanas, las velocidades del viento y el volumen de aire y la superficie de las zonas. Ahora se promedian. El
+resto no cambia, y `agg_funcs` sigue permitiendo dar otra función a cualquier columna. Es un cambio del resultado por
+defecto de esas columnas, y queda como decisión provisional en `notes/decisions.md`.
+
+**Las consignas aplicadas otra vez a un modelo que ya las tiene.** `apply_apmv_setpoints()`, `apply_epmv_setpoints()` y
+`apply_pmv_setpoints()` no vuelven a escribir los programas del EMS de un modelo que ya los tiene, así que las
+consignas, las tolerancias, los coeficientes y la temporada de una segunda llamada no se aplican. Ya era así, pero
+solo se avisaba objeto por objeto («Program '...' already exists. Skipping.») y ningún aviso lo decía. Ahora lo dice
+uno solo, que además indica cómo cambiarlas. De paso, los avisos de `add_vrf_system()` nombran el modelo por su
+fichero y no por el texto del objeto.
+
+**Verificación.** Una prueba de cada una (`tests/parametric_and_optimisation/test_study_integrity.py` y
+`tests/core/test_pmv_index.py`) y la batería completa de la sección 110.
+
+## 113. La comprobación 2 también vigila `hvac_off_with_windows_open` del ACCIS
+
+Las dos revisiones independientes de la sección 110 encontraron el mismo tipo de hueco dos veces en la comprobación 2
+del modo mixto de las consignas PMV: daba por buena una simulación que no cumplía lo que la opción promete. La opción
+equivalente del ACCIS (sección 109), `hvac_off_with_windows_open`, tenía ese hueco entero: la comprobación 2 sigue la
+apertura de las ventanas, que la opción no cambia, y nada miraba si el termostato se quedaba sin consignas ni si las
+baterías paraban.
+
+**Lo que comprueba ahora.** En las zonas con la opción (entrada `HVACoffVent` = 1, modo HVAC 2), en cada paso en que
+alguna de sus ventanas tiene apertura: que los horarios de las consignas del termostato (`AHST_Sch_<zona>` y
+`ACST_Sch_<zona>`) tengan −100 y 100 °C (`Check2_NoSetpoints`), y que el sistema HVAC ni caliente ni enfríe
+(`Check2_CoilsOff`). Esto último se ve en lo que el EMS leyó al empezar el paso siguiente (las salidas
+`... Read by the EMS_<zona>` de `output_type='detailed'`) o, sin ellas, en las salidas de las baterías en el propio
+paso. Lo que no puede comprobar lo dice, como el resto de comprobaciones. La opción en sí no se ha tocado.
+
+**Medido.** Tres años enteros del modelo de ejemplo en Sevilla con la opción en sus dos zonas (control de
+ventilación 2, lo mismo con el relevo a 2 K, y ASHRAE 55 con control 0): ninguna discrepancia en los 1.390 a 7.932
+pasos con ventana abierta de cada zona. Con el programa `ApplyHVACoff_<zona>` sin sus dos líneas de las consignas, en
+tres días de febrero: 154 discrepancias de las consignas y 4 de las baterías; antes, ninguna.
+
+**Verificación.** `tests/core/test_verification_hvac_off.py` (2 pruebas, una con EnergyPlus). La batería
+completa en el árbol con este cambio: `tests/core`, 2.487 pruebas pasadas y 6 omitidas;
+`tests/parametric_and_optimisation`, 903; las pruebas como las ejecuta el flujo de GitHub, sin EnergyPlus, 2.586
+pasadas y 212 omitidas; y la documentación compila con sus 52 avisos.
+
+## 114. Tercera y cuarta revisión del modo mixto de las consignas basadas en el PMV: lo que encontraron y lo que se corrigió
+
+Lo escrito tras la segunda revisión (secciones 110 a 113) no tenía más revisor que sus pruebas. La noche del 24 al
+25 de diciembre de 2026, un tercer revisor independiente (otro agente, con su copia del árbol y sus propias
+simulaciones) lo repasó, y un cuarto repasó lo que salió de sus hallazgos. Encontraron un fallo del modo mixto, tres
+del código que ya había, un rechazo que la sesión había añadido a medias (y que se retiró) y varias afirmaciones de
+las notas y de la documentación que decían más de lo medido. Todo quedó confirmado y subido a la rama esa misma
+noche, a petición del autor, y lo que queda por hacer está en `TODO.md`.
+
+**El modo mixto en un modelo del ACCIS paraba EnergyPlus.** Con `AddAccis(script_type='vrf_ac',
+setpoint_type='pmv')` y después `mixed_mode=True` sin relevo en todas las zonas. El relevo del modo mixto usaba una
+variable interna del EMS y una salida con los mismos nombres que las del ACCIS (`ZAV_<zona>` y `Zone Air
+Volume_<zona>`), y el modo mixto las quitaba de las zonas sin relevo: «ZAV_<zona> ... has not been initialized», en
+el programa `SetGeoVar<zona>` del ACCIS. Ahora su variable interna se llama `mm_air_volume_<zona>`, y solo quita las
+salidas que informan de sus propias variables del EMS (`_remove_former`, `accim/sim/pmv_mixed_mode.py`). El fichero
+de referencia de la configuración con relevo (`s10`) cambia solo en ese nombre.
+
+**Lo que nombra al termostato que las consignas sustituyen** (código que ya había, también en accim 1.1.0).
+`apply_apmv_setpoints()`, `apply_epmv_setpoints()` y `apply_pmv_setpoints()` sustituyen el termostato de cada zona
+ocupada por uno de confort térmico, y dejaban sin termostato su objeto `ZoneControl:Thermostat:OperativeTemperature`
+(y `ZoneControl:Thermostat:TemperatureAndHumidity`): EnergyPlus se paraba («invalid ZoneControl:Thermostat reference
+not found») con los modelos de `AddAccis` con `setpoint_type='temperature'` y con los que tienen su propio sistema de
+climatización y esos objetos, como el modelo con PTAC del maestro de referencia. Ahora esos objetos se van con su
+termostato. Un objeto `DemandManager:Thermostats` que nombre un termostato sustituido, con el que EnergyPlus también
+se paraba, es un `ValueError` antes de cambiar nada; y un `FaultModel:ThermostatOffset` de uno de ellos, que
+EnergyPlus ignora sin avisar, recibe un aviso.
+
+**Las consignas dan el modelo de Fanger a los objetos People que no lo tienen** (decisión de la sesión, provisional;
+`notes/decisions.md`). Se encontró al comprobar la corrección anterior: sin aquellos controles, EnergyPlus se paraba
+a continuación por el sensor del PMV («Invalid Output:Variable or Output:Meter Name = ZONE THERMAL COMFORT FANGER
+MODEL PMV»), porque solo `add_vrf_system()` y `set_pmv_input_parameters()` (a los objetos a los que da un horario)
+daban ese modelo. Se añade en el primer campo vacío, junto a los modelos que tenga el objeto; si no hay campo vacío,
+`ValueError` antes de cambiar nada. Los horarios del modelo de Fanger no se tocan.
+
+**El ACCIS y los sistemas VRF de accim miran si el modelo ya tiene estas consignas antes de cambiarlo** (misma
+decisión, provisional; `check_pmv_setpoints`, en `accim/sim/build.py`). Es el orden inverso de las llamadas (primero
+las consignas), que tenía dos formas de parar EnergyPlus sin ningún mensaje de accim. Con
+`setpoint_type='temperature'`, el ACCIS quitaba el modelo de Fanger de los objetos People, cuyo PMV leen los
+programas de las consignas. Y con `setpoint_type='pmv'`, o con `add_vrf_system()`, un modelo que había recibido las
+consignas sin los sistemas VRF de accim recibía un segundo termostato de confort térmico en cada zona. Los dos casos
+son ahora un `ValueError` de `add_accis_to_idf()` y de `add_vrf_system()`; `AddAccis`, que trabaja sobre los IDF de
+una carpeta, deja fuera ese modelo con un aviso que lo nombra y sigue con los demás (la interfaz escribe el modelo
+con las consignas junto al IDF de entrada). Lo que funcionaba sigue funcionando: las consignas después de
+`add_vrf_system()` y luego el ACCIS con `setpoint_type='pmv'`. Además, sin estas consignas, los sistemas VRF del
+ACCIS con `setpoint_type='temperature'` avisan de los termostatos de confort térmico de un modelo, que siguen
+controlando sus zonas.
+
+**Probado y retirado.** `modify_accis()` rechazaba `hvac_off_with_windows_open` y el relevo en las zonas con
+termostatos de Fanger, como hace `AddAccis` con `setpoint_type='pmv'`. La cuarta revisión mostró que eso cerraba una
+de las cuatro formas de escribirlos ahí (quedaban los modificadores del módulo paramétrico, `AddAccis` con los
+termostatos de confort del propio modelo y las consignas aplicadas después) y que además impedía una llamada que
+repite lo que las zonas ya tienen. `modify_accis()` queda como estaba, la documentación dice lo que nadie comprueba,
+y es una tarea de `TODO.md` para el autor.
+
+**Lo que dice `Check2_CoilsOff` con la carga hasta las consignas** (sistemas existentes del ACCIS, y el modo mixto de
+las consignas del PMV con un sistema que no sea el VRF de accim): la carga es lo que el termostato pide al sistema, que
+es 0 por construcción cuando el termostato no tiene consignas, así que esa línea no puede fallar por sí sola, y no ve
+los equipos que no siguen al termostato. No cambia lo que se comprueba: lo dice una nota al final de esa línea del
+resumen, y también las cadenas de documentación y las secciones 4.2.9 y 4.6.1.
+
+**Cifras corregidas.** Las baterías del modelo sin la opción tuvieron carga con las ventanas abiertas durante 466 y
+495 horas del año en Sevilla, no 490 y 510: estas eran sus horas de calefacción más las de refrigeración, y las dos
+baterías tienen carga a la vez en 23 y 15 horas. Y la sección 4.8.3 decía que el modo mixto quita «la mayoría de las
+horas por debajo del límite de calefacción en todos» los climas fríos: es del 65 al 82 % en siete, y el 40 % en
+Shimla. Los ocho años de referencia de esos climas se repitieron con el recuento correcto (de 1.100 a 2.100 horas,
+como estaba escrito).
+
+**La agregación por defecto de los resultados horarios** (sección 112) también promedia las columnas con «Schedule
+Value» (las consignas de los termostatos y los horarios de las ventanas sin AirflowNetwork), «Expectancy Factor»,
+«Correction Factor» y «Activity Level» (las salidas del ePMV y de su corrección metabólica), que todavía sumaba.
+
+**Medido.**
+- Un año de un modelo del ACCIS (`vrf_ac`) con las consignas del aPMV en modo mixto, en cuatro casos. Con
+  `setpoint_type='pmv'`: sin relevo, 12.867 kWh del sistema de climatización y las ventanas abiertas 75 y 102 horas;
+  con relevo a 2 K en una zona, 11.463 kWh y 813 y 108 horas; con relevo en las dos, 9.747 kWh y 822 y 867 horas. Con
+  `setpoint_type='temperature'` y relevo en las dos, 9.686 kWh y 821 y 866 horas. En los cuatro: ningún error grave,
+  ningún paso con una ventana abierta y una batería en carga, el termostato a −100 °C en todos los pasos con apertura,
+  y `verify_accim_simulation` del año entero sin discrepancias ni nada sin comprobar. Los dos primeros paraban
+  EnergyPlus antes de la corrección del modo mixto, y el cuarto antes de las otras dos.
+- Un año del modelo con PTAC del maestro de referencia (`exptac`), con las consignas del PMV en modo mixto, sin relevo
+  y con relevo a 2 K: 7.091 y 5.537 kWh (−21,9 %); ventanas abiertas 138 y 141 horas, y 817 y 899 horas; ningún paso
+  con una ventana abierta y una batería de sus PTAC en carga; `verify_accim_simulation` de los dos años enteros, sin
+  discrepancias.
+- Dos días de mayo cada uno: el modelo con PTAC solo con las consignas del PMV (sus objetos People no tenían el modelo
+  de Fanger); el modelo del ACCIS con `setpoint_type='temperature'` solo con las consignas del aPMV; y
+  `add_vrf_system()`, las consignas y después el ACCIS con `setpoint_type='pmv'`. EnergyPlus los simula sin errores
+  graves; los dos primeros grupos se paraban antes.
+- La cuarta revisión comprobó además el ACCIS con consignas de temperatura seguido de estas consignas con EnergyPlus
+  9.4 y 26.2, el ACCIS con los sistemas del modelo con PTAC (`ex_ac` y `ex_mm`) seguido de las consignas, un estudio
+  paramétrico de las consignas con su modo mixto, y las cifras de la sección 4.8.3 contra los datos de los años.
+
+**Verificación.** Las pruebas de lo cambiado: `tests/core/test_pmv_setpoints_after_accis.py` (15 pruebas, siete
+nuevas: lo que es del ACCIS se conserva con el modo mixto, las consignas en un modelo del ACCIS con consignas de
+temperatura, lo que el ACCIS y los sistemas VRF rechazan, aceptan y avisan de un modelo con estas consignas, y
+`AddAccis` sobre una carpeta con uno de ellos), `tests/core/test_pmv_index.py` (14 pruebas: los controles de los
+termostatos sustituidos, el gestor de demanda y el modelo de fallo que los nombran, y el modelo de Fanger),
+`tests/core/test_pmv_mixed_mode.py` (37 pruebas, con cuatro días del modelo con PTAC en modo mixto con relevo),
+`tests/core/test_verification_hvac_off.py` (3 pruebas, con diez días del modelo con PTAC con la opción del ACCIS) y
+`test_study_integrity.py` (las columnas que se promedian). La batería completa en el árbol con estos cambios:
+`tests/core`, 2.499 pruebas pasadas y 6 omitidas; `tests/parametric_and_optimisation`, 903; las pruebas como las
+ejecuta el flujo de GitHub, sin EnergyPlus, 2.586 pasadas y 220 omitidas; y la documentación compila con sus 52
+avisos. Lo que salió de la cuarta revisión no tiene más revisor que sus pruebas.
