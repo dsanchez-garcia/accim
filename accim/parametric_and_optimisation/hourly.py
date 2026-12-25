@@ -198,9 +198,23 @@ class HourlyTablesMixin:
         agg_funcs: Optional[dict] = None,
         warn_on_unclassified: bool = False,
     ) -> dict:
-        """Build default aggregation functions and apply user overrides."""
+        """Build default aggregation functions and apply user overrides.
+
+        The energy and the numbers of hours are added up, and so are the columns whose names have a word of an
+        extensive quantity ('heating', 'energy', 'load'...) or none that is known (with a warning, if asked for); the
+        temperatures, the indices of comfort, the rates and the coefficients are averaged. Since 2026-12-24, so are
+        some outputs of the EMS programs of accim that are not sums over time, and were added up: what the EMS read
+        at the beginning of each timestep (the outputs ``... Read by the EMS_<zone>``: temperatures, wind speeds,
+        rates of the coils and the load to the setpoints of the thermostats, in W), the opening factors of the
+        windows, the wind speeds, the values of the schedules (those of the setpoints of the thermostats and of the
+        windows without an AirflowNetwork), the expectancy factor of the ePMV and the outputs of its metabolic
+        correction (its factor and the corrected activity level, in W), and the air volume and the floor area of the
+        zones, which are constants.
+        """
         default_agg = {}
-        mean_keywords = ['temperature', 'pmv', 'ppd', 'rate', 'coefficient']
+        mean_keywords = ['temperature', 'pmv', 'ppd', 'rate', 'coefficient',
+                         'read by the ems', 'opening factor', 'wind speed', 'schedule value', 'expectancy factor',
+                         'correction factor', 'activity level', 'zone air volume', 'zone floor area']
         sum_keywords = [
             'heating',
             'cooling',
