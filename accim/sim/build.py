@@ -18,7 +18,63 @@ from accim.sim.hvac import existing, vrf
 from accim.sim.model import AccimModel
 from accim.sim.people import set_comfort_models
 
-__all__ = ['add_accis_objects', 'add_outputs']
+__all__ = ['add_accis_objects', 'add_outputs', 'check_pmv_setpoints']
+
+
+def check_pmv_setpoints(idf, script_type: str, setpoint_type: str) -> None:
+    """Stop if the ACCIS, or the VRF systems of accim, cannot take a model that has the setpoints based on the PMV of
+    :mod:`accim.sim.apmv` (the EMS programs ``apply_<index>_<zone>`` and ``set_zone_input_data_<zone>`` of a zone).
+    :class:`accim.sim.accis.AddAccis`, :func:`accim.sim.accis.add_accis_to_idf` and
+    :func:`accim.sim.apmv.add_vrf_system` call it before they scan the model, which already changes it in mixed mode.
+
+    - With setpoint temperatures (``setpoint_type='temperature'``): the thermal comfort thermostats of those setpoints
+      would keep the control of the zones, so the setpoint temperatures of the ACCIS would control nothing; and the
+      People objects would lose the Fanger model (:func:`accim.sim.people.set_comfort_models`), whose PMV those
+      programs read, so EnergyPlus stopped ("Invalid Output:Variable or Output:Meter Name = ZONE THERMAL COMFORT
+      FANGER MODEL PMV") without a word of accim until 2026-12-24.
+    - With ``setpoint_type='pmv'``: the VRF systems of accim give each occupied zone the thermal comfort thermostat
+      ``<zone> Comfort Control`` (:func:`accim.sim.hvac.vrf.set_pmv_setpoints`), unless it is there. If the setpoints
+      were applied to the model without them, their thermostats have other names, and EnergyPlus stops with two in a
+      zone ("field previously assigned"). With those of the VRF systems (the setpoints applied after
+      ``add_vrf_system()``, or after the ACCIS), the model is taken, and stays as it was for those setpoints.
+
+    Without those setpoints, it warns if the VRF systems are given setpoint temperatures and the model has thermal
+    comfort thermostats, which keep the control of their zones (a model of ``add_vrf_system()``, or of the ACCIS with
+    ``setpoint_type='pmv'``, given to the ACCIS with setpoint temperatures).
+
+    :raises ValueError: In the two cases above.
+    """
+    from accim.sim.pmv_index import PMV_INDICES
+
+    names = {str(program.Name).strip().upper(): str(program.Name)
+             for program in idf.idfobjects['EnergyManagementSystem:Program']}
+    prefixes = [f'APPLY_{index.name}_'.upper() for index in PMV_INDICES.values()]
+    programs = [name for key, name in names.items() for prefix in prefixes
+                if key.startswith(prefix) and f'SET_ZONE_INPUT_DATA_{key[len(prefix):]}' in names]
+    thermostats = list(idf.idfobjects['ZoneControl:Thermostat:ThermalComfort'])
+    if not programs:
+        if setpoint_type != 'pmv' and script_type.startswith('vrf') and thermostats:
+            warnings.warn(f"The model has thermal comfort thermostats ({[str(t.Name) for t in thermostats][:4]}"
+                          f"{'...' if len(thermostats) > 4 else ''}), which keep the control of their zones: the "
+                          f"setpoint temperatures of the ACCIS control nothing in them. Remove them from the model, "
+                          f"or use the model without them.", UserWarning, stacklevel=3)
+        return
+    shown = f"{programs[:4]}{'...' if len(programs) > 4 else ''}"
+    if setpoint_type != 'pmv':
+        raise ValueError(f"The model has the setpoints based on the PMV of accim.sim.apmv (the EMS programs {shown}), "
+                         f"whose thermal comfort (Fanger) thermostats control its zones: with "
+                         f"setpoint_type='temperature', the setpoint temperatures of the ACCIS would control "
+                         f"nothing, and the People objects would lose the Fanger model that those programs read. Add "
+                         f"the ACCIS to the model before those setpoints (they can be applied to a model of the "
+                         f"ACCIS), or to the model without them.")
+    other = [str(t.Name) for t in thermostats
+             if str(t.Name).strip().upper() != f'{str(t.Zone_or_ZoneList_Name).strip()} Comfort Control'.upper()]
+    if other:
+        raise ValueError(f"The model has the setpoints based on the PMV of accim.sim.apmv (the EMS programs {shown}) "
+                         f"with thermal comfort thermostats that are not those of the VRF systems of accim "
+                         f"({other[:4]}{'...' if len(other) > 4 else ''}): the VRF systems would give each of those "
+                         f"zones a second one, with which EnergyPlus stops. Add the VRF systems (the ACCIS, or "
+                         f"accim.sim.apmv.add_vrf_system) to the model before those setpoints.")
 
 
 def add_accis_objects(

@@ -15,6 +15,239 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-25 — A third and a fourth review of the mixed mode of the setpoints based on the PMV, and what they led to (same branch; committed on 2026-12-25)
+
+- **Objective**: what was written after the second review of the entry below had no reviewer but its tests, and the
+  author had asked for more things to improve without stopping ("quiero que no pares de trabajar de forma
+  autónoma"; "si tienes que tomar alguna decisión tú, haz lo de creas mejor").
+- **Affected files**: `accim/sim/pmv_mixed_mode.py`, `accim/sim/pmv_index.py`, `accim/sim/build.py`,
+  `accim/sim/accis.py`, `accim/sim/apmv.py`, `accim/utils/verification.py`,
+  `accim/parametric_and_optimisation/hourly.py`; `tests/core/test_pmv_mixed_mode.py`, `test_pmv_index.py`,
+  `test_pmv_setpoints_after_accis.py`, `test_verification_hvac_off.py`, the stand-in models of four older test
+  files and `tests/parametric_and_optimisation/test_study_integrity.py`, a golden file (`s10`); sections 4.2.9,
+  4.6.1, 4.8 and 4.8.3 of the detailed use, `CHANGELOG.md`, `CAMBIOS_CODIGO_v1.2.0.md` (114), `DEVLOG.md`, `TODO.md`,
+  `notes/decisions.md`, `notes/code-review-2026-12-22.md` (7.23) and this file.
+- **Finding or decision**:
+  - A third independent reviewer found a bug of the mixed mode: on a model of the ACCIS (`vrf_ac`,
+    `setpoint_type='pmv'`) it removed the EMS internal variable and the output of the air volume of the zones, which
+    are of the ACCIS and had the names of those of its changeover, and EnergyPlus stopped. Fixed, with a name of its
+    own.
+  - And one of the code that was there: the thermostats that the setpoints replace left their operative temperature
+    controls, with which EnergyPlus stops. Fixed; behind it was another reason for the same models to stop (their
+    People objects without the Fanger model), which the setpoints give now ([[decisions.md#2026-12-25 — The setpoints
+    based on the PMV give the Fanger model to the occupants, and the ACCIS refuses the models with these setpoints
+    that it cannot take|the decision]], provisional).
+  - The other order of the calls (the setpoints first, the ACCIS or the VRF systems afterwards) had two ways of
+    stopping EnergyPlus without a word of accim: they are errors of accim now, before the model changes, and
+    `AddAccis` over a folder leaves such a model out and goes on (the same decision).
+  - A fourth reviewer, on all that, found that a refusal that the session had added to `modify_accis()` closed one
+    of four ways of writing `hvac_off_with_windows_open` in a zone with a Fanger thermostat: taken back, and written
+    as a task for the author in [[../TODO.md]].
+  - Two numbers of the notes of the day before said more than was measured (490 and 510 h with a coil with load and
+    the windows open are 466 and 495; "most of the hours" in all the climates), and the check of the coils with the
+    load to the setpoints cannot fail by itself: corrected, and said.
+  - The tests as the workflow of GitHub runs them found 11 broken by the session's own changes before anything
+    reached the repository (stand-in models that the new code reads): the reason for running them on each tree.
+- **Validation**: in [[../DEVLOG.md]], the entry of this day.
+- **Next step**: committed and pushed that night, when the author asked for it ("Cuando termines la tarea, haz commit
+  y push y para de trabajar"), and the work stopped there. What is left is written in [[../TODO.md]], as the author
+  asked ("Registra el trabajo que has identificado que queda por hacer"): the choices that wait for them (the default
+  of `min_outdoor_temp` among them), four tasks and what no test and no reviewer has covered.
+
+## 2026-12-24 — Mixed mode with the setpoints based on the PMV, and its changeover (same branch; committed on 2026-12-25)
+
+- **Objective**: the author asked for the two tasks of [[../TODO.md]] that the entry below left ("Haz las tareas del
+  todo sobre el modo mixto con consignas adaptativas y apmv setpoints; mantén el funcionamiento actual, y añade el
+  funcionamiento del todo").
+- **Affected files**: `accim/sim/pmv_mixed_mode.py` (new), `accim/sim/pmv_index.py`, `accim/sim/apmv.py`,
+  `accim/sim/model.py`, `accim/utils/verification.py`, `accim/data/postprocessing/pmv_index_columns.py`, the three
+  files of the parameters of the parametric module, `accim/gui/forms.py` and `app.py`;
+  `tests/core/test_pmv_mixed_mode.py` and `tests/parametric_and_optimisation/test_pmv_mixed_mode_parameters.py` (new),
+  the tests of `Table`, of the interface and of the parameters, the golden master (two configurations more); sections
+  4.8.3 (new), 4.1.2, 4.1.3, 4.2.8, 4.2.9, 4.6.1, 4.7.3, 4.8 and 4.10 of the detailed use, the page of the parametric
+  module and the API reference, `CHANGELOG.md`, `CAMBIOS_CODIGO_v1.2.0.md` (110), `DEVLOG.md`, `TODO.md`,
+  `notes/decisions.md`, `notes/code-review-2026-12-22.md` (7.23) and this file.
+- **Finding or decision**:
+  - `mixed_mode=True` of `apply_apmv_setpoints`, `apply_epmv_setpoints`, `apply_pmv_setpoints` and
+    `apply_pmv_index_setpoints` ([[decisions.md#2026-12-24 — Mixed mode of the setpoints based on the PMV (the aPMV,
+    the ePMV and the PMV), with its changeover: the choices of the implementation|the choices]], provisional but for
+    what the author asked: an option, with the present behaviour kept). The models without it do not change.
+  - The PMV setpoints of a zone without occupants do not switch a Fanger thermostat off (it keeps the air between 12.8
+    and 40 °C), so the program also sets its air temperature setpoints (the EMS actuators `Zone Comfort Control`).
+  - The adaptive setpoints needed nothing: they have both options in the programs of the ACCIS.
+  - An independent review of the work (another agent, with its own copy and its own simulations) found ten things, all
+    fixed with their tests ([[code-review-2026-12-22.md]], 7.23): EnergyPlus stopped with a natural ventilation object
+    of a list of zones after `add_vrf_system()`, and check 2 passed a model that heated with its windows open. It also
+    found that EnergyPlus refused a model with the ACCIS and then these setpoints, which is older than this work
+    (accim 1.1.0 has it): fixed afterwards, with the EMS variables of the season declared once (approved by the
+    author, [[decisions.md]]), after measuring that such a model then has the results of the model of
+    `add_vrf_system()`.
+  - The check of `verify_accim_simulation` that the two reviews hardened was missing whole for the option of the ACCIS
+    of that day, `hvac_off_with_windows_open`: written too (`Check2_NoSetpoints` and `Check2_CoilsOff` in its zones),
+    without changing the option.
+  - Another session was writing in the checkout while this one worked: the work was done in a copy on drive C and
+    brought to the working tree at the end, file by file.
+- **Validation**: in [[../DEVLOG.md]], the entry of this day.
+- **Next step**: none here: committed and pushed on 2026-12-25, when the author asked for it, with what the entry
+  above has (the author approved on 2026-12-24 the choices that the report of the work put to them).
+
+## 2026-12-24 — Neither heating nor cooling while the windows are open in mixed mode, as an option (same branch; committed at the request of the author of 2026-12-24)
+
+- **Objective**: the author asked for a way to avoid the timesteps with the windows open and the zone cooled, then for
+  the option proposed ("impleméntala así"), for a complete review of the work, and for tasks in [[../TODO.md]] where
+  it can be applied to the adaptive setpoints and to those of the aPMV.
+- **Affected files**: `accim/sim/ems/hvac_off.py` (new), `accim/sim/ems/inputs.py`, `accim/sim/generation.py`,
+  `accim/sim/accis.py`, the three files of the parameters of the parametric module, `accim/gui/forms.py` and `app.py`,
+  `tools/mixed_mode_rules.py`; `tests/core/test_hvac_off.py` and
+  `tests/parametric_and_optimisation/test_hvac_off_parameters.py` (new), four test files more, the golden master (two
+  configurations more); section 4.2.9 of the detailed use and the API reference, `CHANGELOG.md`,
+  `CAMBIOS_CODIGO_v1.2.0.md` (109), `DEVLOG.md`, `TODO.md`, `notes/decisions.md`, `notes/code-review-2026-12-22.md`
+  (7.22) and this file.
+- **Finding or decision**:
+  - `hvac_off_with_windows_open` of `AddAccis`, `modify_accis` and `zone_arguments` ([[decisions.md#2026-12-24 —
+    Neither heating nor cooling while the windows are open in mixed mode, as an option: the choices of the
+    implementation|the choices]], provisional but for what the author decided: an option of its own, for the heating
+    and the cooling, off by default). The zones without it, and their results, do not change.
+  - It costs hours below the heating limit in cold weather, above all with a narrow band (244 h instead of 32 with the
+    setpoints of the PMV in a year in Seville).
+  - The adaptive setpoints and those of the hooks have it, since they share the EMS programs. The setpoints of the
+    aPMV have no mixed mode: in a year of the sample model their coils work about 550 h in each zone with the windows
+    open. Two tasks in [[../TODO.md]].
+- **Validation**: in [[../DEVLOG.md]], the entry of this day.
+- **Next step**: the verdict of the author on the provisional choices.
+
+## 2026-12-23 — After the changeover, without the author: check 2 with what the EMS reads, the tests whatever their order, the changeover in the interface and in other climates (same branch; committed on 2026-12-24)
+
+- **Objective**: the author asked to look at `TODO.md` for more work ("hay que consumir la cuota") and then could
+  not attend: "Toma las mejores decisiones que consideres y apúntalas, no te puedo atender, trabaja de forma
+  autónoma". And: no email nor message to anyone.
+- **Affected files**: `accim/sim/outputs.py`, `accim/utils/verification.py`, `accim/sim/ems/changeover.py`,
+  `accim/gui/forms.py` and `app.py`, `tests/core/conftest.py`, `tests/core/test_verification.py`,
+  `test_changeover.py`, `test_gui.py` and `test_drift_limiter.py`, seven golden files, `tools/README.md`, sections
+  4.1, 4.2.8, 4.6.1 and that of the interface of the detailed use, `CHANGELOG.md`,
+  `CAMBIOS_CODIGO_v1.2.0.md` (107 and 108), `DEVLOG.md`, `TODO.md`, `notes/decisions.md`,
+  `notes/code-review-2026-12-22.md` and this file.
+- **Finding or decision**
+  ([[decisions.md#2026-12-23 — Check 2 of the verification with what the EMS reads, and the IDD of the session of the tests (decided without the author)|the choices]],
+  provisional):
+  - The two entries that the changeover had left in [[../TODO.md]] are done: with the detailed outputs, the models of
+    mixed mode report what the EMS reads of the HVAC system of each zone, and check 2 takes it (939 false mismatches
+    in a year, none with them); and the tests of `tests/core` read a model of EnergyPlus 25.1 first.
+  - The tab of `AddAccis` of the graphical user interface has the fields of the changeover.
+  - The changeover was measured in three climates more (Guangzhou, Sydney and Montreal): where the windows of a
+    model cannot take the load of its coils it costs comfort in the four, and `changeover_max_air_changes=10` gives
+    it back for 2 to 6 points of the saving. Its default stays 0, for the author to decide
+    ([[decisions.md#2026-12-23 — The changeover from the cooling to the windows in mixed mode, in the package: the choices of the implementation|choice 3]]).
+  - A second independent review, on what was written after the first one: the outputs of what the EMS reads were
+    those of its sensors, which have another value in a model with an EMS program of its own later in the timestep
+    (a program of accim copies them at the beginning of the timestep now); check 2 could pass a zone with the
+    changeover without a timestep checked; and three smaller defects. All fixed, with tests.
+  - A third independent review, on what changed after the second one: no false mismatch and no wrong reading. Its
+    findings, fixed: three lines of the replay of check 2 that no test pinned, the outputs in a model that already
+    has a part of their objects, the number 0 of three more forms, and, with `min_opening_factor=0`, a zone without
+    a cooling setpoint while the windows that its program has open are shut by an opening factor of 0 (it keeps its
+    cooling setpoint in those timesteps now).
+  - With `min_opening_factor=0` the changeover is of little use in the sample model (−4.5 % of the electricity of
+    the HVAC system for 75 and 79 h above the cooling setpoint), measured and documented.
+  - The tests run EnergyPlus with ExpandObjects in the working folder of pytest: two processes of pytest in the same
+    folder can crash it (found when two scratch scripts stopped; open in
+    [[code-review-2026-12-22.md]], 7.21).
+- **Validation**: in [[../DEVLOG.md]], the two entries of that day above that of the changeover, and that one (the
+  interface, the other climates, and everything run again on the final code).
+- **Next step**: the verdicts of the author. The work of this entry and of the one below was committed, by subject,
+  and pushed on 2026-12-24, when the author asked for it ("haz commit y push"); the author then asked for its pull
+  request ("Abre el PR"), which is number 14, and its five checks passed.
+
+## 2026-12-23 — The changeover from the cooling to the windows in mixed mode, in the package (on the branch `claude/set-data-in-eso-and-mixed-mode-rules`, on the PC of the author; committed on 2026-12-24)
+
+- **Objective**: the author asked for the changeover of the comparison below in the package, as an option of mixed
+  mode whose difference and whose lock the user gives.
+- **Affected files**: `accim/sim/ems/changeover.py` (new), `accim/sim/ems/inputs.py`, `accim/sim/generation.py`,
+  `accim/sim/accis.py`, `accim/utils/verification.py`, the three files of the parameters of the parametric module,
+  `accim/gui/forms.py`, `tools/mixed_mode_rules.py`; `tests/core/test_changeover.py` and
+  `tests/parametric_and_optimisation/test_changeover_parameters.py` (new), three test files more, the golden master
+  (two configurations more); section 4.2.8 of the detailed use, `CHANGELOG.md`, `CAMBIOS_CODIGO_v1.2.0.md` (106),
+  `DEVLOG.md`, `TODO.md`, `notes/decisions.md`, `notes/code-review-2026-12-22.md` (7.21) and this file.
+- **Finding or decision**:
+  - `changeover_temp_diff` (with four arguments more) of `AddAccis`, `modify_accis` and `zone_arguments`
+    ([[decisions.md#2026-12-23 — The changeover from the cooling to the windows in mixed mode, in the package: the choices of the implementation|the choices]],
+    provisional but for what the author decided: an option, with the difference and the lock of the user). The
+    zones without it, and their results, do not change.
+  - The first version stopped the heating too while the windows were open, as the rule that had been measured. A
+    year of the sample model with ventilation control 3 showed a zone that alternated in every timestep of the
+    winter mornings between the windows open, with its air at 9 °C, and the heating: the option stops the cooling
+    only now, and the heating off stays as a change for the author to decide, measured.
+  - An independent review found that check 2 of the verification took the inputs of the changeover of all the zones
+    together, and three smaller defects; all fixed, with tests.
+  - Found on the way, in the code that was there, and fixed afterwards (the entry above): check 2 reported false
+    mismatches when a coil works in a part of a timestep only (939 in a year of the sample model with ventilation
+    control 3, without the changeover), and the tests of `tests/core` passed or failed by which model their process
+    read first.
+- **Validation**: in [[../DEVLOG.md]]: the changeover of the package gives the results of the same rule as the study
+  script writes it, column by column, in a year of five cases; its tests; check 2 in a year of three
+  configurations; the whole suite.
+- **Next step**: the verdict of the author on the choices (the defaults and the heating above all); committed on
+  2026-12-24, when the author asked for it (the entry above).
+
+## 2026-12-23 — Mixed mode: the rule of the windows against candidates, in a year in Seville (a study for the author; on `master`, not committed, on the PC of the author)
+
+- **Objective**: the author said to go on with the pending tasks autonomously; the next entry of [[../TODO.md]] that
+  can go on without the author is "Mixed mode: another rule to switch between the windows and the air conditioning,
+  tried in Seville", whose rule the author chooses: so the comparison, as evidence to choose from.
+- **Affected files**: `tools/mixed_mode_rules.py` and `tests/core/test_mixed_mode_rules_study.py` (new),
+  `tools/README.md`, `tests/core/test_missing_hook.py` (below), `TODO.md`, `DEVLOG.md`, `notes/decisions.md` and this
+  file. Nothing of `accim/`.
+- **Finding or decision**:
+  - With the present rule, a quarter to a half of the hours with cooling of the model of the validation study have
+    outdoor air 2 K cooler than the zone or more, and the coils work with the windows open, since the thermostat
+    keeps its setpoints while they are open. Three changes were tried, one by one and together (16 rules, 92
+    simulations of a year): the thermostat off while the windows are open, a changeover from the cooling to the
+    windows, and a hysteresis below the ventilation setpoint
+    ([[decisions.md#2026-12-23 — Mixed mode: candidates for the rule that switches between the windows and the air conditioning, compared in a year in Seville (no rule chosen)|the record]],
+    provisional: the author chooses).
+  - The changeover saves 8.5 to 32 % of the electricity of the HVAC system of the year in that model; in the sample
+    model, whose surfaces are far warmer than its air, the windows cannot take the place of the coil in most of the
+    changeovers, and it needs a condition on the load.
+  - Found on the way: a test of `tests/core/test_missing_hook.py` (of the fixes of the review of 2026-12-22) ran
+    its simulation with the API inside the process of pytest, after which the first function that numba compiles in
+    a later test stops that process with an access violation: `test_pierce_set.py` did so in the runs of the whole
+    suite of 2026-12-22 and of this day (the review had it as not reproducible; the two files in one process
+    reproduce it). That simulation now runs in a process of its own.
+- **Validation**: in [[../DEVLOG.md]]: the present rule as the script writes it gives the results of the model as
+  accim writes it, column by column, in five simulations of a year; the tests of the script; the two files in one
+  process, after the fix.
+- **Next step**: the author chooses the rule (or none), its parameters, and whether as an option or as the default;
+  then it is written in `accim/sim/ems/program_lines.py` for `vrf_mm` and `ex_mm`, with tests, the golden files and
+  the documentation.
+
+## 2026-12-23 — The data of the causal comfort zone in the ESO file: the SET, its setpoints and its inputs (on `master`, not committed, on the PC of the author)
+
+- **Objective**: the author asked for "los resultados de SET y SET-setpoints en el .eso", as a pending task that was
+  not in [[../TODO.md]] yet; another session wrote it there meanwhile ("The data of the causal comfort zone in the ESO
+  file: the inputs of the SET, the SET and its setpoints on the scale of the SET"), and the author said to go on
+  with the pending tasks autonomously.
+- **Affected files**: `accim/sim/comfort_hooks.py`, `accim/sim/ems/set_feedback.py`, `accim/utils/verification.py`,
+  `accim/data/postprocessing/optional_output_columns.py`; six test files of `tests/core` and of
+  `tests/parametric_and_optimisation`; two golden files (`b23`, `b24`); `docs/source/4_detailed use.md` (4.7.5, 4.9.2,
+  4.9.3), `docs/source/parametric_and_optimisation.rst` and the page of notebook 11; `CHANGELOG.md`,
+  `CAMBIOS_CODIGO_v1.2.0.md` (section 105), `DEVLOG.md`, `TODO.md`, `notes/decisions.md` and this file.
+- **Finding or decision**:
+  - The models of `apply_set_setpoints` and `apply_sun2026_setpoints` report, for each zone, the SET (with the table
+    of the setpoints too), the setpoints of the SET on its scale (`SET Heating Setpoint_<zone>`, `SET Cooling
+    Setpoint_<zone>`) and the seven inputs of the SET as the hook used them (`SET Input Air Temperature_<zone>`...),
+    without another function; `Table` names them and check 4 calculates them again
+    ([[decisions.md#2026-12-23 — The data of the causal comfort zone in the ESO file (the SET, its setpoints and its inputs): the choices of the implementation|the choices]],
+    provisional). No other result of a simulation changes.
+  - An independent review of the first version found that the relative humidity of the inputs cannot be
+    `HookRH_<zone>`, which changes in the timesteps in which the hook calculates no SET: the inputs are seven
+    outputs of their own, set with the SET.
+- **Validation**: in [[../DEVLOG.md]]: the SET of the reported inputs is `SET_<zone>`, the same number, in every
+  timestep of six simulations (the nights without activity among them); a year before and after with the same
+  results; the tests of the hooks and the whole suite; the review.
+- **Next step**: the verdict of the author on the names and the other choices; then the next entries of
+  [[../TODO.md]] that can go on without the author (the rule of mixed mode, as a comparison for the author to
+  choose from).
+
 ## 2026-12-23 — Pull request 13 merged into master, and the first run of the tests on GitHub
 
 - **Objective**: the author said to commit and push the fixes of the review, chose a pull request straight into

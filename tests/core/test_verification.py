@@ -856,6 +856,13 @@ def test_check_2_of_a_simulation_of_the_sample_model_in_mixed_mode(tmp_path, cap
         assert (f"  '{window}' Check2_OpeningFactor (its opening factor against that of its EMS programs): 0 "
                 f"mismatch(es) in 431 timesteps; open in {(factor > 0).sum()}") in output
     assert ('Note: the outputs lack the outdoor air temperature' in output) == (output_type == 'standard')
+    # Whether the HVAC system of a zone was off is what the EMS read of its coils (the detailed outputs, since
+    # 2026-12-23) or, without them, the means of their outputs in the previous timestep, with a note (in HVAC mode 2,
+    # whose program is the one that reads it)
+    read = [column for column in outputs.columns if 'Read by the EMS' in column]
+    assert len(read) == (4 if output_type == 'detailed' else 0)
+    assert ('Note: the outputs lack what the EMS read of the HVAC system' in output) == (
+        output_type == 'standard' and hvac_mode == 2)
 
     # AccimSimulationVerifier has the same checks (it raised a ValueError with these zones), and reads the CSV file
     # that ReadVarsESO left next to the ESO file
@@ -890,6 +897,158 @@ def test_check_2_of_a_simulation_of_the_sample_model_in_mixed_mode(tmp_path, cap
         [window, 'Check2_OpeningFactor', 1.0, 0.0]]
 
 
+@pytest.mark.skipif(_energyplus() is None or not EPW.exists(),
+                    reason='needs EnergyPlus 25.1 and the sample files of the repository')
+def test_check_2_with_a_coil_that_works_in_a_part_of_a_timestep_only(tmp_path, capsys):
+    # Measured on 2026-12-23 (EnergyPlus 25.1; the sample model with ASHRAE 55 and ventilation control 3, with which
+    # the ventilation setpoint is the heating setpoint; 2 and 3 January in Seville). In winter the windows open as soon
+    # as the heating coil stops, and on those mornings the coil works in the first minutes of a timestep only: its
+    # output at timestep frequency, the mean of the timestep, is above 0, and the EMS, which reads its last system
+    # timestep, reads no load and opens the windows. With the standard outputs check 2 takes the means, reports those
+    # windows as mismatches and says so in a note (939 in a year); with the detailed outputs it has what the EMS read
+    # of the coils of each zone (HVAC_READING_OUTPUTS), and reports none.
+    # Those outputs are of copies of the sensors that a program of accim makes when its programs run, at the
+    # beginning of each timestep, and not of the sensors themselves: EnergyPlus reads the sensors again at every
+    # calling point at which a program runs, so in a model with a program of its own later in the timestep an output
+    # of a sensor has what the coil does in the timestep itself (the second review of that day: 24 false mismatches
+    # in three days). The model with the detailed outputs has such a program here
+    from accim.sim.outputs import HVAC_READING_OUTPUTS, HVAC_READING_PROGRAM, hvac_reading_variable
+
+    results = {}
+    zones = ('Block1_Zone1', 'Block1_Zone2')
+    for output_type in ('standard', 'detailed'):
+        folder = tmp_path / output_type
+        folder.mkdir()
+        building = _add_accis(folder, 'timestep', None, script_type='vrf_mm', output_type=output_type,
+                              comfort_standard=[2], category=[80], comfort_mode=[3], hvac_mode=[2],
+                              ventilation_control=[3])
+        readings = {str(variable.Name): str(variable.EMS_Variable_Name)
+                    for variable in building.idfobjects['EnergyManagementSystem:OutputVariable']
+                    if 'Read by the EMS' in str(variable.Name)}
+        expected = {f'{name}_{zone}': hvac_reading_variable(zone, sensor)
+                    for name, sensor in HVAC_READING_OUTPUTS.items() for zone in zones}
+        assert expected['Cooling Coil Rate Read by the EMS_Block1_Zone1'] == 'CoolCoilRead_Block1_Zone1'
+        assert readings == (expected if output_type == 'detailed' else {})
+        assert sorted(str(output.Variable_Name) for output in building.idfobjects['Output:Variable']
+                      if 'Read by the EMS' in str(output.Variable_Name)) == sorted(readings)
+        program = building.getobject('EnergyManagementSystem:Program', HVAC_READING_PROGRAM)
+        assert (program is None) == (output_type == 'standard')
+        if program is not None:
+            assert sorted(str(line).strip() for line in program.fieldvalues[2:]) == sorted(
+                f'set {hvac_reading_variable(zone, sensor)} = {zone}_{sensor}'
+                for zone in zones for sensor in HVAC_READING_OUTPUTS.values())
+            [manager] = [m for m in building.idfobjects['EnergyManagementSystem:ProgramCallingManager']
+                         if m.Name == HVAC_READING_PROGRAM]
+            assert manager.EnergyPlus_Model_Calling_Point == 'BeginTimestepBeforePredictor'
+            declared = {str(name) for variable in building.idfobjects['EnergyManagementSystem:GlobalVariable']
+                        for name in variable.fieldvalues[1:]}
+            assert set(expected.values()) <= declared
+            # A program of the model itself, later in the timestep
+            building.newidfobject('EnergyManagementSystem:GlobalVariable', Erl_Variable_1_Name='OtherProgramRan')
+            building.newidfobject('EnergyManagementSystem:Program', Name='OtherProgram',
+                                  Program_Line_1='set OtherProgramRan = 1')
+            building.newidfobject('EnergyManagementSystem:ProgramCallingManager', Name='OtherProgram',
+                                  EnergyPlus_Model_Calling_Point='EndOfZoneTimestepBeforeZoneReporting',
+                                  Program_Name_1='OtherProgram')
+        eso, model = _run_energyplus(folder, building, (1, 2), (1, 3))
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            results[output_type] = verify_accim_simulation(str(eso), str(model), eplus_install_dir=str(_energyplus()))
+        output = capsys.readouterr().out
+        assert '** Severe' not in (folder / 'out' / 'run.err').read_text(errors='replace')
+        assert ('Note: the outputs lack what the EMS read of the HVAC system' in output) == (output_type == 'standard')
+    assert results['detailed'].empty
+    false = results['standard']
+    assert len(false) >= 12 and set(false['check']) == {'Check2_OpeningFactor'}
+    assert (false['value_found'] > 0).all() and (false['value_expected'] == 0).all()
+    assert false['description'].str.contains('HVAC system on in the previous timestep').all()
+
+
+@pytest.mark.skipif(_energyplus() is None or not EPW.exists(),
+                    reason='needs EnergyPlus 25.1 and the sample files of the repository')
+def test_the_outputs_of_what_the_ems_reads_in_a_model_with_a_part_of_their_objects(tmp_path):
+    # The detailed outputs of mixed mode add the program that copies what the EMS reads of the HVAC system, its
+    # calling manager, its global variables and the outputs of the EMS of the copies: each of them if the model lacks
+    # it (the third review of 2026-12-23: a model with a program of that name got the outputs without their global
+    # variables, and EnergyPlus stopped; and an output of one of those names that reported the sensor was kept)
+    from accim.sim.accis import add_accis_to_idf, load_idf
+    from accim.sim.outputs import (HVAC_READING_OUTPUTS, HVAC_READING_PROGRAM, _add_hvac_reading_outputs,
+                                   hvac_reading_variable)
+
+    zones = ('Block1_Zone1', 'Block1_Zone2')
+    copies = {f'{name}_{zone}': hvac_reading_variable(zone, sensor)
+              for name, sensor in HVAC_READING_OUTPUTS.items() for zone in zones}
+    lines = sorted(f'set {hvac_reading_variable(zone, sensor)} = {zone}_{sensor}'
+                   for zone in zones for sensor in HVAC_READING_OUTPUTS.values())
+
+    def fresh(name):
+        folder = tmp_path / name
+        folder.mkdir()
+        shutil.copy(SAMPLE_IDF, folder / 'model.idf')
+        return load_idf(folder / 'model.idf')
+
+    def add(building):
+        return add_accis_to_idf(building, script_type='vrf_mm', supply_air_temp_input_method='temperature difference',
+                                output_type='detailed', output_frequencies=['timestep'], keep_existing_outputs=False,
+                                setpoint_type='temperature', verbose=False)
+
+    def state(building):
+        [program] = [program for program in building.idfobjects['EnergyManagementSystem:Program']
+                     if str(program.Name).upper() == HVAC_READING_PROGRAM.upper()]
+        managers = sorted((str(manager.Name), str(manager.EnergyPlus_Model_Calling_Point))
+                          for manager in building.idfobjects['EnergyManagementSystem:ProgramCallingManager']
+                          if HVAC_READING_PROGRAM.upper() in [str(value).upper() for value in manager.fieldvalues[3:]])
+        declared = [str(name).upper() for variable in building.idfobjects['EnergyManagementSystem:GlobalVariable']
+                    for name in variable.fieldvalues[1:] if str(name).strip()]
+        outputs = {str(variable.Name): str(variable.EMS_Variable_Name)
+                   for variable in building.idfobjects['EnergyManagementSystem:OutputVariable']
+                   if 'Read by the EMS' in str(variable.Name)}
+        requested = sorted((str(output.Variable_Name), str(output.Reporting_Frequency).upper())
+                           for output in building.idfobjects['Output:Variable']
+                           if 'Read by the EMS' in str(output.Variable_Name))
+        return [str(line).strip() for line in program.fieldvalues[2:]], managers, declared, outputs, requested
+
+    # A model without them gets them once, also when the outputs are added again, and for another frequency
+    building = fresh('clean')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        model = add(building)
+        first = state(building)
+        _add_hvac_reading_outputs(model, 'Timestep')
+        assert state(building) == first
+        _add_hvac_reading_outputs(model, 'Hourly')
+    program, managers, declared, outputs, requested = state(building)
+    assert sorted(program) == lines and managers == [(HVAC_READING_PROGRAM, 'BeginTimestepBeforePredictor')]
+    assert all(declared.count(copy.upper()) == 1 for copy in copies.values()) and outputs == copies
+    assert requested == sorted((name, frequency) for name in copies for frequency in ('HOURLY', 'TIMESTEP'))
+    assert first[:4] == (program, managers, declared, outputs)
+
+    # A model that has a part of them, and objects of its own with their names: a program of that name with a line of
+    # its own, which a calling manager of that name runs at the end of each timestep; the output of a sensor itself
+    # (as the first version of these outputs was); and a global variable of a copy
+    building = fresh('partial')
+    building.newidfobject('EnergyManagementSystem:Program', Name=HVAC_READING_PROGRAM.upper(),
+                          Program_Line_1='set Mine = 1')
+    building.newidfobject('EnergyManagementSystem:ProgramCallingManager', Name=HVAC_READING_PROGRAM,
+                          EnergyPlus_Model_Calling_Point='EndOfZoneTimestepBeforeZoneReporting',
+                          Program_Name_1=HVAC_READING_PROGRAM.upper())
+    building.newidfobject('EnergyManagementSystem:OutputVariable',
+                          Name='Cooling Coil Rate Read by the EMS_Block1_Zone1',
+                          EMS_Variable_Name='Block1_Zone1_CoolCoil', Type_of_Data_in_Variable='Averaged',
+                          Update_Frequency='ZoneTimestep', EMS_Program_or_Subroutine_Name='', Units='W')
+    building.newidfobject('EnergyManagementSystem:GlobalVariable', Erl_Variable_1_Name='coolcoilread_block1_zone1')
+    # (that program copies the sensors again at the end of each timestep, so the outputs are not what the EMS reads
+    # at its beginning: it is said)
+    with pytest.warns(UserWarning, match=f'The model runs the EMS program {HVAC_READING_PROGRAM} at another calling'):
+        add(building)
+    program, managers, declared, outputs, requested = state(building)
+    assert program[0] == 'set Mine = 1' and sorted(program[1:]) == lines
+    assert managers == [(HVAC_READING_PROGRAM, 'EndOfZoneTimestepBeforeZoneReporting'),
+                        (f'{HVAC_READING_PROGRAM}_2', 'BeginTimestepBeforePredictor')]
+    assert all(declared.count(copy.upper()) == 1 for copy in copies.values()) and outputs == copies
+    assert requested == sorted((name, 'TIMESTEP') for name in copies)
+
+
 @pytest.mark.skipif(_energyplus() is None or not EPW.exists() or not RADIATORS.exists(),
                     reason='needs EnergyPlus 25.1 and the sample files of the repository')
 def test_check_2_of_a_simulation_with_existing_hvac_systems_in_mixed_mode(tmp_path, capsys, monkeypatch):
@@ -916,6 +1075,17 @@ def test_check_2_of_a_simulation_with_existing_hvac_systems_in_mixed_mode(tmp_pa
                   for output in building.idfobjects['Output:Variable']
                   if output.Variable_Name in read_by_the_programs) == sorted(
         (zone, variable, 'Timestep') for zone in ('Block1:Zone1', 'Block1:Zone2') for variable in read_by_the_programs)
+    # ... and the load as the EMS read it in each timestep (a copy of its sensor that a program makes then, as an
+    # output of the EMS: the last system timestep of the previous timestep, which the output of the zone gives as a
+    # mean)
+    assert {str(variable.Name): str(variable.EMS_Variable_Name)
+            for variable in building.idfobjects['EnergyManagementSystem:OutputVariable']
+            if 'Read by the EMS' in str(variable.Name)} == {
+        f'Load to Setpoint Read by the EMS_{zone}': f'LoadToSetpointRead_{zone}'
+        for zone in ('Block1_Zone1', 'Block1_Zone2')}
+    assert sorted(str(line).strip() for line in building.getobject(
+        'EnergyManagementSystem:Program', 'ReadHVACSensors').fieldvalues[2:]) == [
+        f'set LoadToSetpointRead_{zone} = {zone}_LoadToSetpoint' for zone in ('Block1_Zone1', 'Block1_Zone2')]
     surfaces = _window_surfaces(building)
     eso, model = _run_energyplus(tmp_path, building, (4, 29), (5, 5))
     result = verify_accim_simulation(str(eso), str(model), eplus_install_dir=str(_energyplus()))
@@ -923,7 +1093,7 @@ def test_check_2_of_a_simulation_with_existing_hvac_systems_in_mixed_mode(tmp_pa
 
     # The opening factor of each window is that of its EMS programs in every timestep but the first one
     assert result.empty and len(surfaces) == 6
-    assert 'Note: the outputs lack the outdoor air temperature' not in output
+    assert 'Note: the outputs lack' not in output
     outputs = pd.read_csv(tmp_path / 'out' / 'run.csv')
     outputs.columns = [column.strip() for column in outputs.columns]
     for window, surface in surfaces.items():

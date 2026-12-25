@@ -68,8 +68,11 @@ def test_the_parameters_of_the_fallback_are_those_of_the_setpoints_of_the_set_to
         'ems_relaxation', 'ems_slope']
     simulation = _empty_simulation('set setpoints')
     assert simulation.get_available_parameters() == names == parameters.get_available_params_set_setpoints()
-    # The parameters of all the parameters types are the same ones
-    assert len(params_dicts.set_setpoints_params) == 37 and len(params_dicts.all_params) == 79
+    # The parameters of all the parameters types are the same ones (with the five of the changeover from the cooling
+    # to the windows of mixed mode since 2026-12-23, and that of the HVAC system off with the windows open and the
+    # twelve of the mixed mode of the setpoints based on the PMV, of 'apmv setpoints' and 'epmv setpoints', since
+    # 2026-12-24)
+    assert len(params_dicts.set_setpoints_params) == 43 and len(params_dicts.all_params) == 97
 
 
 @needs_idd
@@ -84,7 +87,9 @@ def test_the_simulations_prepare_the_models_with_the_fallback_of_the_set(tmp_pat
     kept = hook_arguments(building)
     assert (kept['kind'], kept['method'], kept['tr_mode'], kept['ems_fallback'], kept['ems_relaxation'],
             kept['ems_slope']) == (1, 2, 2, 1, 0.5, 0.8)
-    assert '(27.0-SET_Pierce_Block1_Zone1)/0.8' in _feedback(building)[3]
+    # (after the two lines of the outputs of the setpoints of the SET, since 2026-12-23)
+    assert _feedback(building)[1:3] == ['set SET_H_SP_Block1_Zone1 = 21.0', 'set SET_C_SP_Block1_Zone1 = 27.0']
+    assert '(27.0-SET_Pierce_Block1_Zone1)/0.8' in _feedback(building)[5]
     assert not set_setpoints.needs_hook_backend(building)
     assert set_setpoints.check_hook_backend(simulation.buildings) == []
     # The same model without the fallback needs it
@@ -172,7 +177,8 @@ def test_the_modifiers_write_the_feedback_of_the_set_again(tmp_path, monkeypatch
     building = _accis_model(tmp_path / 'fallback')
     ch.apply_set_setpoints(building, **FALLBACK_ARGUMENTS)
     program = _feedback(building)
-    assert program[2:4] == ['set EstimateAHST = Block1_Zone1_OpT+(21.0-SET_Pierce_Block1_Zone1)/1.0',
+    assert program[1:3] == ['set SET_H_SP_Block1_Zone1 = 21.0', 'set SET_C_SP_Block1_Zone1 = 27.0']
+    assert program[4:6] == ['set EstimateAHST = Block1_Zone1_OpT+(21.0-SET_Pierce_Block1_Zone1)/1.0',
                             'set EstimateACST = Block1_Zone1_OpT+(27.0-SET_Pierce_Block1_Zone1)/1.0']
     # The parameters of BESOS write their values with the modifiers (the numbers of numpy of the plans too), and the
     # programs of the feedback with them, so EnergyPlus alone simulates the model with them
@@ -184,13 +190,14 @@ def test_the_modifiers_write_the_feedback_of_the_set_again(tmp_path, monkeypatch
         kept = hook_arguments(building)[kept_name]
         assert kept == pytest.approx(float(value)) and type(kept) in (int, float), name
     changed = _feedback(building)
-    assert changed[2:4] == ['set EstimateAHST = Block1_Zone1_OpT+(19.0-SET_Pierce_Block1_Zone1)/0.8',
+    assert changed[1:3] == ['set SET_H_SP_Block1_Zone1 = 19.0', 'set SET_C_SP_Block1_Zone1 = 28.5']
+    assert changed[4:6] == ['set EstimateAHST = Block1_Zone1_OpT+(19.0-SET_Pierce_Block1_Zone1)/0.8',
                             'set EstimateACST = Block1_Zone1_OpT+(28.5-SET_Pierce_Block1_Zone1)/0.8']
     assert 'set HookAHST_Block1_Zone1 = HookAHST_Block1_Zone1+0.75*(EstimateAHST-HookAHST_Block1_Zone1)' in changed
     # By their midpoint and the width of their band, in either order
     param_set.modify_set_band(building, 5)
     param_set.modify_set_midpoint(building, np.float64(24.5))
-    assert _feedback(building)[2:4] == ['set EstimateAHST = Block1_Zone1_OpT+(22.0-SET_Pierce_Block1_Zone1)/0.8',
+    assert _feedback(building)[4:6] == ['set EstimateAHST = Block1_Zone1_OpT+(22.0-SET_Pierce_Block1_Zone1)/0.8',
                                         'set EstimateACST = Block1_Zone1_OpT+(27.0-SET_Pierce_Block1_Zone1)/0.8']
     # The wrappers of accim.parametric_and_optimisation.parameters
     parameters.EmsSlope().modify(building, 1.2)
@@ -199,7 +206,8 @@ def test_the_modifiers_write_the_feedback_of_the_set_again(tmp_path, monkeypatch
     # One at a time, the setpoints can cross each other on the way, also in the programs of the feedback: the hook
     # checks them when it is made, and the patch of BESOS before EnergyPlus alone simulates the model
     param_set.modify_set_heating_setpoint(building, 30)
-    assert _feedback(building)[2] == 'set EstimateAHST = Block1_Zone1_OpT+(30.0-SET_Pierce_Block1_Zone1)/1.2'
+    assert _feedback(building)[4] == 'set EstimateAHST = Block1_Zone1_OpT+(30.0-SET_Pierce_Block1_Zone1)/1.2'
+    assert _feedback(building)[1] == 'set SET_H_SP_Block1_Zone1 = 30.0'
     with pytest.raises(ValueError, match='must be lower'):
         ch.hook_from_model(building)
     building.saveas(str(tmp_path / 'crossed.idf'))
@@ -219,7 +227,7 @@ def test_the_modifiers_write_the_feedback_of_the_set_again(tmp_path, monkeypatch
             for sensor in building.idfobjects['EnergyManagementSystem:Sensor']
             if str(sensor.Name).startswith('SET_Pierce_')} == sensors
     assert sorted(sensors) == [f'SET_Pierce_{zone}' for zone in ZONES]
-    assert _feedback(building)[2:4] == ['set EstimateAHST = Block1_Zone1_OpT+(30.0-SET_Pierce_Block1_Zone1)/1.2',
+    assert _feedback(building)[4:6] == ['set EstimateAHST = Block1_Zone1_OpT+(30.0-SET_Pierce_Block1_Zone1)/1.2',
                                         'set EstimateACST = Block1_Zone1_OpT+(32.0-SET_Pierce_Block1_Zone1)/1.2']
     # A copy of the model (those of the processes of the simulations) keeps the feedback and its arguments
     other = copy.deepcopy(building)

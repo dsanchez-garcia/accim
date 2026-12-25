@@ -146,7 +146,12 @@ the object does to each model when it is created:
        0, none; 1, ``'rate'``, the recommended mode; 2, ``'window'``, an experimental one that keeps both
        setpoints around the recent temperature of the zone, with much more energy: section 4.2.7 of
        :doc:`4_detailed use`; as options), ``max_drift_rate``, ``alpha_indoor``,
-       ``delta_cool``, ``delta_heat`` and ``initial_T_rm_in``
+       ``delta_cool``, ``delta_heat`` and ``initial_T_rm_in``; and, in mixed mode, the changeover from the
+       cooling to the windows (section 4.2.8 of :doc:`4_detailed use`): ``changeover_temp_diff`` (K, which
+       gives it to the models without it), ``changeover_lock_time`` and ``changeover_trial_time`` (minutes),
+       ``changeover_trial_tolerance`` (K) and ``changeover_max_air_changes``, and
+       ``hvac_off_with_windows_open`` (1, neither heating nor cooling in a zone while its windows are open; 0,
+       without it: section 4.2.9; as options)
    * - ``'accim custom model'``
      - Adds accim to each model, with the custom adaptive model
      - ``custom_slope`` (slope of the comfort temperature), ``custom_intercept`` (intercept),
@@ -167,13 +172,22 @@ the object does to each model when it is created:
        ``pmv_cooling_setpoint``, ``pmv_heating_setpoint``, and ``adaptive_coefficient`` and
        ``pmv_setpoint`` to vary both seasons, or both setpoints (-s and +s), together; since accim 1.2.0,
        also the inputs of the PMV of the occupants: ``clothing_insulation`` (clo), ``activity_level``
-       (W/person) and ``air_velocity`` (m/s)
+       (W/person) and ``air_velocity`` (m/s); and the mixed mode of these setpoints (see below):
+       ``pmv_mixed_mode`` (1, the EMS opens and closes the windows; 0, it keeps them closed; as options),
+       ``pmv_ventilation_setpoint_offset`` (on the aPMV scale), ``pmv_min_outdoor_temp`` (°C),
+       ``pmv_max_wind_speed`` (m/s), ``pmv_opening_factor_max_temp_diff`` and
+       ``pmv_opening_factor_min_temp_diff`` (K), ``pmv_min_opening_factor`` (0 to 1), and its changeover
+       from the cooling to the windows: ``pmv_changeover_temp_diff`` (K, which gives it to the models without
+       it), ``pmv_changeover_lock_time`` and ``pmv_changeover_trial_time`` (minutes),
+       ``pmv_changeover_trial_tolerance`` (on the aPMV scale) and ``pmv_changeover_max_air_changes``
    * - ``'epmv setpoints'``
      - Applies the ePMV setpoints with the default values of ``apply_epmv_setpoints``, unless
        ``bypass_add_accis=True`` (since accim 1.2.0)
      - ``expectancy_factor`` (between 0.5 and 1), ``pmv_cooling_setpoint``, ``pmv_heating_setpoint`` and
-       ``pmv_setpoint`` (both setpoints together), on the ePMV scale, and ``clothing_insulation``,
-       ``activity_level`` and ``air_velocity``
+       ``pmv_setpoint`` (both setpoints together), on the ePMV scale, ``clothing_insulation``,
+       ``activity_level`` and ``air_velocity``, and the same parameters of the mixed mode (``pmv_mixed_mode``,
+       ``pmv_max_wind_speed``, ``pmv_changeover_temp_diff``...; the offset of the ventilation setpoint and
+       the tolerance of the trial of the changeover, on the ePMV scale)
    * - ``'set setpoints'``
      - Adds accim to each model, and then the setpoints of the SET
        (:func:`~accim.sim.comfort_hooks.apply_set_setpoints`) with the arguments of
@@ -262,6 +276,29 @@ For the aPMV and ePMV setpoints, apply them yourself
 with explicit values, as in step 1 (for the ePMV, with ``apply_epmv_setpoints()``, section 4.8 of
 :doc:`4_detailed use`), and pass ``bypass_add_accis=True``: the parameters of the study
 then replace only the values they vary, and the object does not apply the setpoints again.
+
+The parameters of the mixed mode of the setpoints based on the PMV (since 2026-12-24; ``mixed_mode=True`` in
+:func:`~accim.sim.apmv.apply_apmv_setpoints` and :func:`~accim.sim.apmv.apply_epmv_setpoints`, with which the EMS
+opens and closes the windows of the occupied zones, whose thermostats have no setpoints while their windows are open)
+are its arguments with the prefix ``pmv_``: ``pmv_max_wind_speed`` sets ``max_wind_speed`` in all the zones in mixed
+mode, and so on (their classes are ``PmvMixedMode``, ``PmvMaxWindSpeed``, ``PmvChangeoverTempDiff``...). The prefix
+tells them from the parameters of the accim models (``max_wind_speed``, ``changeover_temp_diff``...), which are not
+parameters of these setpoints. A model without the mixed mode gets it from any of them, with the defaults of its
+arguments, before the value is set, so the simulations of a study are the same ones whether its model has the mixed
+mode or not. ``pmv_mixed_mode`` takes 1 and 0: with 0, the EMS keeps the windows closed and the zones are
+air-conditioned only (as with ``hvac_mode`` 0 of the accim models), in a model that is still prepared for the mixed
+mode; it is not the model without the mixed mode (``mixed_mode=False``), whose windows keep the control of the model.
+The parameters of a simulation are applied one after the other, and these can come in any order in the dictionary of
+``set_parameters``. Those of the changeover other than ``pmv_changeover_temp_diff``, which gives it to the zones, wait
+for that one in the zones without the changeover, and have no effect without it (no value takes the changeover away,
+and a difference that the outdoor air never reaches, such as 100, leaves the windows as without it).
+``pmv_opening_factor_max_temp_diff`` and ``pmv_opening_factor_min_temp_diff`` (6 and 1 K by default) are not checked
+against each other: with the first one below the second one, the opening factor is a step at the first one (the
+windows open fully below it, and by ``pmv_min_opening_factor`` from it). To choose the outputs of the mixed mode in
+step 3 (``Ventilation Hours_<zone>``, ``Window Opening Factor_<zone>``...), apply the setpoints with
+``mixed_mode=True`` to the model of the study, which then has them; those that are removed from it do not come back
+with these parameters (``pmv_changeover_temp_diff`` requests ``Zone Air Volume_<zone>``, the output of the changeover,
+in the zones that get the changeover from it).
 
 The other arguments are passed to :func:`~accim.sim.accis.add_accis_to_idf`, which has the same
 names (those of accim 0.x, such as ``ScriptType`` or ``output_freqs``, still work, with a
@@ -365,7 +402,14 @@ pythermalcomfort and gives them to the ACCIS in each timestep, so these studies 
                                               'set_band': (2.0, 8.0)})        # K of SET
 - The outputs of the hook are EMS outputs, which the readers and the objectives can take as the other
   variables: ``SETsaturated_<zone>`` (the hours with a setpoint at a limit of its range),
-  ``SET_<zone>`` (comfort standard 24, and ``'set setpoints'`` with ``method='bisection'``) and, with
+  ``SET_<zone>`` (the SET of each zone; with the table of ``'set setpoints'`` too, since 2026-12-23),
+  ``SET Heating Setpoint_<zone>`` and ``SET Cooling Setpoint_<zone>`` (the setpoints of the SET of each
+  simulation, °C of SET, since 2026-12-23: with them and ``SET_<zone>`` among the outputs of a study,
+  the hourly results of a simulation show the SET of each zone within its band), the inputs of that SET
+  as the hook used them (``SET Input Air Temperature_<zone>``, ``SET Input Mean Radiant
+  Temperature_<zone>``, ``SET Input Air Speed_<zone>``, ``SET Input Relative Humidity_<zone>``, ``SET
+  Input Metabolic Rate_<zone>``, ``SET Input Clothing Insulation_<zone>`` and ``SET Input
+  Posture_<zone>``, since 2026-12-23: section 4.9.2 of :doc:`4_detailed use`) and, with
   comfort standard 24, ``TSV_causal_<zone>`` and ``HoursInCausalBand_<zone>`` (the occupied hours with
   the SET within the band). The reducers ``hours_in_causal_band``, ``mean_causal_tsv`` and
   ``hours_at_setpoint_limit`` read them, and the reader ``SetComfort`` makes the objectives and the
@@ -413,7 +457,10 @@ bisection in each timestep, also in those of the design days of the sizing; and 
 simulated day. With the sample model of two zones in Seville (EnergyPlus 25.1, hourly outputs; measured
 on 2026-12-10 with Python 3.14 on Windows), a year took 61 to 64 s with ``'set setpoints'`` (with its
 default method, the table of the setpoints) and about 2 min with ``'sun2026 setpoints'``, against 34 s
-with EnergyPlus alone; two days of July took 11 to 12 s and 17 s, against 2.2 s. Until that day,
+with EnergyPlus alone; two days of July took 11 to 12 s and 17 s, against 2.2 s (since 2026-12-23,
+the hook of ``'set setpoints'`` also calculates the SET of each zone in each timestep with its table,
+and reports its inputs: some 7 s more in a year of a model with two zones and 6 timesteps per hour,
+section 4.9.2 of :doc:`4_detailed use`). Until that day,
 ``'sun2026 setpoints'`` took 7 min 30 s and 50 s: accim calculated each SET with ``set_tmp`` of
 pythermalcomfort, and it now calls the function of its two-node model, which gives the same SET
 (*The function of the SET*, in section 4.9.2 of :doc:`4_detailed use`). In a parametric simulation of

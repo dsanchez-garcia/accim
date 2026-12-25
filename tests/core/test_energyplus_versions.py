@@ -27,6 +27,7 @@ accim 1.0.0 renamed addAccis to AddAccis (add_accis_to_idf for IDF objects) and 
 arguments that follow PEP 8; the old names still work (see test_deprecation.py).
 """
 import builtins
+import collections
 import os
 import platform
 import re
@@ -200,9 +201,10 @@ def test_addaccis_prompt_accepts_26_2(monkeypatch):
 def test_add_accis_to_idf_accepts_26_x(monkeypatch, idd_version, energyplus_version):
     monkeypatch.setattr(accis, 'AccimModel', _stub_accim_model)
 
+    # (a model without objects: add_accis_to_idf looks at its EMS programs and its thermostats before AccimModel)
     with pytest.raises(_Reached):
-        accis.add_accis_to_idf(SimpleNamespace(idd_version=idd_version), energyplus_version=energyplus_version,
-                               verbose=False, **FIRST_STAGE_ARGS)
+        accis.add_accis_to_idf(SimpleNamespace(idd_version=idd_version, idfobjects=collections.defaultdict(list)),
+                               energyplus_version=energyplus_version, verbose=False, **FIRST_STAGE_ARGS)
 
 
 def test_add_accis_to_idf_rejects_unlisted_version(monkeypatch):

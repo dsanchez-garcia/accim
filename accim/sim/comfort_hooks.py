@@ -63,10 +63,19 @@ The setpoints of the standard effective temperature (SET), proposal A6, work in 
 (``pythermalcomfort.models.set_tmp``, :func:`standard_effective_temperature`) is the heating and the cooling setpoints
 of the SET. With the metabolic rate, the clothing insulation and the air speed of the hook, they depend on the relative
 humidity of the zone only, so the hook can calculate them for each relative humidity when it is made and interpolate
-them (``method='table'``, the default, which does not calculate the SET in the callbacks of EnergyPlus), or calculate
-them by bisection in each timestep and report the SET of each zone (``method='bisection'``); with either method, the
-hook reports the hours in which a setpoint of a zone is at a limit of the range of the bisection
-(``SETsaturated_<zone>``) and warns of them after the simulation, as that of the ATHB. ``set_tmp`` is compiled by
+them (``method='table'``, the default, which calculates no setpoint in the callbacks of EnergyPlus), or calculate
+them by bisection in each timestep (``method='bisection'``); with either method, the hook reports the SET of each
+zone (``SET_<zone>``: one SET for each zone and timestep; since 2026-12-23, and with ``method='bisection'`` only
+before), the setpoints of the SET themselves (``SET Heating Setpoint_<zone>`` and ``SET Cooling Setpoint_<zone>``,
+°C of SET, since 2026-12-23: the outputs of the index and of its setpoints, as those of the setpoints based on the
+PMV of :mod:`accim.sim.pmv_index`, ``PMV_<zone>`` and ``PMV Heating Setpoint_<zone>``), the inputs of the SET of each
+zone as it used them (``SET Input Air Temperature_<zone>``, ``SET Input Mean Radiant Temperature_<zone>``, ``SET Input
+Air Speed_<zone>``, ``SET Input Relative Humidity_<zone>``, ``SET Input Metabolic Rate_<zone>``, ``SET Input Clothing
+Insulation_<zone>`` and ``SET Input Posture_<zone>``; since 2026-12-23, :func:`set_input_outputs`: with them, the
+results of a simulation have all the data of the SET of each zone, and :func:`standard_effective_temperature` of the
+inputs of a timestep is its ``SET_<zone>``) and the hours in
+which a setpoint of a zone is at a limit of the range of the bisection
+(``SETsaturated_<zone>``), and warns of them after the simulation, as that of the ATHB. ``set_tmp`` is compiled by
 numba: in the development environment of accim 1.2.0 (Python 3.14.3, numba 0.68.1, pythermalcomfort 4.8.1, EnergyPlus
 25.1), its first call in a process stopped it with an access violation when the library of the API of EnergyPlus had
 been loaded in the process before (in a callback of the API, or before the simulation), and worked when it was made
@@ -149,7 +158,9 @@ __all__ = [
     'PmvSetpointHook',
     'SET_HEATING_WARNING_TEMPERATURE',
     'SET_METHODS',
+    'SET_INPUT_OUTPUTS',
     'SET_SATURATED',
+    'SET_SETPOINT_OUTPUTS',
     'SET_TEMPERATURE_RANGE',
     'SUN2026_COMFORT_MODES',
     'SUN2026_EXTRAPOLATED_TSV_LIMITS',
@@ -181,6 +192,7 @@ __all__ = [
     'people_inputs',
     'pmv_hook_zone_outputs',
     'relative_air_speed',
+    'set_input_outputs',
     'set_of_results',
     'set_zone_outputs',
     'standard_effective_temperature',
@@ -219,18 +231,47 @@ _SUMMED_OUTPUTS = {ATHB_SATURATED: 'H'}
 #: is calculated without the limits of the inputs of pythermalcomfort.
 SET_TEMPERATURE_RANGE = (10.0, 40.0)
 #: The methods of the setpoints of the SET (:class:`SetSetpointHook`): 'table' (the setpoints of each relative humidity,
-#: calculated when the hook is made and interpolated) and 'bisection' (calculated in each timestep, with the output of
-#: the SET of each zone)
+#: calculated when the hook is made and interpolated) and 'bisection' (calculated in each timestep). With either one,
+#: the hook reports the SET of each zone (since 2026-12-23; with 'bisection' only, before)
 SET_METHODS = ('table', 'bisection')
 #: The EMS sensors that apply_set_setpoints adds to each zone: its relative humidity (the setpoints of the SET depend on
-#: it) and its mean air and mean radiant temperatures (the SET of the zone, with method='bisection')
+#: it) and its mean air and mean radiant temperatures (the SET of the zone)
 _SET_SENSORS = {
     'SET_MAT': 'Zone Mean Air Temperature',
     'SET_MRT': 'Zone Mean Radiant Temperature',
     'SET_RH': 'Zone Air Relative Humidity',
 }
-#: The EMS output variables of each zone with method='bisection': prefix -> units
+#: The EMS output variable of each zone with its SET, averaged (with either method since 2026-12-23): prefix -> units
 _SET_OUTPUTS: Dict[str, str] = {'SET': 'C'}
+#: The EMS output variables of each zone with the setpoints of the SET of its hook (°C of SET), averaged (since
+#: 2026-12-23): those whose temperatures the hook gives to the ACCIS, the two numbers of ``apply_set_setpoints`` or
+#: those of the comfort mode of comfort standard 24. They are named as the outputs of the setpoints based on the PMV
+#: (``PMV Heating Setpoint_<zone>`` beside ``PMV_<zone>``, :func:`accim.sim.pmv_index.zone_outputs`): output (without
+#: ``_<zone>``) -> the prefix of its EMS global variable, which cannot have spaces (heating, then cooling)
+SET_SETPOINT_OUTPUTS: Dict[str, str] = {'SET Heating Setpoint': 'SET_H_SP', 'SET Cooling Setpoint': 'SET_C_SP'}
+#: The EMS output variables of each zone with the inputs of its SET as the hook used them, averaged (since
+#: 2026-12-23; the entry of ``TODO.md`` of that day on the data of the causal comfort zone in the ESO file), in the
+#: order of the arguments of :func:`standard_effective_temperature`: the mean air temperature and the mean radiant
+#: temperature that its sensors read (``SET_MAT_<zone>``, that of the previous timestep, and ``SET_MRT_<zone>``, that
+#: of the timestep itself), the air speed, the relative humidity that its sensor read, the metabolic rate and the
+#: clothing insulation of the occupants (those of the hook or of the People object of the zone; with
+#: ``air_speed_heating``, the air speed of the two with which the SET of the zone was calculated), and their posture
+#: (1, 'sitting'; 2, 'standing': the numbers with which a model keeps ``position``). The hook sets the seven with
+#: ``SET_<zone>``, in the timesteps in which it calculates it, so they are the inputs of the SET that the model
+#: reports in every timestep: in those in which the hook calculates no SET of the zone (an activity level of 0, for
+#: instance), all of them keep their values, as ``SET_<zone>`` does, and they are 0 until the first one of each
+#: environment. (``HookRH_<zone>``, the relative humidity that the hook reads in every timestep, which the models of
+#: every hook report, is the same number in the timesteps with a SET, and not in the others.) Output (without
+#: ``_<zone>``) -> (the prefix of its EMS global variable, units)
+SET_INPUT_OUTPUTS: Dict[str, Tuple[str, str]] = {
+    'SET Input Air Temperature': ('SETin_MAT', 'C'),
+    'SET Input Mean Radiant Temperature': ('SETin_MRT', 'C'),
+    'SET Input Air Speed': ('SETin_Vel', 'm/s'),
+    'SET Input Relative Humidity': ('SETin_RH', '%'),
+    'SET Input Metabolic Rate': ('SETin_Met', 'met'),
+    'SET Input Clothing Insulation': ('SETin_Clo', 'clo'),
+    'SET Input Posture': ('SETin_Posture', ''),
+}
 #: The summed EMS output variable of each zone of the hooks of the SET with the hours in which a setpoint is at a limit
 #: of ``temperature_range`` (the SET of the setpoint is out of the range: finding A4-1 of v04, task A6 of the review of
 #: accim 1.2.0), as ``ATHB_saturated`` of the hook of the ATHB; without '_' after SET, since Table averages the columns
@@ -819,36 +860,52 @@ def _model_zones(building, what: str, prefixes: Sequence[str], running_mean: boo
 
 
 def _add_hook_objects(building, keys: Dict[str, str], sensors: Dict[str, str], outputs: Dict[str, str],
-                      output_frequencies: Sequence[str], summed: Optional[Dict[str, str]] = None) -> None:
+                      output_frequencies: Sequence[str], summed: Optional[Dict[str, str]] = None,
+                      named: Optional[Dict[str, Tuple[str, str]]] = None) -> None:
     """Add to each zone the EMS sensors of a hook, and its global variables and averaged EMS output variables (and the
     summed ones of ``summed``, prefix -> units), with Output:Variable objects at the frequencies given, and the EMS
     objects with which the hook gives its setpoints to the ACCIS
     (:func:`accim.sim.ems.hook_setpoints.set_hook_setpoints_code`). Among those variables and outputs, that of the
     relative humidity that the hook reads in each timestep (``HookRH_<zone>``, %, since accim 1.2.0: see
-    :mod:`accim.sim.ems.hook_setpoints`)."""
+    :mod:`accim.sim.ems.hook_setpoints`).
+
+    The outputs of ``outputs`` and ``summed`` have the name of their EMS global variable, ``<prefix>_<zone>``. Those of
+    ``named`` (output -> (prefix of its global variable, units), averaged; since 2026-12-23) have a name of their own,
+    ``<output>_<zone>``, which can have spaces (the setpoints of the SET and the inputs of the SET as the hook used
+    them, :data:`SET_SETPOINT_OUTPUTS` and :data:`SET_INPUT_OUTPUTS`); they come after those of ``outputs``."""
     from accim.sim.ems.hook_setpoints import set_hook_setpoints_code
 
-    kinds = [(prefix, units, 'Averaged') for prefix, units in outputs.items()]
-    kinds += [(prefix, units, 'Summed') for prefix, units in (summed or {}).items()]
+    # (output, EMS global variable, units, type of data), without the zone
+    kinds = [(prefix, prefix, units, 'Averaged') for prefix, units in outputs.items()]
+    kinds += [(output, prefix, units, 'Averaged') for output, (prefix, units) in (named or {}).items()]
+    kinds += [(prefix, prefix, units, 'Summed') for prefix, units in (summed or {}).items()]
     # The last one, so that the other variables and outputs of each zone keep their order
-    kinds += [(HUMIDITY_PREFIX.rstrip('_'), '%', 'Averaged')]
+    kinds += [(HUMIDITY_PREFIX.rstrip('_'), HUMIDITY_PREFIX.rstrip('_'), '%', 'Averaged')]
     for zone, key in keys.items():
         for prefix, variable in sensors.items():
             building.newidfobject('EnergyManagementSystem:Sensor', Name=f'{prefix}_{zone}',
                                   OutputVariable_or_OutputMeter_Index_Key_Name=key,
                                   OutputVariable_or_OutputMeter_Name=variable)
-        names = [f'{prefix}_{zone}' for prefix, _, _ in kinds]
+        names = [f'{variable}_{zone}' for _, variable, _, _ in kinds]
         if names:
             building.newidfobject('EnergyManagementSystem:GlobalVariable',
                                   **{f'Erl_Variable_{n}_Name': name for n, name in enumerate(names, start=1)})
-        for prefix, units, kind in kinds:
-            name = f'{prefix}_{zone}'
-            building.newidfobject('EnergyManagementSystem:OutputVariable', Name=name, EMS_Variable_Name=name,
-                                  Type_of_Data_in_Variable=kind, Update_Frequency='ZoneTimestep', Units=units)
+        for output, variable, units, kind in kinds:
+            name = f'{output}_{zone}'
+            building.newidfobject('EnergyManagementSystem:OutputVariable', Name=name,
+                                  EMS_Variable_Name=f'{variable}_{zone}', Type_of_Data_in_Variable=kind,
+                                  Update_Frequency='ZoneTimestep', Units=units)
             for frequency in output_frequencies:
                 building.newidfobject('Output:Variable', Key_Value='*', Variable_Name=name,
                                       Reporting_Frequency=str(frequency).capitalize(), Schedule_Name='')
     set_hook_setpoints_code(building, list(keys))
+
+
+def _set_named_outputs() -> Dict[str, Tuple[str, str]]:
+    """The outputs of the hooks of the SET whose names are not those of their EMS global variables, as
+    :func:`_add_hook_objects` takes them (``named``): the setpoints of the SET (:data:`SET_SETPOINT_OUTPUTS`, in °C of
+    SET) and, after them, the inputs of the SET as the hook used them (:data:`SET_INPUT_OUTPUTS`)."""
+    return {**{output: (prefix, 'C') for output, prefix in SET_SETPOINT_OUTPUTS.items()}, **SET_INPUT_OUTPUTS}
 
 
 def apply_athb_setpoints(building, athb_cooling_setpoint: float = 0.5, athb_heating_setpoint: float = -0.5,
@@ -918,9 +975,23 @@ def zone_outputs(zone: str) -> List[str]:
 
 
 def set_zone_outputs(zone: str) -> List[str]:
-    """The names of the outputs of the hook of the SET of a zone (:func:`apply_set_setpoints`): ``SET_<zone>`` (with
-    ``method='bisection'``) and ``SETsaturated_<zone>``."""
-    return [f'{prefix}_{zone}' for prefix in (*_SET_OUTPUTS, *_SET_SUMMED_OUTPUTS)]
+    """The names of the outputs of the hook of the SET of a zone (:func:`apply_set_setpoints`, with either method):
+    its SET (``SET_<zone>``), the setpoints of the SET (``SET Heating Setpoint_<zone>`` and ``SET Cooling
+    Setpoint_<zone>``, :data:`SET_SETPOINT_OUTPUTS`) and its hours with a setpoint at a limit of the range
+    (``SETsaturated_<zone>``)."""
+    return [f'{prefix}_{zone}' for prefix in (*_SET_OUTPUTS, *SET_SETPOINT_OUTPUTS, *_SET_SUMMED_OUTPUTS)]
+
+
+def set_input_outputs(zone: str) -> List[str]:
+    """The names of the outputs of a zone with the inputs of its SET as the hook of the SET used them
+    (:func:`apply_set_setpoints` and :func:`apply_sun2026_setpoints`, since 2026-12-23; :data:`SET_INPUT_OUTPUTS`), in
+    the order of the arguments of :func:`standard_effective_temperature`: ``SET Input Air Temperature_<zone>`` and
+    ``SET Input Mean Radiant Temperature_<zone>`` (°C), ``SET Input Air Speed_<zone>`` (m/s), ``SET Input Relative
+    Humidity_<zone>`` (%), ``SET Input Metabolic Rate_<zone>`` (met), ``SET Input Clothing Insulation_<zone>`` (clo)
+    and ``SET Input Posture_<zone>`` (1, 'sitting'; 2, 'standing'). With their values of a timestep, that function
+    gives ``SET_<zone>`` again (where the posture is 0, the hook has not calculated the SET of the zone yet, and all
+    of them are 0)."""
+    return [f'{output}_{zone}' for output in SET_INPUT_OUTPUTS]
 
 
 # The standard effective temperature (SET), proposal A6 -------------------------------------------------------------
@@ -1146,29 +1217,46 @@ def _choose_set_function():
     return _set_tmp_set
 
 
-def _occupant_set(hook, air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo,
-                  position: str):
+def _occupant_set_and_air_speed(hook, air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met,
+                                clo, position: str):
     """The SET of the occupants of a zone (°C, a number or an array) for a hook of the SET
-    (:class:`SetSetpointHook`; the index of the hook, with the hooks of other indices): that of
-    :func:`standard_effective_temperature` with their air speed, or, with
+    (:class:`SetSetpointHook`; the index of the hook, with the hooks of other indices), and the air speed (m/s) with
+    which it is calculated: the SET of :func:`standard_effective_temperature` with their air speed, or, with
     ``air_speed_heating``, that of the occupants who have the air speed of their fans only when they need it: the SET
     with the air speed of the heating setpoint (:meth:`SetSetpointHook.heating_air_speed`) while it is not above the
-    cooling setpoint of the SET of the hook, and the SET with ``air_speed``, that of the fans, when it is."""
+    cooling setpoint of the SET of the hook, and the SET with ``air_speed``, that of the fans, when it is.
+
+    :return: (the SET, the air speed of that SET): numbers, or arrays for arrays (the air speed, as it was given
+        without ``air_speed_heating``).
+    """
     if hook.air_speed_heating is None:
         # The index of the hook: the SET, or that of the hooks of other indices (the PMV of PmvSetpointHook)
-        return hook._index(air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo, position)
+        return (hook._index(air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo,
+                            position), air_speed)
     import numpy as np
 
+    still = hook.heating_air_speed(air_speed)
     without_fans = np.asarray(standard_effective_temperature(
-        air_temperature, mean_radiant_temperature, hook.heating_air_speed(air_speed), relative_humidity, met, clo,
-        position), dtype=float)
+        air_temperature, mean_radiant_temperature, still, relative_humidity, met, clo, position), dtype=float)
     warm = without_fans > hook.set_cooling_setpoint
     result = without_fans
+    speed = np.broadcast_to(np.asarray(still, dtype=float), without_fans.shape)
     if warm.any():
         with_fans = np.asarray(standard_effective_temperature(
             air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo, position), dtype=float)
         result = np.where(warm, with_fans, without_fans)
-    return float(result) if result.ndim == 0 else result
+        speed = np.where(warm, air_speed, still)
+    if result.ndim == 0:
+        return float(result), float(speed)
+    return result, speed
+
+
+def _occupant_set(hook, air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo,
+                  position: str):
+    """The SET of the occupants of a zone (°C, a number or an array) for a hook of the SET: that of
+    :func:`_occupant_set_and_air_speed`, without the air speed."""
+    return _occupant_set_and_air_speed(hook, air_temperature, mean_radiant_temperature, air_speed, relative_humidity,
+                                       met, clo, position)[0]
 
 
 class SetSetpointHook:
@@ -1190,30 +1278,61 @@ class SetSetpointHook:
     With ``method``:
 
     - ``'table'`` (the default): the setpoints of each relative humidity from 0 to 100 % (every 1 %) are calculated when
-      the hook is made, and interpolated linearly in each timestep (:meth:`setpoints_of_humidity`), so pythermalcomfort
-      does not run in the callbacks of EnergyPlus (0.04 s to make the hook since 2026-12-10, when accim calculates
+      the hook is made, and interpolated linearly in each timestep (:meth:`setpoints_of_humidity`), so no setpoint is
+      calculated in the callbacks of EnergyPlus (0.04 s to make the hook since 2026-12-10, when accim calculates
       the SET with the function of the two-node model of pythermalcomfort, :func:`standard_effective_temperature`,
       and 0.25 s with ``set_tmp``; besides the 3 to 4 s of the first SET of a process, those of importing
       pythermalcomfort).
     - ``'bisection'``: the setpoints are calculated by bisection in each timestep (about ten SET for each zone: with
       ``tr_mode='zone'`` and a tolerance of 0.05 K, 13 SET of two temperatures, which take 0.4 ms for each zone and
       timestep since 2026-12-10 and took 3.0 ms until then, with ``set_tmp`` and the bisection with arrays of numpy:
-      :func:`standard_effective_temperature` and :func:`_bisect`), and the
-      SET of each zone, from the values of its sensors ``SET_MAT_<zone>``, ``SET_MRT_<zone>`` and ``SET_RH_<zone>``
-      (its mean air temperature of the previous timestep, its relative humidity of the last system timestep of the
-      previous timestep, and the mean radiant temperature that EnergyPlus has calculated for the timestep itself:
-      measured on 2026-11-12 and 2026-11-19, ``tests/core/test_people_set_inputs.py``), is the global variable
-      ``SET_<zone>``, which EnergyPlus reports.
-      ``set_tmp`` of pythermalcomfort is compiled by numba: in the development
-      environment of accim 1.2.0 (Python 3.14.3, numba 0.68.1, pythermalcomfort 4.8.1, EnergyPlus 25.1), its first
-      call in a process stopped it with an access violation (exit code -1073741819) when the library of the API of
-      EnergyPlus had been loaded in the process before, inside a callback or not, and worked when it was made before
-      loading the library, after which it also works in the callbacks (the review of 1.2.0 ran it inside the callbacks
-      with Python 3.12 and numba 0.68.1 without such a call; with NUMBA_DISABLE_JIT=1, pythermalcomfort 4.8.1 fails).
-      So :func:`accim.sim.energyplus_api.run_simulation` calls :meth:`prepare` in the process of the simulation before
-      it loads the library. The first call compiles the functions of pythermalcomfort the first time (16 s with an
-      empty cache of numba in that environment: 13.6 s to import pythermalcomfort and 2.3 s for the first SET; 7 s in
-      that of the review), which numba keeps in its cache on disk for the next processes.
+      :func:`standard_effective_temperature` and :func:`_bisect`).
+
+    With either method, the hook reports in each timestep (the outputs of the index and of its setpoints, as those of
+    the setpoints based on the PMV of :mod:`accim.sim.pmv_index`):
+
+    - the SET of each zone, the global variable ``SET_<zone>``, which EnergyPlus reports: one SET of numbers for each
+      zone and timestep (:meth:`zone_set`; two with ``air_speed_heating``, in the timesteps in which the zone is
+      warm), from the values of its sensors ``SET_MAT_<zone>``, ``SET_MRT_<zone>`` and
+      ``SET_RH_<zone>`` (its mean air temperature of the previous timestep, its relative humidity of the last system
+      timestep of the previous timestep, and the mean radiant temperature that EnergyPlus has calculated for the
+      timestep itself: measured on 2026-11-12 and 2026-11-19, ``tests/core/test_people_set_inputs.py``), with the
+      inputs of the occupants of the hook. With ``method='table'``, since 2026-12-23 (until then, the hook did not
+      calculate the SET in the callbacks with it, and that of the zones was calculated after the simulation,
+      :func:`set_of_results`); the mean radiant temperature is that of the zone also with ``tr_mode='equal_air'``;
+    - the setpoints of the SET, ``SET Heating Setpoint_<zone>`` and ``SET Cooling Setpoint_<zone>`` (°C of SET, the
+      global variables ``SET_H_SP_<zone>`` and ``SET_C_SP_<zone>``, :data:`SET_SETPOINT_OUTPUTS`; since 2026-12-23):
+      ``set_heating_setpoint`` and ``set_cooling_setpoint``, the same numbers in every timestep in which the hook
+      runs, so that the results of a simulation have the SET of each zone and the band within which the hook keeps it
+      (the setpoints of the operative temperature whose SET they are, which change with the humidity and the other
+      inputs, are the outputs of the setpoints of the zone of the ACCIS, ``Adaptive Heating Setpoint
+      Temperature_<zone>``...);
+    - the inputs of the SET of each zone as the hook used them (:data:`SET_INPUT_OUTPUTS`, :func:`set_input_outputs`;
+      since 2026-12-23): ``SET Input Air Temperature_<zone>`` and ``SET Input Mean Radiant Temperature_<zone>`` (°C:
+      those that its sensors read), ``SET Input Air Speed_<zone>`` (m/s), ``SET Input Relative Humidity_<zone>`` (%:
+      that which its sensor read), ``SET Input Metabolic Rate_<zone>`` (met) and ``SET Input Clothing
+      Insulation_<zone>`` (clo), those of the hook or those that it read from the People object of the zone (with
+      ``air_speed_heating``, the air speed of the two with which the SET of the zone was calculated), and ``SET Input
+      Posture_<zone>`` (1, 'sitting'; 2, 'standing'). The hook sets the seven with ``SET_<zone>``, so
+      :func:`standard_effective_temperature` of the outputs of a timestep is the SET of the zone that the model
+      reports in it (the same number in the simulations measured on 2026-12-23; at hourly frequency the outputs are
+      means, and the SET of the means is not the mean of the SET). In the timesteps in which the hook calculates no
+      SET of the zone (without the value of a sensor, or with an activity level or a clothing insulation of the
+      dynamic model of 0), the seven keep their values, as ``SET_<zone>`` does, and until the first SET of each
+      environment they are 0 (the posture too, which is 1 or 2 afterwards). ``HookRH_<zone>``, the relative humidity
+      that the hook reads in every timestep (:mod:`accim.sim.ems.hook_setpoints`), is not one of them: it changes
+      in the timesteps without a SET too.
+
+    ``set_tmp`` of pythermalcomfort is compiled by numba: in the development
+    environment of accim 1.2.0 (Python 3.14.3, numba 0.68.1, pythermalcomfort 4.8.1, EnergyPlus 25.1), its first
+    call in a process stopped it with an access violation (exit code -1073741819) when the library of the API of
+    EnergyPlus had been loaded in the process before, inside a callback or not, and worked when it was made before
+    loading the library, after which it also works in the callbacks (the review of 1.2.0 ran it inside the callbacks
+    with Python 3.12 and numba 0.68.1 without such a call; with NUMBA_DISABLE_JIT=1, pythermalcomfort 4.8.1 fails).
+    So :func:`accim.sim.energyplus_api.run_simulation` calls :meth:`prepare` in the process of the simulation before
+    it loads the library. The first call compiles the functions of pythermalcomfort the first time (16 s with an
+    empty cache of numba in that environment: 13.6 s to import pythermalcomfort and 2.3 s for the first SET; 7 s in
+    that of the review), which numba keeps in its cache on disk for the next processes.
 
     With ``method='bisection'`` (task F1 of block F), the inputs can also be those of the zones in each timestep:
 
@@ -1315,6 +1434,13 @@ class SetSetpointHook:
     #: (:class:`PmvSetpointHook`)
     _index_output = 'SET'
     _saturated_output = SET_SATURATED
+    #: The prefixes of the EMS global variables of each zone with the setpoints of the index of the hook (heating,
+    #: cooling), which it reports in each timestep (:data:`SET_SETPOINT_OUTPUTS`, since 2026-12-23); None for the
+    #: hooks that report none (:class:`PmvSetpointHook`)
+    _setpoint_variables: Optional[Tuple[str, str]] = tuple(SET_SETPOINT_OUTPUTS.values())
+    #: Whether the hook reports the inputs of the index of each zone as it used them (:data:`SET_INPUT_OUTPUTS`, since
+    #: 2026-12-23): those of the SET, in the models of the hooks of the SET
+    _reports_inputs = True
     #: The kind of the hook in the arguments that its model keeps (the argument ``kind`` of
     #: :mod:`accim.sim.ems.hook_arguments`): 1, the hook of the SET; 2, that of comfort standard 24
     #: (:class:`Sun2026SetpointHook`); 3, that of the ATHB (:class:`AthbSetpointHook`); 4, that of the PMV
@@ -1511,19 +1637,24 @@ class SetSetpointHook:
         function with which it calculates the others (:func:`standard_effective_temperature`). The inputs that the
         hook reads from the
         People objects are 1.1 met, 0.5 clo and 0.1 m/s in these calls (numba compiles the functions for the types of
-        their arguments, not for their values). With ``method='table'``, it calculates nothing. It also resets
+        their arguments, not for their values). With ``method='table'``, it calculates the SET with numbers only,
+        that of the SET of each zone, which the hook reports with either method (since 2026-12-23; nothing, before:
+        the table is calculated when the hook is made, which can be in another process: a hook given as an object to
+        a simulation in another process, ``run_ep(backend='api', hooks=[hook])``, imports pythermalcomfort there
+        since then, some 2 s; the hook made from the arguments that the model keeps did already). It also resets
         :attr:`saturated_hours`.
         """
         self.saturated_hours = {}
-        if self.method != 'bisection':
-            return
-        import numpy as np
-
         met = 1.1 if self.met is None else self.met
         clo = 0.5 if self.clo is None else self.clo
         air_speed = 0.1 if self.air_speed is None else self.air_speed
         position = self.posture(met)
+        # The SET of each zone (zone_set), with either method; with air_speed_heating, also with numbers
         standard_effective_temperature(25.0, 25.0, air_speed, 50.0, met, clo, position)
+        if self.method != 'bisection':
+            return
+        import numpy as np
+
         temperatures = np.array([24.0, 26.0])
         standard_effective_temperature(temperatures, temperatures, air_speed, 50.0, met, clo, position)
         standard_effective_temperature(temperatures, 25.0, air_speed, 50.0, met, clo, position)
@@ -1686,6 +1817,24 @@ class SetSetpointHook:
         return _occupant_set(self, air_temperature, mean_radiant_temperature, air_speed, relative_humidity, met, clo,
                              self.posture(met))
 
+    def _set_with_its_inputs(self, controller, zone: str, air: float, radiant: float, humidity: float,
+                             met: Optional[float], clo: Optional[float], air_speed: Optional[float]) -> float:
+        """The SET of a zone in a timestep (:meth:`zone_set`), once the hook has reported the inputs with which it
+        calculates it (:data:`SET_INPUT_OUTPUTS`, since 2026-12-23), in the order of the arguments of
+        :func:`standard_effective_temperature`: the mean air temperature and the mean radiant temperature that its
+        sensors read, the air speed (with ``air_speed_heating``, that of the two with which this SET is calculated),
+        the relative humidity that its sensor read, the metabolic rate and the clothing insulation of its occupants,
+        and their posture, as a number (1, 'sitting'; 2, 'standing'). That function of them is this SET. They are set
+        here only, with the SET: in the timesteps without the SET of the zone, the seven keep their values, as it
+        does."""
+        met, clo, air_speed = self._inputs(met, clo, air_speed)
+        position = self.posture(met)
+        value, speed = _occupant_set_and_air_speed(self, air, radiant, air_speed, humidity, met, clo, position)
+        numbers = (air, radiant, speed, humidity, met, clo, _KEPT_CODES['position'][position])
+        for (prefix, _), number in zip(SET_INPUT_OUTPUTS.values(), numbers):
+            controller.set(f'{prefix}_{zone}', number)
+        return value
+
     def _clothing(self, controller, zone: str) -> Optional[float]:
         """The clothing insulation of the People object of a zone in a timestep (see the class), or None if its sensor
         has no value yet (the clothing insulation of the dynamic model is 0 until EnergyPlus calculates it)."""
@@ -1736,6 +1885,12 @@ class SetSetpointHook:
             return
         _check_before_programs(self, controller)
         for zone in self.zones:
+            if self._setpoint_variables is not None:
+                # The setpoints of the SET of the hook, in every timestep in which it runs (also in those in which it
+                # gives no setpoints of the operative temperature: they are averaged outputs, and numbers of the hook)
+                for prefix, value in zip(self._setpoint_variables,
+                                         (self.set_heating_setpoint, self.set_cooling_setpoint)):
+                    controller.set(f'{prefix}_{zone}', value)
             humidity = controller.get(f'SET_RH_{zone}')
             # The relative humidity that the hook read, with which verify_accim_simulation calculates its setpoints
             # again (0: none)
@@ -1756,14 +1911,18 @@ class SetSetpointHook:
             _give_setpoints(controller, zone, heating, cooling)
             self._saturation(controller, zone, self.saturated(heating, cooling))
             self._given(controller, zone, heating, cooling)
-            if self.method == 'bisection':
-                air = controller.get(f'SET_MAT_{zone}')
-                if air is not None and radiant is not None:
-                    value = self.zone_set(air, radiant, humidity, met, clo, air_speed)
-                    controller.set(f'{self._index_output}_{zone}', value)
-                    self._report(controller, zone, value)
+            # The index of the zone (its SET), with either method since 2026-12-23: one SET of numbers for each zone
+            # and timestep, with the values of its sensors
+            air = controller.get(f'SET_MAT_{zone}')
+            if air is not None and radiant is not None:
+                if self._reports_inputs:
+                    value = self._set_with_its_inputs(controller, zone, air, radiant, humidity, met, clo, air_speed)
                 else:
-                    self._skipped(controller, zone)
+                    value = self.zone_set(air, radiant, humidity, met, clo, air_speed)
+                controller.set(f'{self._index_output}_{zone}', value)
+                self._report(controller, zone, value)
+            else:
+                self._skipped(controller, zone)
 
 
 def causal_tsv(set_value):
@@ -1855,7 +2014,9 @@ class Sun2026SetpointHook(SetSetpointHook):
     the zones and, by default, the mean radiant temperature of each zone (``tr_mode='zone'``, decision 4 of the author
     of 2026-11-10); :func:`apply_sun2026_setpoints` prepares the model and returns it.
 
-    Besides the SET of each zone (``SET_<zone>``), it sets in each timestep the causal TSV of the zone
+    Besides the SET of each zone (``SET_<zone>``) and the setpoints of the SET of its comfort mode (``SET Heating
+    Setpoint_<zone>`` and ``SET Cooling Setpoint_<zone>``, as :class:`SetSetpointHook`: the limits of the band of TSV
+    in comfort mode 1), it sets in each timestep the causal TSV of the zone
     (``TSV_causal_<zone>``, :func:`causal_tsv` of its SET) and its occupied hours with the SET within the band of TSV
     ±tsv_limit (``HoursInCausalBand_<zone>``: the length of the timestep in hours, ZoneTimeStep, if the zone is
     occupied, the sensor ``Occ_count_<zone>`` of the ACCIS, and its SET is within the band, and 0 otherwise; as the hour
@@ -2166,7 +2327,11 @@ def add_people_input_outputs(building, output_frequencies: Optional[Sequence[str
       EnergyPlus reports for the People objects with the Fanger, Pierce or KSU model.
 
     The outputs that the model requests already (with their key or '*') are not requested again.
-    :func:`accim.sim.people.add_thermal_comfort_outputs` calls it with ``occupant_inputs=True``.
+    :func:`accim.sim.people.add_thermal_comfort_outputs` calls it with ``occupant_inputs=True``. They are the outputs
+    of EnergyPlus of each row, for the simulations of any model; the models of the hooks of the SET report, besides,
+    the inputs of the SET of each zone as the hook used them in each timestep (since 2026-12-23:
+    :func:`set_input_outputs`, with the metabolic rate in met), from which ``SET_<zone>`` is calculated again without
+    this function.
 
     :param building: The model (eppy), changed in place.
     :param output_frequencies: The reporting frequencies of the outputs ('timestep', 'hourly'...); None (the default)
@@ -2253,9 +2418,15 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
     Its zones get the EMS sensors ``SET_MAT_<zone>``, ``SET_MRT_<zone>`` and ``SET_RH_<zone>`` (mean air temperature, mean
     radiant temperature and relative humidity), the outputs of these variables of EnergyPlus (*Zone Mean Air
     Temperature*, *Zone Mean Radiant Temperature* and *Zone Air Relative Humidity*, with which :func:`set_of_results`
-    calculates the SET of the zones after the simulation), with ``method='bisection'`` the global variable and output
-    ``SET_<zone>`` (the SET of the zone, averaged), with either method the global variable and output
-    ``SETsaturated_<zone>`` (the hours in which a setpoint is at a limit of ``temperature_range``, summed) and
+    calculates the SET of the zones after the simulation), and, with either method, the global variables and outputs
+    ``SET_<zone>`` (the SET of the zone, averaged; with ``method='table'`` since 2026-12-23), ``SET Heating
+    Setpoint_<zone>`` and ``SET Cooling Setpoint_<zone>`` (the setpoints of the SET, °C of SET, averaged: the global
+    variables ``SET_H_SP_<zone>`` and ``SET_C_SP_<zone>``, since 2026-12-23; :func:`set_zone_outputs`),
+    ``SETsaturated_<zone>`` (the hours in which a setpoint is at a limit of ``temperature_range``, summed), the
+    inputs of the SET of the zone as the hook uses them (``SET Input Air Temperature_<zone>``, ``SET Input Mean
+    Radiant Temperature_<zone>``, ``SET Input Air Speed_<zone>``, ``SET Input Relative Humidity_<zone>``, ``SET Input
+    Metabolic Rate_<zone>``, ``SET Input Clothing Insulation_<zone>`` and ``SET Input Posture_<zone>``, averaged, since
+    2026-12-23: :data:`SET_INPUT_OUTPUTS`, :func:`set_input_outputs`) and
     ``HookRH_<zone>`` (the relative humidity that the hook reads in each timestep, %, averaged: see
     :func:`apply_athb_setpoints`), and the
     program ``ApplyHookSetpoints_<zone>`` with which the hook gives its setpoints to the ACCIS
@@ -2274,8 +2445,8 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
     read (*Zone Thermal Comfort Clothing Value*) only with them, and stops before the simulation otherwise (finding A3
     of the self-audit of 2026-11-11). The model must be simulated with the backend of the Python API and the hook
     (``run_ep(backend='api')``, which makes the hook of each model from the arguments that it keeps; or
-    ``run_ep(backend='api', hooks=[hook])``): without it, its setpoints are those of the ACCIS (and ``SET_<zone>`` is
-    0), unless the model has the fallback of the EMS.
+    ``run_ep(backend='api', hooks=[hook])``): without it, its setpoints are those of the ACCIS (and ``SET_<zone>`` and
+    the outputs of the setpoints of the SET are 0), unless the model has the fallback of the EMS.
 
     With ``ems_fallback`` (since 2026-12-10; as that of comfort standard 24 of :func:`apply_sun2026_setpoints`), the
     model also gets a feedback in the EMS on the SET of the previous timestep that EnergyPlus calculates
@@ -2287,7 +2458,8 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
     the Pierce model of EnergyPlus and that of pythermalcomfort (small up to about 1.05 met, and about 1 K of SET at
     1.2 met: section 4.9.2 of the detailed use); the setpoint far from the zone is an extrapolation with
     ``ems_slope`` (the measurement against the hook is in :mod:`accim.sim.ems.set_feedback`). ``SET_<zone>`` is then
-    the SET of EnergyPlus of the previous timestep. The SET of EnergyPlus is that of the schedules of the People
+    the SET of EnergyPlus of the previous timestep, and the feedback sets the outputs of the setpoints of the SET, as
+    the hook does. The SET of EnergyPlus is that of the schedules of the People
     objects and of the conditions of each zone, so the fallback is for the hook that reads them: it needs ``met``,
     ``clo`` and ``air_speed`` None (:func:`accim.sim.apmv.set_pmv_input_parameters` sets those schedules),
     ``method='bisection'``, ``tr_mode='zone'`` and no ``air_speed_heating``. With the hook (the backend of the API),
@@ -2363,8 +2535,9 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
         # It raises its errors before changing anything
         add_thermal_comfort_model(building, 'Pierce')
     frequencies = _output_frequencies(building, output_frequencies)
-    _add_hook_objects(building, keys, _SET_SENSORS, _SET_OUTPUTS if method == 'bisection' else {}, frequencies,
-                      summed=_SET_SUMMED_OUTPUTS)
+    # The SET of each zone and the setpoints of the SET, with either method (since 2026-12-23)
+    _add_hook_objects(building, keys, _SET_SENSORS, _SET_OUTPUTS, frequencies, summed=_SET_SUMMED_OUTPUTS,
+                      named=_set_named_outputs())
     _add_people_sensors(building, people, needed)
     _add_zone_output_variables(building, keys, _SET_ZONE_VARIABLES, frequencies)
     if ems_fallback:
@@ -2377,7 +2550,8 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
         _add_zone_output_variables(building, occupants, [PIERCE_SET_OUTPUT], frequencies)
         set_set_feedback_code(building, occupants, hook.set_heating_setpoint, hook.set_cooling_setpoint, None,
                               ems_relaxation, ems_slope, hook.temperature_range, None, None,
-                              activity_prefix=_PEOPLE_SENSORS['activity'])
+                              activity_prefix=_PEOPLE_SENSORS['activity'],
+                              setpoint_prefixes=tuple(SET_SETPOINT_OUTPUTS.values()))
     # The model keeps the arguments of its hook, with which it can be made again (hook_from_model), with those of the
     # feedback, which modify_set_setpoints writes again with them
     _keep_arguments(building, hook, ems_fallback=1 if ems_fallback else None, ems_relaxation=ems_relaxation,
@@ -2387,9 +2561,11 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
 
 def sun2026_zone_outputs(zone: str) -> List[str]:
     """The names of the outputs of comfort standard 24 of a zone (:func:`apply_sun2026_setpoints`): its SET, its causal
-    TSV, its occupied hours within the band of TSV and its hours with a setpoint at a limit of the range of the
-    bisection."""
-    return [f'{prefix}_{zone}' for prefix in (*_SET_OUTPUTS, *_SUN2026_OUTPUTS, _SUN2026_HOURS, *_SET_SUMMED_OUTPUTS)]
+    TSV, the setpoints of the SET of its comfort mode (``SET Heating Setpoint_<zone>`` and ``SET Cooling
+    Setpoint_<zone>``, :data:`SET_SETPOINT_OUTPUTS`), its occupied hours within the band of TSV and its hours with a
+    setpoint at a limit of the range of the bisection."""
+    return [f'{prefix}_{zone}' for prefix in (*_SET_OUTPUTS, *_SUN2026_OUTPUTS, *SET_SETPOINT_OUTPUTS, _SUN2026_HOURS,
+                                              *_SET_SUMMED_OUTPUTS)]
 
 
 def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80, tsv_limit: Optional[float] = None,
@@ -2416,7 +2592,11 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
     clothing insulation and air speed of the schedules of its People object (with its Clothing Insulation Calculation
     Method, which :func:`accim.sim.people.set_clothing_method` sets: a schedule or the dynamic clothing model of ASHRAE
     55; the fans are those of the air velocity schedule). Its zones get the objects of :func:`apply_set_setpoints` with
-    ``method='bisection'`` and the inputs of the People objects (with ``SETsaturated_<zone>``), the outputs
+    ``method='bisection'`` and the inputs of the People objects (with ``SETsaturated_<zone>``, and, since 2026-12-23,
+    with the setpoints of the SET of the comfort mode, ``SET Heating Setpoint_<zone>`` and ``SET Cooling
+    Setpoint_<zone>``, and with the inputs of the SET of the zone as the hook uses them, ``SET Input Air
+    Temperature_<zone>``... (:func:`set_input_outputs`), beside the SET of the zone, ``SET_<zone>``: the data of the
+    causal comfort zone, in the results of the simulations with the hook), the outputs
     ``TSV_causal_<zone>`` (averaged) and ``HoursInCausalBand_<zone>`` (summed, hours) of the hook
     (:func:`sun2026_zone_outputs`), and the People objects get
     the Pierce model (:func:`accim.sim.people.add_thermal_comfort_model`) and the output of its SET,
@@ -2503,7 +2683,7 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
     add_thermal_comfort_model(building, 'Pierce')
     frequencies = _output_frequencies(building, output_frequencies)
     _add_hook_objects(building, keys, _SET_SENSORS, {**_SET_OUTPUTS, **_SUN2026_OUTPUTS}, frequencies,
-                      summed={_SUN2026_HOURS: 'H', **_SET_SUMMED_OUTPUTS})
+                      summed={_SUN2026_HOURS: 'H', **_SET_SUMMED_OUTPUTS}, named=_set_named_outputs())
     _add_people_sensors(building, people, needed)
     _add_zone_output_variables(building, keys, _SET_ZONE_VARIABLES, frequencies)
     occupants = {zone: values['occupants'] for zone, values in people.items()}
@@ -2512,7 +2692,8 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
         # The feedback skips the timesteps with an activity level of 0 or less, as the hook (finding A5)
         set_set_feedback_code(building, occupants, hook.set_heating_setpoint, hook.set_cooling_setpoint, hook.band,
                               ems_relaxation, ems_slope, hook.temperature_range, SUN2026_TSV_SLOPE,
-                              SUN2026_TSV_INTERCEPT, activity_prefix=_PEOPLE_SENSORS['activity'])
+                              SUN2026_TSV_INTERCEPT, activity_prefix=_PEOPLE_SENSORS['activity'],
+                              setpoint_prefixes=tuple(SET_SETPOINT_OUTPUTS.values()))
     # The model keeps the arguments of its hook (hook_from_model), with those of the feedback, which
     # modify_set_setpoints writes again with them
     _keep_arguments(building, hook, ems_fallback=1 if ems_fallback else None, ems_relaxation=ems_relaxation,
@@ -2858,8 +3039,11 @@ def _kept_feedback(building, hook: SetSetpointHook, values: Mapping[str, Any]) -
     with the range of a hook and the relaxation and the slope kept in the model: with comfort standard 24, with the
     setpoints of the SET and the band of its hook; with the setpoints of :func:`apply_set_setpoints`, with those that
     the model keeps (``values``: those of the hook are not them while :func:`modify_set_setpoints` changes them one at
-    a time without its check), and without the outputs of the causal TSV."""
+    a time without its check), and without the outputs of the causal TSV. The feedback sets the outputs of the
+    setpoints of the SET (:data:`SET_SETPOINT_OUTPUTS`, since 2026-12-23) in the models that have them: one prepared
+    before keeps its programs without those lines."""
     from accim.sim.ems.set_feedback import PIERCE_SENSOR_PREFIX, feedback_zones, set_set_feedback_code
+    from accim.sim.ems.setpoint_limits import _declared
 
     sensors = {str(s.Name).upper(): s for s in building.idfobjects['EnergyManagementSystem:Sensor']}
     occupants: Dict[str, str] = {}
@@ -2878,9 +3062,13 @@ def _kept_feedback(building, hook: SetSetpointHook, values: Mapping[str, Any]) -
     else:
         setpoints = (_kept_value(values, 'set_heating_setpoint'), _kept_value(values, 'set_cooling_setpoint'))
         causal = (None, None, None)
+    prefixes = tuple(SET_SETPOINT_OUTPUTS.values())
+    declared = _declared(building)
+    reported = all(f'{prefix}_{zone}'.upper() in declared for zone in occupants for prefix in prefixes)
     set_set_feedback_code(building, occupants, setpoints[0], setpoints[1], causal[0],
                           _kept_value(values, 'ems_relaxation'), _kept_value(values, 'ems_slope'),
-                          hook.temperature_range, causal[1], causal[2], activity_prefix=_PEOPLE_SENSORS['activity'])
+                          hook.temperature_range, causal[1], causal[2], activity_prefix=_PEOPLE_SENSORS['activity'],
+                          setpoint_prefixes=prefixes if reported else None)
 
 
 def _set_hook_standard_inputs(building, hook: 'Sun2026SetpointHook') -> None:
@@ -3267,6 +3455,10 @@ class PmvSetpointHook(SetSetpointHook):
 
     _index_output = 'HookPMV'
     _saturated_output = 'HookPMVsaturated'
+    #: Its models have no outputs of the setpoints of its index, nor of its inputs (those of the SET are of its hooks
+    #: only)
+    _setpoint_variables = None
+    _reports_inputs = False
     #: The kind of the hook in the arguments that its model keeps (:attr:`SetSetpointHook.kept_kind`)
     kept_kind = 4
     _hook_name = 'the hook of the PMV'
@@ -3519,8 +3711,8 @@ def set_of_results(results, hook: SetSetpointHook, keys: Optional[Dict[str, str]
     accim 1.2.0): :func:`standard_effective_temperature` of the outputs *Zone Mean Air Temperature*, *Zone Mean Radiant
     Temperature* and *Zone Air Relative Humidity* of each zone (those that :func:`apply_set_setpoints` requests), with
     the metabolic rate, clothing insulation, air speed and posture of the hook. The outputs of each row are those of the
-    timestep or hour (means), so this SET is that of the row, while the output ``SET_<zone>`` of the hook with
-    ``method='bisection'`` is that of the values that its sensors read: the mean air temperature of the previous
+    timestep or hour (means), so this SET is that of the row, while the output ``SET_<zone>`` of the hook (with either
+    method since 2026-12-23) is that of the values that its sensors read: the mean air temperature of the previous
     timestep, the relative humidity of its last system timestep, and the mean radiant temperature of the timestep
     itself (with them, this function gives the output of the hook; with those of each row, 0.105 and 0.113 K away on
     average and 0.95 and 1.33 K at most in a week of July of the sample model with comfort standard 24, measured on
@@ -3569,7 +3761,7 @@ def set_of_results(results, hook: SetSetpointHook, keys: Optional[Dict[str, str]
         raise ValueError(f'The hook reads {needed} from the People objects of the zones in each timestep: give the '
                          f'schedules of the People objects of the zones {without} (people, as '
                          f'accim.sim.comfort_hooks.people_inputs(building) gives them), whose outputs the results must '
-                         f"have; or take its SET from the output SET_<zone> (method='bisection').")
+                         f"have; or take its SET from the output SET_<zone> of the hook.")
     if not isinstance(results, pd.DataFrame):
         results = pd.read_csv(results)
     keys = dict(keys or hook.keys or {})

@@ -13,6 +13,13 @@ The setpoints of the indices derived from the PMV (:mod:`accim.sim.pmv_index`, a
   (``<index> Heating Setpoint_<zone>``...), the hour counters (``Comfortable Hours_<zone>``...) and, with
   ``report_ppd_weighted_hours``, the PPD-weighted hours of Method C of CEN/TR 16798-2 (``PPD Weighted Hours_<zone>``,
   :data:`accim.sim.pmv_index.PPD_WEIGHTED_HOURS_OUTPUTS`), which Table names ``<zone>_PPD Weighted Hours (h)``;
+- in mixed mode (:mod:`accim.sim.pmv_mixed_mode`), the ventilation setpoint of the index
+  (``<index> Ventilation Setpoint_<zone>``, which Table names ``<zone>_Ventilation Setpoint (<index>)``) and the
+  opening factor that the EMS gives to the windows of the zone (``Window Opening Factor_<zone>``,
+  ``<zone>_Window Opening Factor``), averaged over time; the hours with the windows open
+  (``Ventilation Hours_<zone>``) have the name of those of the ACCIS, and Table takes them as those
+  (``<zone>_Ventilation Hours (h)``); what the EMS read in each timestep (``... Read by the EMS_<zone>``) keeps its
+  EMS names, as in the models of the ACCIS;
 - the PMV setpoints of the thermal comfort thermostats, the schedules ``PMV_H_SP_<zone>`` and ``PMV_C_SP_<zone>``;
 - the mean air temperature of the zones (``Zone Mean Air Temperature``), with the other outputs of the comfort of the
   zones;
@@ -29,11 +36,15 @@ block and building values (:func:`zone_columns`).
 from functools import lru_cache
 from typing import Callable, Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
-__all__ = ['MEAN_AIR_TEMPERATURE', 'averaged_outputs', 'comfort_hours', 'metabolic_correction_columns',
-           'metabolic_correction_suffixes', 'power_outputs', 'standard_outputs', 'zone_columns']
+__all__ = ['MEAN_AIR_TEMPERATURE', 'MIXED_MODE_OPENING_FACTOR', 'averaged_outputs', 'comfort_hours',
+           'metabolic_correction_columns', 'metabolic_correction_suffixes', 'power_outputs', 'standard_outputs',
+           'zone_columns']
 
 #: The mean air temperature of the zones, which the setpoints based on the PMV report
 MEAN_AIR_TEMPERATURE = 'Zone Mean Air Temperature'
+#: The opening factor that the EMS gives to the windows of each zone in mixed mode (:mod:`accim.sim.pmv_mixed_mode`),
+#: which keeps its name in Table
+MIXED_MODE_OPENING_FACTOR = 'Window Opening Factor'
 #: The names in Table of the schedules of the PMV setpoints of the thermostats (heating and cooling)
 _THERMOSTAT_SETPOINTS = ('Thermostat Heating Setpoint (PMV)', 'Thermostat Cooling Setpoint (PMV)')
 
@@ -73,6 +84,10 @@ def _zone_outputs() -> Dict[str, Tuple[str, bool, bool]]:
         for output, (_, units, data_type) in zone_outputs(pmv_index, ppd_weighted_hours=True).items():
             name = _table_name(pmv_index, output, units)
             outputs[output] = (name, data_type == 'Averaged', bool(name))
+        # Those of mixed mode: the ventilation setpoint of the index, named as its other setpoints, and the opening
+        # factor of the windows of the zone
+        outputs[f'{pmv_index.name} Ventilation Setpoint'] = (f'Ventilation Setpoint ({pmv_index.name})', True, True)
+    outputs[MIXED_MODE_OPENING_FACTOR] = (MIXED_MODE_OPENING_FACTOR, True, True)
     for output, units in METABOLIC_CORRECTION_OUTPUTS:
         outputs[output] = (f'{output} (W/person)' if units == 'W' else output, True, False)
     return outputs

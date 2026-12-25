@@ -43,6 +43,9 @@ CASES = {
     'set_fallback_hook': ('apply_set_setpoints', dict(set_cooling_setpoint=27, set_heating_setpoint=21,
                                                       method='bisection', tr_mode='zone', ems_fallback=True), {}),
     'pmv': ('apply_pmv_hook_setpoints', {}, {}),
+    # Comfort standard 24 with no activity of the occupants at night, in which its hook gives no setpoints and
+    # calculates no SET (the review of 2026-12-23: the inputs of the SET that the model reports in those timesteps)
+    'sun2026_nights': ('apply_sun2026_setpoints', {}, dict(night_without_activity=True)),
     # The first model without the global variable and the outputs of the relative humidity that the hook reads, as
     # the models prepared before accim reported it
     'athb_old': ('apply_athb_setpoints', {}, dict(frequencies=('timestep', 'hourly'), humidity_output=False)),
@@ -54,15 +57,23 @@ CASES = {
                                                  tr_mode='zone', ems_fallback=True), {}),
 }
 WITHOUT_HOOK = ('no_hook', 'fallback', 'set_fallback')
+#: The checks of the inputs of the SET that the hooks of the SET report (accim.sim.comfort_hooks.SET_INPUT_OUTPUTS),
+#: named after their EMS variables
+SET_INPUT_CHECKS = ['Check4_SETin_Clo', 'Check4_SETin_MAT', 'Check4_SETin_MRT', 'Check4_SETin_Met',
+                    'Check4_SETin_Posture', 'Check4_SETin_RH', 'Check4_SETin_Vel']
 #: The outputs of each hook that check 4 compares, besides the setpoints of the zones
 HOOK_CHECKS = {
     'athb': ['Check4_ATHB_PMV', 'Check4_ATHB_clo', 'Check4_ATHB_met', 'Check4_ATHB_saturated'],
     'athb_people': ['Check4_ATHB_PMV', 'Check4_ATHB_clo', 'Check4_ATHB_met', 'Check4_ATHB_saturated'],
-    'set_table': ['Check4_SETsaturated'],
-    'set_zone': ['Check4_SET', 'Check4_SETsaturated'],
-    'sun2026': ['Check4_HoursInCausalBand', 'Check4_SET', 'Check4_SETsaturated', 'Check4_TSV_causal'],
-    'fallback_hook': ['Check4_HoursInCausalBand', 'Check4_SET', 'Check4_SETsaturated', 'Check4_TSV_causal'],
-    'set_fallback_hook': ['Check4_SET', 'Check4_SETsaturated'],
+    # The SET of the zones (with the table too, since 2026-12-23), the setpoints of the SET, whose checks are named
+    # after their EMS variables, and the inputs of the SET as the hook used them (both since that day)
+    'set_table': ['Check4_SET', 'Check4_SET_C_SP', 'Check4_SET_H_SP', 'Check4_SETsaturated'] + SET_INPUT_CHECKS,
+    'set_zone': ['Check4_SET', 'Check4_SET_C_SP', 'Check4_SET_H_SP', 'Check4_SETsaturated'] + SET_INPUT_CHECKS,
+    'sun2026': ['Check4_HoursInCausalBand', 'Check4_SET', 'Check4_SET_C_SP', 'Check4_SET_H_SP', 'Check4_SETsaturated',
+                'Check4_TSV_causal'] + SET_INPUT_CHECKS,
+    'fallback_hook': ['Check4_HoursInCausalBand', 'Check4_SET', 'Check4_SET_C_SP', 'Check4_SET_H_SP',
+                      'Check4_SETsaturated', 'Check4_TSV_causal'] + SET_INPUT_CHECKS,
+    'set_fallback_hook': ['Check4_SET', 'Check4_SET_C_SP', 'Check4_SET_H_SP', 'Check4_SETsaturated'] + SET_INPUT_CHECKS,
     'pmv': ['Check4_HookPMV', 'Check4_HookPMVsaturated'],
 }
 SETPOINT_CHECKS = ['Check4_ACST', 'Check4_ACSTnoTol', 'Check4_AHST', 'Check4_AHSTnoTol', 'Check4_ComfTemp']
@@ -81,10 +92,12 @@ def _without_humidity_output(idf):
             idf.removeidfobject(output)
 
 
-def _model(folder, name, apply, arguments, frequencies=('timestep',), humidity_output=True, **accis):
+def _model(folder, name, apply, arguments, frequencies=('timestep',), humidity_output=True,
+           night_without_activity=False, **accis):
     """The sample model with the ACCIS (full air-conditioning) for 15 and 16 July, with the outputs at the frequencies
     given, prepared for the setpoints of a hook, with the outputs of the inputs of the occupants; saved as
-    ``<name>.idf``. The other arguments are those of :func:`accim.sim.accis.modify_accis`."""
+    ``<name>.idf``. With ``night_without_activity``, the activity level of its People objects is 0 from 20 to 7 h. The
+    other arguments are those of :func:`accim.sim.accis.modify_accis`."""
     from accim.sim.accis import add_accis_to_idf, load_idf, modify_accis
 
     work = folder / 'work'
@@ -101,6 +114,12 @@ def _model(folder, name, apply, arguments, frequencies=('timestep',), humidity_o
                          setpoint_type='temperature', verbose=False)
         if accis:
             modify_accis(idf, **accis)
+        if night_without_activity:
+            idf.newidfobject('Schedule:Compact', Name='Activity by day', Schedule_Type_Limits_Name='',
+                             Field_1='Through: 12/31', Field_2='For: AllDays', Field_3='Until: 07:00', Field_4='0',
+                             Field_5='Until: 20:00', Field_6='115', Field_7='Until: 24:00', Field_8='0')
+            for people in idf.idfobjects['People']:
+                people.Activity_Level_Schedule_Name = 'Activity by day'
         getattr(ch, apply)(idf, **arguments)
         ch.add_people_input_outputs(idf, list(frequencies))
     if not humidity_output:
@@ -187,9 +206,10 @@ def test_check_4_calculates_the_setpoints_of_the_hook_again(simulations, capsys,
         assert sorted(checked) == sorted(SETPOINT_CHECKS + HOOK_CHECKS[name])
         for check, (mismatches, timesteps) in checked.items():
             # The outputs that depend on the mean air temperature are not checked in the first timestep, whose sensor
-            # read that of the timestep before the run period
+            # read that of the timestep before the run period: among the inputs of the SET that its hooks report, the
+            # temperatures of the zone and the air speed (which depends on the SET with air_speed_heating)
             first = check in ('Check4_ATHB_PMV', 'Check4_SET', 'Check4_HookPMV', 'Check4_TSV_causal',
-                              'Check4_HoursInCausalBand')
+                              'Check4_HoursInCausalBand', 'Check4_SETin_MAT', 'Check4_SETin_MRT', 'Check4_SETin_Vel')
             assert (mismatches, timesteps) == (0, STEPS - 1 if first else STEPS), check
     assert not any('not checked' in line for line in lines)
 
@@ -215,6 +235,103 @@ def test_the_simulations_of_check_4_have_what_they_are_for(simulations):
     for name in WITHOUT_HOOK:
         _, data = _outputs(simulations, name)
         assert not _column(data['Timestep'], 'EMS:HookRH_Block1_Zone1').any()
+
+
+@needs_energyplus
+@pytest.mark.parametrize('name', ['sun2026', 'fallback_hook', 'set_table', 'set_zone', 'set_fallback_hook'])
+def test_the_eso_file_has_the_data_of_the_set_of_each_zone(simulations, name):
+    # The entry of TODO.md of 2026-12-23 (the data of the causal comfort zone in the ESO file): with the hook, the ESO
+    # file of a model of the setpoints of the SET (comfort standard 24 among them) has, for each zone, every input of
+    # the SET as the hook used it, the SET and its two setpoints, without another function; and the SET of those
+    # inputs alone is SET_<zone> in every timestep of the run period, the first one too
+    building, data = _outputs(simulations, name)
+    frame = data['Timestep']
+    assert len(frame) == STEPS
+    hook = ch.hook_from_model(building)
+    posture = {1.0: 'sitting', 2.0: 'standing'}
+    for zone in ZONES:
+        names = ch.set_input_outputs(zone)
+        assert names == [f'SET Input {name}_{zone}' for name in (
+            'Air Temperature', 'Mean Radiant Temperature', 'Air Speed', 'Relative Humidity', 'Metabolic Rate',
+            'Clothing Insulation', 'Posture')]
+        inputs = [_column(frame, f'EMS:{output}') for output in names]
+        # The relative humidity of those inputs is that which the hook read in each timestep (these hooks calculate
+        # the SET of their zones in every timestep)
+        np.testing.assert_array_equal(inputs[3], _column(frame, f'EMS:HookRH_{zone}'))
+        reported = _column(frame, f'EMS:SET_{zone}')
+        again = [ch.standard_effective_temperature(*(float(values[row]) for values in inputs[:-1]),
+                                                   posture[float(inputs[-1][row])]) for row in range(STEPS)]
+        np.testing.assert_allclose(reported, again, rtol=0, atol=1e-9)
+        assert 15 < reported.min() < reported.max() < 40
+        # The inputs: the temperatures of the zone and its humidity change, and the occupants are those of the hook
+        # (its numbers, with the table) or those of the People objects of the sample model (1.06 met, sitting)
+        air, radiant, speed, humidity, met, clo, sitting = inputs
+        assert np.ptp(air) > 1 and np.ptp(radiant) > 1 and np.ptp(humidity) > 5 and set(sitting) == {1.0}
+        if name == 'set_table':
+            assert (set(speed), set(met), set(clo)) == ({0.1}, {1.1}, {0.5})
+        else:
+            assert 1.0 < met.min() <= met.max() < 1.1 and 0.1 < speed.min() <= speed.max() < 0.2
+        # The setpoints of the SET on their own scale: the two numbers of the hook in every timestep
+        for output, value in zip(ch.SET_SETPOINT_OUTPUTS, (hook.set_heating_setpoint, hook.set_cooling_setpoint)):
+            np.testing.assert_allclose(_column(frame, f'EMS:{output}_{zone}'), value, rtol=0, atol=1e-9)
+    # A model of the hook of the PMV has none of them, but the relative humidity that its hook read
+    _, data = _outputs(simulations, 'pmv')
+    names = [str(column[1]) for column in data['Timestep'].columns if str(column[0]).upper() == 'EMS']
+    assert sorted(name for name in names if name.startswith('Hook') and 'PMV' not in name) == [
+        f'HookRH_{zone}' for zone in ZONES]
+    assert not [name for name in names if name.startswith('SET')]
+
+
+@needs_energyplus
+def test_the_inputs_of_the_set_in_the_timesteps_without_it(simulations, capsys):
+    # The review of 2026-12-23: with no activity of the occupants from 20 to 7 h, the hook of comfort standard 24 gives
+    # no setpoints and calculates no SET in those timesteps, in which SET_<zone> keeps its value (finding A5 of the
+    # self-audit of 2026-11-11). Its seven inputs keep theirs with it, the relative humidity too, so that the SET of
+    # the reported inputs is the reported SET in every timestep; the relative humidity that the hook read in each
+    # timestep is another output, HookRH_<zone>, which goes on changing
+    building, data = _outputs(simulations, 'sun2026_nights')
+    frame = data['Timestep']
+    posture = {1.0: 'sitting', 2.0: 'standing'}
+    for zone in ZONES:
+        key = zone.replace('_', ':').upper()
+        inputs = [_column(frame, f'EMS:{output}') for output in ch.set_input_outputs(zone)]
+        reported = _column(frame, f'EMS:SET_{zone}')
+        read = _column(frame, f'EMS:HookRH_{zone}')
+        [activity] = [frame[column].to_numpy(dtype=float) for column in frame.columns
+                      if str(column[0]).upper() == 'ACTIVITY BY DAY' and str(column[1]).upper() == 'SCHEDULE VALUE']
+        without = activity == 0
+        assert without.sum() == 2 * 11 * 6 and without[0]
+        # The SET of the reported inputs alone is the reported SET in every timestep, by day and by night: the run
+        # period begins at night, with the SET and the inputs of the last timestep with occupants of its warm-up days
+        again = [ch.standard_effective_temperature(*(float(values[row]) for values in inputs[:-1]),
+                                                   posture[float(inputs[-1][row])]) for row in range(STEPS)]
+        np.testing.assert_allclose(reported, again, rtol=0, atol=1e-9)
+        # By night, the SET and its seven inputs are those of the last timestep with a SET, while the relative
+        # humidity that the hook read changes; by day, the relative humidity of the inputs is the one that it read
+        kept = np.flatnonzero(without)[1:]
+        assert (reported[kept] == reported[kept - 1]).all()
+        for values in inputs:
+            assert (values[kept] == values[kept - 1]).all()
+        assert (read[kept] != read[kept - 1]).mean() > 0.9 and (read > 0).all()
+        day = np.flatnonzero(~without)
+        np.testing.assert_array_equal(inputs[3][day], read[day])
+        assert (reported[day][1:] != reported[day][:-1]).mean() > 0.9
+        assert (inputs[4] > 1.0).all() and set(inputs[6]) == {1.0}
+        # The setpoints of the SET are those of the hook in every timestep, by night too
+        hook = ch.hook_from_model(building)
+        for output, value in zip(ch.SET_SETPOINT_OUTPUTS, (hook.set_heating_setpoint, hook.set_cooling_setpoint)):
+            np.testing.assert_allclose(_column(frame, f'EMS:{output}_{zone}'), value, rtol=0, atol=1e-9)
+        # And the hours within the causal band are those of the timesteps with occupants
+        hours = _column(frame, f'EMS:HoursInCausalBand_{zone}')
+        assert not hours[without].any() and hours[~without].any(), key
+    # Check 4 calculates the hook again without a mismatch, in the timesteps in which it calculated the SET
+    result, lines = _verify(simulations, 'sun2026_nights', capsys)
+    assert result.empty, result.to_string()
+    for zone in ZONES:
+        checked = _checked(lines, zone)
+        assert set(SET_INPUT_CHECKS) | {'Check4_SET', 'Check4_SET_H_SP', 'Check4_SET_C_SP'} <= set(checked)
+        assert all(mismatches == 0 for mismatches, _ in checked.values())
+        assert 0 < checked['Check4_SETin_RH'][1] < STEPS and checked['Check4_SET_H_SP'][1] == STEPS
 
 
 @needs_energyplus
@@ -321,6 +438,18 @@ def test_check_4_finds_the_setpoints_that_are_not_those_of_the_hook(simulations)
     rows, _ = _setpoint_mismatches(building, {'Timestep': frame}, str(EPW), 1e-3)
     assert rows and {row['zone_or_window'] for row in rows} == {'Block1_Zone1'}
     assert {row['check'] for row in rows} >= {'Check4_ACST', 'Check4_AHST', 'Check4_SET'}
+    # The outputs of the setpoints of the SET (since 2026-12-23) against a model whose hook has another cooling
+    # setpoint of the SET: that output of each zone is not that of its hook in any timestep, and that of the heating
+    # setpoint of the SET and the SET of the zones, which do not depend on it, are
+    building, data = _outputs(simulations, 'set_table')
+    ch.modify_set_setpoints(building, set_cooling_setpoint=27.5)
+    rows, _ = _setpoint_mismatches(building, {'Timestep': data['Timestep']}, str(EPW), 1e-3)
+    checks = {row['check'] for row in rows}
+    assert 'Check4_SET_C_SP' in checks and not checks & {'Check4_SET_H_SP', 'Check4_SET', 'Check4_AHST'}
+    wrong = [row for row in rows if row['check'] == 'Check4_SET_C_SP']
+    assert len(wrong) == len(ZONES) * STEPS and {row['zone_or_window'] for row in wrong} == set(ZONES)
+    assert {(row['value_found'], row['value_expected']) for row in wrong} == {(27.0, 27.5)}
+    assert all('SET Cooling Setpoint_' in row['description'] for row in wrong)
 
 
 @needs_energyplus

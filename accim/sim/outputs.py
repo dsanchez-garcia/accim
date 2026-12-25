@@ -13,6 +13,9 @@ import pandas as pd
 from accim.sim.model import AccimModel
 
 __all__ = [
+    'HVAC_READING_OUTPUTS',
+    'HVAC_READING_OUTPUTS_EXISTING_HVAC',
+    'HVAC_READING_PROGRAM',
     'OUTPUT_DATAFRAME_COLUMNS',
     'add_detailed_outputs',
     'add_ems_debug_output',
@@ -21,6 +24,7 @@ __all__ = [
     'add_standard_outputs',
     'add_variable_dictionary',
     'enable_sizing_calculations',
+    'hvac_reading_variable',
     'output_variables_dataframe',
     'remove_duplicated_outputs',
     'remove_existing_outputs',
@@ -55,6 +59,22 @@ _SITE_OUTPUTS = ('Site Outdoor Air Drybulb Temperature', 'Site Wind Speed', 'Sit
 #: The outputs of the zones of the windows and doors that their EMS programs of mixed mode read (the sensors
 #: <window>_OutT and <window>_WindSpeed) and the standard outputs lack; output type 'detailed' adds them
 _WINDOW_PROGRAM_OUTPUTS = ('Zone Outdoor Air Drybulb Temperature', 'Zone Outdoor Air Wind Speed')
+#: What the EMS programs of mixed mode read of the HVAC system of each zone at the beginning of each timestep: the
+#: values of their sensors (``<zone>_CoolCoil`` and ``<zone>_HeatCoil`` with the VRF systems of accim,
+#: ``<zone>_LoadToSetpoint`` with the existing HVAC systems), which are those of the last system timestep of the
+#: previous timestep and not its means, which is what the outputs of the coils at timestep frequency are. Output type
+#: 'detailed' adds them as outputs of the EMS (``<name>_<zone>``, W), name -> suffix of the sensor: with them, check 2
+#: of verify_accim_simulation knows whether the EMS read the HVAC system of a zone as off.
+HVAC_READING_OUTPUTS = {'Cooling Coil Rate Read by the EMS': 'CoolCoil',
+                        'Heating Coil Rate Read by the EMS': 'HeatCoil'}
+HVAC_READING_OUTPUTS_EXISTING_HVAC = {'Load to Setpoint Read by the EMS': 'LoadToSetpoint'}
+#: The program that copies those sensors into EMS global variables (``<suffix>Read_<zone>``) when the programs of
+#: the ACCIS run, at the beginning of each timestep, and the outputs report the copies. Not the sensors themselves:
+#: EnergyPlus reads the sensors again at every calling point at which an EMS program runs, so in a model with a
+#: program of its own later in the timestep an output of a sensor has what the coil does in the timestep itself
+#: (measured on 2026-12-23 with EnergyPlus 25.1, by the second review of that day: 63 of 432 timesteps with another
+#: value, and none with the ACCIS alone).
+HVAC_READING_PROGRAM = 'ReadHVACSensors'
 _VRF_OUTPUTS = ('VRF Heat Pump Cooling Electricity Energy', 'VRF Heat Pump Heating Electricity Energy')
 #: The outputs of the backup ideal loads air systems (``existing_hvac_ideal_loads_backup``): the loads to the
 #: setpoints that the existing HVAC systems do not meet.
@@ -172,11 +192,81 @@ def _add_window_program_outputs(model: AccimModel, frequency: str) -> None:
                 _new_output(model, zone, variable, frequency)
 
 
+def hvac_reading_variable(zone: str, sensor: str) -> str:
+    """The EMS global variable with the copy of a sensor of the HVAC system of a zone (``CoolCoilRead_<zone>``...),
+    which the program :data:`HVAC_READING_PROGRAM` sets."""
+    return f'{sensor}Read_{zone}'
+
+
+def _add_hvac_reading_outputs(model: AccimModel, frequency: str) -> None:
+    """In mixed mode, what the EMS programs read of the HVAC system of each zone (:data:`HVAC_READING_OUTPUTS`, or
+    :data:`HVAC_READING_OUTPUTS_EXISTING_HVAC` with 'ex_mm'): the program :data:`HVAC_READING_PROGRAM`, which copies
+    the sensors at the beginning of each timestep, with its program calling manager and its global variables; an
+    output of the EMS of each copy; and its Output:Variable object.
+
+    Each of them is added if the model lacks it, so that a model with a part of them (objects of its own with these
+    names, or outputs of these names that report something else) ends with all of them: a program of that name gets
+    the lines that it lacks, and an output of the EMS of one of those names reports the copy. If the model runs that
+    program at another calling point too, the copies are not those of the beginning of the timestep: a warning."""
+    if not model.is_mixed_mode:
+        return
+    from accim.sim.ems.objects import _declared_global_variables, _new_global_variables
+    from accim.sim.ems.programs import add_program, set_program_lines
+
+    idf = model.idf
+    readings = HVAC_READING_OUTPUTS_EXISTING_HVAC if model.script_type == 'ex_mm' else HVAC_READING_OUTPUTS
+    lines = [f'set {hvac_reading_variable(zone, sensor)} = {zone}_{sensor}'
+             for zone in model.ems_names for sensor in readings.values()]
+    program = idf.getobject('EnergyManagementSystem:Program', HVAC_READING_PROGRAM)
+    if program is None:
+        add_program(idf, HVAC_READING_PROGRAM, lines)
+        model.log(f'Added - {HVAC_READING_PROGRAM} Program')
+    else:
+        present = [' '.join(str(line).split()) for line in program.fieldvalues[2:] if str(line).strip()]
+        missing = [line for line in lines if line.upper() not in {line.upper() for line in present}]
+        if missing:
+            set_program_lines(program, present + missing)
+    point = 'BeginTimestepBeforePredictor'
+    managers = idf.idfobjects['EnergyManagementSystem:ProgramCallingManager']
+    points = {str(manager.EnergyPlus_Model_Calling_Point).strip().upper() for manager in managers
+              if HVAC_READING_PROGRAM.upper() in {str(value).strip().upper() for value in manager.fieldvalues[3:]}}
+    if point.upper() not in points:
+        taken = {str(manager.Name).strip().upper() for manager in managers}
+        name = next(name for name in (HVAC_READING_PROGRAM, *(f'{HVAC_READING_PROGRAM}_{n}' for n in range(2, 1000)))
+                    if name.upper() not in taken)
+        idf.newidfobject('EnergyManagementSystem:ProgramCallingManager', Name=name,
+                         EnergyPlus_Model_Calling_Point=point, Program_Name_1=HVAC_READING_PROGRAM)
+    if points - {point.upper()}:
+        warnings.warn(f"The model runs the EMS program {HVAC_READING_PROGRAM} at another calling point too: the "
+                      f"outputs '... Read by the EMS_<zone>' are then not what the EMS programs of accim read at the "
+                      f"beginning of each timestep, and check 2 of verify_accim_simulation can report false "
+                      f"mismatches. Give that program of the model another name.", UserWarning, stacklevel=2)
+    declared = _declared_global_variables(idf)
+    for zone in model.ems_names:
+        _new_global_variables(model, [hvac_reading_variable(zone, sensor) for sensor in readings.values()], declared)
+    existing = _variables_of_frequency(model, frequency)
+    for zone in model.ems_names:
+        for name, sensor in readings.items():
+            output, copy = f'{name}_{zone}', hvac_reading_variable(zone, sensor)
+            variable = idf.getobject('EnergyManagementSystem:OutputVariable', output)
+            if variable is None:
+                idf.newidfobject('EnergyManagementSystem:OutputVariable', Name=output, EMS_Variable_Name=copy,
+                                 Type_of_Data_in_Variable='Averaged', Update_Frequency='ZoneTimestep',
+                                 EMS_Program_or_Subroutine_Name='', Units='W')
+                model.log(f'Added - {output} Output Variable')
+            elif str(variable.EMS_Variable_Name).strip().upper() != copy.upper():
+                # (as one of the sensor itself, which is not what the programs read in every model)
+                variable.EMS_Variable_Name = copy
+            if output not in existing:
+                _new_output(model, '*', output, frequency)
+
+
 def add_detailed_outputs(model: AccimModel, frequencies: Iterable[str]) -> None:
     """Add the opening factors of the windows and the ventilation air changes (after the standard outputs) and, in
     mixed mode, the outputs that the EMS programs of the windows read and the standard outputs lack
-    (:data:`_WINDOW_PROGRAM_OUTPUTS`, and the load to the setpoints with the existing HVAC systems): with them, check
-    2 of :func:`accim.utils.verify_accim_simulation` is exact."""
+    (:data:`_WINDOW_PROGRAM_OUTPUTS`, the load to the setpoints with the existing HVAC systems, and what the EMS
+    reads of the HVAC system of each zone, :data:`HVAC_READING_OUTPUTS`): with them, check 2 of
+    :func:`accim.utils.verify_accim_simulation` is exact."""
     for frequency in frequencies:
         frequency = frequency.capitalize()
         existing = _variables_of_frequency(model, frequency)
@@ -185,6 +275,7 @@ def add_detailed_outputs(model: AccimModel, frequencies: Iterable[str]) -> None:
                 _new_output(model, '*', variable, frequency)
         _add_scheduled_ventilation_outputs(model, frequency)
         _add_window_program_outputs(model, frequency)
+        _add_hvac_reading_outputs(model, frequency)
 
 
 def select_custom_outputs(model: AccimModel, input_function=None) -> None:

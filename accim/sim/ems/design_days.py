@@ -32,6 +32,13 @@ thermostats without occupants, whose systems EnergyPlus also sizes. The names of
 with a letter (a window named '3F South Win') begin with ``Win_`` or ``Vent_``, since EnergyPlus stops with such names
 of EMS variables; the sensor is ``DesignDay_2``... if the model has another EMS variable named ``DesignDay``.
 
+The mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`, ``mixed_mode=True`` after
+:func:`accim.sim.apmv.add_vrf_system`) takes the windows of an AirflowNetwork that it opens and closes away from the
+program, with their actuators, and closes them on the design days itself: two EMS actuators of a window would undo each
+other. The actuators of the flow rates of the natural ventilation objects stay (the mixed mode opens those objects
+through their schedules, and on the design days the flow is 0 with both), but for those of the instances that the model
+no longer has: the mixed mode replaces an object of a list of zones with one object per zone.
+
 The model is not changed otherwise. The EMS cannot close the windows and doors that an occupant ventilation control
 opens and closes (AirflowNetwork:OccupantVentilationControl, which overrides it; mixed mode removes these controls),
 and would release on the other days those that the EMS of the model actuates (EnergyPlus applies the actuators of a

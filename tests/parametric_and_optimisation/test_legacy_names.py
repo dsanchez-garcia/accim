@@ -27,6 +27,19 @@ PARAMETERS_WITHOUT_LEGACY_NAMES = {'expectancy_factor', 'clothing_insulation', '
                                    'custom_outdoor_metric', 'custom_alpha', 'custom_days', 'static_heating_setpoint',
                                    'static_cooling_setpoint', 'drift_mode', 'max_drift_rate', 'alpha_indoor',
                                    'delta_cool', 'delta_heat', 'initial_T_rm_in',
+                                   # The changeover from the cooling to the windows of mixed mode (2026-12-23)
+                                   'changeover_temp_diff', 'changeover_lock_time', 'changeover_trial_time',
+                                   'changeover_trial_tolerance', 'changeover_max_air_changes',
+                                   # Neither heating nor cooling while the windows are open (2026-12-24)
+                                   'hvac_off_with_windows_open',
+                                   # The mixed mode of the setpoints based on the PMV (2026-12-24; parameters types
+                                   # 'apmv setpoints' and 'epmv setpoints')
+                                   'pmv_mixed_mode', 'pmv_ventilation_setpoint_offset', 'pmv_min_outdoor_temp',
+                                   'pmv_max_wind_speed', 'pmv_opening_factor_max_temp_diff',
+                                   'pmv_opening_factor_min_temp_diff', 'pmv_min_opening_factor',
+                                   'pmv_changeover_temp_diff', 'pmv_changeover_lock_time',
+                                   'pmv_changeover_trial_time', 'pmv_changeover_trial_tolerance',
+                                   'pmv_changeover_max_air_changes',
                                    # The setpoints of the SET (parameters types 'set setpoints' and 'sun2026
                                    # setpoints')
                                    'set_cooling_setpoint', 'set_heating_setpoint', 'set_midpoint', 'set_band',

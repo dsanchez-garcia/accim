@@ -251,7 +251,7 @@ def test_energyplus_alone_writes_a_severe_error_without_the_hook(tmp_path, fallb
 def test_the_simulation_with_the_hook_has_no_severe_error(tmp_path, met):
     # met=None: that of the People objects, which is 0 in the timesteps in which the hook gives no setpoints
     from accim.sim import comfort_hooks
-    from accim.sim.energyplus_api import run_simulation
+    from accim.sim.energyplus_api import run_simulations
 
     def prepare(model):
         if met is None:
@@ -261,9 +261,14 @@ def test_the_simulation_with_the_hook_has_no_severe_error(tmp_path, met):
         return comfort_hooks.apply_athb_setpoints(model, met=met)
 
     _, path, hook = _prepared(tmp_path, prepare)
+    # In a process of its own, as the other tests that simulate with the API: run here, the library of the API of
+    # EnergyPlus stays in the process of pytest, and the first function that numba compiles or loads in a later test
+    # stops that process with an access violation (test_pierce_set.py, in the same process, from 2026-12-22 to
+    # 2026-12-23: the known conflict of accim.sim.energyplus_api.prepare_hooks)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        result = run_simulation(path, EPW, output_directory=tmp_path / 'api', before_programs=[hook])
+        [result] = run_simulations([(path, EPW, {'output_directory': tmp_path / 'api'})], processes=1,
+                                   before_programs=[hook])
     assert result.success, result.error
     [err] = (tmp_path / 'api').glob('*.err')
     assert SEVERE not in err.read_text(errors='replace')

@@ -1,4 +1,4 @@
-"""Golden master of the output IDFs of accim: 33 configurations of AddAccis, add_accis_to_idf, modify_accis,
+"""Golden master of the output IDFs of accim: 39 configurations of AddAccis, add_accis_to_idf, modify_accis,
 gen_outputs_df and the aPMV setpoints, compared object by object (in their order) with the outputs of accim 1.1.0
 (those of comfort standard 24, ``b23`` and ``b24``, with the outputs of 2026-12-10, when AddAccis got it).
 

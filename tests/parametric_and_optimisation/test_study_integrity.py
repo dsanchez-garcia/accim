@@ -156,6 +156,42 @@ def test_the_numbers_of_hours_are_added_up_and_the_ppd_is_averaged():
     assert ParametricSimulation._build_default_aggregation_map(list(columns)) == columns
 
 
+def test_what_the_ems_reads_and_the_opening_factors_are_averaged():
+    # Outputs of the EMS programs of accim that are not sums over time. They were added up until 2026-12-24: the load
+    # to the setpoints for its word "load", and the others for having no word that is known
+    columns = {
+        'EMS:Window Opening Factor_Block1_Zone1 [](Hourly)': 'mean',
+        'BLOCK1:ZONE1_WALL_2_0_0_0_0_0_WIN:AFN Surface Venting Window or Door Opening Factor [](Hourly)': 'mean',
+        'EMS:Wind Speed Read by the EMS_Block1_Zone1 [m/s](Hourly)': 'mean',
+        'EMS:Load to Setpoint Read by the EMS_Block1_Zone1 [W](Hourly)': 'mean',
+        'EMS:Cooling Coil Rate Read by the EMS_Block1_Zone1 [W](Hourly)': 'mean',
+        'EMS:Operative Temperature Read by the EMS_Block1_Zone1 [C](Hourly)': 'mean',
+        'BLOCK1:ZONE1:Zone Outdoor Air Wind Speed [m/s](Hourly)': 'mean',
+        'Environment:Site Wind Speed [m/s](Hourly)': 'mean',
+        'EMS:Zone Air Volume_Block1_Zone1 [m3](Hourly)': 'mean',
+        'EMS:Zone Floor Area_Block1_Zone1 [m2](Hourly)': 'mean',
+        'EMS:aPMV Ventilation Setpoint_Block1_Zone1 [](Hourly)': 'mean',
+        'ACST_SCH_BLOCK1_ZONE1:Schedule Value [](Hourly)': 'mean',
+        'VENT_SCH_FLOOR_1_ZONE:Schedule Value [](Hourly)': 'mean',
+        'EMS:Expectancy Factor_Block1_Zone1 [](Hourly)': 'mean',
+        'EMS:Metabolic Correction Factor_People Block1:Zone1 [](Hourly)': 'mean',
+        'EMS:Corrected Activity Level_People Block1:Zone1 [W](Hourly)': 'mean',
+        # ... and what is a sum over time is still added up: the hours with the windows open, the volumes of air
+        # of the ventilation and the loads that are energy
+        'EMS:Ventilation Hours_Block1_Zone1 [H](Hourly)': 'sum',
+        'BLOCK1:ZONE1:Zone Ventilation Standard Density Volume [m3](Hourly)': 'sum',
+        'BLOCK1:ZONE1:Zone Air System Sensible Cooling Energy [J](Hourly)': 'sum',
+        'Zone Predicted Sensible Load [arb](Hourly)': 'sum',
+    }
+
+    assert ParametricSimulation._build_default_aggregation_map(list(columns)) == columns
+    # The columns without a known word are still told of
+    with pytest.warns(UserWarning, match='unclassified numeric columns') as caught:
+        ParametricSimulation._build_default_aggregation_map(list(columns), warn_on_unclassified=True)
+    [message] = [str(warning.message) for warning in caught]
+    assert 'Zone Ventilation Standard Density Volume' in message and 'Opening Factor' not in message
+
+
 def test_a_new_run_discards_the_hourly_table_of_the_previous_one(tmp_path, monkeypatch):
     monkeypatch.setattr(main_module, '_run_single_evaluation_worker', _fake_worker)
     monkeypatch.setattr(pd.DataFrame, 'to_excel', lambda self, *args, **kwargs: None, raising=False)

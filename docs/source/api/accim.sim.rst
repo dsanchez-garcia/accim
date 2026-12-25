@@ -126,6 +126,14 @@ accim.sim.pmv\_index module
    :show-inheritance:
    :undoc-members:
 
+accim.sim.pmv\_mixed\_mode module
+---------------------------------
+
+.. automodule:: accim.sim.pmv_mixed_mode
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.preview module
 ------------------------
 

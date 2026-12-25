@@ -96,7 +96,8 @@ class AccimModel:
         HVAC object.
     :param name: The name of the model in the messages.
     :param ems_names_begin_with_zone: Whether the names of some EMS variables that the model gets begin with that of
-        their zone, as those of the ACCIS (the default); False for the setpoints based on the PMV (:mod:`accim.sim.apmv`).
+        their zone (or of their window), as those of the ACCIS (the default); False for the setpoints based on the PMV
+        (:mod:`accim.sim.apmv`) and their mixed mode (:mod:`accim.sim.pmv_mixed_mode`).
     :raises ValueError: If the model has no People or People:Instance objects, or its occupied zones cannot name their
         EMS objects (:meth:`_check_ems_names`).
     :ivar targets: The targets of the EMS (one per occupied zone).
@@ -309,9 +310,11 @@ class AccimModel:
                           f'they are only air-conditioned: accim cannot open their windows.', stacklevel=4)
 
     def _add_window(self, window: str, zone: str) -> None:
-        """Add a window or door that opens, with a name for the EMS objects that is valid and unique."""
+        """Add a window or door that opens, with a name for the EMS objects that is valid and unique. Its name must
+        begin with a letter where the names of its EMS objects begin with it (those of the ACCIS); in the mixed mode of
+        the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`), they end with it."""
         ems_name = sanitize_ems_name(window)
-        if not begins_as_ems_name(ems_name):
+        if getattr(self, '_names_begin_with_zone', True) and not begins_as_ems_name(ems_name):
             raise ValueError(
                 f'The EMS name {ems_name!r}, from the window or door {window!r} of the model {self.name}, does not '
                 f"begin with a letter (without accents). accim names EMS objects after it ('<name>_OpT'...; every "

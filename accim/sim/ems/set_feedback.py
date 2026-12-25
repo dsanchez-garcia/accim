@@ -73,6 +73,11 @@ standard of the zone, as without the hook, ``SETsaturated_<zone>`` and ``HoursIn
 The SET is that of the Pierce model of EnergyPlus, not that of pythermalcomfort of the hook: near 1 met, about 0.03 to
 0.11 K above it (E-F1, ``notes/decisions.md``, measured again on 2026-11-19), more at higher activity levels.
 
+Since 2026-12-23, it also sets the outputs of the setpoints of the SET of the zone (``SET Heating Setpoint_<zone>`` and
+``SET Cooling Setpoint_<zone>``, the EMS global variables ``SET_H_SP_<zone>`` and ``SET_C_SP_<zone>``:
+:data:`accim.sim.comfort_hooks.SET_SETPOINT_OUTPUTS`) to the two numbers of its estimates, in every timestep in which no
+hook ran, with the SET of the previous timestep or without it; with the hook, the hook sets them, to the same numbers.
+
 With the setpoints of ``apply_set_setpoints`` (since 2026-12-10), the setpoints of the SET of the feedback are the two
 numbers of the study, which the model keeps (``set_heating_setpoint`` and ``set_cooling_setpoint``,
 :mod:`accim.sim.ems.hook_arguments`), and the feedback sets ``SET_<zone>`` and ``SETsaturated_<zone>`` only: those
@@ -125,7 +130,7 @@ def _number(value: float) -> str:
 def program_lines(zone: str, heating_set: float, cooling_set: float, band: Optional[Tuple[float, float]],
                   relaxation: float, slope: float, temperature_range: Tuple[float, float],
                   tsv_slope: Optional[float], tsv_intercept: Optional[float],
-                  activity: Optional[str] = None) -> List[str]:
+                  activity: Optional[str] = None, setpoints: Optional[Tuple[str, str]] = None) -> List[str]:
     """The lines of the program SetSETFeedback_<zone> (see the module).
 
     :param heating_set: The heating setpoint of the SET (°C).
@@ -140,6 +145,10 @@ def program_lines(zone: str, heating_set: float, cooling_set: float, band: Optio
         ``band`` None).
     :param activity: The EMS sensor of the activity level of the People object of the zone, if the feedback skips the
         timesteps in which it is 0 or less, as the hook does (``SET_Act_<zone>``); None for none.
+    :param setpoints: The EMS global variables of the outputs of the setpoints of the SET of the zone, heating and
+        cooling (``SET_H_SP_<zone>`` and ``SET_C_SP_<zone>``, since 2026-12-23), which the program sets to
+        ``heating_set`` and ``cooling_set`` in every timestep in which no hook ran; None for none (the models
+        prepared before, which have not those outputs).
     """
     from accim.sim.ems.hook_setpoints import zone_variables
 
@@ -148,8 +157,12 @@ def program_lines(zone: str, heating_set: float, cooling_set: float, band: Optio
     saturated = f'SETsaturated_{zone}'
     hours = f'HoursInCausalBand_{zone}'
     low, high = (_number(value) for value in temperature_range)
-    lines = [f'if {flag} == 0',
-             f'if {pierce} > 0' + (f' && {activity} > 0' if activity else ''),
+    lines = [f'if {flag} == 0']
+    if setpoints is not None:
+        # The outputs of the setpoints of the SET: the numbers of the estimates below, with or without the SET of the
+        # previous timestep (averaged outputs)
+        lines += [f'set {setpoints[0]} = {_number(heating_set)}', f'set {setpoints[1]} = {_number(cooling_set)}']
+    lines += [f'if {pierce} > 0' + (f' && {activity} > 0' if activity else ''),
              f'set EstimateAHST = {zone}_OpT+({_number(heating_set)}-{pierce})/{_number(slope)}',
              f'set EstimateACST = {zone}_OpT+({_number(cooling_set)}-{pierce})/{_number(slope)}',
              # The first timestep of the environment with the SET (InitHookSetpoints sets them to 0): the estimates
@@ -210,7 +223,8 @@ def feedback_zones_of_file(path: Union[str, os.PathLike]) -> List[str]:
 def set_set_feedback_code(idf, people: Dict[str, str], heating_set: float, cooling_set: float,
                           band: Optional[Tuple[float, float]], relaxation: float, slope: float,
                           temperature_range: Tuple[float, float], tsv_slope: Optional[float],
-                          tsv_intercept: Optional[float], activity_prefix: Optional[str] = None) -> None:
+                          tsv_intercept: Optional[float], activity_prefix: Optional[str] = None,
+                          setpoint_prefixes: Optional[Tuple[str, str]] = None) -> None:
     """Add the feedback to the zones of a model prepared for the setpoints of the SET of a hook (with the objects of
     the hook and the Pierce model in its People objects: :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`, of
     comfort standard 24, or ``apply_set_setpoints``): the sensor of the SET of the Pierce model of each zone, its
@@ -224,6 +238,9 @@ def set_set_feedback_code(idf, people: Dict[str, str], heating_set: float, cooli
     :param activity_prefix: The prefix of the EMS sensors of the activity level of the People objects of the zones
         (``SET_Act``: the sensor of each zone is the prefix, '_' and the zone), whose timesteps with 0 or less the
         feedback skips; None for none.
+    :param setpoint_prefixes: The prefixes of the EMS global variables of the outputs of the setpoints of the SET of
+        the zones, heating and cooling (``('SET_H_SP', 'SET_C_SP')``: the variable of each zone is the prefix, '_' and
+        the zone), which the feedback sets when no hook runs (since 2026-12-23); None for none.
     """
     from accim.sim.ems.hook_setpoints import set_missing_hook_code
     from accim.sim.ems.programs import add_program, set_program_lines
@@ -237,7 +254,9 @@ def set_set_feedback_code(idf, people: Dict[str, str], heating_set: float, cooli
                              OutputVariable_or_OutputMeter_Name=_PIERCE_SET_OUTPUT)
         name = f'{PROGRAM_PREFIX}{zone}'
         lines = program_lines(zone, heating_set, cooling_set, band, relaxation, slope, temperature_range, tsv_slope,
-                              tsv_intercept, f'{activity_prefix}_{zone}' if activity_prefix else None)
+                              tsv_intercept, f'{activity_prefix}_{zone}' if activity_prefix else None,
+                              (tuple(f'{prefix}_{zone}' for prefix in setpoint_prefixes)
+                               if setpoint_prefixes else None))
         existing = idf.getobject('EnergyManagementSystem:Program', name)
         if existing is None:
             add_program(idf, name, lines)
