@@ -22,8 +22,9 @@ def verify(monkeypatch):
     monkeypatch.setattr('accim.sim.accis.load_idf', lambda path: SimpleNamespace())
 
     def run(lines=(), **arguments):
-        for name in ('_setpoints_not_met', '_window_mismatches', '_pmv_index_mismatches', '_setpoint_mismatches',
-                     '_setpoint_limit_mismatches', '_long_term_mismatches'):
+        for name in ('_setpoints_not_met', '_window_mismatches', '_hvac_off_mismatches', '_pmv_window_mismatches',
+                     '_pmv_index_mismatches', '_setpoint_mismatches', '_setpoint_limit_mismatches',
+                     '_long_term_mismatches'):
             monkeypatch.setattr(verification, name, lambda *a, name=name: ([], list(dict(lines).get(name, ()))))
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')

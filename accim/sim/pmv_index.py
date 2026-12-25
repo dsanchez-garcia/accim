@@ -31,6 +31,11 @@ the PPD-weighted hours of Method C of CEN/TR 16798-2:2019, Annex D (:func:`ppd_w
 of the ACCIS with temperature setpoints do not calculate (they have no PMV): the output ``PPD Weighted Hours_<zone>``
 (:data:`PPD_WEIGHTED_HOURS_OUTPUTS`), which the reducer
 :func:`accim.parametric_and_optimisation.objectives.ppd_weighted_hours` reads.
+
+With ``mixed_mode=True`` (asked by the author on 2026-12-24), the EMS also opens and closes the windows of the occupied
+zones, whose thermostats have no setpoints while their windows are open, with a changeover from the cooling to the
+windows as an option (``changeover_temp_diff``): :mod:`accim.sim.pmv_mixed_mode`. Without it, the default, the models
+are those of before: fully air-conditioned, with the windows under the control of the model.
 """
 
 import numbers
@@ -43,6 +48,7 @@ import pandas as pd
 from accim.constants import EPMV_EXPECTANCY_RANGES, EPMV_MET_REDUCTION_PER_PMV
 from accim.sim.ems.programs import add_program
 from accim.sim.ems.setast import COOLING_SEASON_LINES
+from accim.sim.pmv_mixed_mode import DEFAULTS as _MIXED_MODE
 from accim.sim.targets import resolve_targets, sanitize_ems_name
 from accim.utils.editing import transform_ddmm_to_int
 from accim.utils.people import get_people_objects
@@ -720,6 +726,89 @@ def _check_other_indices(building: IDF, pmv_index: PmvIndex, suffixes: Sequence[
                              f'the setpoints of other indices.')
 
 
+def _give_fanger_models(building: IDF, verbose: bool) -> None:
+    """Give the Fanger model to the People objects that have not it (to the People:Definition objects of the
+    People:Instance objects, in EnergyPlus 26.2), in their first empty field Thermal Comfort Model n Type and beside
+    the models that they have (:func:`accim.sim.people.add_thermal_comfort_model`).
+
+    EnergyPlus calculates the PMV of the occupants with that model only: without it, the model with these setpoints
+    stops ("Invalid Output:Variable or Output:Meter Name = ZONE THERMAL COMFORT FANGER MODEL PMV", for the EMS sensor
+    of each zone). Until 2026-12-24 these functions left the People objects as they were: add_vrf_system() gives the
+    model to them, and set_pmv_input_parameters() to those that get a schedule from it, so a model with its own HVAC
+    systems whose People objects had their schedules stopped. The inputs of the Fanger model (the schedules of the
+    work efficiency, the clothing insulation and the air velocity) stay as they are: EnergyPlus names those that a
+    People object lacks.
+
+    :raises ValueError: Before changing anything, if a People object has no empty field for the model, or a
+        People:Instance object references a People:Definition object that is not in the model.
+    """
+    from accim.sim.people import add_thermal_comfort_model
+
+    add_thermal_comfort_model(building, 'Fanger', verbose=verbose)
+
+
+#: The objects that modify a ZoneControl:Thermostat object, which they name (field 'Thermostat Name')
+_THERMOSTAT_CONTROLS = ('ZoneControl:Thermostat:OperativeTemperature', 'ZoneControl:Thermostat:TemperatureAndHumidity')
+
+
+def _objects(building: IDF, object_type: str) -> List[Any]:
+    """The objects of a type, or none if the IDD of the model has not that type."""
+    try:
+        return list(building.idfobjects[object_type])
+    except KeyError:
+        return []
+
+
+def _check_replaced_thermostats(building: IDF, unique_zones: Sequence[str]) -> None:
+    """Look, before anything changes, at the other objects that name the thermostats that the setpoints replace with
+    thermal comfort ones (those of the zones of the setpoints without a thermal comfort thermostat,
+    :func:`_ensure_infrastructure`; the object-list ZoneControlThermostaticNames of the IDD has four types, and two of
+    them go with their thermostat, :data:`_THERMOSTAT_CONTROLS`).
+
+    A ``DemandManager:Thermostats`` object resets the setpoints of the thermostats that it names, and EnergyPlus stops
+    with one that is not in the model ("invalid Thermostat Name ... not found"): it is the user who knows what to do
+    with it. A ``FaultModel:ThermostatOffset`` object of one of them is ignored by EnergyPlus without a word: said in
+    a warning.
+
+    :raises ValueError: If a DemandManager:Thermostats object names one of those thermostats.
+    """
+    comfort = {str(t.Zone_or_ZoneList_Name).strip().upper() for t in _objects(building,
+                                                                              'ZoneControl:Thermostat:ThermalComfort')}
+    zones = {str(zone).strip().upper() for zone in unique_zones} - comfort
+    replaced = {str(t.Name).strip().upper() for t in _objects(building, 'ZoneControl:Thermostat')
+                if str(t.Zone_or_ZoneList_Name).strip().upper() in zones}
+    if not replaced:
+        return
+    for manager in _objects(building, 'DemandManager:Thermostats'):
+        named = [str(value) for value in manager.fieldvalues[2:] if str(value).strip().upper() in replaced]
+        if named:
+            raise ValueError(f"The DemandManager:Thermostats object '{manager.Name}' resets the setpoints of the "
+                             f"thermostats {named}, which these setpoints replace with thermal comfort ones: "
+                             f"EnergyPlus would stop with it. Remove it from the model, or those thermostats from "
+                             f"it.")
+    for fault in _objects(building, 'FaultModel:ThermostatOffset'):
+        if str(fault.Thermostat_Name).strip().upper() in replaced:
+            warnings.warn(f"The FaultModel:ThermostatOffset object '{fault.Name}' is of the thermostat "
+                          f"'{fault.Thermostat_Name}', which these setpoints replace with a thermal comfort one: "
+                          f"EnergyPlus no longer applies it.", UserWarning, stacklevel=4)
+
+
+def _warn_setpoints_kept(building: IDF, pmv_index: PmvIndex, suffixes: Sequence[str]) -> None:
+    """Say, in one warning, that the model already has the setpoints of the index in some zones, whose EMS programs
+    are not written again: the setpoints, the tolerances, the parameters of the index and the cooling season of the
+    call are not applied to them. (Each object that is there gets its own warning afterwards, as before 2026-12-24,
+    none of which said what it means.)"""
+    programs = {str(p.Name).upper() for p in building.idfobjects['EnergyManagementSystem:Program']}
+    zones = [suffix for suffix in suffixes if f'APPLY_{pmv_index.name}_{suffix}'.upper() in programs]
+    if zones:
+        warnings.warn(f'The model already has the setpoints of the {pmv_index.name} in {zones}: this call does not '
+                      f'write their EMS programs again, so its setpoints, its tolerances, its parameters of the index '
+                      f'and its cooling season are not applied to them (the model keeps those that it has). To change '
+                      f'them, apply the setpoints to the model without them, or use the modifiers of '
+                      f'accim.parametric_and_optimisation.funcs_for_besos.param_apmv, which change the setpoints and '
+                      f'the coefficients of a model that has them.', UserWarning, stacklevel=4)
+
+
 # ==============================================================================
 # MAIN FUNCTION
 # ==============================================================================
@@ -746,6 +835,18 @@ def apply_pmv_index_setpoints(
         default_heating_setpoint_tolerance_heating_season: float = 0.1,
         verbose: bool = True,
         report_ppd_weighted_hours: bool = False,
+        mixed_mode: bool = False,
+        ventilation_setpoint_offset: ZoneValue = _MIXED_MODE['ventilation_setpoint_offset'],
+        min_outdoor_temp: ZoneValue = _MIXED_MODE['min_outdoor_temp'],
+        max_wind_speed: ZoneValue = _MIXED_MODE['max_wind_speed'],
+        opening_factor_max_temp_diff: ZoneValue = _MIXED_MODE['opening_factor_max_temp_diff'],
+        opening_factor_min_temp_diff: ZoneValue = _MIXED_MODE['opening_factor_min_temp_diff'],
+        min_opening_factor: ZoneValue = _MIXED_MODE['min_opening_factor'],
+        changeover_temp_diff: Optional[ZoneValue] = _MIXED_MODE['changeover_temp_diff'],
+        changeover_lock_time: ZoneValue = _MIXED_MODE['changeover_lock_time'],
+        changeover_trial_time: ZoneValue = _MIXED_MODE['changeover_trial_time'],
+        changeover_trial_tolerance: ZoneValue = _MIXED_MODE['changeover_trial_tolerance'],
+        changeover_max_air_changes: ZoneValue = _MIXED_MODE['changeover_max_air_changes'],
 ) -> IDF:
     """
     Applies setpoints based on an index derived from the PMV of Fanger (see :data:`PMV_INDICES`).
@@ -789,10 +890,41 @@ def apply_pmv_index_setpoints(
         16798-2:2019, Annex D, with the setpoints of the index without the tolerances as the range (the program
         ``count_ppd_weighted_hours_<zone>``, :func:`ppd_weighted_hours_lines`, and the summed output
         ``PPD Weighted Hours_<zone>``, in hours); False (the default) for none, as before accim 1.2.0.
+    :param mixed_mode: True for mixed mode (:mod:`accim.sim.pmv_mixed_mode`): the EMS opens and closes the windows of
+        the occupied zones, whose thermostats have no setpoints (neither heating nor cooling) while their windows have
+        an opening. The windows of an occupied zone open if its HVAC system neither heated nor cooled in the previous
+        timestep, its index is above its ventilation setpoint and below its cooling setpoint, the outdoor air is cooler
+        than the zone and warmer than ``min_outdoor_temp``, and the wind speed is not above ``max_wind_speed``; on the
+        design days they are closed. False (the default) for the models of before: fully air-conditioned, with the
+        windows under the control of the model. The arguments below are those of the mixed mode: each one, a number
+        for all the zones or a dict {zone: number} whose missing zones take the default of the argument.
+    :param ventilation_setpoint_offset: What is added to the middle of the heating and cooling setpoints (with their
+        tolerances) for the ventilation setpoint, on the scale of the index.
+    :param min_outdoor_temp: The outdoor air temperature (°C) at or below which the windows stay closed; the default,
+        -50, is no limit.
+    :param max_wind_speed: The wind speed (m/s) above which the windows stay closed; the default, 50, is no limit.
+    :param opening_factor_max_temp_diff: The difference between the temperatures of the zone and of the outdoor air
+        (K) from which the windows open by ``min_opening_factor``.
+    :param opening_factor_min_temp_diff: The difference (K) up to which the windows open fully.
+    :param min_opening_factor: The opening factor of the windows from ``opening_factor_max_temp_diff`` (between 0 and
+        1; 1 opens them fully in every case).
+    :param changeover_temp_diff: None (the default) for no changeover from the cooling to the windows. With a number
+        (K, 0 or more), the windows of a zone also open when its coil cooled in the previous timestep and the outdoor
+        air is cooler than the zone by this difference or more, and the cooling stops. It needs ``mixed_mode=True``.
+    :param changeover_lock_time: The time (minutes) without another changeover after the open windows of a zone close
+        because its index reaches its cooling setpoint; 0 for no lock.
+    :param changeover_trial_time: The time (minutes) after a changeover in which the windows stay open with the index
+        up to ``changeover_trial_tolerance`` above the cooling setpoint.
+    :param changeover_trial_tolerance: How far above its cooling setpoint the index of a zone can be for a changeover
+        and during its trial, on the scale of the index.
+    :param changeover_max_air_changes: 0 (the default) for no condition; with a number above 0 (air changes per hour),
+        the changeover is tried only if that number of air changes of outdoor air could take the load of the coil.
     :return: The modified IDF object.
-    :raises ValueError: If the index or its parameters are not valid, ``report_ppd_weighted_hours`` is not a boolean,
-        the model has the setpoints of another index, or, with the aPMV and ``adaptive_coefficient_by='pmv_sign'``, a
-        cooling setpoint is negative or a heating setpoint positive (:func:`check_pmv_sign_setpoints`).
+    :raises ValueError: If the index or its parameters are not valid, ``report_ppd_weighted_hours`` or ``mixed_mode``
+        is not a boolean, an argument of the mixed mode is not valid or ``changeover_temp_diff`` is given without
+        ``mixed_mode=True``, the model has the setpoints of another index, or, with the aPMV and
+        ``adaptive_coefficient_by='pmv_sign'``, a cooling setpoint is negative or a heating setpoint positive
+        (:func:`check_pmv_sign_setpoints`).
     """
     pmv_index = get_pmv_index(index)
     if not isinstance(report_ppd_weighted_hours, bool):
@@ -818,6 +950,17 @@ def apply_pmv_index_setpoints(
     # The schedules and thermostats belong to the zones, even if the comfort is calculated for each space
     unique_zones = list(dict.fromkeys(t['zone_name'] for t in target_data))
     _check_other_indices(building, pmv_index, ems_suffixes)
+    _warn_setpoints_kept(building, pmv_index, ems_suffixes)
+    # The arguments of the mixed mode, before anything of the model changes
+    from accim.sim import pmv_mixed_mode
+
+    mixed_mode_arguments = pmv_mixed_mode.check_call(mixed_mode, dict(
+        ventilation_setpoint_offset=ventilation_setpoint_offset, min_outdoor_temp=min_outdoor_temp,
+        max_wind_speed=max_wind_speed, opening_factor_max_temp_diff=opening_factor_max_temp_diff,
+        opening_factor_min_temp_diff=opening_factor_min_temp_diff, min_opening_factor=min_opening_factor,
+        changeover_temp_diff=changeover_temp_diff, changeover_lock_time=changeover_lock_time,
+        changeover_trial_time=changeover_trial_time, changeover_trial_tolerance=changeover_trial_tolerance,
+        changeover_max_air_changes=changeover_max_air_changes), df_keys, building)
 
     # --- 2. PREPARE DATA ---
     # The dates 'dd/mm' as days of the year (e.g., "01/05" is 121)
@@ -827,6 +970,11 @@ def apply_pmv_index_setpoints(
         cooling_season_end = transform_ddmm_to_int(cooling_season_end)
 
     # --- 3. ENSURE INFRASTRUCTURE ---
+    # What names the thermostats that the thermal comfort ones replace, before anything changes
+    _check_replaced_thermostats(building, unique_zones)
+    # The Fanger model of the occupants, whose PMV the thermostats control and the EMS sensors read (it stops here,
+    # before anything changes, if an object of the occupants has no field for it)
+    _give_fanger_models(building, verbose)
     # The setpoint schedules that the EMS actuates, and the thermal comfort thermostats (Fanger, dual setpoint)
     _ensure_infrastructure(building, unique_zones, verbose)
 
@@ -870,6 +1018,10 @@ def apply_pmv_index_setpoints(
     # F. Outputs: the EMS variables and the standard variables.
     _add_outputs(building, pmv_index, output_frequencies, other_pmv_related_outputs, ems_suffixes, unique_zones,
                  verbose, report_ppd_weighted_hours)
+    # G. Mixed mode: the windows of the zones, which the EMS opens and closes after the programs above.
+    if mixed_mode:
+        pmv_mixed_mode.add_mixed_mode(building, **mixed_mode_arguments, output_frequencies=output_frequencies,
+                                      verbose=verbose)
 
     return building
 
@@ -994,9 +1146,24 @@ def _ensure_infrastructure(building: IDF, unique_zones: List[str], verbose: bool
         # We replace it because a zone cannot have two active thermostat objects.
         elif z_upper in existing_thermostats and z_upper not in existing_tc_thermostats:
             old_t = existing_thermostats[z_upper]
+            old_name = str(old_t.Name).strip().upper()
             building.removeidfobject(old_t)
             if verbose:
                 print(f"Removed existing Standard Thermostat for zone: {zone}")
+            # ... and the controls that modify that thermostat, by its name (its operative temperature control, as
+            # in the models of AddAccis with setpoint_type='temperature' and in many models with their own HVAC
+            # systems): EnergyPlus stops with one whose thermostat the model has not (until 2026-12-24 they stayed)
+            for object_type in _THERMOSTAT_CONTROLS:
+                try:
+                    controls = list(building.idfobjects[object_type])
+                except KeyError:
+                    # An EnergyPlus version without that object
+                    continue
+                for control in controls:
+                    if str(control.Thermostat_Name).strip().upper() == old_name:
+                        building.removeidfobject(control)
+                        if verbose:
+                            print(f"Removed the {object_type} of that thermostat for zone: {zone}")
             _create_tc_thermostat(building, zone, verbose)
 
         # Case C: A Thermal Comfort Thermostat already exists.
@@ -1212,12 +1379,18 @@ def _add_global_variables(building: IDF, pmv_index: PmvIndex, suffixes: List[str
         f'{name}_H_SP', f'{name}_C_SP', f'{name}_H_SP_noTol', f'{name}_C_SP_noTol'
     ]
 
-    existing = {gv.Erl_Variable_1_Name for gv in building.idfobjects['EnergyManagementSystem:GlobalVariable']}
+    # Every name of every object, whatever its case: EnergyPlus stops with a variable declared twice, and the ACCIS
+    # declares several in each object. A model of AddAccis with setpoint_type='pmv' has those of the cooling season
+    # already (before 2026-12-24 only the first name of each object was looked at, and they were declared again)
+    existing = {str(declared).strip().upper()
+                for gv in building.idfobjects['EnergyManagementSystem:GlobalVariable']
+                for declared in gv.fieldvalues[1:] if str(declared).strip()}
 
     # 1. Global Season Variables (Shared across the whole building)
     for gv in ['CoolingSeason', 'CoolSeasonEnd', 'CoolSeasonStart']:
-        if gv not in existing:
+        if gv.upper() not in existing:
             building.newidfobject('EnergyManagementSystem:GlobalVariable', Erl_Variable_1_Name=gv)
+            existing.add(gv.upper())
             if verbose:
                 print(f"Added Global Variable: {gv}")
         else:
@@ -1230,8 +1403,9 @@ def _add_global_variables(building: IDF, pmv_index: PmvIndex, suffixes: List[str
         per_target += [f'{variable}_{suffix}' for variable, _, _ in PPD_WEIGHTED_HOURS_OUTPUTS.values()
                        for suffix in suffixes]
     for gv in per_target:
-        if gv not in existing:
+        if gv.upper() not in existing:
             building.newidfobject('EnergyManagementSystem:GlobalVariable', Erl_Variable_1_Name=gv)
+            existing.add(gv.upper())
             if verbose:
                 print(f"Added Global Variable: {gv}")
         else:

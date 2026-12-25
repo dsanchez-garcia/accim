@@ -13,7 +13,9 @@ write --legacy`` leaves them out: b21 is then b11). b23 and b24 came with comfor
 ``AddAccis`` (2026-12-10), which accim 0.x does not have either: ``runner.py write --legacy`` does not run them
 (``NOT_IN_LEGACY``). b25 and b26 came with the changeover from the cooling to the windows of mixed mode (2026-12-23,
 ``accim.sim.ems.changeover``), and b27 and b28 with the HVAC system off with the windows open (2026-12-24,
-``accim.sim.ems.hvac_off``): ``runner.py write --legacy`` leaves out their arguments (``NEW_ARGUMENTS``).
+``accim.sim.ems.hvac_off``): ``runner.py write --legacy`` leaves out their arguments (``NEW_ARGUMENTS``). s10 and s11
+came with the mixed mode of the setpoints based on the PMV (2026-12-24, ``accim.sim.pmv_mixed_mode``), whose arguments
+``runner.py write --legacy`` leaves out too: with accim 0.x they are the models of the aPMV setpoints without it.
 """
 
 ALL_CS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 99]
@@ -207,6 +209,18 @@ SINGLE = {
         ('add', dict(_ADD, script_type='vrf_mm')),
         ('modify', dict(comfort_standard=1, category=3, comfort_mode=3, hvac_mode=2, ventilation_control=0)),
     ]),
+    # The mixed mode of the setpoints based on the PMV (accim.sim.pmv_mixed_mode): the windows of an AirflowNetwork,
+    # with the changeover from the cooling to the windows in the first zone; and the natural ventilation objects of a
+    # model without one
+    's10_apmv_mixed_mode': dict(model='vrf2zones', calls=[
+        ('apmv_vrf', dict()),
+        ('apmv', dict(output_frequencies=['hourly'], verbose=False, mixed_mode=True, min_outdoor_temp=12,
+                      changeover_temp_diff={'*first*': 2}, changeover_lock_time=30)),
+    ]),
+    's11_apmv_mixed_mode_scheduled_vent': dict(model='osmresschvent', calls=[
+        ('apmv_vrf', dict()),
+        ('apmv', dict(output_frequencies=['hourly', 'timestep'], verbose=False, mixed_mode=True)),
+    ]),
 }
 
 NAMES = list(BATCH) + list(SINGLE)
@@ -222,7 +236,10 @@ NEW_ARGUMENTS = ('existing_hvac_operative_temperature_control', 'existing_hvac_a
                  # those of the changeover of mixed mode (b25 and b26, which accim 0.x runs without it, and without
                  # the arguments of each zone of b25), and of the HVAC system off with the windows open (b27 and b28)
                  'changeover_temp_diff', 'changeover_lock_time', 'changeover_trial_time', 'changeover_trial_tolerance',
-                 'changeover_max_air_changes', 'hvac_off_with_windows_open', 'zone_arguments')
+                 'changeover_max_air_changes', 'hvac_off_with_windows_open', 'zone_arguments',
+                 # and those of the mixed mode of the setpoints based on the PMV (s10 and s11) whose names no argument
+                 # of accim 0.x has
+                 'mixed_mode', 'min_outdoor_temp')
 
 # The names of the arguments in accim 0.x (accim.sim.arguments.LEGACY_ARGUMENT_NAMES, reversed)
 LEGACY_NAMES = {

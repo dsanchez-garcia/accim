@@ -17,7 +17,15 @@ def test_the_parameters_of_the_epmv_setpoints():
     assert simulation.is_epmv_setpoints and not simulation.is_apmv_setpoints
     assert simulation.get_available_parameters() == ['expectancy_factor', 'pmv_setpoint', 'pmv_cooling_setpoint',
                                                      'pmv_heating_setpoint', 'clothing_insulation', 'activity_level',
-                                                     'air_velocity']
+                                                     'air_velocity',
+                                                     # The mixed mode of the setpoints based on the PMV (2026-12-24)
+                                                     'pmv_mixed_mode', 'pmv_ventilation_setpoint_offset',
+                                                     'pmv_min_outdoor_temp', 'pmv_max_wind_speed',
+                                                     'pmv_opening_factor_max_temp_diff',
+                                                     'pmv_opening_factor_min_temp_diff', 'pmv_min_opening_factor',
+                                                     'pmv_changeover_temp_diff', 'pmv_changeover_lock_time',
+                                                     'pmv_changeover_trial_time', 'pmv_changeover_trial_tolerance',
+                                                     'pmv_changeover_max_air_changes']
     assert parameters.get_available_params_epmv_setpoints() == simulation.get_available_parameters()
     # The setpoints are changed by the modifiers of the aPMV setpoints, which find the lines by their variables
     for name in ('pmv_setpoint', 'pmv_cooling_setpoint', 'pmv_heating_setpoint'):

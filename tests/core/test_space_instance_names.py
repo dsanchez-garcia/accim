@@ -350,9 +350,16 @@ def test_addaccis_occupancy_sensors_of_a_zone_with_several_instances():
 def test_apmv_ems_of_a_zone_with_several_instances():
     idf = _model(*TWO_SPACES_IN_ZONE_1, _people('People Block1:Zone1', 'Block1:Zone1'),
                  _people('People Block1:Zone2', 'Block1:Zone2'))
+    # The setpoints give the Fanger model to the People objects without it (since 2026-12-25), in their fields of the
+    # thermal comfort models, which the objects of this model need for that
+    for people, model in zip(idf.idfobjects['PEOPLE'], ('', 'Fanger')):
+        people.fieldnames = ['Name', 'Thermal_Comfort_Model_1_Type', 'Thermal_Comfort_Model_2_Type']
+        people.Thermal_Comfort_Model_1_Type, people.Thermal_Comfort_Model_2_Type = 'AdaptiveASH55', model
 
     apply_apmv_setpoints(idf, verbose=False)
 
+    assert [(people.Thermal_Comfort_Model_1_Type, people.Thermal_Comfort_Model_2_Type)
+            for people in idf.idfobjects['PEOPLE']] == [('AdaptiveASH55', 'Fanger')] * 2
     sensors = {s.Name: (s.OutputVariable_or_OutputMeter_Index_Key_Name, s.OutputVariable_or_OutputMeter_Name)
                for s in idf.idfobjects['EnergyManagementSystem:Sensor']}
     assert sensors == {

@@ -65,11 +65,13 @@ __all__ = [
     'PARAMETRIC_SCRIPT_TYPES',
     'PARAMETERS_TYPES',
     'PEOPLE_INPUT_PARAMETERS',
+    'PMV_CHANGEOVER_FIELDS',
     'PMV_HOOK_SETPOINTS_PARAMETERS',
     'PMV_INDEX_FUNCTIONS',
     'PMV_INDEX_NAMES',
     'PMV_INDEX_PARAMETERS',
     'PMV_INPUT_FIELDS',
+    'PMV_MIXED_MODE_FIELDS',
     'PREDEFINED_MODEL_PARAMETERS',
     'RENAME_EPWS_DEFAULTS',
     'RUN_DEFAULTS',
@@ -126,6 +128,7 @@ __all__ = [
     'parse_numbers',
     'parse_parameter_values',
     'parse_zone_arguments',
+    'pmv_mixed_mode_arguments',
     'registered_metric_standards',
     'rename_epws_arguments',
     'results_size_arguments',
@@ -391,6 +394,25 @@ PMV_INPUT_FIELDS = {
     'air_velocity': 'Air velocity (m/s)',
     'work_efficiency': 'Work efficiency (0 to 1)',
 }
+#: The windows of the mixed mode of the PMV-based setpoints (accim.sim.pmv_mixed_mode, 2026-12-24), which the EMS opens
+#: and closes if the box mixed_mode is checked: argument -> (label, default). The index is that of the setpoints (the
+#: aPMV, the ePMV or the PMV).
+PMV_MIXED_MODE_FIELDS = {
+    'ventilation_setpoint_offset': ('Offset of the ventilation setpoint (on the scale of the index)', '0'),
+    'min_outdoor_temp': ('Minimum outdoor temperature (°C)', '-50'),
+    'max_wind_speed': ('Maximum wind speed (m/s)', '50'),
+    'opening_factor_max_temp_diff': ('Opening factor: maximum temperature difference (K)', '6'),
+    'opening_factor_min_temp_diff': ('Opening factor: minimum temperature difference (K)', '1'),
+    'min_opening_factor': ('Opening factor above the maximum difference (0 to 1)', '0.25'),
+}
+#: ... and its changeover from the cooling to the windows: argument -> (label, default), those of the changeover of
+#: AddAccis (CHANGEOVER_FIELDS; with changeover_temp_diff empty there is no changeover, and the other fields are not
+#: used) but for the tolerance of the trial, which is on the scale of the index, as the setpoints.
+PMV_CHANGEOVER_FIELDS = {
+    **CHANGEOVER_FIELDS,
+    'changeover_trial_tolerance': ('changeover: tolerance above the cooling setpoint in its trial (on the scale of '
+                                   'the index)', '0.1'),
+}
 #: The initial values of the form of the PMV-based setpoints (the defaults of apply_apmv_setpoints and
 #: apply_epmv_setpoints; the inputs of the PMV, empty, keep those of the model).
 APMV_DEFAULTS = {
@@ -420,6 +442,10 @@ APMV_DEFAULTS = {
     'cooling_season_start': '121',
     'cooling_season_end': '274',
     **{name: '' for name in PMV_INPUT_FIELDS},
+    # Mixed mode, whose box is not checked, with the defaults of its fields
+    'mixed_mode': False,
+    **{name: default for name, (_, default) in PMV_MIXED_MODE_FIELDS.items()},
+    **{name: default for name, (_, default) in PMV_CHANGEOVER_FIELDS.items()},
 }
 #: The setpoints that a hook of the backend of the Python API of EnergyPlus calculates in each timestep
 #: (accim.sim.comfort_hooks), and the functions that prepare the models with the ACCIS for them: setpoints -> function.
@@ -1788,6 +1814,41 @@ def adaptive_coefficient_entry(key: str) -> Tuple[str, str, str]:
     return str(entry['cooling']), heating, description
 
 
+def pmv_mixed_mode_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
+    """The arguments of the mixed mode of the PMV-based setpoints (:mod:`accim.sim.pmv_mixed_mode`), which the
+    functions of the three indices take (:data:`PMV_INDEX_FUNCTIONS`), from the values of their form: none if the box
+    ``mixed_mode`` is not checked, whatever its other fields say, so that the function is called as before it had
+    mixed mode; otherwise ``mixed_mode=True``, the numbers of the fields of the windows
+    (:data:`PMV_MIXED_MODE_FIELDS`) and, if ``changeover_temp_diff`` is not empty, it and the numbers of the other
+    fields of the changeover (:data:`PMV_CHANGEOVER_FIELDS`; those that are empty are left to their defaults). A field
+    that the form does not have takes its default of :data:`APMV_DEFAULTS`.
+
+    :raises FormError: If a value is not valid (:func:`accim.sim.pmv_mixed_mode.check_arguments`), or
+        ``changeover_temp_diff`` is given without the box of mixed mode, which the changeover needs.
+    """
+    from accim.sim.pmv_mixed_mode import check_arguments
+
+    def text(name: str) -> str:
+        # Only None and an empty text are an empty field: a form made by a program can have numbers, 0 among them
+        value = form.get(name, APMV_DEFAULTS[name])
+        return '' if value is None else str(value).strip()
+
+    if not form.get('mixed_mode'):
+        if text('changeover_temp_diff'):
+            raise FormError('changeover_temp_diff: the changeover from the cooling to the windows needs mixed mode '
+                            '(mixed_mode); check its box, or leave this field empty.')
+        return {}
+    arguments: Dict[str, Any] = {'mixed_mode': True}
+    arguments.update({name: parse_number(text(name), name) for name in PMV_MIXED_MODE_FIELDS})
+    if text('changeover_temp_diff'):
+        arguments.update({name: parse_number(text(name), name) for name in PMV_CHANGEOVER_FIELDS if text(name)})
+    try:
+        check_arguments(arguments)
+    except ValueError as error:
+        raise FormError(str(error)) from None
+    return arguments
+
+
 def apmv_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     """The arguments of the PMV-based setpoints (:mod:`accim.sim.apmv`) from the values of their form (as in
     :data:`APMV_DEFAULTS`, with ``folder``, and ``zone_setpoints``, the rows of the table of the zones with other
@@ -1800,7 +1861,8 @@ def apmv_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         (:func:`accim.sim.apmv.set_zones_always_occupied`), ``apmv`` (the keyword arguments of the function of the
         index, such as :func:`accim.sim.apmv.apply_apmv_setpoints`, with the setpoints of the index
         (:func:`index_setpoint_fields`), ``report_ppd_weighted_hours=True`` if its box is checked (Method C of
-        CEN/TR 16798-2) and, for the ePMV, the options of :data:`EPMV_OPTIONS`: each setpoint that
+        CEN/TR 16798-2), the arguments of mixed mode if its box is checked (:func:`pmv_mixed_mode_arguments`)
+        and, for the ePMV, the options of :data:`EPMV_OPTIONS`: each setpoint that
         some zones of the table change is a dictionary ``{zone: value}``, with the value of the form as its
         ``default_*`` argument, for the other zones; :func:`accim.gui.tasks.apply_apmv` gives these dictionaries the
         keys of the zones in the model) and ``pmv_inputs`` (those of :func:`accim.sim.apmv.set_pmv_input_parameters`
@@ -1836,6 +1898,8 @@ def apmv_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         apmv['adaptive_coefficient_by'] = _choice(
             {'adaptive_coefficient_by': form.get('adaptive_coefficient_by') or 'season'}, 'adaptive_coefficient_by',
             ADAPTIVE_COEFFICIENT_BY)
+    # The windows of mixed mode and its changeover, only with its box: without it, the function is called as before
+    apmv.update(pmv_mixed_mode_arguments(form))
     pmv_inputs = {name: parse_number(form.get(name), name) for name in PMV_INPUT_FIELDS
                   if str(form.get(name, '')).strip()}
     zones = apmv_zone_setpoints(form.get('zone_setpoints') or [])

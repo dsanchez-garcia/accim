@@ -55,7 +55,7 @@ from accim.sim.arguments import (
     to_bool,
     to_day_of_year,
 )
-from accim.sim.build import add_accis_objects, add_outputs
+from accim.sim.build import add_accis_objects, add_outputs, check_pmv_setpoints
 from accim.sim.ems.changeover import ARGUMENTS as CHANGEOVER_ARGUMENTS
 from accim.sim.ems.changeover import DEFAULTS as CHANGEOVER_DEFAULTS
 from accim.sim.ems.changeover import INPUTS as CHANGEOVER_INPUTS
@@ -1727,6 +1727,14 @@ class AddAccis:
             self._log(f'IDD location is: {idf.iddname}')
             if self.arguments['energyplus_version'] == 'auto':
                 self.arguments['energyplus_version'] = version
+            try:
+                check_pmv_setpoints(idf, script_type, setpoint_type)
+            except ValueError as error:
+                # One model of the folder that the ACCIS cannot take (one that has the setpoints based on the PMV,
+                # as those that the interface writes beside the input IDF) does not stop the others
+                warnings.warn(f'{stem}: {error} No output IDFs are generated from it.', UserWarning, stacklevel=2)
+                not_working.append(stem)
+                continue
             model = AccimModel(idf, script_type, setpoint_type, verbose=verbose,
                                hvac_zone_map=hvac_zone_map, name=stem)
             self.occupied_zones[stem] = model.occupied_zones
@@ -2040,6 +2048,7 @@ def add_accis_to_idf(
         else to_bool(keep_existing_outputs, 'keep_existing_outputs')
     if verbose:
         print(_START_MODEL)
+    check_pmv_setpoints(idf, script_type, setpoint_type)
     model = AccimModel(idf, script_type, setpoint_type, verbose=verbose, hvac_zone_map=hvac_zone_map)
     add_accis_objects(model, supply_air_temp_input_method, vrf_availability_schedule=vrf_availability_schedule,
                       vrf_eer=vrf_eer, vrf_cop=vrf_cop, add_building_averages=add_building_averages,

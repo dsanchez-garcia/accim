@@ -45,7 +45,8 @@ def test_the_parameters_of_the_changeover():
         assert name in parameters.get_available_params_accim_custom_models()
     for parameters_type in ('accim predefined model', 'accim custom model'):
         assert set(NAMES) <= set(_simulation(parameters_type).get_available_parameters())
-    # Not with the PMV-based setpoints, whose thermostats accim does not open the windows of
+    # Not with the PMV-based setpoints, whose mixed mode (accim.sim.pmv_mixed_mode) has its own parameters of the
+    # changeover: pmv_changeover_temp_diff...
     for parameters_type in ('apmv setpoints', 'epmv setpoints'):
         assert not set(NAMES) & set(_simulation(parameters_type).get_available_parameters())
     descriptor = parameters.accis_parameter('changeover_temp_diff', (0.5, 3.0)).value_descriptors[0]

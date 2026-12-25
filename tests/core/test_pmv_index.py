@@ -200,6 +200,131 @@ def test_the_setpoints_of_two_indices_are_not_applied_to_a_model(tmp_path):
         apmv.apply_pmv_setpoints(building, verbose=False)
 
 
+def test_the_setpoints_applied_again_say_that_those_of_the_model_stay(tmp_path):
+    # The programs of a model that has the setpoints are not written again, so the setpoints of a second call are not
+    # applied: one warning says so (before 2026-12-24, only "Program '...' already exists. Skipping." for each object)
+    building = _model(tmp_path)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        apmv.apply_apmv_setpoints(building, verbose=False)
+    assert not [w for w in caught if 'does not write their EMS programs again' in str(w.message)]
+    before = _programs(building)
+    with pytest.warns(UserWarning, match=r"already has the setpoints of the aPMV in \['Block1_Zone\d', "
+                                         r"'Block1_Zone\d'\]: this call does not write their EMS programs again"):
+        apmv.apply_apmv_setpoints(building, pmv_cooling_setpoint=0.3, verbose=False)
+    assert _programs(building) == before
+    assert 'set pmv_cooling_sp_Block1_Zone1 = 0.5' in before['set_zone_input_data_Block1_Zone1']
+
+
+def test_the_controls_of_a_thermostat_that_the_setpoints_replace_go_with_it(tmp_path):
+    # The model with PTACs of the golden master has an operative temperature control for each thermostat
+    # (ZoneControl:Thermostat:OperativeTemperature, which names it). The setpoints replace the thermostats of the
+    # occupied zones with thermal comfort ones, and left those controls without their thermostats: EnergyPlus stopped
+    # ("invalid ZoneControl:Thermostat reference not found"; the third review of 2026-12-24, in code that was there)
+    from .golden_master import runner
+
+    if find_energyplus('25.1', required=False) is None:
+        pytest.skip('needs EnergyPlus 25.1 (its IDD)')
+    building = load_idf(str(runner.copy_input_model('exptac', tmp_path)))
+
+    def controls():
+        thermostats = {str(t.Name).upper() for t in building.idfobjects['ZoneControl:Thermostat']}
+        named = [str(c.Thermostat_Name).upper()
+                 for c in building.idfobjects['ZoneControl:Thermostat:OperativeTemperature']]
+        return thermostats, named
+
+    thermostats, named = controls()
+    assert len(named) >= 2 and set(named) <= thermostats
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        apmv.apply_pmv_setpoints(building, verbose=False)
+    after, kept = controls()
+    assert len(after) < len(thermostats) and len(kept) == len(after) and set(kept) <= after
+    assert len(building.idfobjects['ZoneControl:Thermostat:ThermalComfort']) == len(thermostats) - len(after)
+
+
+def test_what_names_a_thermostat_that_the_setpoints_replace(tmp_path):
+    # The IDD has four types of objects that name a thermostat. Two go with it (the test above). A demand manager
+    # that resets its setpoints stopped EnergyPlus ("invalid Thermostat Name ... not found"), and a fault model of it
+    # was ignored without a word (the fourth review of 2026-12-25): an error before anything changes, and a warning
+    from .golden_master import runner
+
+    if find_energyplus('25.1', required=False) is None:
+        pytest.skip('needs EnergyPlus 25.1 (its IDD)')
+    building = load_idf(str(runner.copy_input_model('exptac', tmp_path)))
+    thermostat = str(building.idfobjects['ZoneControl:Thermostat'][0].Name)
+    manager = building.newidfobject('DemandManager:Thermostats', Name='Daily', Reset_Control='Fixed',
+                                    Maximum_Heating_Setpoint_Reset=19, Maximum_Cooling_Setpoint_Reset=26,
+                                    Selection_Control='All', Thermostat_1_Name=thermostat.upper())
+    before = building.idfstr()
+    with pytest.raises(ValueError, match=r"The DemandManager:Thermostats object 'Daily' resets the setpoints of the "
+                                         r"thermostats \['" + thermostat.upper()):
+        apmv.apply_pmv_setpoints(building, verbose=False)
+    assert building.idfstr() == before
+    building.removeidfobject(manager)
+    building.newidfobject('FaultModel:ThermostatOffset', Name='Offset', Thermostat_Name=thermostat,
+                          Reference_Thermostat_Offset=2)
+    with pytest.warns(UserWarning, match=r"The FaultModel:ThermostatOffset object 'Offset' is of the thermostat "
+                                         rf"'{thermostat}', which these setpoints replace"):
+        apmv.apply_pmv_setpoints(building, verbose=False)
+    # A manager of the thermostats that stay (those of the zones without occupants, if any) is not in the way
+    building = load_idf(str(runner.copy_input_model('exptac', tmp_path)))
+    building.newidfobject('DemandManager:Thermostats', Name='Other', Reset_Control='Fixed',
+                          Maximum_Heating_Setpoint_Reset=19, Maximum_Cooling_Setpoint_Reset=26,
+                          Selection_Control='All', Thermostat_1_Name='A thermostat that is not of these zones')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        apmv.apply_pmv_setpoints(building, verbose=False)
+    assert len(building.idfobjects['DemandManager:Thermostats']) == 1
+
+
+def _comfort_models(people):
+    return [str(getattr(people, field)).strip() for field in people.fieldnames
+            if field.startswith('Thermal_Comfort_Model_') and str(getattr(people, field)).strip()]
+
+
+def test_the_setpoints_give_the_fanger_model_to_the_people_objects_without_it(tmp_path):
+    # EnergyPlus calculates the PMV of the occupants of a People object with the Fanger model only, and the People
+    # objects of the model with PTACs of the golden master have no thermal comfort model: with these setpoints alone
+    # (set_pmv_input_parameters gives the model to the objects that get a schedule from it), EnergyPlus stopped
+    # ("Invalid Output:Variable or Output:Meter Name = ZONE THERMAL COMFORT FANGER MODEL PMV"; found on 2026-12-24)
+    from .golden_master import runner
+
+    if find_energyplus('25.1', required=False) is None:
+        pytest.skip('needs EnergyPlus 25.1 (its IDD)')
+    building = load_idf(str(runner.copy_input_model('exptac', tmp_path)))
+    first, second = building.idfobjects['People']
+    assert _comfort_models(first) == [] and _comfort_models(second) == []
+    # One of them with the models of the ACCIS, which stay where they are
+    first.Thermal_Comfort_Model_1_Type, first.Thermal_Comfort_Model_2_Type = 'AdaptiveASH55', 'AdaptiveCEN15251'
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        apmv.apply_pmv_setpoints(building, verbose=False)
+    assert _comfort_models(first) == ['AdaptiveASH55', 'AdaptiveCEN15251', 'Fanger']
+    assert _comfort_models(second) == ['Fanger']
+
+    # An object that has it, in any field and case, does not change; one without an empty field stops the call
+    # before anything changes
+    (tmp_path / 'full').mkdir()
+    building = load_idf(str(runner.copy_input_model('exptac', tmp_path / 'full')))
+    first, second = building.idfobjects['People']
+    first.Thermal_Comfort_Model_1_Type, first.Thermal_Comfort_Model_2_Type = 'Pierce', 'FANGER'
+    fields = [field for field in second.fieldnames if field.startswith('Thermal_Comfort_Model_')]
+    assert len(fields) == 7
+    for field in fields:
+        setattr(second, field, 'Pierce')
+    before = building.idfstr()
+    with pytest.raises(ValueError, match="has no empty field for the thermal comfort model 'Fanger'"):
+        apmv.apply_pmv_setpoints(building, verbose=False)
+    assert building.idfstr() == before
+    second.Thermal_Comfort_Model_7_Type = ''
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        apmv.apply_pmv_setpoints(building, verbose=False)
+    assert _comfort_models(first) == ['Pierce', 'FANGER']
+    assert _comfort_models(second) == ['Pierce'] * 6 + ['Fanger']
+
+
 def test_the_parametric_modifiers_find_the_lines_by_the_names_of_their_variables(tmp_path):
     # The parametric module (it needs besos)
     pytest.importorskip('besos')

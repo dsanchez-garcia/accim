@@ -465,3 +465,40 @@ def test_energy_per_m2_of_the_simulations_without_floor_areas(tmp_path, monkeypa
     table = _table(tmp_path, monkeypatch, DESIGNBUILDER, columns, normalised_energy_units=False,
                    energy_units_in_kwh=False)
     assert _values(table, 'Building_Total_Cooling Energy Demand (Wh) (summed)') == [300.0, 0.0]
+
+
+@INDICES
+def test_the_outputs_of_mixed_mode_are_named_after_their_zones(tmp_path, monkeypatch, index):
+    # The mixed mode of the setpoints based on the PMV (accim.sim.pmv_mixed_mode): its ventilation setpoint is named
+    # as the other setpoints of the index, the opening factor of the windows keeps its name, and both are averaged over
+    # time; the hours with the windows open are those of the ACCIS, which Table adds up
+    from accim.sim import pmv_mixed_mode
+
+    model = DESIGNBUILDER
+    name = PMV_INDICES[index].name
+    columns, _ = _outputs(model, index)
+    targets = resolve_targets(model['building'])
+    for number, target in enumerate(targets):
+        for output, (_, units, _) in pmv_mixed_mode.zone_outputs(name).items():
+            values = [1.0, 0.0] if units == 'H' else [0.25 + number, 0.75 + number]
+            columns[f'EMS:{output}_{target.ems_suffix} [{units}](Hourly)'] = values
+    for column in pmv_index_columns.averaged_outputs():
+        assert column != 'EMS:Ventilation Hours_'
+    assert f'EMS:{name} Ventilation Setpoint_' in pmv_index_columns.averaged_outputs()
+    assert 'EMS:Window Opening Factor_' in pmv_index_columns.standard_outputs()
+
+    table = _table(tmp_path, monkeypatch, model, columns)
+    for number, zone in enumerate(model['zone_names']):
+        assert _values(table, f'{zone}_Ventilation Setpoint ({name})') == [0.25 + number, 0.75 + number]
+        assert _values(table, f'{zone}_Window Opening Factor') == [0.25 + number, 0.75 + number]
+        assert _values(table, f'{zone}_Ventilation Hours (h)') == [1.0, 0.0]
+    assert not table.df.columns.duplicated().any()
+    # The setpoints of the index do not take the ventilation setpoint with them in the figures: no name has another
+    names = [f'Heating Setpoint ({name})', f'Cooling Setpoint ({name})', f'Ventilation Setpoint ({name})']
+    assert not any(one in other for one in names for other in names if one != other)
+    # Over the day, the mean of the setpoint and of the opening factor, and the sum of the hours
+    daily = _table(tmp_path, monkeypatch, model, columns, frequency='daily')
+    zone = model['zone_names'][0]
+    assert _values(daily, f'{zone}_Ventilation Setpoint ({name})') == [0.5]
+    assert _values(daily, f'{zone}_Window Opening Factor') == [0.5]
+    assert _values(daily, f'{zone}_Ventilation Hours (h)') == [1.0]

@@ -33,7 +33,8 @@ def test_the_parameter_of_the_option():
     assert NAME in parameters.get_available_params_accim_custom_models()
     for parameters_type in ('accim predefined model', 'accim custom model'):
         assert NAME in _simulation(parameters_type).get_available_parameters()
-    # Not with the PMV-based setpoints, whose thermostats accim does not open the windows of
+    # Not with the PMV-based setpoints, in whose mixed mode (accim.sim.pmv_mixed_mode, with its own parameters:
+    # pmv_mixed_mode...) the HVAC system is always off while the windows are open
     for parameters_type in ('apmv setpoints', 'epmv setpoints'):
         assert NAME not in _simulation(parameters_type).get_available_parameters()
     # Its two values are those of a categorical parameter

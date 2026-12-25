@@ -1231,10 +1231,11 @@ class ApmvTab(_Tab):
         self.vars: Dict[str, tk.Variable] = {}
         for name in ('idf', 'output_idf', 'energyplus_version', 'supply_air_temp_input_method', 'index',
                      'adaptive_coefficients', *forms.APMV_OPTIONS, *forms.APMV_SETPOINT_FIELDS,
-                     'cooling_season_start', 'cooling_season_end', *forms.PMV_INPUT_FIELDS):
+                     'cooling_season_start', 'cooling_season_end', *forms.PMV_INPUT_FIELDS,
+                     *forms.PMV_MIXED_MODE_FIELDS, *forms.PMV_CHANGEOVER_FIELDS):
             self.vars[name] = tk.StringVar(value=defaults[name])
         for name in ('add_vrf_system', 'always_occupied', 'other_pmv_related_outputs', 'report_ppd_weighted_hours',
-                     *forms.EPMV_OPTIONS):
+                     *forms.EPMV_OPTIONS, 'mixed_mode'):
             self.vars[name] = tk.BooleanVar(value=defaults[name])
         self.frequencies = {f: tk.BooleanVar(value=f in defaults['output_frequencies'])
                             for f in forms.OUTPUT_FREQUENCIES}
@@ -1317,6 +1318,39 @@ class ApmvTab(_Tab):
             forms.apmv_zone_row_text, forms.split_apmv_zone_setpoints, self.find_zones, 'Setpoints of a zone',
             'zone_setpoints', hint, what='setpoints')
 
+        # Mixed mode (accim.sim.pmv_mixed_mode): the fields of the windows and, beside them, those of the changeover
+        # from the cooling to the windows (none with its first field empty), all enabled with its box
+        mixed = ttk.LabelFrame(body, text='Mixed mode (air-conditioning and natural ventilation)', padding=6)
+        mixed.grid(row=4, column=0, columnspan=2, sticky='ew', pady=4)
+        self.mixed_mode_check = ttk.Checkbutton(
+            mixed, text='Mixed mode: the EMS opens and closes the windows of the occupied zones (mixed_mode)',
+            variable=self.vars['mixed_mode'], command=self.update_state)
+        self.mixed_mode_check.grid(row=0, column=0, columnspan=4, sticky='w')
+        self.mixed_mode_widgets: List[Any] = []
+        self.changeover_widgets: List[Any] = []
+        columns = ((0, forms.PMV_MIXED_MODE_FIELDS, self.mixed_mode_widgets),
+                   (2, forms.PMV_CHANGEOVER_FIELDS, self.changeover_widgets))
+        for column, fields, widgets in columns:
+            for row, (name, (label, _)) in enumerate(fields.items(), start=1):
+                widgets.append(_grid_entry(mixed, row, f'{label}:', self.vars[name], width=8, column=column))
+                if column:
+                    # Some room between the two columns of fields
+                    mixed.grid_slaves(row=row, column=column)[0].grid_configure(padx=(16, 6))
+        self.mixed_mode_widgets += self.changeover_widgets
+        ttk.Label(mixed, text='With mixed mode, the EMS opens the windows of an occupied zone if its HVAC system '
+                              'neither heated nor cooled in the previous timestep, its index is above the ventilation '
+                              'setpoint (the middle of its heating and cooling setpoints, plus the offset) and below '
+                              'the cooling setpoint, the outdoor air is cooler than the zone and warmer than the '
+                              'minimum, and the wind speed is not above the maximum (-50 °C and 50 m/s are no '
+                              'limits); they are closed on the design days. While the windows of a zone are open, its '
+                              'thermostat has no setpoints: neither heating nor cooling. With the changeover, they '
+                              'also open when its coil cooled in the previous timestep and the outdoor air is cooler '
+                              'than the zone by that difference or more, and the cooling stops. A zone without '
+                              'windows that the EMS can open stays air-conditioned, with a warning. Without mixed '
+                              'mode, the model keeps the control of its windows.',
+                  foreground='gray25', wraplength=900).grid(row=1 + max(len(fields) for _, fields, _ in columns),
+                                                            column=0, columnspan=4, sticky='w', pady=(2, 0))
+
         ttk.Button(self.bar, text='Apply the setpoints', command=self.apply).pack(side='left')
         ttk.Label(body, text='The thermostats keep an index of the comfort of each zone between the heating and cooling '
                              'setpoints (section 4.8 of the documentation): the aPMV, which corrects the PMV for the '
@@ -1328,7 +1362,7 @@ class ApmvTab(_Tab):
                              'expectancy factor e (0.5 to 1) of buildings without air-conditioning in warm climates, '
                              'in the cooling season and on the warm side of the scale; or the PMV. To simulate the new '
                              'IDF in the tab "5. Run the simulations", uncheck "Only the output IDFs of accim".',
-                  foreground='gray25', wraplength=900).grid(row=4, column=0, columnspan=2, sticky='w')
+                  foreground='gray25', wraplength=900).grid(row=5, column=0, columnspan=2, sticky='w')
         self.update_state()
 
     def refresh(self) -> None:
@@ -1339,8 +1373,10 @@ class ApmvTab(_Tab):
             self.vars['idf'].set(idfs[0] if idfs else '')
 
     def update_state(self) -> None:
-        """Enable the fields of the index of the setpoints only (and the supply air temperature with the VRF systems)."""
+        """Enable the fields of the index of the setpoints only (and the supply air temperature with the VRF systems,
+        and the fields of mixed mode with its box)."""
         _set_state([self.supply_air], self.vars['add_vrf_system'].get())
+        _set_state(self.mixed_mode_widgets, self.vars['mixed_mode'].get())
         index = self.vars['index'].get()
         others = {name for key, names in forms.PMV_INDEX_PARAMETERS.items() if key != index for name in names}
         for name, entry in self.setpoint_entries.items():
@@ -1368,6 +1404,9 @@ class ApmvTab(_Tab):
         values.update(folder=self.folder.get(),
                       output_frequencies=[f for f, variable in self.frequencies.items() if variable.get()],
                       zone_setpoints=self.zone_table.rows())
+        if not values['mixed_mode']:
+            # The fields of mixed mode are disabled: the difference of its changeover, which needs it, is left out
+            values['changeover_temp_diff'] = ''
         return values
 
     def find_zones(self) -> bool:
