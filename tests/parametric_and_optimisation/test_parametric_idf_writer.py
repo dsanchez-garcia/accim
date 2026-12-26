@@ -158,7 +158,9 @@ def test_the_evaluations_of_an_optimisation_write_as_the_simulation_says(monkeyp
     for idf_writer in accis.IDF_WRITERS:
         simulation = _empty_simulation(OptimisationSimulation, idf_writer=idf_writer)
         simulation.problem = SimpleNamespace(add_outputs=None, add_outputs_list=None)
-        evaluator = simulation.set_evaluator(epw='Test.epw', out_dir='out', building='BUILDING')
+        # A model of BESOS, the only ones that set_evaluator takes (since 2026-12-26)
+        building = object.__new__(main_module.IDF_class.IDF)
+        evaluator = simulation.set_evaluator(epw='Test.epw', out_dir='out', building=building)
         assert evaluator._accim_idf_writer == idf_writer
         assert patches._patched_eval_func(pickle.loads(pickle.dumps(evaluator)), [0.1]) == (1.0,)
     # The evaluators that are not those of set_evaluator, with the default

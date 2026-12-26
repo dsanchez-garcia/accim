@@ -51,7 +51,9 @@ custom adaptive model; the other kinds of parameters change only steps 1, 2 and 
 -----------------------------
 
 The model is read with besos as an IDF object. accim and the parameters modify this object in
-memory: the IDF file is never modified.
+memory: the IDF file is never modified. A parametric study also takes the models that
+``accim.sim.accis.load_idf()`` reads (IDF objects of eppy), but an optimisation does not (since 2026-12-26 a
+``TypeError`` says it): save such a model with ``saveas()`` and read its file with ``get_building()``.
 
 .. code-block:: python
 
@@ -1338,6 +1340,12 @@ Hourly results
 When the CSV files of the simulations were kept, ``get_hourly_df_parametric`` and
 ``get_hourly_df_optimisation`` read their hourly values into a long table (select the simulations
 and columns to keep it small), and ``get_output_df`` aggregates them by day, month or run period.
+The unit of each output says how: the energy and the hours are added up, and the temperatures, the
+powers, the flows, the ratios and the percentages are averaged, as are the outputs of EnergyPlus
+without a unit (fractions, factors, statuses). For the outputs whose unit does not say it (the
+volumes and the masses, and the outputs of the EMS without a unit), the words of their names do, and
+those that accim does not recognise are added up, with a warning that names them. ``agg_funcs``
+changes it (``{'<column>': 'mean'}``).
 :doc:`hourly_plotting` explains the hourly indicators of each evaluation (share of hours outside
 an adaptive comfort band, peaks, operating hours), the comfort screening and the hourly plots.
 

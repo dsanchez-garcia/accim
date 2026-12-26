@@ -16,6 +16,75 @@ from accim.parametric_and_optimisation.utils import (
 )
 
 
+#: The units, in the names of the columns, of what is added up over time (energy and numbers of hours)...
+_ADDED_UP_UNITS = frozenset((
+    'j', 'kj', 'mj', 'gj', 'wh', 'kwh', 'mwh', 'j/m2', 'kj/m2', 'mj/m2', 'wh/m2', 'kwh/m2', 'h', 'hr', 'hours'))
+#: ... and of what is averaged, whatever the words of the name say: temperatures, rates, flows, ratios, humidities...
+#: Those of EnergyPlus are the units with which it adds up no output (SetupOutputVariables.csv, in the installation
+#: folder of the versions 9.4 to 26.2), but for two air flows of the zones until EnergyPlus 25.1
+_AVERAGED_UNITS = frozenset((
+    'c', 'deltac', 'k', 'w', 'kw', 'w/m2', 'w/m2-k', 'w/m2-c', 'w/m-k', 'w/k', 'k/w', 'k/m', 'w/w', 'btu/h-w', '%',
+    'm/s', 'm3/s', 'l/s', 'kg/s', 'kgwater/s', 'kg/m2-s', 'kmol/s', 'umol/m2-s', 'rev/min', 'ach', '1/hr', 'pa', 'kpa',
+    'lux', 'cd/m2', 'lum/w', 'ppm', 'met', 'clo', 'kgwater/kgdryair', 'kgwater/kgair', 'kg/kg', 'j/kg', 'kj/kg',
+    'j/kgwater', 'j/kg-k', 'kg/m3', 'deg', 'rad', 'm2', 'a', 'v', 'ah', 'min'))
+_UNIT = re.compile(r'\[([^\[\]]*)\]')
+#: The words of the outputs of EnergyPlus that are the state of something, although their units are those of what is
+#: added up: the charge of a battery ([J]), the refrigerant of a system ([kg]), the time since something began...
+_STATE_WORDS = re.compile(r'charge state|energy stored|inventory mass|accumulation mass|storage tank volume|cumulative|'
+                          r'elapsed time|start time before')
+#: The words of the few outputs of EnergyPlus without a unit that are numbers of times (its other ones are averages)
+_COUNT_WORDS = re.compile(r'iteration count|(?<![a-z])calls(?![a-z])|cycle on count|(?<![a-z])hours(?![a-z])')
+#: The words of the numbers of hours, of what is averaged and of what is added up, in the names of the outputs whose
+#: units do not say it. With '_' beside them too, as in 'PPD Weighted Hours_Block1_Zone1'
+_HOURS_WORDS = re.compile(r'(?<![a-z])(?:hours|time)(?![a-z])')
+_AVERAGED_WORDS = re.compile(
+    r'temperature|pmv|ppd|coefficient|read by the ems|opening factor|wind speed|schedule value|expectancy factor|'
+    r'correction factor|activity level|zone air volume|zone floor area|humidity|fraction|efficiency|setpoint|'
+    r'(?<![a-z])(?:(?:flow)?rate|ratio|s?cop|s?eer)(?![a-z])|'
+    # Outputs of the options and the hooks of accim: temperatures and thermal sensation votes
+    r't_rm_in|tout_metric|drift(?:target|applied)|tsv_|(?<![a-z])set[_ ]')
+_ADDED_UP_WORDS = re.compile(
+    r'heating|cooling|energy|electricity|gas(?![a-z])|facility|district|consumption|(?<![a-z])loads?(?![a-z])')
+
+
+def _default_aggregation(column: str) -> Optional[str]:
+    """How the hourly values of a column are aggregated by default ('sum' or 'mean', see
+    :meth:`HourlyTablesMixin._build_default_aggregation_map`), or None if neither its unit nor its words say it."""
+    text = str(column).lower()
+    # 'key:output [unit](frequency)', or 'output [unit] | key' in the tables with one column for each output
+    output, _, key = text.partition(' | ')
+    if output.rstrip().endswith(']'):
+        text, ems = output, key.strip() == 'ems'
+    else:
+        ems = text.startswith('ems:')
+    # The key can have brackets too ('OFFICE [A]:Zone Operative Temperature [C](Hourly)'): the unit is the last pair,
+    # that before the frequency (which can have the name of a schedule)
+    units = list(_UNIT.finditer(text))
+    unit = ([u for u in units if text[u.end():].lstrip()[:1] in ('', '(')] or units or [None])[-1]
+    if unit is not None:
+        # The name of the output, without its key, whose words are those of a zone or a system. The outputs of the EMS
+        # have the key 'EMS', and those that have a single word after the last colon are meters ('Electricity:Facility')
+        text = text[:unit.start()].strip()
+        if text.startswith('ems:'):
+            text = text[len('ems:'):]
+        elif ' ' in text.rpartition(':')[2].strip():
+            text = text.rpartition(':')[2]
+        symbol = unit.group(1).strip()
+        if not ems and _STATE_WORDS.search(text):
+            return 'mean'
+        if symbol in _ADDED_UP_UNITS:
+            return 'sum'
+        if symbol in _AVERAGED_UNITS:
+            return 'mean'
+        if not symbol and not ems:
+            return 'sum' if _COUNT_WORDS.search(text) else 'mean'
+    if '(h)' in text or _HOURS_WORDS.search(text):
+        return 'sum'
+    if _AVERAGED_WORDS.search(text):
+        return 'mean'
+    return 'sum' if _ADDED_UP_WORDS.search(text) else None
+
+
 class HourlyTablesMixin:
     """The tables of the hourly results and their aggregations (a base of ``SimulationBase``)."""
 
@@ -200,45 +269,31 @@ class HourlyTablesMixin:
     ) -> dict:
         """Build default aggregation functions and apply user overrides.
 
-        The energy and the numbers of hours are added up, and so are the columns whose names have a word of an
-        extensive quantity ('heating', 'energy', 'load'...) or none that is known (with a warning, if asked for); the
-        temperatures, the indices of comfort, the rates and the coefficients are averaged. Since 2026-12-24, so are
-        some outputs of the EMS programs of accim that are not sums over time, and were added up: what the EMS read
-        at the beginning of each timestep (the outputs ``... Read by the EMS_<zone>``: temperatures, wind speeds,
-        rates of the coils and the load to the setpoints of the thermostats, in W), the opening factors of the
-        windows, the wind speeds, the values of the schedules (those of the setpoints of the thermostats and of the
-        windows without an AirflowNetwork), the expectancy factor of the ePMV and the outputs of its metabolic
-        correction (its factor and the corrected activity level, in W), and the air volume and the floor area of the
-        zones, which are constants.
+        The unit of a column says it, if its name has one: the energy ([J], [kWh]...) and the numbers of hours are
+        added up, but for the outputs that are a state (the charge of a battery); and the temperatures, the rates
+        ([W], [W/m2]), the flows, the speeds, the humidities and the ratios ([%], [W/W]) are averaged, as are the
+        outputs of EnergyPlus without a unit ([]: fractions, factors, statuses...), but for the numbers of iterations.
+        With another unit ([m3]), without brackets, or without a unit in the outputs of the EMS, the words of the name
+        of the output say it, not those of its key (the name of a zone, 'LOADING DOCK:...'): 'hours' is added up; what
+        is not a sum over time is averaged (temperatures, setpoints, the indices of comfort, rates, coefficients,
+        ratios, fractions, the coefficients of performance, the opening factors of the windows, the values of the
+        schedules, what the EMS read at the beginning of each timestep, the factors of the ePMV and of its metabolic
+        correction, and the air volume and the floor area of the zones, which are constants); and what has a word of an
+        extensive quantity ('heating', 'energy', 'load'...) is added up. So are the others, with a warning if asked for.
+
+        Since 2026-12-26 the units decide first. Until then only the words of the whole name did, but for the energy
+        and the hours, so some averages were added up without a word: the coefficients of performance ('VRF Heat Pump
+        Cooling COP [W/W]': 4 became 2,880 in a month) and the part load ratios, for their words 'cooling' or 'load',
+        and the setpoints of the SET hooks; and others with the warning (relative humidities, and temperatures of accim
+        without that word in their names, such as ``T_rm_in_<zone>``).
         """
         default_agg = {}
-        mean_keywords = ['temperature', 'pmv', 'ppd', 'rate', 'coefficient',
-                         'read by the ems', 'opening factor', 'wind speed', 'schedule value', 'expectancy factor',
-                         'correction factor', 'activity level', 'zone air volume', 'zone floor area']
-        sum_keywords = [
-            'heating',
-            'cooling',
-            'energy',
-            'electricity',
-            'gas',
-            'facility',
-            'district',
-            'consumption',
-            'load',
-        ]
         unclassified_columns = []
 
         for col in data_columns:
-            col_lower = str(col).lower()
-            if re.search(r'\[(j|kwh/m2|h|hr|hours)\]|\bhours\b', col_lower):
-                # Energy and numbers of hours are added up, whatever their name says besides ('PPD Weighted Hours')
-                default_agg[col] = 'sum'
-            elif any((keyword in col_lower) for keyword in mean_keywords):
-                default_agg[col] = 'mean'
-            elif any((keyword in col_lower) for keyword in sum_keywords):
-                default_agg[col] = 'sum'
-            else:
-                default_agg[col] = 'sum'
+            how = _default_aggregation(col)
+            default_agg[col] = how or 'sum'
+            if how is None:
                 unclassified_columns.append(col)
 
         if agg_funcs:

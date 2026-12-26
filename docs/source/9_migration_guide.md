@@ -577,6 +577,12 @@ And in the scripts that use `accim.parametric_and_optimisation`:
   first one, as before. A `RuntimeError` is raised if all of them fail.
 - **`set_problem(minimize_outputs=[..., None])`**: in an optimisation, the outputs with `None` are reported and are not
   objectives (before, they were maximised).
+- **The hourly results are added up or averaged by the units of the outputs** in `get_output_df()` and the other tables
+  aggregated by day, month or run period. Before, words of their names decided, those of the zones included: a COP, a
+  part load ratio or the runtime fraction of a coil were added up for words such as "Cooling" or "Load", and so was the
+  relative humidity of a zone named "Loading dock". The outputs of EnergyPlus without a unit, such as the number of
+  occupants of a zone or the speed level of a fan, are averaged too (they were added up, with a warning). Give `agg_funcs`
+  for another aggregation.
 - **`run_clustering()`** returns the table with the column `Cluster_ID` and does not change the stored results: use the table
   that it returns.
 - **`set_building_floor_area()`** counts the multipliers of the zones and of the zone groups, so the kWh/m2 of the models

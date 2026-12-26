@@ -49,6 +49,15 @@ class _Category(platypus.Subset):
         super().__init__(options, 1)
 
 
+def test_the_models_of_eppy_are_an_error():
+    # Before 2026-12-26, that of BESOS: "Cannot find a valid mode for <eppy.modeleditor.IDF object at 0x...>"
+    from eppy.modeleditor import IDF
+
+    simulation = object.__new__(OptimisationSimulation)
+    with pytest.raises(TypeError, match=r'this one is of the type eppy.modeleditor.IDF: .*read its file with get_building'):
+        simulation.set_evaluator(epw='any.epw', out_dir='any', building=IDF.__new__(IDF))
+
+
 @pytest.mark.parametrize('algorithm, options, population_size', [
     ('NSGAII', {}, 2), ('GDE3', {}, 2), ('MOEAD', {}, 2), ('IBEA', {}, 2), ('PESA2', {}, 2), ('PAES', {}, 2),
     ('EpsMOEA', {'epsilons': [0.01, 0.01]}, 2), ('OMOPSO', {'epsilons': [0.01, 0.01]}, 2),

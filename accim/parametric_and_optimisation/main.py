@@ -1618,6 +1618,11 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         result = self.set_evaluator(epw=..., out_dir=..., building=...)
         """
         b = building if building is not None else self.building
+        if not isinstance(b, (IDF_class.IDF, dict)):
+            raise TypeError(
+                f'BESOS evaluates the models of besos.eppy_funcs.get_building() (also in accim.utils), and this one is '
+                f'of the type {type(b).__module__}.{type(b).__name__}: if it comes from accim.sim.accis.load_idf(), '
+                f'save it (saveas()) and read its file with get_building().')
         # The copies that BESOS simulates keep all the digits of the numbers of the model (since accim 1.2.0)
         _ensure_run_building_writes_all_digits()
         # The models whose setpoints are those of a hook (those of the SET) are simulated with it (since accim 1.2.0)
