@@ -16,8 +16,10 @@ import pytest
 from accim.energyplus import find_energyplus
 from accim.sim import apmv
 from accim.sim.accis import load_idf
+from accim.sim.ems.design_days import PROGRAM as CLOSE_WINDOWS
 from accim.sim.ems.erl import ErlProgramSet
 from accim.sim.energyplus_api import read_ems, run_simulations
+from accim.sim.hvac.schedules import DESIGN_DAY_SCHEDULE
 from accim.sim.pmv_index import PMV_INDICES, apply_pmv_index_setpoints, get_pmv_index
 
 REPO = Path(__file__).resolve().parents[2]
@@ -54,10 +56,11 @@ def _erl(building):
     return erl, programs
 
 
-def _timestep(erl, programs, day, pmv, occupants):
+def _timestep(erl, programs, day, pmv, occupants, design_day=0):
     """Run the programs of a timestep with the same PMV and occupants in both zones."""
     erl.set('DayOfYear', day)
     erl.set('ZoneTimeStep', TIMESTEP)
+    erl.set('DesignDay', design_day)
     for zone in ZONES:
         erl.set(f'PMV_{zone}', pmv)
         erl.set(f'People_Occupant_Count_{zone}', occupants)
@@ -142,7 +145,8 @@ def test_the_pmv_setpoints_have_the_ems_objects_of_the_pmv(tmp_path):
     assert sorted(zones) == sorted(ZONES)
     assert list(programs) == ['set_cooling_season_input_data', 'set_cooling_season'] + [
         name for zone in zones
-        for name in (f'set_zone_input_data_{zone}', f'apply_PMV_{zone}', f'count_PMV_comfort_hours_{zone}')]
+        for name in (f'set_zone_input_data_{zone}', f'apply_PMV_{zone}', f'count_PMV_comfort_hours_{zone}')] + [
+        'CloseWindowsOnDesignDays']
     assert programs['set_zone_input_data_Block1_Zone1'] == [
         'set pmv_cooling_sp_Block1_Zone1 = 0.7', 'set pmv_heating_sp_Block1_Zone1 = -0.7',
         'set tolerance_cooling_sp_cooling_season_Block1_Zone1 = -0.1',
@@ -163,6 +167,127 @@ def test_the_pmv_setpoints_have_the_ems_objects_of_the_pmv(tmp_path):
     assert not any(name.startswith(('Adaptive Coefficient', 'aPMV')) for name in outputs)
     managers = [m.Program_Name_1 for m in building.idfobjects['EnergyManagementSystem:ProgramCallingManager']]
     assert managers == list(programs)
+
+
+def _own_hvac_model(tmp_path, name='osmofficeex'):
+    """A model of the golden master with its own HVAC systems (EnergyPlus 25.1): a small office with five zones."""
+    from tests.core.golden_master import runner
+
+    if find_energyplus('25.1', required=False) is None:
+        pytest.skip('needs EnergyPlus 25.1 (its IDD)')
+    return load_idf(runner.copy_input_model(name, tmp_path))
+
+
+def _messages(caught):
+    return [str(warning.message) for warning in caught if warning.category is UserWarning]
+
+
+def test_on_the_design_days_the_zones_have_their_setpoints_without_occupants(tmp_path):
+    # Until 2026-12-26 they had none (-100 and 100) while they had no occupants, on the design days too: EnergyPlus
+    # sized the heating of the models without occupants on their winter design day to little or nothing
+    building = _model(tmp_path)
+    apmv.apply_pmv_setpoints(building, verbose=False)
+    [sensor] = [s for s in building.idfobjects['EnergyManagementSystem:Sensor'] if s.Name == 'DesignDay']
+    assert sensor.OutputVariable_or_OutputMeter_Index_Key_Name == DESIGN_DAY_SCHEDULE
+    assert building.getobject('Schedule:Compact', DESIGN_DAY_SCHEDULE) is not None
+    erl, programs = _erl(building)
+    for occupants, design_day, expected in ((0, 0, (-100, 100)), (2, 0, (-0.4, 0.4)), (0, 1, (-0.4, 0.4)),
+                                            (2, 1, (-0.4, 0.4))):
+        _timestep(erl, programs, day=15, pmv=0.1, occupants=occupants, design_day=design_day)
+        for zone in ZONES:
+            assert (erl.get(f'PMV_H_SP_act_{zone}'), erl.get(f'PMV_C_SP_act_{zone}')) == pytest.approx(expected)
+            # The hours count the occupied ones only, as before
+            assert erl.get(f'occupied_hour_{zone}') == (TIMESTEP if occupants else 0)
+
+
+def test_a_model_with_a_variable_named_as_the_sensor_of_the_design_days(tmp_path):
+    building = _model(tmp_path)
+    building.newidfobject('EnergyManagementSystem:GlobalVariable', Erl_Variable_1_Name='designday')
+    apmv.apply_pmv_setpoints(building, verbose=False)
+    lines = _programs(building)['apply_PMV_Block1_Zone1']
+    assert 'if (People_Occupant_Count_Block1_Zone1 > 0) || (DesignDay_2 == 1)' in lines
+
+
+def test_the_windows_of_the_model_are_closed_on_the_design_days(tmp_path):
+    # In full air-conditioning, as those of the ACCIS and of add_vrf_system(); in mixed mode, its programs close them
+    building = _model(tmp_path)
+    apmv.apply_pmv_setpoints(building, verbose=False)
+    lines = _programs(building)[CLOSE_WINDOWS]
+    assert lines[0] == 'if DesignDay == 1' and len(lines) == 2 * 6 + 3
+
+    building = _model(tmp_path)
+    apmv.add_vrf_system(building, verbose=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', UserWarning)
+        before = _programs(building)[CLOSE_WINDOWS]
+        apmv.apply_pmv_setpoints(building, verbose=False)
+        assert _programs(building)[CLOSE_WINDOWS] == before
+        building = _model(tmp_path)
+        apmv.apply_pmv_setpoints(building, mixed_mode=True, verbose=False)
+        assert CLOSE_WINDOWS not in _programs(building)
+        # Again without the argument: the model keeps its mixed mode, which has the windows
+        apmv.apply_pmv_setpoints(building, verbose=False)
+        assert CLOSE_WINDOWS not in _programs(building)
+
+
+def test_the_windows_of_the_accis_in_mixed_mode_are_its_own(tmp_path):
+    from accim.sim.accis import add_accis_to_idf
+
+    building = _model(tmp_path)
+    add_accis_to_idf(building, script_type='vrf_mm', setpoint_type='pmv',
+                     supply_air_temp_input_method='supply air temperature', output_type='standard',
+                     output_frequencies=['hourly'], keep_existing_outputs=False, verbose=False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        apmv.apply_pmv_setpoints(building, verbose=False)
+    assert CLOSE_WINDOWS not in _programs(building)
+    assert not [message for message in _messages(caught) if 'design days' in message]
+    # The sensor of the design days is that of the ACCIS
+    sensors = [str(s.Name) for s in building.idfobjects['EnergyManagementSystem:Sensor']]
+    assert sensors.count('DesignDay') == 1 and 'DesignDay_2' not in sensors
+
+
+def test_a_warning_names_the_zones_without_hvac_systems(tmp_path):
+    building = _model(tmp_path)
+    assert {c.Zone_Name for c in building.idfobjects['ZoneHVAC:EquipmentConnections']} == {'Block1:Zone1',
+                                                                                          'Block1:Zone2'}
+    building.removeallidfobjects('ZoneHVAC:EquipmentConnections')
+    building.newidfobject('HVACTemplate:Zone:IdealLoadsAirSystem', Zone_Name='BLOCK1:ZONE2')
+    with pytest.warns(UserWarning, match='have no HVAC systems') as caught:
+        apmv.apply_pmv_setpoints(building, verbose=False)
+    [message] = [message for message in _messages(caught) if 'have no HVAC systems' in message]
+    assert message.startswith("The zones ['Block1:Zone1'] have no HVAC systems (ZoneHVAC:EquipmentConnections "
+                              "objects), and EnergyPlus stops")
+    building = _model(tmp_path)
+    apmv.add_vrf_system(building, verbose=False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        apmv.apply_pmv_setpoints(building, verbose=False)
+    assert not [message for message in _messages(caught) if 'have no HVAC systems' in message]
+
+
+@pytest.mark.skipif(find_energyplus('25.1', required=False) is None or not SAMPLE_EPW.exists(),
+                    reason='needs EnergyPlus 25.1 and the weather file of the repository')
+def test_energyplus_sizes_the_heating_of_the_zones_without_occupants_on_the_winter_design_day(tmp_path):
+    """The small office with its own heat pumps, whose zones have no occupants on its winter design day: their design
+    heating loads were 0 W with the setpoints of 2026-12-25, and are 0.6 to 2.1 kW now."""
+    from accim.sim.accis import units_from_table
+
+    building = _own_hvac_model(tmp_path)
+    with units_from_table():
+        apmv.set_pmv_input_parameters(building, 110, 0.7, 0.1, 0, verbose=False)
+        apmv.apply_pmv_setpoints(building, verbose=False)
+        control = building.idfobjects['SimulationControl'][0]
+        control.Do_Zone_Sizing_Calculation = 'Yes'
+        control.Run_Simulation_for_Sizing_Periods = control.Run_Simulation_for_Weather_File_Run_Periods = 'No'
+        building.saveas(str(tmp_path / 'sizing.idf'))
+    energyplus = find_energyplus('25.1') / 'energyplus.exe'
+    result = subprocess.run([str(energyplus), '-d', str(tmp_path / 'out'), '-w', str(SAMPLE_EPW),
+                             str(tmp_path / 'sizing.idf')], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout[-3000:]
+    rows = [line.split(',') for line in (tmp_path / 'out' / 'eplusout.eio').read_text(errors='replace').splitlines()]
+    heating = [float(row[3]) for row in rows if row[0] == ' Zone Sizing Information' and row[2].strip() == 'Heating']
+    assert len(heating) == 5 and min(heating) > 400, heating
 
 
 def test_the_pmv_setpoints_are_those_of_the_apmv_with_adaptive_coefficients_of_0(tmp_path):
@@ -276,6 +401,19 @@ def test_what_names_a_thermostat_that_the_setpoints_replace(tmp_path):
         warnings.simplefilter('ignore')
         apmv.apply_pmv_setpoints(building, verbose=False)
     assert len(building.idfobjects['DemandManager:Thermostats']) == 1
+
+
+def test_two_zones_with_the_same_name_in_the_ems_are_an_error_before_anything_changes(tmp_path):
+    # As in the ACCIS: the setpoint schedules of the second one kept their constant value (the review of 2026-12-26)
+    building = _model(tmp_path)
+    building.newidfobject('Zone', Name='Block1 Zone1')
+    [people] = [p for p in building.idfobjects['People'] if p.Name == 'People Block1:Zone1']
+    copy = building.copyidfobject(people)
+    copy.Name, copy.Zone_or_ZoneList_or_Space_or_SpaceList_Name = 'Others', 'Block1 Zone1'
+    before = building.idfstr()
+    with pytest.raises(ValueError, match="would have the same name in the EMS objects of accim .*rename one of them"):
+        apmv.apply_pmv_setpoints(building, verbose=False)
+    assert building.idfstr() == before
 
 
 def _comfort_models(people):

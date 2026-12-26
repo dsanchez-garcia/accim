@@ -17,6 +17,7 @@ from .test_pmv_mixed_mode import _column, _simulate, needs_energyplus
 
 ACCIS = dict(supply_air_temp_input_method='temperature difference', output_type='standard',
              output_frequencies=['timestep'], energyplus_version='25.1', setpoint_type='pmv', verbose=False)
+THERMAL_COMFORT = 'ZoneControl:Thermostat:ThermalComfort'
 #: Setpoints whose tolerance depends on the season, with a cooling season that is not that of the ACCIS
 SETPOINTS = dict(output_frequencies=['timestep'], verbose=False, pmv_cooling_setpoint=0.4, pmv_heating_setpoint=-0.4,
                  cooling_season_start='01/06', cooling_season_end='15/09',
@@ -255,6 +256,67 @@ def test_the_vrf_systems_refuse_a_model_that_got_the_setpoints_without_them(tmp_
     assert building.idfstr() == before
 
 
+def _values(building):
+    """The values of all the objects of a model (its text, idfstr(), takes eppy much longer)."""
+    return {key: [list(obj.fieldvalues) for obj in objects] for key, objects in building.idfobjects.items() if objects}
+
+
+def test_the_accis_in_mixed_mode_refuses_the_mixed_mode_of_the_setpoints(tmp_path):
+    # The mixed mode of the setpoints on a model with the ACCIS in mixed mode is an error; in the other order, until
+    # 2026-12-26, both programs gave the opening of the windows, and the last one won, with a warning
+    from accim.sim import apmv
+    from accim.sim.accis import add_accis_to_idf
+
+    building = _model(tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        apmv.add_vrf_system(building, verbose=False)
+        apmv.apply_apmv_setpoints(building, mixed_mode=True, **SETPOINTS)
+        before = _values(building)
+        with pytest.raises(ValueError, match=r"The model has the mixed mode of the setpoints based on the PMV of "
+                                             r"accim.sim.apmv \(the EMS programs \['apply_mixed_mode_Block1_Zone2', "
+                                             r"'apply_mixed_mode_Block1_Zone1'\]\), which opens and closes its "
+                                             r"windows: the ACCIS in mixed mode \(script_type='vrf_mm'\)"):
+            add_accis_to_idf(building, script_type='vrf_mm', **ACCIS)
+        assert _values(building) == before
+        # In full air-conditioning the ACCIS leaves the windows as they are, to that mixed mode
+        programs = {str(program.Name): list(program.fieldvalues)
+                    for program in building.idfobjects['EnergyManagementSystem:Program']}
+        add_accis_to_idf(building, script_type='vrf_ac', **ACCIS)
+    after = {str(program.Name): list(program.fieldvalues)
+             for program in building.idfobjects['EnergyManagementSystem:Program']}
+    assert 'RunACCIS_Block1_Zone1' in after and 'RunACCIS_Block1_Zone1' not in programs
+    assert {name: after[name] for name in programs} == programs
+    opening = [str(actuator.Name) for actuator in building.idfobjects['EnergyManagementSystem:Actuator']
+               if str(actuator.Actuated_Component_Control_Type) == 'Venting Opening Factor']
+    assert opening and not any(name.endswith('_VentOpenFact') for name in opening)
+
+
+def test_the_warning_of_the_output_that_the_accis_has_says_why(tmp_path):
+    # The zones of the ACCIS have the output 'Occupied Hours_<zone>': EnergyPlus, and eppy, do not tell it apart from
+    # the 'Occupied hours_<zone>' of the setpoints
+    from accim.sim import apmv
+    from accim.sim.accis import add_accis_to_idf
+
+    building = _model(tmp_path)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        add_accis_to_idf(building, script_type='vrf_ac', **ACCIS)
+        caught.clear()
+        apmv.apply_apmv_setpoints(building, **SETPOINTS)
+        messages = [str(warning.message) for warning in caught if 'EMS Output Variable' in str(warning.message)]
+        caught.clear()
+        apmv.apply_apmv_setpoints(building, **SETPOINTS)
+        again = [str(warning.message) for warning in caught if 'EMS Output Variable' in str(warning.message)]
+    assert messages == [
+        f"EMS Output Variable 'Occupied hours_{zone}' already exists, as 'Occupied Hours_{zone}' (EnergyPlus does not "
+        f"tell the upper and lower case apart), with the EMS variable OccHours_{zone}, which counts the occupied hours "
+        f"of the zone too, in the ACCIS: the values are the same. Skipping."
+        for zone in ('Block1_Zone2', 'Block1_Zone1')]
+    # Those of the setpoints themselves, in a second call, as always
+    assert "EMS Output Variable 'aPMV_Block1_Zone1' already exists. Skipping." in again
+
+
 def test_what_the_gate_of_the_accis_takes_for_the_setpoints(tmp_path):
     from accim.sim import apmv
     from accim.sim.build import check_pmv_setpoints
@@ -267,20 +329,89 @@ def test_what_the_gate_of_the_accis_takes_for_the_setpoints(tmp_path):
         for script_type in ('vrf_ac', 'vrf_mm', 'ex_ac', 'ex_mm'):
             for setpoint_type in ('temperature', 'pmv'):
                 check_pmv_setpoints(building, script_type, setpoint_type)
-    # A model with thermal comfort thermostats and without the setpoints (that of add_vrf_system): they would keep
-    # the control of the zones from the setpoint temperatures of the ACCIS, which says so (the fourth review of
-    # 2026-12-25: with them, a zone was cooled 1.25 K below the cooling setpoint of the ACCIS)
+    # A model with thermal comfort thermostats and without the setpoints (that of add_vrf_system) is taken too: the
+    # VRF systems replace them, and say so (test_the_vrf_systems_replace_the_thermal_comfort_thermostats_of_the_model)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         apmv.add_vrf_system(building, verbose=False)
-    with pytest.warns(UserWarning, match=r"The model has thermal comfort thermostats \(\['Block1:Zone2 Comfort "
-                                         r"Control', 'Block1:Zone1 Comfort Control'\]\), which keep the control"):
-        check_pmv_setpoints(building, 'vrf_mm', 'temperature')
     with warnings.catch_warnings():
         warnings.simplefilter('error')
-        check_pmv_setpoints(building, 'vrf_ac', 'pmv')
-        # (the existing HVAC systems have their own warnings about the thermostats of the model)
-        check_pmv_setpoints(building, 'ex_ac', 'temperature')
+        for script_type, setpoint_type in (('vrf_mm', 'temperature'), ('vrf_ac', 'pmv'), ('ex_ac', 'temperature')):
+            check_pmv_setpoints(building, script_type, setpoint_type)
+
+
+def _comfort_model(folder, own=True):
+    """The sample model with the VRF systems of accim and their thermal comfort thermostats, with other names with
+    ``own``: as a model with thermal comfort thermostats that are not those of accim."""
+    from accim.sim import apmv
+
+    folder.mkdir()
+    building = _model(folder)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        apmv.add_vrf_system(building, verbose=False)
+    if own:
+        for thermostat in building.idfobjects[THERMAL_COMFORT]:
+            thermostat.Name = f'PMV of {thermostat.Zone_or_ZoneList_Name}'
+    return building
+
+
+@pytest.mark.parametrize('own', [True, False])
+@pytest.mark.parametrize('setpoint_type', ['temperature', 'pmv', None])
+def test_the_vrf_systems_replace_the_thermal_comfort_thermostats_of_the_model(tmp_path, setpoint_type, own):
+    from accim.sim import apmv
+    from accim.sim.accis import add_accis_to_idf
+
+    building = _comfort_model(tmp_path / 'model', own)
+    names = [str(thermostat.Name) for thermostat in building.idfobjects[THERMAL_COMFORT]]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        if setpoint_type is None:
+            apmv.add_vrf_system(building, verbose=False)
+        else:
+            add_accis_to_idf(building, script_type='vrf_ac', **dict(ACCIS, setpoint_type=setpoint_type))
+    left = [str(thermostat.Name) for thermostat in building.idfobjects[THERMAL_COMFORT]]
+    messages = [str(warning.message) for warning in caught if 'thermal comfort thermostats' in str(warning.message)]
+    if setpoint_type == 'temperature':
+        # They would control the zones instead of the setpoint temperatures, also those of the VRF systems themselves
+        assert left == []
+        [message] = messages
+        assert message == (f'The thermal comfort thermostats {names} of the model TestModel.idf have been removed: '
+                           f'EnergyPlus would control their zones with their thermal comfort setpoints instead of the '
+                           f'setpoint temperatures of the ACCIS.')
+    else:
+        # Those of the VRF systems, one in each zone
+        assert left == ['Block1:Zone2 Comfort Control', 'Block1:Zone1 Comfort Control']
+        assert len(messages) == own
+        assert not own or messages[0] == (
+            f'The thermal comfort thermostats {names} of the model TestModel.idf have been removed: the VRF systems of '
+            f'accim give the zones their own, and EnergyPlus would stop with two in a zone.')
+
+
+@needs_energyplus
+def test_energyplus_follows_the_setpoint_temperatures_in_a_model_that_had_thermal_comfort_thermostats(tmp_path):
+    # Two days of July in Seville. Until 2026-12-26 those thermostats stayed, and controlled the zones: in 253 and 247
+    # of the 288 timesteps they were cooled more than 0.5 K below the cooling setpoint of the ACCIS
+    from accim.sim.accis import add_accis_to_idf
+
+    results = {}
+    for case in ('without', 'with'):
+        if case == 'with':
+            building = _comfort_model(tmp_path / 'with')
+        else:
+            (tmp_path / 'without').mkdir()
+            building = _model(tmp_path / 'without')
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            add_accis_to_idf(building, script_type='vrf_ac', **dict(ACCIS, setpoint_type='temperature'))
+        building.newidfobject('Output:Variable', Key_Value='*', Variable_Name='Zone Mean Air Temperature',
+                              Reporting_Frequency='Timestep')
+        results[case], _ = _simulate(tmp_path / case / 'run', building, (7, 2), (7, 3))
+    for zone in ('BLOCK1:ZONE1', 'BLOCK1:ZONE2'):
+        for variable in ('Zone Mean Air Temperature', 'Cooling Coil Total Cooling Rate'):
+            columns = [_column(results[case], zone, variable) for case in ('without', 'with')]
+            assert np.allclose(*columns, rtol=1e-6, atol=1e-6)
+        assert columns[0].max() > 0
 
 
 def test_addaccis_leaves_out_the_models_of_a_folder_that_have_the_setpoints(tmp_path, monkeypatch):

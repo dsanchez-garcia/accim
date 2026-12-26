@@ -1347,7 +1347,7 @@ class ApmvTab(_Tab):
                               'also open when its coil cooled in the previous timestep and the outdoor air is cooler '
                               'than the zone by that difference or more, and the cooling stops. A zone without '
                               'windows that the EMS can open stays air-conditioned, with a warning. Without mixed '
-                              'mode, the model keeps the control of its windows.',
+                              'mode, the model keeps the control of its windows, which are closed on the design days.',
                   foreground='gray25', wraplength=900).grid(row=1 + max(len(fields) for _, fields, _ in columns),
                                                             column=0, columnspan=4, sticky='w', pady=(2, 0))
 

@@ -48,6 +48,22 @@ import pandas as pd
 from accim.constants import EPMV_EXPECTANCY_RANGES, EPMV_MET_REDUCTION_PER_PMV
 from accim.sim.ems.programs import add_program
 from accim.sim.ems.setast import COOLING_SEASON_LINES
+from accim.sim.hvac.thermostats import (
+    COMFORT_THERMOSTAT,
+    FANGER_DUAL_SETPOINT,
+    STAGED_THERMOSTAT,
+    THERMOSTAT,
+    check_demand_managers,
+    faults_of,
+    give_idle_thermostats,
+    objects as _objects,
+    remove_controls,
+    remove_idle_thermostats,
+    split_comfort_thermostats,
+    thermostat_names,
+    zone_lists,
+    zones_of,
+)
 from accim.sim.pmv_mixed_mode import DEFAULTS as _MIXED_MODE
 from accim.sim.targets import resolve_targets, sanitize_ems_name
 from accim.utils.editing import transform_ddmm_to_int
@@ -726,6 +742,25 @@ def _check_other_indices(building: IDF, pmv_index: PmvIndex, suffixes: Sequence[
                              f'the setpoints of other indices.')
 
 
+def _skipped_output_message(building: IDF, name: str, variable: str) -> str:
+    """The warning of an EMS output variable of the setpoints that is not added, since the model has one with its name:
+    also if that one is of another EMS variable, and why. EnergyPlus does not tell the upper and lower case of the
+    names apart, so a model with the ACCIS, whose zones have the output ``Occupied Hours_<zone>``, cannot have the
+    ``Occupied hours_<zone>`` of the setpoints: both are the length of the timesteps in which the zone is occupied
+    (until 2026-12-26 the warning only said that it was skipped)."""
+    message = f"EMS Output Variable '{name}' already exists"
+    found = building.getobject('EnergyManagementSystem:OutputVariable', name)
+    found_variable = str(found.EMS_Variable_Name).strip()
+    if found_variable.upper() == variable.upper():
+        return f'{message}. Skipping.'
+    zone = variable[len('occupied_hour_'):]
+    accis = found_variable.upper() == f'OccHours_{zone}'.upper() and variable.startswith('occupied_hour_')
+    same = ('which counts the occupied hours of the zone too, in the ACCIS: the values are the same' if accis
+            else 'whose values are those that the outputs will have')
+    return (f"{message}, as '{str(found.Name).strip()}' (EnergyPlus does not tell the upper and lower case apart), with "
+            f"the EMS variable {found_variable}, {same}. Skipping.")
+
+
 def _give_fanger_models(building: IDF, verbose: bool) -> None:
     """Give the Fanger model to the People objects that have not it (to the People:Definition objects of the
     People:Instance objects, in EnergyPlus 26.2), in their first empty field Thermal Comfort Model n Type and beside
@@ -747,50 +782,35 @@ def _give_fanger_models(building: IDF, verbose: bool) -> None:
     add_thermal_comfort_model(building, 'Fanger', verbose=verbose)
 
 
-#: The objects that modify a ZoneControl:Thermostat object, which they name (field 'Thermostat Name')
-_THERMOSTAT_CONTROLS = ('ZoneControl:Thermostat:OperativeTemperature', 'ZoneControl:Thermostat:TemperatureAndHumidity')
+def _replaced_thermostats(building: IDF, unique_zones: Sequence[str]) -> List[Any]:
+    """The ZoneControl:Thermostat objects that the setpoints replace with thermal comfort ones
+    (:func:`_ensure_infrastructure`): those of the zones of the setpoints without a thermal comfort thermostat, theirs
+    or of a ZoneList. That of a ZoneList stays, since it can be of other zones too: EnergyPlus follows the thermal
+    comfort thermostat that each zone of the setpoints gets."""
+    lists = zone_lists(building)
+    comfort = {zone.upper() for thermostat in _objects(building, COMFORT_THERMOSTAT)
+               for zone in zones_of(thermostat, lists)}
+    zones = {str(zone).strip().upper() for zone in unique_zones} - comfort
+    return [thermostat for thermostat in _objects(building, THERMOSTAT)
+            if str(thermostat.Zone_or_ZoneList_Name).strip().upper() in zones]
 
 
-def _objects(building: IDF, object_type: str) -> List[Any]:
-    """The objects of a type, or none if the IDD of the model has not that type."""
-    try:
-        return list(building.idfobjects[object_type])
-    except KeyError:
-        return []
+def _check_replaced_thermostats(building: IDF, thermostats: Sequence[Any],
+                                replaced_by: str = 'these setpoints replace') -> None:
+    """Look, before anything changes, at the other objects that name some thermostats that thermal comfort ones
+    replace (:mod:`accim.sim.hvac.thermostats`): those that modify their control go with them, a
+    ``DemandManager:Thermostats`` object is an error, and a ``FaultModel:ThermostatOffset`` object gets a warning.
 
-
-def _check_replaced_thermostats(building: IDF, unique_zones: Sequence[str]) -> None:
-    """Look, before anything changes, at the other objects that name the thermostats that the setpoints replace with
-    thermal comfort ones (those of the zones of the setpoints without a thermal comfort thermostat,
-    :func:`_ensure_infrastructure`; the object-list ZoneControlThermostaticNames of the IDD has four types, and two of
-    them go with their thermostat, :data:`_THERMOSTAT_CONTROLS`).
-
-    A ``DemandManager:Thermostats`` object resets the setpoints of the thermostats that it names, and EnergyPlus stops
-    with one that is not in the model ("invalid Thermostat Name ... not found"): it is the user who knows what to do
-    with it. A ``FaultModel:ThermostatOffset`` object of one of them is ignored by EnergyPlus without a word: said in
-    a warning.
-
+    :param thermostats: The ZoneControl:Thermostat objects.
+    :param replaced_by: Who replaces them, with its verb, for the messages.
     :raises ValueError: If a DemandManager:Thermostats object names one of those thermostats.
     """
-    comfort = {str(t.Zone_or_ZoneList_Name).strip().upper() for t in _objects(building,
-                                                                              'ZoneControl:Thermostat:ThermalComfort')}
-    zones = {str(zone).strip().upper() for zone in unique_zones} - comfort
-    replaced = {str(t.Name).strip().upper() for t in _objects(building, 'ZoneControl:Thermostat')
-                if str(t.Zone_or_ZoneList_Name).strip().upper() in zones}
-    if not replaced:
-        return
-    for manager in _objects(building, 'DemandManager:Thermostats'):
-        named = [str(value) for value in manager.fieldvalues[2:] if str(value).strip().upper() in replaced]
-        if named:
-            raise ValueError(f"The DemandManager:Thermostats object '{manager.Name}' resets the setpoints of the "
-                             f"thermostats {named}, which these setpoints replace with thermal comfort ones: "
-                             f"EnergyPlus would stop with it. Remove it from the model, or those thermostats from "
-                             f"it.")
-    for fault in _objects(building, 'FaultModel:ThermostatOffset'):
-        if str(fault.Thermostat_Name).strip().upper() in replaced:
-            warnings.warn(f"The FaultModel:ThermostatOffset object '{fault.Name}' is of the thermostat "
-                          f"'{fault.Thermostat_Name}', which these setpoints replace with a thermal comfort one: "
-                          f"EnergyPlus no longer applies it.", UserWarning, stacklevel=4)
+    names = thermostat_names(building, thermostats)
+    check_demand_managers(building, names, f'{replaced_by} with thermal comfort ones')
+    for fault in faults_of(building, names):
+        warnings.warn(f"The FaultModel:ThermostatOffset object '{fault.Name}' is of the thermostat "
+                      f"'{fault.Thermostat_Name}', which {replaced_by} with a thermal comfort one: "
+                      f"EnergyPlus no longer applies it.", UserWarning, stacklevel=4)
 
 
 def _warn_setpoints_kept(building: IDF, pmv_index: PmvIndex, suffixes: Sequence[str]) -> None:
@@ -807,6 +827,63 @@ def _warn_setpoints_kept(building: IDF, pmv_index: PmvIndex, suffixes: Sequence[
                       f'them, apply the setpoints to the model without them, or use the modifiers of '
                       f'accim.parametric_and_optimisation.funcs_for_besos.param_apmv, which change the setpoints and '
                       f'the coefficients of a model that has them.', UserWarning, stacklevel=4)
+
+
+def _warn_zones_without_hvac(building: IDF, unique_zones: Sequence[str]) -> None:
+    """Say which zones of the setpoints have no HVAC systems: neither a ZoneHVAC:EquipmentConnections object nor an
+    HVACTemplate:Zone object, which EnergyPlus expands into one. It stops with their thermal comfort thermostats ("has
+    specified a Comfort control but is not a controlled zone")."""
+    connected = {str(connections.Zone_Name).strip().upper()
+                 for connections in _objects(building, 'ZoneHVAC:EquipmentConnections')}
+    for object_type in building.idfobjects:
+        if str(object_type).upper().startswith('HVACTEMPLATE:ZONE:'):
+            connected.update(str(getattr(template, 'Zone_Name', '')).strip().upper()
+                             for template in building.idfobjects[object_type])
+    without = [zone for zone in unique_zones if str(zone).strip().upper() not in connected]
+    if without:
+        warnings.warn(f'The zones {without} have no HVAC systems (ZoneHVAC:EquipmentConnections objects), and '
+                      f'EnergyPlus stops with the thermal comfort thermostat of a zone without them: add them to the '
+                      f'model before these setpoints (accim.sim.apmv.add_vrf_system() adds a VRF system to each '
+                      f'occupied zone).', UserWarning, stacklevel=4)
+
+
+def _warn_staged_thermostats(building: IDF, unique_zones: Sequence[str]) -> None:
+    """Say which zones of the setpoints have a staged thermostat (ZoneControl:Thermostat:StagedDualSetpoint), whose
+    setpoint temperatures EnergyPlus gives to the systems of the zone instead of those of its thermal comfort
+    thermostat."""
+    lists, zones = zone_lists(building), {str(zone).strip().upper() for zone in unique_zones}
+    staged = [str(thermostat.Name) for thermostat in _objects(building, STAGED_THERMOSTAT)
+              if any(zone.upper() in zones for zone in zones_of(thermostat, lists))]
+    if staged:
+        warnings.warn(f'The staged thermostats {staged} (ZoneControl:Thermostat:StagedDualSetpoint) control occupied '
+                      f'zones with their own setpoint temperatures, which EnergyPlus takes instead of those of these '
+                      f'setpoints: remove them from the model for its zones to follow the PMV.', UserWarning,
+                      stacklevel=4)
+
+
+def _check_ems_names(target_data: Sequence[Mapping[str, Any]]) -> None:
+    """Stop if two zones of the setpoints would have the same name in the EMS objects of accim, as the ACCIS does:
+    the objects of the second one would not be added, since the model already has them, and its setpoint schedules
+    would keep their constant value.
+
+    :raises ValueError: If there are two such zones.
+    """
+    keys: Dict[str, str] = {}
+    for target in target_data:
+        other = keys.setdefault(str(target['ems_suffix']).upper(), target['df_key'])
+        if other != target['df_key']:
+            raise ValueError(f"The zones {other!r} and {target['df_key']!r} would have the same name in the EMS "
+                             f"objects of accim ({target['ems_suffix']!r}: every character but letters, digits and "
+                             f"'_' becomes '_'), so they would share them: rename one of them in the model.")
+
+
+def _windows_of_a_mixed_mode(building: IDF) -> bool:
+    """True if the EMS programs of a mixed mode open and close the windows of a model, and close them on the design days
+    themselves: that of the ACCIS or that of these setpoints."""
+    from accim.sim.pmv_mixed_mode import PROGRAM_PREFIX
+
+    return any(str(program.Name).strip().upper().startswith((PROGRAM_PREFIX.upper(), 'SETWINDOWOPERATION_'))
+               for program in building.idfobjects['EnergyManagementSystem:Program'])
 
 
 # ==============================================================================
@@ -855,7 +932,13 @@ def apply_pmv_index_setpoints(
     (``PMV_H_SP_<zone>`` and ``PMV_C_SP_<zone>``) that EMS programs set at each timestep: while the zone is occupied,
     the PMV whose index is the setpoint of the index (with its tolerance), and -100 and 100 otherwise. The EMS programs
     also report the index of each zone and count the hours within its setpoints. The model needs an HVAC system in
-    each zone (see :func:`accim.sim.apmv.add_vrf_system`).
+    each zone (see :func:`accim.sim.apmv.add_vrf_system`): a warning names those without one.
+
+    On the design days (since 2026-12-26), the zones have their setpoints whether they are occupied or not, as those of
+    the ACCIS (decision of the author of 2026-11-07), so that EnergyPlus sizes the HVAC systems for them: the occupancy
+    of most models is 0 on their winter design day, so their heating was sized to little or nothing. Without the mixed
+    mode, the windows of the model are also closed then (:mod:`accim.sim.ems.design_days`), as in full
+    air-conditioning.
 
     It supports both legacy EnergyPlus versions (Zone-based) and modern versions (Space-based), resolving the
     hierarchy of the model (see :func:`accim.sim.targets.resolve_targets`); a zone with several occupant instances
@@ -951,8 +1034,11 @@ def apply_pmv_index_setpoints(
     instance_counts = {t['ems_suffix']: len(t['instance_keys']) for t in target_data if len(t['instance_keys']) > 1}
     # The schedules and thermostats belong to the zones, even if the comfort is calculated for each space
     unique_zones = list(dict.fromkeys(t['zone_name'] for t in target_data))
+    _check_ems_names(target_data)
     _check_other_indices(building, pmv_index, ems_suffixes)
     _warn_setpoints_kept(building, pmv_index, ems_suffixes)
+    _warn_zones_without_hvac(building, unique_zones)
+    _warn_staged_thermostats(building, unique_zones)
     # The arguments of the mixed mode, before anything of the model changes
     from accim.sim import pmv_mixed_mode
 
@@ -973,7 +1059,7 @@ def apply_pmv_index_setpoints(
 
     # --- 3. ENSURE INFRASTRUCTURE ---
     # What names the thermostats that the thermal comfort ones replace, before anything changes
-    _check_replaced_thermostats(building, unique_zones)
+    _check_replaced_thermostats(building, _replaced_thermostats(building, unique_zones))
     # ... and the zones of the ACCIS with hvac_off_with_windows_open or with its changeover, which act through its
     # setpoint temperatures: the thermal comfort thermostats of these setpoints do not follow them (decided by the
     # author on 2026-12-26; until then the setpoints replaced their thermostats without a word)
@@ -1007,6 +1093,11 @@ def apply_pmv_index_setpoints(
     # --- 5. EMS OBJECTS ---
     # A. Sensors: the PMV ('Zone Thermal Comfort Fanger Model PMV') and the occupants ('People Occupant Count').
     _add_sensors(building, target_data, verbose)
+    # ... and the design days, on which the zones have their setpoints whether they are occupied or not
+    from accim.sim.ems.design_days import ModelWithOwnHvac, _design_day_sensor, close_windows_on_design_days
+
+    model = ModelWithOwnHvac(building, pmv_mixed_mode._model_name(building), unique_zones, bool(mixed_mode), verbose)
+    design_day = _design_day_sensor(model)
     # B. Global variables: the arguments, the setpoints, the index, the hour counters...
     _add_global_variables(building, pmv_index, ems_suffixes, verbose, list(instance_counts),
                           report_ppd_weighted_hours)
@@ -1015,7 +1106,7 @@ def apply_pmv_index_setpoints(
     # D. Programs: the cooling season, the arguments of each zone, its setpoints, its index and its hours (and its
     # PPD-weighted hours).
     _add_programs(building, pmv_index, options, ems_suffixes, df_arguments, cooling_season_start, cooling_season_end,
-                  verbose, instance_counts, report_ppd_weighted_hours)
+                  verbose, instance_counts, report_ppd_weighted_hours, design_day)
     # The EMS objects of the index itself (the metabolic correction of the ePMV), whose programs run after those of
     # the zones
     index_programs = program_names(pmv_index, ems_suffixes, instance_counts, report_ppd_weighted_hours)
@@ -1030,6 +1121,11 @@ def apply_pmv_index_setpoints(
     if mixed_mode:
         pmv_mixed_mode.add_mixed_mode(building, **mixed_mode_arguments, output_frequencies=output_frequencies,
                                       verbose=verbose)
+    if mixed_mode or not _windows_of_a_mixed_mode(building):
+        # ... or, in full air-conditioning, those of the model, closed on the design days (after add_vrf_system or the
+        # ACCIS, the program is there already); also in mixed mode those of the zones with thermostats that it does not
+        # take, the ones without occupants, whose HVAC systems EnergyPlus sizes too
+        close_windows_on_design_days(model)
 
     return building
 
@@ -1132,6 +1228,14 @@ def _ensure_infrastructure(building: IDF, unique_zones: List[str], verbose: bool
     # 2. Ensure Thermostats
     # We need to ensure every target zone has a thermostat capable of Fanger PMV control.
 
+    # The thermostats that control nothing are given again at the end, to the zones that need them then
+    remove_idle_thermostats(building)
+
+    # A thermal comfort thermostat of a ZoneList: one per zone, since each zone gets its own setpoints
+    for name in split_comfort_thermostats(building, unique_zones):
+        if verbose:
+            print(f"Replaced the Thermal Comfort Thermostat {name} of a ZoneList with one per zone")
+
     # Map existing thermostats for quick lookup
     existing_thermostats = {}
     for t in building.idfobjects['ZoneControl:Thermostat']:
@@ -1153,25 +1257,7 @@ def _ensure_infrastructure(building: IDF, unique_zones: List[str], verbose: bool
         # Action: Remove the old standard thermostat and replace it with a Thermal Comfort one.
         # We replace it because a zone cannot have two active thermostat objects.
         elif z_upper in existing_thermostats and z_upper not in existing_tc_thermostats:
-            old_t = existing_thermostats[z_upper]
-            old_name = str(old_t.Name).strip().upper()
-            building.removeidfobject(old_t)
-            if verbose:
-                print(f"Removed existing Standard Thermostat for zone: {zone}")
-            # ... and the controls that modify that thermostat, by its name (its operative temperature control, as
-            # in the models of AddAccis with setpoint_type='temperature' and in many models with their own HVAC
-            # systems): EnergyPlus stops with one whose thermostat the model has not (until 2026-12-24 they stayed)
-            for object_type in _THERMOSTAT_CONTROLS:
-                try:
-                    controls = list(building.idfobjects[object_type])
-                except KeyError:
-                    # An EnergyPlus version without that object
-                    continue
-                for control in controls:
-                    if str(control.Thermostat_Name).strip().upper() == old_name:
-                        building.removeidfobject(control)
-                        if verbose:
-                            print(f"Removed the {object_type} of that thermostat for zone: {zone}")
+            _remove_thermostat(building, existing_thermostats[z_upper], zone, verbose)
             _create_tc_thermostat(building, zone, verbose)
 
         # Case C: A Thermal Comfort Thermostat already exists.
@@ -1186,18 +1272,66 @@ def _ensure_infrastructure(building: IDF, unique_zones: List[str], verbose: bool
             sch_name = _ensure_tc_control_schedule(building, zone, verbose)
             tc_t.Thermal_Comfort_Control_Type_Schedule_Name = sch_name
 
-            # Ensure the control type is Fanger DualSetpoint
-            if tc_t.Thermal_Comfort_Control_1_Object_Type != 'ThermostatSetpoint:ThermalComfort:Fanger:DualSetpoint':
-                tc_t.Thermal_Comfort_Control_1_Object_Type = 'ThermostatSetpoint:ThermalComfort:Fanger:DualSetpoint'
+            # Ensure the control type is Fanger DualSetpoint, the only one that the control type schedule asks for, and
+            # the only control: with a second one of that type, which one EnergyPlus follows is not said. Their fields
+            # go, since EnergyPlus stops with empty ones ("Thermal Comfort Control 2 Object Type cannot be empty")
+            if tc_t.Thermal_Comfort_Control_1_Object_Type != FANGER_DUAL_SETPOINT:
+                tc_t.Thermal_Comfort_Control_1_Object_Type = FANGER_DUAL_SETPOINT
+            del tc_t.obj[tc_t.fieldnames.index('Thermal_Comfort_Control_2_Object_Type'):]
 
-            # Reuse the currently referenced Fanger object when present.
+            # Reuse the currently referenced Fanger object when present (and no other zone uses it).
             # Some input files use names like "<Zone> Dual Comfort Setpoint",
             # and updating a different object would leave active control unchanged.
-            fanger_name = getattr(tc_t, 'Thermal_Comfort_Control_1_Name', '') or f'Fanger Setpoint {zone}'
+            fanger_name = _own_fanger_setpoint(building, tc_t, zone)
             tc_t.Thermal_Comfort_Control_1_Name = fanger_name
 
             # Update the referenced Fanger object
             _update_fanger_object(building, fanger_name, zone, verbose)
+
+    # EnergyPlus 22.2 to 26.2 miscalculates the average of the zones with several groups of occupants
+    from accim.sim.hvac.comfort_averages import follow_one_group
+
+    follow_one_group(building)
+
+    # The zones whose thermostat has gone, if others keep an operative temperature control: EnergyPlus 25.1 stops at
+    # random without one
+    for zone in give_idle_thermostats(building):
+        if verbose:
+            print(f"Added a thermostat that controls nothing to the zone {zone}")
+
+
+def _own_fanger_setpoint(building: IDF, thermostat: Any, zone: str) -> str:
+    """The name of the Fanger dual setpoint object of a thermal comfort thermostat: that of its first control, unless
+    another thermostat names it too. Two zones that shared one got the same setpoint schedules, those of the last
+    zone, and its occupancy (until 2026-12-26): the zone gets its own then, ``Fanger Setpoint <zone>`` (or another
+    name that no other thermostat uses)."""
+    fields = [f'Thermal_Comfort_Control_{number}_Name' for number in range(1, 5)]
+    used = {str(getattr(other, field_name, '') or '').strip().upper()
+            for other in _objects(building, COMFORT_THERMOSTAT) if other.obj is not thermostat.obj
+            for field_name in fields}
+    current = str(getattr(thermostat, 'Thermal_Comfort_Control_1_Name', '') or '').strip()
+    if current and current.upper() not in used:
+        return current
+    base = f'Fanger Setpoint {zone}'
+    name, number = base, 1
+    while name.upper() in used:
+        number += 1
+        name = f'{base} {number}'
+    return name
+
+
+def _remove_thermostat(building: IDF, thermostat: Any, zone: str, verbose: bool) -> None:
+    """Remove a ZoneControl:Thermostat object, and the controls that modify it, by its name (its operative temperature
+    control, as in the models of AddAccis with setpoint_type='temperature' and in many models with their own HVAC
+    systems): EnergyPlus stops with one whose thermostat the model has not (until 2026-12-24 they stayed, and until
+    2026-12-26 those that name the thermostat of a zone of a ZoneList, ``<zone> <thermostat>``)."""
+    names = thermostat_names(building, [thermostat])
+    building.removeidfobject(thermostat)
+    if verbose:
+        print(f"Removed existing Standard Thermostat for zone: {zone}")
+    for object_type, _ in remove_controls(building, names):
+        if verbose:
+            print(f"Removed the {object_type} of that thermostat for zone: {zone}")
 
 
 def _create_tc_thermostat(building: IDF, zone: str, verbose: bool):
@@ -1278,7 +1412,8 @@ def _add_sensors(building: IDF, target_data: List[Dict], verbose: bool):
     Adds EnergyManagementSystem:Sensor objects to the IDF.
     Sensors allow the EMS to read data from EnergyPlus Output:Variables during the simulation.
 
-    We need two sensors per target:
+    We need two sensors per target (that of the design days is one for the model, see
+    :func:`accim.sim.ems.design_days._design_day_sensor`):
     1. PMV: To read the current 'Zone Thermal Comfort Fanger Model PMV'.
     2. Occupant Count: To determine if the space is occupied ('People Occupant Count').
 
@@ -1422,7 +1557,8 @@ def _add_global_variables(building: IDF, pmv_index: PmvIndex, suffixes: List[str
 
 def _add_programs(building: IDF, pmv_index: PmvIndex, options: Mapping[str, Any], suffixes: List[str],
                   df_arguments: pd.DataFrame, cool_start: int, cool_end: int, verbose: bool,
-                  instance_counts: Optional[Dict[str, int]] = None, ppd_weighted_hours: bool = False):
+                  instance_counts: Optional[Dict[str, int]] = None, ppd_weighted_hours: bool = False,
+                  design_day: str = 'DesignDay'):
     """
     Adds EnergyManagementSystem:Program objects.
     This contains the actual Erl (EnergyPlus Runtime Language) code that executes the control logic.
@@ -1441,6 +1577,7 @@ def _add_programs(building: IDF, pmv_index: PmvIndex, options: Mapping[str, Any]
         PeopleAverage method of the Fanger thermostats.
     :param ppd_weighted_hours: True to add the programs of Method C (:func:`ppd_weighted_hours_lines`), after the
         hour counters of each zone.
+    :param design_day: The EMS sensor of the schedule of the design days (1 on them).
     """
     instance_counts = instance_counts or {}
     name = pmv_index.name
@@ -1504,12 +1641,13 @@ def _add_programs(building: IDF, pmv_index: PmvIndex, options: Mapping[str, Any]
             # 3. Apply Tolerance
             f'set {sp_h} = {name}_H_SP_noTol_{suffix}+tolerance_heating_sp_{suffix}',
             f'set {sp_c} = {name}_C_SP_noTol_{suffix}+tolerance_cooling_sp_{suffix}',
-            # 4. Actuate Schedules (Only if occupied). The Fanger thermostat controls the PMV, so each setpoint is
-            # converted with the inverse of the index: the PMV whose index is the setpoint. The inverse is only valid on
-            # the side of the scale of the setpoint (the coefficients of the aPMV are those of the cool or warm
-            # sensations), so a heating setpoint of 0 or more, or a cooling one of 0 or less, is 0 (neutral):
-            # _warn_setpoints_across_neutral warns of it.
-            f'if People_Occupant_Count_{suffix} > 0',
+            # 4. Actuate Schedules (only if occupied, or on the design days, on which EnergyPlus sizes the HVAC
+            # systems: many models have no occupants on their winter design day). The Fanger thermostat controls the
+            # PMV, so each setpoint is converted with the inverse of the index: the PMV whose index is the setpoint. The
+            # inverse is only valid on the side of the scale of the setpoint (the coefficients of the aPMV are those of
+            # the cool or warm sensations), so a heating setpoint of 0 or more, or a cooling one of 0 or less, is 0
+            # (neutral): _warn_setpoints_across_neutral warns of it.
+            f'if (People_Occupant_Count_{suffix} > 0) || ({design_day} == 1)',
             # Heating Logic
             f'if {sp_h} < 0',
             f'set {act_h} = {pmv_index.inverse("H", sp_h, suffix, options)}',
@@ -1655,7 +1793,7 @@ def _add_outputs(building: IDF, pmv_index: PmvIndex, output_frequencies: Sequenc
                 if verbose:
                     print(f"Added EMS Output Variable: {out_name}")
             else:
-                warnings.warn(f"EMS Output Variable '{out_name}' already exists. Skipping.")
+                warnings.warn(_skipped_output_message(building, out_name, f'{val[0]}_{suffix}'))
 
     def _norm(value: Any) -> str:
         return '' if value is None else str(value).strip().upper()

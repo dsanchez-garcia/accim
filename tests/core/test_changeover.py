@@ -97,6 +97,18 @@ def test_the_arguments_of_the_changeover():
         for wrong in (-0.1, '2', True, float('nan'), float('inf')):
             with pytest.raises(ValueError, match=name):
                 ch.check_changeover_arguments(**{name: wrong})
+        # False, only of the difference: without the changeover (since 2026-12-26)
+        if name != 'changeover_temp_diff':
+            with pytest.raises(ValueError, match=f'{name} must be a number, not False'):
+                ch.check_changeover_arguments(**{name: False})
+    for without in (False, np.bool_(False)):
+        ch.check_changeover_arguments(changeover_temp_diff=without)
+        assert ch.takes_changeover_away({'changeover_temp_diff': without})
+        assert not ch.gives_changeover({'changeover_temp_diff': without})
+    for arguments, gives in (({}, False), ({'changeover_temp_diff': None}, False), ({'changeover_temp_diff': 0}, True),
+                             ({'changeover_temp_diff': 2.5, 'changeover_lock_time': 0}, True),
+                             ({'changeover_lock_time': 0}, False)):
+        assert not ch.takes_changeover_away(arguments) and ch.gives_changeover(arguments) == gives
     with pytest.raises(ValueError, match=r"changeover_lock_time must be 0 or more \(zone 'Office'\)"):
         ch.check_changeover_arguments(changeover_lock_time=-5, where='Office')
 
@@ -111,6 +123,7 @@ def test_the_arguments_of_the_changeover():
     assert ch.changeover_inputs({'changeover_lock_time': 0, 'changeover_temp_diff': None}, current) == dict(
         {name: current[name] for name in ch.INPUTS}, ChangeoverLockTime=0)
     assert ch.changeover_inputs({'changeover_temp_diff': 0}, {'HVACmode': 2})['ChangeoverTempDiff'] == 0
+    assert ch.changeover_inputs({'changeover_temp_diff': False}, current) == {}
 
 
 @pytest.mark.parametrize('existing_hvac', [False, True])
@@ -619,6 +632,80 @@ def _inputs(idf, zone):
     return {name: value for name, value in read_inputs(input_programs(idf)[zone]).items() if name in ch.INPUTS}
 
 
+def _values(idf):
+    """The objects of a model, without the comments and the order of the inputs."""
+    return {object_type: sorted([str(value).strip() for value in obj.fieldvalues] for obj in objects)
+            for object_type, objects in idf.idfobjects.items() if len(objects)}
+
+
+@needs_idd
+def test_modify_accis_takes_the_changeover_away_from_the_zones(tmp_path):
+    # changeover_temp_diff=False, since 2026-12-26 (until then, the changeover could not be taken away: a model whose
+    # zones had it had to be made again to get the setpoints based on the PMV)
+    from accim.sim.accis import modify_accis
+
+    idf = _model(tmp_path, script_type='vrf_mm')
+    modify_accis(idf, hvac_mode=2, ventilation_control=2, category=2)
+    before = _values(idf)
+    # In a model without it, nothing changes
+    modify_accis(idf, changeover_temp_diff=False)
+    assert _values(idf) == before
+    # From one of the zones: the other keeps its own
+    modify_accis(idf, changeover_temp_diff=2)
+    of_one = _programs(idf)
+    modify_accis(idf, zone_arguments={ZONES[0]: {'changeover_temp_diff': False}})
+    assert _inputs(idf, ZONES[0]) == {} and _inputs(idf, ZONES[1])['ChangeoverTempDiff'] == 2
+    after = _programs(idf)
+    assert after[f'ApplyAST_{ZONES[0]}'] != of_one[f'ApplyAST_{ZONES[0]}']
+    assert after[f'ApplyAST_{ZONES[1]}'] == of_one[f'ApplyAST_{ZONES[1]}']
+    assert after[ch.INIT_PROGRAM] == ch.init_program_lines([ZONES[1]])
+    # In the same call, one zone gets it and the other loses it; and the other arguments of the call are written
+    modify_accis(idf, changeover_lock_time=30, category=1, zone_arguments={
+        ZONES[0]: {'changeover_temp_diff': 1}, ZONES[1]: {'changeover_temp_diff': False}})
+    assert _inputs(idf, ZONES[1]) == {}
+    assert all('set CAT = 1' in _programs(idf)[f'SetInputData_{zone}'] for zone in ZONES)
+    assert _inputs(idf, ZONES[0]) == dict(ChangeoverTempDiff=1, ChangeoverLockTime=30, ChangeoverTrialTime=20,
+                                          ChangeoverTrialTol=0.5, ChangeoverMaxACH=0)
+    assert _programs(idf)[ch.INIT_PROGRAM] == ch.init_program_lines([ZONES[0]])
+    # An argument of the changeover for a model that is left without it asks for nothing: refused, and nothing changes
+    held = _values(idf)
+    with pytest.raises(ValueError, match='need changeover_temp_diff: no zone has the changeover, nor gets it'):
+        modify_accis(idf, changeover_temp_diff=False, changeover_lock_time=10)
+    assert _values(idf) == held
+    # From all of them: the model of before, with its programs, its variables and its calling managers
+    modify_accis(idf, changeover_temp_diff=False, category=2)
+    assert not ch.has_changeover(idf) and _values(idf) == before
+
+
+@needs_idd
+def test_modify_accis_takes_no_changeover_away_from_programs_that_are_not_those_of_accim(tmp_path):
+    from accim.sim.accis import modify_accis
+    from accim.sim.ems.programs import set_program_lines
+
+    idf = _model(tmp_path, script_type='vrf_mm')
+    modify_accis(idf, hvac_mode=2, ventilation_control=2, changeover_temp_diff=2)
+    program = idf.getobject('EnergyManagementSystem:Program', f'ApplyAST_{ZONES[0]}')
+    set_program_lines(program, _programs(idf)[f'ApplyAST_{ZONES[0]}'] + ['set Mine = 1'])
+    before = _values(idf)
+    with pytest.raises(ValueError, match=f'ApplyAST_{ZONES[0]} is not that of mixed mode of this version of accim'):
+        modify_accis(idf, changeover_temp_diff=False, category=1)
+    assert _values(idf) == before
+
+
+@needs_idd
+def test_the_changeover_is_taken_away_from_a_model_that_cannot_have_it(tmp_path):
+    # A model without mixed mode has no changeover to take away: as hvac_off_with_windows_open=False, nothing to refuse
+    from accim.sim.accis import modify_accis
+
+    idf = _model(tmp_path, script_type='vrf_ac')
+    modify_accis(idf, category=2)
+    before = _values(idf)
+    modify_accis(idf, changeover_temp_diff=False)
+    assert _values(idf) == before
+    with pytest.raises(ValueError, match='needs a model in mixed mode'):
+        modify_accis(idf, changeover_temp_diff=2)
+
+
 @needs_idd
 def test_modify_accis_gives_the_changeover_to_the_zones(tmp_path):
     from accim.sim.accis import load_idf, modify_accis
@@ -744,7 +831,10 @@ def test_addaccis_writes_the_changeover_in_its_output_idfs(tmp_path, monkeypatch
                      comfort_mode=[3], hvac_mode=[2], ventilation_control=[2], confirm=True, verbose=False)
     texts = {}
     for name, changeover in (('none', {}), ('all', dict(changeover_temp_diff=2, changeover_lock_time=90)),
-                             ('one', dict(zone_arguments={'Block1:Zone1': {'changeover_temp_diff': 1}}))):
+                             ('one', dict(zone_arguments={'Block1:Zone1': {'changeover_temp_diff': 1}})),
+                             ('all but one', dict(changeover_temp_diff=1, zone_arguments={
+                                 'Block1:Zone2': {'changeover_temp_diff': False}})),
+                             ('false', dict(changeover_temp_diff=False))):
         folder = tmp_path / name
         folder.mkdir()
         shutil.copy(SAMPLE_IDF, folder / 'model.idf')
@@ -768,6 +858,9 @@ def test_addaccis_writes_the_changeover_in_its_output_idfs(tmp_path, monkeypatch
     assert _inputs(idf, ZONES[0])['ChangeoverTempDiff'] == 1 and _inputs(idf, ZONES[1]) == {}
     assert programs[f'ApplyAST_{ZONES[1]}'] == stock[f'ApplyAST_{ZONES[1]}']
     assert programs[f'ApplyAST_{ZONES[0]}'] == ch.zone_program_lines(ZONES[0])
+    # ... or for all of them but one: False (since 2026-12-26) is a zone without it; and False for all of them, none
+    assert texts['all but one'][0] == programs
+    assert texts['false'][0] == stock
 
     # It needs mixed mode; and its other arguments without it are not used
     folder = tmp_path / 'wrong'

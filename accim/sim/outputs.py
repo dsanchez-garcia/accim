@@ -5,6 +5,7 @@
 """Outputs of the models (Output:Variable and Output:Meter objects) and output control objects."""
 
 import os
+import re
 import warnings
 from typing import Iterable, Optional
 
@@ -28,6 +29,7 @@ __all__ = [
     'output_variables_dataframe',
     'remove_duplicated_outputs',
     'remove_existing_outputs',
+    'remove_hvac_reading_outputs',
     'select_custom_outputs',
     'take_output_dataframe',
 ]
@@ -196,6 +198,32 @@ def hvac_reading_variable(zone: str, sensor: str) -> str:
     """The EMS global variable with the copy of a sensor of the HVAC system of a zone (``CoolCoilRead_<zone>``...),
     which the program :data:`HVAC_READING_PROGRAM` sets."""
     return f'{sensor}Read_{zone}'
+
+
+def remove_hvac_reading_outputs(idf) -> bool:
+    """Take away from a model what the output type 'detailed' adds to report what the EMS programs read of the HVAC
+    system of each zone: the program :data:`HVAC_READING_PROGRAM` with its calling manager, its global variables and
+    its outputs (with the Output:Variable objects that request them). A program of that name with lines that accim does
+    not write stays, with them.
+
+    :return: True if the model had it.
+    """
+    from accim.sim.ems.objects import remove_ems_objects
+
+    program = idf.getobject('EnergyManagementSystem:Program', HVAC_READING_PROGRAM)
+    if program is None:
+        return False
+    sensors = '|'.join({**HVAC_READING_OUTPUTS, **HVAC_READING_OUTPUTS_EXISTING_HVAC}.values())
+    lines = [str(line).strip() for line in program.fieldvalues[2:] if str(line).strip()]
+    matches = [re.fullmatch(rf'set\s+((?:{sensors})Read_\w+)\s*=\s*\w+_(?:{sensors})', line, re.IGNORECASE)
+               for line in lines]
+    if not all(matches):
+        return False
+    variables = [match.group(1) for match in matches if match]
+    reported = {variable.upper() for variable in variables}
+    outputs = [str(output.Name) for output in idf.idfobjects['EnergyManagementSystem:OutputVariable']
+               if str(output.EMS_Variable_Name).strip().upper() in reported]
+    return remove_ems_objects(idf, [HVAC_READING_PROGRAM], variables, outputs)
 
 
 def _add_hvac_reading_outputs(model: AccimModel, frequency: str) -> None:

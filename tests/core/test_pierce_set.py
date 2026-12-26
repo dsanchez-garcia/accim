@@ -244,6 +244,23 @@ class _Results:
         return hourly.mean(), hourly.abs().mean(), hourly.abs().max()
 
 
+@needs_idd
+def test_add_thermal_comfort_model_to_the_occupants_of_some_zones(tmp_path):
+    from accim.sim.accis import load_idf
+
+    shutil.copy(SAMPLE_IDF, tmp_path / 'model.idf')
+    building = load_idf(tmp_path / 'model.idf')
+    # ... those of a ZoneList that has one of them too
+    copy = building.copyidfobject(building.idfobjects['People'][0])
+    building.newidfobject('ZoneList', Name='Offices', Zone_1_Name='BLOCK1:ZONE1')
+    copy.Name, copy.Zone_or_ZoneList_or_Space_or_SpaceList_Name = 'Of the list', 'offices'
+
+    add_thermal_comfort_model(building, 'pierce', zones=['Block1:Zone1'])
+
+    assert {str(people.Name): 'Pierce' in people.fieldvalues for people in building.idfobjects['People']} \
+        == {'People Block1:Zone1': True, 'People Block1:Zone2': False, 'Of the list': True}
+
+
 @pytest.fixture(scope='module')
 def simulations(tmp_path_factory):
     """The results of a year of the sample model with each activity level of :data:`ACTIVITIES`: the three simulations

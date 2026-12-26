@@ -92,6 +92,7 @@ __all__ = [
     'has_drift_limiter',
     'init_program_lines',
     'program_lines',
+    'remove_drift_limiter',
     'set_drift_limiter_code',
     'zone_outputs',
 ]
@@ -385,3 +386,24 @@ def set_drift_limiter_code(idf, frequencies=()) -> None:
     if idf.getobject('EnergyManagementSystem:ProgramCallingManager', INIT_PROGRAM) is None:
         idf.newidfobject('EnergyManagementSystem:ProgramCallingManager', Name=INIT_PROGRAM,
                          EnergyPlus_Model_Calling_Point='BeginNewEnvironment', Program_Name_1=INIT_PROGRAM)
+
+
+def remove_drift_limiter(idf) -> bool:
+    """Take the limiter away from all the zones of a model, which is then as before it had it: the inputs, the programs
+    ApplyDriftLimiter_<zone> (and the lines that run them) and InitDriftLimiter, the EMS global variables and the
+    outputs (with the Output:Variable objects that request them).
+
+    :return: True if a zone had it.
+    """
+    from accim.sim.ems.inputs import input_programs, remove_inputs
+    from accim.sim.ems.objects import remove_ems_objects
+
+    zones = input_programs(idf)
+    if not has_drift_limiter(idf):
+        return False
+    for program in zones.values():
+        remove_inputs(program, INPUTS)
+    remove_ems_objects(idf, programs=[INIT_PROGRAM, *(f'{PROGRAM_PREFIX}{zone}' for zone in zones)],
+                       variables=[*INPUTS, *(name for zone in zones for name in _variables(zone))],
+                       outputs=[name for zone in zones for name in zone_outputs(zone)])
+    return True

@@ -1,4 +1,5 @@
-"""The markers shared by all the tests, and the tests that need an EnergyPlus version that is not installed.
+"""The markers and the writer of the models shared by all the tests, and the tests that need an EnergyPlus version that
+is not installed.
 
 ``energyplus`` marks the tests that are skipped without an EnergyPlus installation (their ``skipif`` says so): they
 read models with its IDD or simulate, and take most of the time of a run. Leave them out with::
@@ -17,6 +18,8 @@ import pytest
 ENERGYPLUS = 'energyplus'
 #: The error of accim.energyplus.find_energyplus for a version that is not installed
 _NOT_INSTALLED = re.compile(r'EnergyPlus \d+\.\d+ was not found in ')
+#: The tests of the writer of the models, which compare that of eppy with that of accim
+_WRITER_TESTS = ('test_idf_writer', 'test_parametric_idf_writer')
 
 
 def pytest_configure(config):
@@ -29,6 +32,24 @@ def pytest_collection_modifyitems(config, items):
         reasons = ' '.join(str(marker.kwargs.get('reason', '')) for marker in item.iter_markers(name='skipif'))
         if 'energyplus' in reasons.lower():
             item.add_marker(getattr(pytest.mark, ENERGYPLUS))
+
+
+@pytest.fixture(scope='module', autouse=True)
+def idf_writer_of_accim(request):
+    """Write the models of the tests (``saveas`` and ``idfstr`` of eppy) as accim writes its own, in the context
+    :func:`accim.sim.accis.units_from_table`: the same text, in a fraction of the time of eppy 0.6 (0.2 s instead of
+    24 s for the sample model of two zones, measured on 2026-12-26; many tests write several). The tests of the writer
+    itself (``_WRITER_TESTS``), which check that the text is the same, keep that of eppy."""
+    if request.module.__name__.rsplit('.', 1)[-1] in _WRITER_TESTS:
+        yield
+        return
+    try:
+        from accim.sim.accis import units_from_table
+    except ImportError:  # Without eppy or besos no test writes a model
+        yield
+        return
+    with units_from_table():
+        yield
 
 
 @pytest.hookimpl(hookwrapper=True)

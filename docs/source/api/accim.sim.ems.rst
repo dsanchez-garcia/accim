@@ -100,6 +100,14 @@ accim.sim.ems.outdoor\_metric module
    :show-inheritance:
    :undoc-members:
 
+accim.sim.ems.previous\_accis module
+------------------------------------
+
+.. automodule:: accim.sim.ems.previous_accis
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.ems.program\_lines module
 -----------------------------------
 

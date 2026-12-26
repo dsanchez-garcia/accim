@@ -82,6 +82,34 @@ def test_the_series_are_the_keys_of_the_variables_and_the_meters_at_each_frequen
 
 
 @needs_idd
+def test_the_operative_temperature_of_the_thermostats_is_that_of_the_zones_that_control_it(tmp_path):
+    """EnergyPlus reports 'Zone Thermostat Operative Temperature' for the zones with an operative temperature control
+    only. The estimate counted those of all the thermostats, the idle ones of accim too (until 2026-12-26)."""
+    variable = 'Output:Variable, *, Zone Thermostat Operative Temperature, Daily;'
+    thermostats = """
+ZoneList, Both, Zone1, Zone2;
+ZoneControl:Thermostat, One, Zone1, Dual control;
+ZoneControl:Thermostat, Zone2 Idle Thermostat, Zone2, Control type schedule: idle thermostats;
+ZoneControl:Thermostat:OperativeTemperature, {control}, Constant, 0.5;
+"""
+    of_the_list = """
+ZoneList, Both, Zone1, Zone2;
+ZoneControl:Thermostat, All, Both, Dual control;
+ZoneControl:Thermostat:OperativeTemperature, {control}, Constant, 0.5;
+"""
+
+    def keys(objects, control):
+        folder = tmp_path / str(len(list(tmp_path.iterdir())))
+        folder.mkdir()
+        return results_size.estimate_simulation_size(
+            _model(folder, extra=variable + objects.format(control=control))).series['daily'] - 1
+
+    assert keys(thermostats, 'One') == 1
+    assert keys(of_the_list, 'All') == 2
+    assert keys(of_the_list, 'Zone2 All') == 1
+
+
+@needs_idd
 def test_the_sizes_follow_the_values_that_the_files_report(tmp_path):
     size = results_size.estimate_simulation_size(_model(tmp_path))
     leap_year = results_size.estimate_simulation_size(_model(tmp_path, year=2024))

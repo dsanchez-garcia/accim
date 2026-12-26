@@ -10,6 +10,7 @@ from typing import Dict, List, Mapping, Set, Tuple
 from accim.sim.arguments import SUPPLY_AIR_TEMP_INPUT_METHODS
 from accim.sim.ems.objects import add_sensor
 from accim.sim.hvac import vrf_data
+from accim.sim.hvac.comfort_averages import follow_one_group
 from accim.sim.hvac.schedules import (
     ALWAYS_ON_SCHEDULE,
     DUAL_SETPOINT_CONTROL_SCHEDULE,
@@ -17,6 +18,18 @@ from accim.sim.hvac.schedules import (
     add_compact_schedule,
     add_radiative_fraction_schedule,
     has_schedule,
+)
+from accim.sim.hvac.thermostats import (
+    STAGED_THERMOSTAT,
+    THERMOSTAT,
+    THERMOSTAT_CONTROLS,
+    check_demand_managers,
+    faults_of,
+    is_own_comfort_thermostat,
+    objects,
+    remove_controls,
+    remove_idle_thermostats,
+    thermostat_names,
 )
 from accim.sim.model import AccimModel
 
@@ -29,7 +42,9 @@ __all__ = [
     'add_vrf_objects',
     'add_vrf_schedules',
     'add_vrf_system',
+    'check_replaced_thermostats',
     'check_ventilation',
+    'remove_comfort_thermostats',
     'set_pmv_setpoints',
 ]
 
@@ -48,11 +63,12 @@ _FANGER_SETPOINTS = {
     'Cooling Fanger comfort setpoint: Always 0.5': '0.5',
     'Heating Fanger comfort setpoint: Always -0.5': '-0.5',
 }
+_COMFORT_THERMOSTAT = 'ZoneControl:Thermostat:ThermalComfort'
 #: The control type schedule of the Fanger thermostats, which the models of DesignBuilder have
 _COMFORT_CONTROL_SCHEDULE = 'Zone Comfort Control Type Sched'
 #: The field with the zone (or the ZoneList) of the objects of a zone that the VRF systems replace
-_ZONE_FIELDS = {'ZoneControl:Thermostat': 'Zone_or_ZoneList_Name', 'Sizing:Zone': 'Zone_or_ZoneList_Name',
-                'ZoneHVAC:EquipmentConnections': 'Zone_Name'}
+_ZONE_FIELDS = {'ZoneControl:Thermostat': 'Zone_or_ZoneList_Name', STAGED_THERMOSTAT: 'Zone_or_ZoneList_Name',
+                'Sizing:Zone': 'Zone_or_ZoneList_Name', 'ZoneHVAC:EquipmentConnections': 'Zone_Name'}
 
 
 def _fields(template: Mapping, zone: str = '', **params) -> dict:
@@ -82,6 +98,74 @@ def add_operative_temperature_thermostats(model: AccimModel) -> None:
         model.log(f'{name} has been added')
 
 
+def check_replaced_thermostats(idf) -> None:
+    """Stop, before anything changes, if a DemandManager:Thermostats object names a thermostat that the VRF systems
+    take away: they give each occupied zone the thermostat ``<zone> Thermostat`` in place of those of the model, so
+    those with that name stay for the objects that name them, and the others do not (until 2026-12-26, EnergyPlus
+    stopped then, without a word of accim).
+
+    :raises ValueError: If there is one.
+    """
+    from accim.sim.targets import resolve_targets
+
+    own = {f'{target.zone_name} Thermostat'.upper() for target in resolve_targets(idf)}
+    check_demand_managers(idf, thermostat_names(idf, objects(idf, THERMOSTAT)) - own,
+                          "the VRF systems of accim replace with their own ('<zone> Thermostat', of the occupied "
+                          "zones)")
+
+
+def _remove_references(model: AccimModel, names: Set[str]) -> None:
+    """Remove the objects that modify the thermostats that the VRF systems have taken away
+    (:func:`accim.sim.hvac.thermostats.remove_controls`), with which EnergyPlus would stop, and say in a warning which
+    ones of the model no longer act: the humidity controls, and the faults of those thermostats, which EnergyPlus
+    ignores (the operative temperature controls are not told: the thermostats of these systems have theirs).
+
+    :param names: The names of the thermostats that the model had and has no longer.
+    """
+    idf = model.idf
+    without = []
+    for object_type, name in remove_controls(idf, names):
+        model.log(f'{name} {object_type} has been removed')
+        if object_type != THERMOSTAT_CONTROLS[0]:
+            without.append(f'the {object_type} object of {name!r}, removed')
+    without += [f'the FaultModel:ThermostatOffset object {str(fault.Name)!r} of {str(fault.Thermostat_Name)!r}, which '
+                f'EnergyPlus ignores' for fault in faults_of(idf, names)]
+    if without:
+        warnings.warn(f'The VRF systems of accim replace the thermostats of the model {model.name} with their own, so '
+                      f'these objects of the thermostats replaced no longer act: {"; ".join(without)}.', stacklevel=5)
+
+
+def remove_comfort_thermostats(model: AccimModel) -> List[str]:
+    """Remove the thermal comfort thermostats (ZoneControl:Thermostat:ThermalComfort) of the model, as its other
+    thermostats, which the VRF systems replace (:func:`add_vrf_objects`), with a warning that names them; return their
+    names (since 2026-12-26; before, they stayed).
+
+    EnergyPlus follows them instead of the temperature thermostats while their control type schedules are not 0, so the
+    zones would not follow the setpoint temperatures of the ACCIS; and with ``setpoint_type='pmv'``, with which the VRF
+    systems give each zone one, it stops with two in a zone ("field previously assigned"). With
+    ``setpoint_type='pmv'``, those that the VRF systems gave to these zones in an earlier call
+    (:func:`accim.sim.hvac.thermostats.is_own_comfort_thermostat`) stay, also with the setpoints of
+    :mod:`accim.sim.apmv` that they may have got since then.
+    """
+    removed = []
+    equipped = {zone.upper() for zone in model.zones_orig}
+    for thermostat in list(model.idf.idfobjects[_COMFORT_THERMOSTAT]):
+        if (model.setpoint_type == 'pmv' and is_own_comfort_thermostat(model.idf, thermostat)
+                and str(thermostat.Zone_or_ZoneList_Name).strip().upper() in equipped):
+            continue
+        removed.append(str(thermostat.Name))
+        model.idf.removeidfobject(thermostat)
+        model.log(f'{removed[-1]} {_COMFORT_THERMOSTAT} has been removed')
+    if removed:
+        reason = ('the VRF systems of accim give the zones their own, and EnergyPlus would stop with two in a zone'
+                  if model.setpoint_type == 'pmv' else
+                  'EnergyPlus would control their zones with their thermal comfort setpoints instead of the setpoint '
+                  'temperatures of the ACCIS')
+        warnings.warn(f"The thermal comfort thermostats {removed[:4]}{'...' if len(removed) > 4 else ''} of the model "
+                      f"{model.name} have been removed: {reason}.", stacklevel=4)
+    return removed
+
+
 def set_pmv_setpoints(model: AccimModel) -> None:
     """Control the zones with Fanger PMV setpoints (-0.5 and 0.5) instead of operative temperature."""
     idf = model.idf
@@ -93,11 +177,11 @@ def set_pmv_setpoints(model: AccimModel) -> None:
         add_compact_schedule(model, _COMFORT_CONTROL_SCHEDULE, 'Through: 12/31', 'For: AllDays', 'Until: 24:00,4')
     for zone in model.zones_orig:
         control = f'{zone} Comfort Control'
-        if idf.getobject('ZoneControl:Thermostat:ThermalComfort', control) is not None:
+        if idf.getobject(_COMFORT_THERMOSTAT, control) is not None:
             model.log(f'{control} ZoneControl:Thermostat:ThermalComfort already was in the model')
         else:
             idf.newidfobject(
-                'ZoneControl:Thermostat:ThermalComfort',
+                _COMFORT_THERMOSTAT,
                 Name=control,
                 Zone_or_ZoneList_Name=zone,
                 Averaging_Method='PeopleAverage',
@@ -119,6 +203,8 @@ def set_pmv_setpoints(model: AccimModel) -> None:
                 Fanger_Thermal_Comfort_Cooling_Schedule_Name='Cooling Fanger comfort setpoint: Always 0.5',
             )
             model.log(f'{setpoint} ThermostatSetpoint:ThermalComfort:Fanger:DualSetpoint has been added')
+    # (not with the average of the zones with several groups of occupants, which EnergyPlus 22.2 to 26.2 miscalculates)
+    follow_one_group(idf)
 
 
 def add_base_schedules(model: AccimModel) -> None:
@@ -210,6 +296,35 @@ def _warn_removed(model: AccimModel, removed: List[Tuple[str, str, List[str]]]) 
                       f"'ex_mm' to keep them.", stacklevel=4)
 
 
+def _warn_kept_outdoor_units(model: AccimModel, units: List, params: Mapping) -> None:
+    """Warn of the outdoor units that the model already had with the names of those of accim (those of an earlier call,
+    which the model may have changed since then) if their EER, COP or availability schedule are not those of the call:
+    the units stay as they are, so the arguments of the call do nothing in them."""
+    fields = {key: value.name for key, value in vrf_data.OUTDOOR_UNIT.items()
+              if isinstance(value, vrf_data.Param) and value.name.startswith('vrf_')}
+
+    def same(value, given) -> bool:
+        try:
+            return abs(float(value) - float(given)) < 1e-9
+        except (TypeError, ValueError):
+            return str(value).strip().upper() == str(given).strip().upper()
+
+    others = {}
+    for unit in units:
+        values = {argument: getattr(unit, key) for key, argument in fields.items()}
+        found = ', '.join(f'{argument} {value!r}' for argument, value in values.items()
+                          if not same(value, params[argument]))
+        if found:
+            others[str(unit.fieldvalues[1])] = found
+    if others:
+        given = ', '.join(f'{argument} {params[argument]!r}' for argument in fields.values())
+        warnings.warn(f'The model {model.name} already has the outdoor units of the VRF systems of accim, which stay '
+                      f'as they are: {"; ".join(f"{name} ({found})" for name, found in others.items())}. The '
+                      f'arguments of the call ({given}) do nothing in them: change those AirConditioner:'
+                      f'VariableRefrigerantFlow objects, or remove them from the model before the call.',
+                      stacklevel=4)
+
+
 def add_vrf_objects(
     model: AccimModel,
     supply_air_temp_input_method: str,
@@ -221,9 +336,15 @@ def add_vrf_objects(
 
     The objects of these types that the model had are removed, also those of the zones that do not get a VRF system
     (the zones without occupants), with a warning that names them (:func:`_warn_removed`), and so are its ZoneHVAC:IdealLoadsAirSystem
-    objects, which no zone equipment list refers to once the VRF systems replace them.
+    objects, which no zone equipment list refers to once the VRF systems replace them. So are its staged thermostats
+    (ZoneControl:Thermostat:StagedDualSetpoint, since 2026-12-26), whose setpoints EnergyPlus gives to the systems of
+    their zones instead of those of the new thermostats, and the objects that modify the thermostats replaced
+    (:func:`_remove_references`). The outdoor units with the names of those of accim stay as they are (those of an
+    earlier call), with a warning if their EER, COP or availability schedule are not those of the call.
     """
     idf = model.idf
+    remove_idle_thermostats(idf)
+    former_thermostats = thermostat_names(idf, objects(idf, THERMOSTAT))
     for system in list(idf.idfobjects['ZoneHVAC:IdealLoadsAirSystem']):
         idf.removeidfobject(system)
         model.log(f'{system.Name} ZoneHVAC:IdealLoadsAirSystem Object has been removed')
@@ -236,15 +357,20 @@ def add_vrf_objects(
     idf.removeidfobject(probe)
     limits = vrf_data.OUTDOOR_UNIT_CONDENSER_INLET if condenser_inlet else vrf_data.OUTDOOR_UNIT_OUTDOOR_TEMPERATURE
 
+    kept = []
     for zone in model.zones_orig:
         name = f'VRF Outdoor Unit_{zone}'
         # The first field of the outdoor units is their name (Heat Pump Name)
-        if idf.getobject('AirConditioner:VariableRefrigerantFlow', name) is not None:
+        unit = idf.getobject('AirConditioner:VariableRefrigerantFlow', name)
+        if unit is not None:
             model.log(f'{name} AirConditioner:VariableRefrigerantFlow Object already was in the model')
+            kept.append(unit)
             continue
         idf.newidfobject('AirConditioner:VariableRefrigerantFlow',
                          **_fields(vrf_data.OUTDOOR_UNIT, zone, **params), **limits)
         model.log(f'{name} AirConditioner:VariableRefrigerantFlow Object has been added')
+
+    _warn_kept_outdoor_units(model, kept, params)
 
     removed: List[Tuple[str, str, List[str]]] = []
     _remove_all(idf, 'OutdoorAir:NodeList', removed)
@@ -255,6 +381,7 @@ def add_vrf_objects(
         idf.newidfobject('ZoneTerminalUnitList', **_fields(vrf_data.ZONE_TERMINAL_UNIT_LIST, zone))
         model.log(f'VRF Outdoor Unit_{zone} Zone List Object has been added')
 
+    _remove_all(idf, STAGED_THERMOSTAT, removed)
     per_zone = [
         ('ZoneControl:Thermostat', (vrf_data.THERMOSTAT,), None),
         ('Sizing:Zone', (vrf_data.SIZING_ZONE,), 'Sizing:Zone Object'),
@@ -280,6 +407,7 @@ def add_vrf_objects(
                 idf.newidfobject(object_type, **_fields(template, zone, **params))
             if message:
                 model.log(f'{zone} {message} has been added')
+    _remove_references(model, former_thermostats - thermostat_names(idf, objects(idf, THERMOSTAT)))
     _warn_removed(model, removed)
 
 
@@ -342,7 +470,9 @@ def add_vrf_system(
     vrf_cop: float = 2.1,
     vrf_availability_schedule: str = 'On 24/7',
 ) -> None:
-    """Add a VRF system to each zone, with operative temperature or PMV thermostats (``model.setpoint_type``)."""
+    """Add a VRF system to each zone, with operative temperature or PMV thermostats (``model.setpoint_type``) in place
+    of those of the model (:func:`remove_comfort_thermostats`, :func:`add_vrf_objects`)."""
+    remove_comfort_thermostats(model)
     if model.setpoint_type == 'pmv':
         set_pmv_setpoints(model)
     else:

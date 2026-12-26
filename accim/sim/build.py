@@ -33,24 +33,38 @@ def check_pmv_setpoints(idf, script_type: str, setpoint_type: str) -> None:
       programs read, so EnergyPlus stopped ("Invalid Output:Variable or Output:Meter Name = ZONE THERMAL COMFORT
       FANGER MODEL PMV") without a word of accim until 2026-12-24.
     - With ``setpoint_type='pmv'``: the VRF systems of accim give each occupied zone the thermal comfort thermostat
-      ``<zone> Comfort Control`` (:func:`accim.sim.hvac.vrf.set_pmv_setpoints`), unless it is there. If the setpoints
-      were applied to the model without them, their thermostats have other names, and EnergyPlus stops with two in a
-      zone ("field previously assigned"). With those of the VRF systems (the setpoints applied after
+      ``<zone> Comfort Control`` (:func:`accim.sim.hvac.vrf.set_pmv_setpoints`), unless it is there, in place of those
+      that the model has. If the setpoints were applied to the model without them, their thermostats have other names,
+      and the setpoints would control nothing without them. With those of the VRF systems (the setpoints applied after
       ``add_vrf_system()``, or after the ACCIS), the model is taken, and stays as it was for those setpoints.
+    - In mixed mode (``script_type`` 'vrf_mm'), if those setpoints have their own mixed mode
+      (:mod:`accim.sim.pmv_mixed_mode`, the EMS programs ``apply_mixed_mode_<zone>``): both would open and close the
+      windows, and the last program of each timestep would win. In the other order, that mixed mode on a model with the
+      ACCIS in mixed mode, it was an error already; in this one, until 2026-12-26, only the warning of the other EMS
+      actuators of the windows said it.
 
-    Without those setpoints, it warns if the VRF systems are given setpoint temperatures and the model has thermal
-    comfort thermostats, which keep the control of their zones (a model of ``add_vrf_system()``, or of the ACCIS with
-    ``setpoint_type='pmv'``, given to the ACCIS with setpoint temperatures).
+    Without those setpoints, the VRF systems replace the thermal comfort thermostats that the model has, as its other
+    thermostats, with a warning (:func:`accim.sim.hvac.vrf.remove_comfort_thermostats`): a model of
+    ``add_vrf_system()``, or of the ACCIS with ``setpoint_type='pmv'``, can be given to the ACCIS with setpoint
+    temperatures (since 2026-12-26; until then they stayed, and kept the control of their zones).
 
     And, since 2026-12-26 (decided by the author that day), it stops with ``setpoint_type='pmv'`` if a zone of the
     model has ``hvac_off_with_windows_open`` or the changeover from the cooling to the windows of the ACCIS, which act
     through its setpoint temperatures: the thermal comfort thermostats that the VRF systems give to the zones do not
     follow them (:func:`accim.sim.ems.thermal_comfort_zones.check_thermostats`).
 
-    :raises ValueError: In the three cases above.
-    """
-    from accim.sim.pmv_index import PMV_INDICES
+    And, since that day too, it stops with the VRF systems if a DemandManager:Thermostats object of the model names a
+    thermostat that they replace, with which EnergyPlus would stop
+    (:func:`accim.sim.hvac.vrf.check_replaced_thermostats`).
 
+    :raises ValueError: In the five cases above.
+    """
+    from accim.sim.hvac.thermostats import is_own_comfort_thermostat
+    from accim.sim.pmv_index import PMV_INDICES
+    from accim.sim.pmv_mixed_mode import PROGRAM_PREFIX as MIXED_MODE_PREFIX
+
+    if script_type.startswith('vrf'):
+        vrf.check_replaced_thermostats(idf)
     if setpoint_type == 'pmv':
         from accim.sim.ems.thermal_comfort_zones import check_thermostats
 
@@ -62,13 +76,7 @@ def check_pmv_setpoints(idf, script_type: str, setpoint_type: str) -> None:
     prefixes = [f'APPLY_{index.name}_'.upper() for index in PMV_INDICES.values()]
     programs = [name for key, name in names.items() for prefix in prefixes
                 if key.startswith(prefix) and f'SET_ZONE_INPUT_DATA_{key[len(prefix):]}' in names]
-    thermostats = list(idf.idfobjects['ZoneControl:Thermostat:ThermalComfort'])
     if not programs:
-        if setpoint_type != 'pmv' and script_type.startswith('vrf') and thermostats:
-            warnings.warn(f"The model has thermal comfort thermostats ({[str(t.Name) for t in thermostats][:4]}"
-                          f"{'...' if len(thermostats) > 4 else ''}), which keep the control of their zones: the "
-                          f"setpoint temperatures of the ACCIS control nothing in them. Remove them from the model, "
-                          f"or use the model without them.", UserWarning, stacklevel=3)
         return
     shown = f"{programs[:4]}{'...' if len(programs) > 4 else ''}"
     if setpoint_type != 'pmv':
@@ -78,14 +86,21 @@ def check_pmv_setpoints(idf, script_type: str, setpoint_type: str) -> None:
                          f"nothing, and the People objects would lose the Fanger model that those programs read. Add "
                          f"the ACCIS to the model before those setpoints (they can be applied to a model of the "
                          f"ACCIS), or to the model without them.")
-    other = [str(t.Name) for t in thermostats
-             if str(t.Name).strip().upper() != f'{str(t.Zone_or_ZoneList_Name).strip()} Comfort Control'.upper()]
+    other = [str(t.Name) for t in idf.idfobjects['ZoneControl:Thermostat:ThermalComfort']
+             if not is_own_comfort_thermostat(idf, t)]
     if other:
         raise ValueError(f"The model has the setpoints based on the PMV of accim.sim.apmv (the EMS programs {shown}) "
                          f"with thermal comfort thermostats that are not those of the VRF systems of accim "
-                         f"({other[:4]}{'...' if len(other) > 4 else ''}): the VRF systems would give each of those "
-                         f"zones a second one, with which EnergyPlus stops. Add the VRF systems (the ACCIS, or "
+                         f"({other[:4]}{'...' if len(other) > 4 else ''}): the VRF systems would replace them with "
+                         f"theirs, and those setpoints would control nothing. Add the VRF systems (the ACCIS, or "
                          f"accim.sim.apmv.add_vrf_system) to the model before those setpoints.")
+    mixed_mode = [name for key, name in names.items() if key.startswith(MIXED_MODE_PREFIX.upper())]
+    if mixed_mode and script_type.endswith('_mm'):
+        raise ValueError(f"The model has the mixed mode of the setpoints based on the PMV of accim.sim.apmv (the EMS "
+                         f"programs {mixed_mode[:4]}{'...' if len(mixed_mode) > 4 else ''}), which opens and closes "
+                         f"its windows: the ACCIS in mixed mode (script_type={script_type!r}) would give them another "
+                         f"opening. Add the ACCIS in full air-conditioning (script_type 'vrf_ac'), with which that "
+                         f"mixed mode stays as it is, or add it to the model without those setpoints.")
 
 
 def add_accis_objects(
@@ -102,8 +117,9 @@ def add_accis_objects(
     existing_hvac_ideal_loads_backup: bool = False,
     existing_hvac_radiant_setpoints: bool = True,
 ) -> None:
-    """Add the HVAC systems (VRF) or adapt the existing ones, and add the EMS objects of the ACCIS. In full
-    air-conditioning, the windows and doors of the model keep its control, but are closed on the design days
+    """Add the HVAC systems (VRF) or adapt the existing ones, and add the EMS objects of the ACCIS. The windows and
+    doors that keep the control of the model (all of them in full air-conditioning, and those of the zones without
+    occupants in mixed mode) are closed on the design days, those of the zones whose HVAC systems EnergyPlus sizes
     (:func:`accim.sim.ems.design_days.close_windows_on_design_days`).
 
     :param model: The model, already scanned.
@@ -149,10 +165,11 @@ def add_accis_objects(
         if existing_hvac_operative_temperature_control and model.setpoint_type == 'temperature':
             existing.set_operative_temperature_thermostats(model)
         else:
+            already = existing.earlier_operative_temperature_warning(model)
             existing.add_setpoint_schedules(model)
-            message = existing.own_thermal_comfort_warning(model)
-            if message is not None and model.setpoint_type == 'temperature':
-                warnings.warn(message, stacklevel=3)
+            for message in (already, existing.own_thermal_comfort_warning(model)):
+                if message is not None and model.setpoint_type == 'temperature':
+                    warnings.warn(message, stacklevel=3)
         if existing_hvac_availability_schedule is None:
             existing.warn_availability(model)
         else:
@@ -177,9 +194,9 @@ def add_accis_objects(
     if model.is_mixed_mode:
         ems_objects.add_design_day_sensor(model)
     add_program_calling_managers(model)
-    if not model.is_mixed_mode:
-        # In full air-conditioning, the windows of the model keep its control, but are closed on the design days
-        close_windows_on_design_days(model)
+    # In full air-conditioning, the windows of the model keep its control, but are closed on the design days; in mixed
+    # mode with the existing HVAC systems, also those of the zones with thermostats that it does not take
+    close_windows_on_design_days(model)
     if add_building_averages:
         ems_objects.add_building_averages(model)
 

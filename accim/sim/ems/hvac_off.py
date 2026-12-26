@@ -68,6 +68,7 @@ __all__ = [
     'check_hvac_off',
     'has_hvac_off',
     'program_lines',
+    'remove_hvac_off',
     'set_hvac_off_code',
     'set_hvac_off_input',
 ]
@@ -195,3 +196,20 @@ def set_hvac_off_code(idf) -> None:
     elif not wanted:
         for variable in variables:
             idf.removeidfobject(variable)
+
+
+def remove_hvac_off(idf) -> bool:
+    """Take the option away from all the zones of a model, which is then as before it had it
+    (:func:`set_hvac_off_input` and :func:`set_hvac_off_code`).
+
+    :return: True if a zone had it.
+    """
+    from accim.sim.ems.inputs import input_programs
+
+    zones = _zones_with_option(idf)
+    if zones:
+        for zone, program in input_programs(idf).items():
+            if zone in zones:
+                set_hvac_off_input(program, False)
+        set_hvac_off_code(idf)
+    return bool(zones)

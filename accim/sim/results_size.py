@@ -363,8 +363,20 @@ def _keys(idf, variable: str) -> Optional[int]:
     if name.startswith('zone vrf air terminal '):
         return _count(idf, 'ZoneHVAC:TerminalUnit:VariableRefrigerantFlow')
     if name == 'zone thermostat operative temperature':
-        # The zones with a thermostat (the air temperature, of all the zones)
-        return min(_count(idf, 'ZoneControl:Thermostat'), _count(idf, 'Zone'))
+        # The zones whose thermostats have an operative temperature control (the air temperature, of all the zones)
+        from accim.sim.hvac.thermostats import zone_lists, zones_of
+
+        lists = zone_lists(idf)
+        controlled = {_field(control, 'Thermostat_Name').upper()
+                      for control in _objects(idf, 'ZoneControl:Thermostat:OperativeTemperature')}
+        zones = set()
+        for thermostat in _objects(idf, 'ZoneControl:Thermostat'):
+            name_of_all = _field(thermostat, 'Name').upper()
+            for zone in zones_of(thermostat, lists):
+                # EnergyPlus names the thermostats of the zones of a ZoneList '<zone> <thermostat>'
+                if controlled & {name_of_all, f'{zone} {name_of_all}'.upper()}:
+                    zones.add(zone.upper())
+        return len(zones)
     if name.startswith('zone '):
         return _count(idf, 'Zone')
     if name.startswith('space '):

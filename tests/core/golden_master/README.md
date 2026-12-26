@@ -19,7 +19,11 @@ in mixed mode (`hvac_off_with_windows_open`, `accim.sim.ems.hvac_off`), which th
 their golden files did not change; and `s10` and `s11` came that day too, with the mixed mode of the setpoints based on
 the PMV (`mixed_mode=True`, `accim.sim.pmv_mixed_mode`), an option that the other 37 configurations do not have: their
 golden files did not change either (those of the setpoints based on the PMV without it, `b04`, `b05`, `b18`, `s06`,
-`s07` and `s08`, among them). Since accim 1.1.0,
+`s07` and `s08`, among them). On 2026-12-26, the golden files of the four configurations with the setpoints of
+`accim.sim.apmv` (`s07`, `s08`, `s10` and `s11`) were written again: one line of the program of each zone, which now
+gives it its setpoints on the design days without occupants too; and `s11` lost the program
+`CloseWindowsOnDesignDays`, since the mixed mode closes on those days the natural ventilation objects that it opens (the
+design loads and two weeks of hourly results are the same with that program and without it). Since accim 1.1.0,
 `AddAccis` reads the models with eppy instead of besos,
 and eppy writes some numbers of the input models in another way (`2.0` as `2`, `0.00000001` as `1e-08`), with the
 same values: the golden files of the 19 `AddAccis` configurations whose numbers changed were written again then,

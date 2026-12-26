@@ -84,6 +84,7 @@ __all__ = [
     'hours_below_lines',
     'hours_below_variable',
     'limit_program_lines',
+    'remove_hours_below',
     'set_hours_below_code',
     'set_setpoint_limits_code',
     'thermostat_limits',
@@ -334,6 +335,27 @@ def set_hours_below_code(idf, thresholds: Iterable[float], frequencies: Sequence
             for frequency in frequencies:
                 idf.newidfobject('Output:Variable', Key_Value='*', Variable_Name=name,
                                  Reporting_Frequency=frequency, Schedule_Name='')
+
+
+def remove_hours_below(idf) -> bool:
+    """Take away from a model the hours below some temperatures of :func:`set_hours_below_code`: their programs (and
+    the lines that run them), their EMS global variables and their outputs (with the Output:Variable objects that
+    request them).
+
+    :return: True if it had them.
+    """
+    from accim.sim.ems.objects import remove_ems_objects
+
+    prefix, output_prefix = HOURS_BELOW_PROGRAM_PREFIX.upper(), HOURS_BELOW_PREFIX.upper()
+    programs = [str(p.Name) for p in idf.idfobjects['EnergyManagementSystem:Program']
+                if str(p.Name).upper().startswith(prefix)]
+    if not programs:
+        return False
+    # The name of each output is that of its variable, HoursBelow_<T>_<zone>
+    names = [str(o.Name) for o in idf.idfobjects['EnergyManagementSystem:OutputVariable']
+             if str(o.Name).upper().startswith(output_prefix)]
+    remove_ems_objects(idf, programs, names, names)
+    return True
 
 
 def zone_limits(idf) -> Dict[str, Dict[str, Optional[float]]]:

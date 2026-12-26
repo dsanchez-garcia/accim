@@ -211,6 +211,42 @@ def test_set_comfort_models_sets_the_comfort_models_in_the_people_definitions(se
     assert len(idf.idfobjects['PEOPLE:INSTANCE']) == 2
 
 
+def test_set_comfort_models_keeps_the_models_that_an_ems_sensor_reads():
+    # EnergyPlus stops without them ("Invalid Output:Variable or Output:Meter Name"): those of the setpoints of the
+    # SET, for instance, if the ACCIS is added again
+    definition = _definition('Office Definition', Thermal_Comfort_Model_1_Type='KSU',
+                             Thermal_Comfort_Model_4_Type='PIERCE')
+    idf = _FakeIDF([definition, _instance('People Block1:Zone1', 'Office Definition', 'Block1:Zone1')])
+    idf.idfobjects['ENERGYMANAGEMENTSYSTEM:SENSOR'] = [
+        _Obj(key='ENERGYMANAGEMENTSYSTEM:SENSOR', Name=name, OutputVariable_or_OutputMeter_Name=output)
+        for name, output in (('Out', 'Site Outdoor Air Drybulb Temperature'),
+                             ('SET', 'Zone Thermal Comfort Pierce Model Standard Effective Temperature'),
+                             # A model that the occupants do not have is not added
+                             ('Ce', 'Zone Thermal Comfort ASHRAE 55 Elevated Air Speed Cooling Effect'))]
+
+    set_comfort_models(_model(idf))
+
+    assert [getattr(definition, f) for f in COMFORT_MODEL_FIELDS] == [
+        'AdaptiveASH55', 'AdaptiveCEN15251', 'Pierce', '', '', '', '']
+
+
+@pytest.mark.parametrize('comfort_model, output', [
+    ('Fanger', 'Fanger Model PMV'), ('Pierce', 'Pierce Model Standard Effective Temperature'),
+    ('KSU', 'KSU Model Thermal Sensation Vote'), ('CoolingEffectASH55', 'ASHRAE 55 Elevated Air Speed Cooling Effect'),
+    ('AnkleDraftASH55', 'ASHRAE 55 Ankle Draft PPD')])
+def test_each_comfort_model_that_an_ems_sensor_reads_stays(comfort_model, output):
+    definition = _definition('Office Definition', Thermal_Comfort_Model_3_Type=comfort_model)
+    idf = _FakeIDF([definition, _instance('People Block1:Zone1', 'Office Definition', 'Block1:Zone1')])
+    idf.idfobjects['ENERGYMANAGEMENTSYSTEM:SENSOR'] = [
+        _Obj(key='ENERGYMANAGEMENTSYSTEM:SENSOR', Name='Read',
+             OutputVariable_or_OutputMeter_Name=f'Zone Thermal Comfort {output}')]
+
+    set_comfort_models(_model(idf))
+
+    assert [getattr(definition, f) for f in COMFORT_MODEL_FIELDS] == [
+        'AdaptiveASH55', 'AdaptiveCEN15251', comfort_model, '', '', '', '']
+
+
 def test_set_comfort_models_rejects_a_missing_people_definition():
     idf = _FakeIDF([_instance('People Block1:Zone1', 'Missing Definition', 'Block1:Zone1')])
 

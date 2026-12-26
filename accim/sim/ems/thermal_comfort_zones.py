@@ -33,7 +33,7 @@ Since then, the same ``ValueError``, before anything of the model changes:
 
 What is refused is the request: a call that gives an option to a zone that has it already, with its thermal comfort
 thermostat (a model written by hand, or by accim before that day), is refused too; one that takes the option away
-(``hvac_off_with_windows_open=False``), or that does not name it, is not.
+(``hvac_off_with_windows_open=False``, or ``changeover_temp_diff=False``), or that does not name it, is not.
 
 A zone has such a thermostat if a ``ZoneControl:Thermostat:ThermalComfort`` object names it, or a ZoneList with it.
 One whose control type schedule is a ``Schedule:Constant`` object of 0 controls nothing at any time and is not
@@ -273,19 +273,13 @@ def check_thermostats(idf, what: str, zones: Optional[Iterable[str]] = None, whe
         return
     listed = ' and '.join(f'{argument} (the zones {_shown(names)})' for argument, names in found.items())
     still = _STILL['hvac_off_with_windows_open' if 'hvac_off_with_windows_open' in found else next(iter(found))]
-    how = []
-    if 'hvac_off_with_windows_open' in found:
-        how.append('take hvac_off_with_windows_open away first (accim.sim.accis.modify_accis with '
-                   'hvac_off_with_windows_open=False)')
-    if 'changeover_temp_diff' in found:
-        how.append('the changeover cannot be taken away with modify_accis: start again from the model without the '
-                   'ACCIS, and add the ACCIS to it without the changeover')
-    how = '; '.join(how)
     raise ValueError(
         f"The model{f' {where}' if where else ''} has {listed} of the ACCIS, which act"
         f"{'' if len(found) > 1 else 's'} through its setpoint temperatures: the thermal comfort (Fanger) thermostats "
         f"of {what} control their zones with setpoints of the PMV and do not follow those temperatures, so their HVAC "
-        f"systems would go on {still} with the windows open. {how[0].upper()}{how[1:]}. {_OWN_MIXED_MODE}")
+        f"systems would go on {still} with the windows open. Take {' and '.join(found)} away first "
+        f"(accim.sim.accis.modify_accis with {' and '.join(f'{argument}=False' for argument in found)}). "
+        f"{_OWN_MIXED_MODE}")
 
 
 def check_parameters(buildings: Iterable[Any], parameters: Mapping[str, Any]) -> None:

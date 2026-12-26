@@ -469,10 +469,19 @@ that 1.1.0 fixes; some change the output IDFs or the results:
   whether they are occupied or not (the sensor `DesignDay` and the schedule `ACCIS Design Days` in the output IDFs),
   so the autosized HVAC systems are sized for the setpoints: they were sized for no load on the design days without
   occupants, and without the timesteps with the windows open. So the sizes of the HVAC systems, and the results, can
-  change: with `vrf_mm`, the VRF systems of the sample model are about 6 % smaller.
+  change: with `vrf_mm`, the VRF systems of the sample model are about 6 % smaller. With `ex_mm`, the windows of the
+  zones with a thermostat without occupants are closed on the design days too.
 - **The thermostats of ZoneLists** are split into one thermostat per zone instead of stopping accim with a
   `ValueError`. With `existing_hvac_operative_temperature_control=True`, the thermal comfort thermostats (PMV of
-  Fanger) of the occupied zones are removed, and their staged thermostats get the setpoint schedules of the zones.
+  Fanger) of the occupied zones are removed, and their staged thermostats get the setpoint schedules of the zones. A
+  zone whose only thermostat was one of thermal comfort gets one of temperature.
+- **The zones with HVAC equipment and without a thermostat** (an extractor fan, for instance) get a thermostat that
+  controls nothing in the models with operative temperature controls, with which EnergyPlus 25.1 does not stop at
+  random (section 4.1.4 of the detailed use). The results do not change.
+- **A `DemandManager:Thermostats` object that names a thermostat that the VRF systems of accim replace** is an error
+  (`AddAccis` leaves that IDF out, with a warning): EnergyPlus stopped with it.
+- **The output IDFs of accim 1.0.0 and 1.1.0 are not input IDFs** (renamed without their `[`): `AddAccis` leaves them
+  out, with a warning. Add the ACCIS to the model without it.
 - **The models with `HVACTemplate` objects**: `AddAccis` expands them (ExpandObjects), so its output IDFs have the
   HVAC objects of the templates instead; `add_accis_to_idf()` stops with a `ValueError` for them with the existing
   HVAC systems (expand the file first with `accim.energyplus.expand_objects()`).
@@ -537,6 +546,17 @@ unattended; `AddAccis` still asks for the arguments that it does not get. In a s
   R 7DRM) and 23 (JPN Aqilah 2025, with a weather file), and the custom model with a metric other than PMOT, RMOT and the
   monthly mean. If the systems of such a model are autosized, generate its output IDFs and simulate them again: the
   capacities, and with them the energy, change.
+- **The heating was sized to little or nothing with the setpoints based on the PMV** (`apply_apmv_setpoints()` and those
+  of the PMV and the ePMV) in the models without occupants on their winter design day, most of them: the zones have
+  their setpoints on the design days whether they are occupied or not, and in full air-conditioning the windows of the
+  model are closed then. The results change with the HVAC systems of the model whose size follows the heating load of
+  the zones, such as hot water coils (section 4.8 of the detailed use); with the VRF systems of accim, whose size follows
+  their cooling load, their energy changes by 3 % at most in the sample model.
+- **The setpoint temperatures of the zones with several groups of occupants with the setpoints based on the PMV**: with
+  EnergyPlus 22.2 or later, those of all of these zones but the first were wrong, or EnergyPlus stopped (section 4.8).
+- **The VRF systems on a model with thermal comfort thermostats** (PMV; of the model, or of an earlier call of
+  `add_vrf_system()`): they replace them, with a warning. Before, those kept the control of the zones from the setpoint
+  temperatures of the ACCIS, or EnergyPlus stopped with two in a zone.
 - **The zone and window names that the EMS cannot use** are a `ValueError` of `AddAccis`: an occupied zone whose name begins
   with a digit, or two that differ only in characters that are not letters or digits. Rename them in the model.
 - **A model prepared for the setpoints of a hook** (section 4.9) that EnergyPlus runs without the hook writes a severe error

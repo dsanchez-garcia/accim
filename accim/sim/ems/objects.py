@@ -4,6 +4,9 @@
 
 """EMS variables, sensors, actuators and output variables of ACCIS."""
 
+import re
+from typing import Iterable
+
 from accim.sim.ems.programs import add_program, zone_variables
 from accim.sim.ems.static_setpoints import set_static_setpoint_variables
 from accim.sim.hvac.schedules import DESIGN_DAY_SCHEDULE, add_design_day_schedule
@@ -21,6 +24,8 @@ __all__ = [
     'add_output_variables',
     'add_sensor',
     'add_sensors',
+    'remove_building_averages',
+    'remove_ems_objects',
 ]
 
 #: EMS output variables of the whole model: name -> (EMS variable, units). Averaged at each zone timestep.
@@ -365,3 +370,72 @@ def _add_average_output(model: AccimModel, output: str, key: str) -> None:
     model.idf.newidfobject('EnergyManagementSystem:OutputVariable', Name=name, EMS_Variable_Name=f'{key}BuildAvg',
                            Type_of_Data_in_Variable='Summed', Update_Frequency='ZoneTimestep', Units='H')
     model.log(f'Added - {name} EMS OutputVariable')
+
+
+def remove_ems_objects(idf, programs: Iterable[str] = (), variables: Iterable[str] = (),
+                       outputs: Iterable[str] = ()) -> bool:
+    """Remove from a model some EMS objects that accim added to it, by name (whatever its case).
+
+    :param programs: EMS programs, with the program calling managers of the same name and the lines that run them in
+        the programs RunACCIS_<zone>.
+    :param variables: EMS global variables (an object with other variables keeps those).
+    :param outputs: EMS output variables, with the Output:Variable objects that request them.
+    :return: True if the model had one of them.
+    """
+    from accim.sim.ems.inputs import RUN_PROGRAM_PREFIX
+    from accim.sim.ems.programs import set_program_lines
+
+    changed = False
+    names = {str(name).strip().upper() for name in programs}
+    if names:
+        for object_type in ('EnergyManagementSystem:Program', 'EnergyManagementSystem:ProgramCallingManager'):
+            for obj in [o for o in idf.idfobjects[object_type] if str(o.Name).strip().upper() in names]:
+                idf.removeidfobject(obj)
+                changed = True
+        run_lines = {f'RUN {name}' for name in names}
+        for program in idf.idfobjects['EnergyManagementSystem:Program']:
+            if str(program.Name).strip().upper().startswith(RUN_PROGRAM_PREFIX.upper()):
+                lines = [str(value).strip() for value in program.fieldvalues[2:]]
+                kept = [line for line in lines if ' '.join(line.upper().split()) not in run_lines]
+                if kept != lines:
+                    set_program_lines(program, kept)
+                    changed = True
+    names = {str(name).strip().upper() for name in variables}
+    if names:
+        for obj in list(idf.idfobjects['EnergyManagementSystem:GlobalVariable']):
+            declared = [str(value).strip() for value in obj.fieldvalues[1:] if str(value).strip()]
+            kept = [name for name in declared if name.upper() not in names]
+            if kept == declared:
+                continue
+            changed = True
+            if kept:
+                del obj.fieldvalues[1:]
+                for number, name in enumerate(kept, start=1):
+                    obj[f'Erl_Variable_{number}_Name'] = name
+            else:
+                idf.removeidfobject(obj)
+    names = {str(name).strip().upper() for name in outputs}
+    if names:
+        for object_type, field in (('EnergyManagementSystem:OutputVariable', 'Name'),
+                                   ('Output:Variable', 'Variable_Name')):
+            for obj in [o for o in idf.idfobjects[object_type] if str(getattr(o, field)).strip().upper() in names]:
+                idf.removeidfobject(obj)
+                changed = True
+    return changed
+
+
+def remove_building_averages(idf) -> bool:
+    """Take away from a model the building averages of :func:`add_building_averages`: their programs
+    ``Make<name>BuildAvg`` with their calling managers, their EMS global variables and their outputs (with the
+    Output:Variable objects that request them). The sensors that they read stay, which other programs may read.
+
+    :return: True if the model had them.
+    """
+    matches = [re.fullmatch(r'Make(\w+BuildAvg)', str(program.Name).strip(), re.IGNORECASE)
+               for program in idf.idfobjects['EnergyManagementSystem:Program']]
+    variables = [match.group(1) for match in matches if match]
+    reported = {variable.upper() for variable in variables}
+    outputs = [str(output.Name) for output in idf.idfobjects['EnergyManagementSystem:OutputVariable']
+               if str(output.EMS_Variable_Name).strip().upper() in reported]
+    return bool(variables) and remove_ems_objects(idf, [f'Make{variable}' for variable in variables], variables,
+                                                  outputs)

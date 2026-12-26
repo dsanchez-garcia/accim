@@ -938,17 +938,32 @@ def _seasonal_schedule_values(building: IDF, name: str, start: int, end: int) ->
     return None
 
 
-def _give_fanger_model(target: Any) -> None:
-    """Give the Fanger model to a People object (or to the People:Definition object of a People:Instance object) that
-    has not it, in its first field Thermal Comfort Model n Type that is empty, keeping the models that it has: those of
-    the ACCIS (AdaptiveASH55 and AdaptiveCEN15251) give the running mean outdoor temperatures that its sensors read.
-    Without an empty field, the first one gets it (as all the objects did before accim 1.2.0)."""
+def _fanger_model_field(target: Any) -> Optional[str]:
+    """The field of a People object (or of the People:Definition object of a People:Instance object) that gets the
+    Fanger model: its first field Thermal Comfort Model n Type that is empty, so that it keeps the models that it has
+    (those of the ACCIS, AdaptiveASH55 and AdaptiveCEN15251, give the running mean outdoor temperatures that its
+    sensors read); None if it has the Fanger model already.
+
+    :raises ValueError: If it has not the Fanger model, and all those fields have another one.
+    """
     fields = [field for field in (f'Thermal_Comfort_Model_{n}_Type' for n in range(1, 8)) if hasattr(target, field)]
     models = [str(getattr(target, field) or '').strip() for field in fields]
     if 'FANGER' in (model.upper() for model in models):
-        return
+        return None
     empty = [field for field, model in zip(fields, models) if not model]
-    setattr(target, (empty or ['Thermal_Comfort_Model_1_Type'])[0], 'Fanger')
+    if not empty:
+        raise ValueError(f'The {target.key} object "{target.Name}" has no empty field for the thermal comfort model '
+                         f"'Fanger', with which EnergyPlus calculates the PMV of its occupants: take one of its models "
+                         f'out ({models}).')
+    return empty[0]
+
+
+def _give_fanger_model(target: Any) -> None:
+    """Give the Fanger model to a People object, or to a People:Definition object, that has not it
+    (:func:`_fanger_model_field`)."""
+    field = _fanger_model_field(target)
+    if field is not None:
+        setattr(target, field, 'Fanger')
 
 
 def _write_compact_schedule(building: IDF, name: str, fields: List[str]) -> None:
@@ -1062,10 +1077,10 @@ def set_pmv_input_parameters(
     People:Instance objects, and the Fanger model is set in the 'People:Definition' objects they reference.
 
     The People objects that get a schedule also get the Fanger model, if they have not it, in their first field Thermal
-    Comfort Model n Type that is empty: the models that they have stay, unless all those fields have one, in which
-    case the first is replaced. (Before accim 1.2.0 the Fanger model replaced their first model always; in a model
-    with the ACCIS that is AdaptiveASH55, whose running mean outdoor temperature a sensor of the ACCIS reads, and
-    EnergyPlus stopped with a fatal error.)
+    Comfort Model n Type that is empty: the models that they have stay. If all those fields have one, it is an error,
+    as with the setpoints based on the PMV (since 2026-12-26; until then the first one was replaced). (Before accim
+    1.2.0 the Fanger model replaced their first model always; in a model with the ACCIS that is AdaptiveASH55, whose
+    running mean outdoor temperature a sensor of the ACCIS reads, and EnergyPlus stopped with a fatal error.)
 
     In a model prepared for the setpoints of a hook that reads the inputs of the occupants from the People objects
     (:mod:`accim.sim.comfort_hooks`), the sensors of the hook are those of the schedules that the People objects had
@@ -1122,9 +1137,10 @@ def set_pmv_input_parameters(
         Also, if a dictionary by season does not have the keys 'heating_season' and 'cooling_season' only, or has a
         value that is not a number, if a dictionary with one season is given for a People object whose schedule is not
         one that this function writes with the same days, if 'dynamic_ashrae55' or a function is given for another
-        parameter, if the days of the cooling season are not days of the year or are the same day, or if a function of
+        parameter, if the days of the cooling season are not days of the year or are the same day, if a function of
         the clothing insulation has no weather file or does not give valid values
-        (:func:`clothing_insulation_values`); the model does not change.
+        (:func:`clothing_insulation_values`), or if a People object that gets a schedule has not the Fanger model nor
+        an empty field for it; the model does not change.
     """
     # 0. The cooling season of the values by season
     season_start = _day_of_year('cooling_season_start', cooling_season_start)
@@ -1246,6 +1262,15 @@ def set_pmv_input_parameters(
                                  f"{season_start} to the day before the day {season_end}. Give the values of both "
                                  f"seasons.")
             kept_seasons[(people.Name.strip().upper(), field)] = found
+
+    # The Fanger model that they get needs an empty field, unless they have it: looked at before changing the model
+    for people in get_people_objects(building):
+        people_keys = people_to_keys.get(people.Name.strip().upper(), [])
+        if people_keys and any(val_map.get(people_keys[0]) is not None
+                               for val_map in (val_map_activity, val_map_clo, val_map_vel, val_map_eff)):
+            target = get_people_definition(building, people) if is_people_instance(people) else people
+            if target is not None:
+                _fanger_model_field(target)
 
     # 3. Iterate over People and People:Instance objects
     for people in get_people_objects(building):

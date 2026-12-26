@@ -4,12 +4,14 @@
 
 """The model to which accim adds the ACCIS: its occupied zones, windows and HVAC systems."""
 
+import os
 import warnings
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from accim.sim.arguments import MIXED_MODE_SCRIPT_TYPES
 from accim.sim.targets import Target, begins_as_ems_name, resolve_targets, sanitize_ems_name
+from accim.sim.hvac.thermostats import is_idle_thermostat
 from accim.sim.windows import (
     afn_openings,
     control_ventilation_objects,
@@ -39,6 +41,12 @@ _THERMOSTAT_REFERENCES = (
 #: The objects that name several thermostats ('Thermostat 1 Name'...): a ZoneList thermostat is replaced with those of
 #: the zones of the list.
 _THERMOSTAT_LISTS = ('DemandManager:Thermostats',)
+
+
+def _file_name(idf) -> str:
+    """The name of the file of a model, or the text of the object if it was not read from a file."""
+    path = getattr(idf, 'idfname', None)
+    return os.path.basename(str(path)) if isinstance(path, (str, os.PathLike)) and str(path) else str(idf)
 
 
 def _replace_thermostat(manager, name: str, names: List[str]) -> None:
@@ -94,7 +102,7 @@ class AccimModel:
     :param verbose: True to print the process.
     :param hvac_zone_map: Not used (deprecated since accim 1.0.0): 'ex_mm' no longer needs the zone of each existing
         HVAC object.
-    :param name: The name of the model in the messages.
+    :param name: The name of the model in the messages; None (the default) is that of its file, if it was read from one.
     :param ems_names_begin_with_zone: Whether the names of some EMS variables that the model gets begin with that of
         their zone (or of their window), as those of the ACCIS (the default); False for the setpoints based on the PMV
         (:mod:`accim.sim.apmv`) and their mixed mode (:mod:`accim.sim.pmv_mixed_mode`).
@@ -135,7 +143,7 @@ class AccimModel:
         self.setpoint_type = setpoint_type
         self.verbose = verbose
         self.hvac_zone_map = hvac_zone_map
-        self.name = name if name is not None else str(idf)
+        self.name = name if name is not None else _file_name(idf)
         self.not_working = False
         self.is_mixed_mode = script_type in MIXED_MODE_SCRIPT_TYPES
 
@@ -144,6 +152,8 @@ class AccimModel:
         self.window_zones: List[str] = []
         self.natural_ventilation_type: Optional[str] = None
         self.scheduled_ventilation: Dict[str, str] = {}
+        self.zones_orig: List[str] = []
+        self.zones: List[str] = []
         self.thermostat_groups: List[ThermostatGroup] = []
         self.ideal_loads_backups: List[str] = []
         self.radiant_zones: List[str] = []
@@ -238,6 +248,8 @@ class AccimModel:
     def _scan_windows(self) -> None:
         """Find the windows and doors that open in the occupied zones, and give the EMS their control (see
         :mod:`accim.sim.windows`)."""
+        from accim.sim.ems.design_days import release_windows
+
         idf = self.idf
         if idf.getobject('ScheduleTypeLimits', 'Fractional') is None:
             idf.newidfobject('ScheduleTypeLimits', Name='Fractional', Lower_Limit_Value=0, Upper_Limit_Value=1,
@@ -251,11 +263,20 @@ class AccimModel:
             if released:
                 changes.append(f'the occupant ventilation controls of the AirflowNetwork surfaces {released} have '
                                f'been removed')
-            # The EMS actuators of the model on the same windows: the last program that runs gives their opening
+            # The program of accim that closes the windows on the design days in full air-conditioning gives up those
+            # that mixed mode takes, which closes them itself: its actuators would release them on the other days
+            released = release_windows(idf, self.windows_orig)
+            if released:
+                self.log(f'The windows of mixed mode are no longer closed by CloseWindowsOnDesignDays: the EMS '
+                         f'actuators {released} have been removed.')
+            # The EMS actuators of the model on the same windows: the last program that runs gives their opening (but
+            # those of the ACCIS that the model already has, which it goes on using)
             names = {window.upper() for window in self.windows_orig}
+            own = {f'{window}_VentOpenFact'.upper() for window in self.windows}
             actuators = [str(a.Name) for a in idf.idfobjects['EnergyManagementSystem:Actuator']
                          if str(a.Actuated_Component_Unique_Name).strip().upper() in names
-                         and str(a.Actuated_Component_Type).strip().upper() == 'AIRFLOW NETWORK WINDOW/DOOR OPENING']
+                         and str(a.Actuated_Component_Type).strip().upper() == 'AIRFLOW NETWORK WINDOW/DOOR OPENING'
+                         and str(a.Name).strip().upper() not in own]
             if actuators:
                 warnings.warn(f'The EMS actuators {actuators} of the model {self.name} also give the opening factors '
                               f'of windows that accim opens and closes: in each timestep, the opening is that of the '
@@ -396,7 +417,8 @@ class AccimModel:
                      f'zone of the list ("<zone> {name}"), so that each occupied zone gets its own setpoints')
 
     def _scan_thermostats(self) -> None:
-        thermostats = list(self.idf.idfobjects['ZONECONTROL:THERMOSTAT'])
+        thermostats = [thermostat for thermostat in self.idf.idfobjects['ZONECONTROL:THERMOSTAT']
+                       if not is_idle_thermostat(thermostat)]
         for setpoint_type in THERMOSTAT_SETPOINT_TYPES:
             group = ThermostatGroup(setpoint_type)
             if len(self.idf.idfobjects[setpoint_type]) > 0:
@@ -415,7 +437,12 @@ class AccimModel:
                          f'And the existing ThermostatSetpoint objects related to {group.setpoint_type} are:',
                          *group.setpoint_names)
         # All zones with thermostats, regardless of the type of thermostat setpoint object
-        self.zones_orig = list(dict.fromkeys(z for group in self.thermostat_groups for z in group.zones))
+        self.add_conditioned_zones(z for group in self.thermostat_groups for z in group.zones)
+
+    def add_conditioned_zones(self, zones: Iterable[str]) -> None:
+        """Add zones of the existing HVAC systems to those that accim controls (``zones_orig`` and ``zones``): those
+        with thermostats, and those that get one from accim."""
+        self.zones_orig = list(dict.fromkeys([*self.zones_orig, *(zone.upper() for zone in zones)]))
         if self.uses_spaces:
             self.zones = [z.replace(' ', '_') for z in self.zones_orig]
         else:

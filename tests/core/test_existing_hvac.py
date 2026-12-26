@@ -850,3 +850,34 @@ def test_the_staged_thermostats_follow_the_setpoints_of_their_zones(tmp_path):
         assert staged[zone].Heating_Temperature_Setpoint_Schedule_Name == f'AHST_Sch_{ems_name}'
         assert staged[zone].Cooling_Temperature_Setpoint_Base_Schedule_Name == f'ACST_Sch_{ems_name}'
 
+
+def test_false_in_a_second_call_does_not_undo_what_the_first_one_did(tmp_path):
+    """The ACCIS added again with ``existing_hvac_operative_temperature_control=False``: the thermostats that the
+    first call made control the operative temperature stay so, and a warning says it (the review of 2026-12-26)."""
+    idf = _model(tmp_path, 'osmofficeex')
+    _add(idf)
+    controls = [list(control.fieldvalues) for control in idf.idfobjects[OPERATIVE_TEMPERATURE]]
+    assert controls
+
+    _, messages = _add(idf, existing_hvac_operative_temperature_control=False)
+
+    assert [list(control.fieldvalues) for control in idf.idfobjects[OPERATIVE_TEMPERATURE]] == controls
+    [message] = [m for m in messages if 'which already has the ACCIS' in m]
+    assert message.startswith('The thermostats ') and 'If an earlier call with True made them so' in message
+    # Neither that of a call with the option, nor the first call without it, have anything to say
+    assert not [m for m in _add(idf)[1] if 'which already has the ACCIS' in m]
+    (tmp_path / 'other').mkdir()
+    _, messages = _add(_model(tmp_path / 'other', 'osmofficeex'), existing_hvac_operative_temperature_control=False)
+    assert not [m for m in messages if 'which already has the ACCIS' in m]
+
+
+@needs_examples
+def test_the_radiant_systems_of_a_second_call_without_their_setpoints(tmp_path):
+    idf = _example(tmp_path, 'RadLoHydrHeatCoolAuto.idf')
+    _add(idf)
+
+    _, messages = _add(idf, existing_hvac_radiant_setpoints=False)
+
+    [message] = [m for m in messages if 'already follow the setpoints of accim' in m]
+    assert 'False does not give them back the setpoints that they had' in message
+    assert not [m for m in messages if 'have setpoint schedules of their own' in m or 'heat or cool the zones with' in m]

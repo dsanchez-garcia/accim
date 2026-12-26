@@ -67,10 +67,9 @@ afterwards, and that nothing heats nor cools the zone meanwhile.
 The windows are those of the model, with their geometry: the EMS gives them an opening factor, and EnergyPlus the
 airflow. The program ``CloseWindowsOnDesignDays`` of :func:`accim.sim.apmv.add_vrf_system`
 (:mod:`accim.sim.ems.design_days`) no longer closes the windows that this mixed mode takes, which closes them itself:
-two EMS actuators of a window would undo each other. Without an AirflowNetwork, that program keeps its actuators of the
-flow rates of the natural ventilation objects, which the mixed mode opens through their schedules (on the design days
-the flow is 0 with both), but for those of the objects of a list of zones that the mixed mode replaces with one object
-per zone, whose instances the model no longer has.
+two EMS actuators of a window would undo each other. It goes on closing (since 2026-12-26, also if the model had it
+not) those of the zones with thermostats without occupants, which this mixed mode leaves to the model and whose HVAC
+systems EnergyPlus also sizes.
 """
 
 import numbers
@@ -78,7 +77,7 @@ import os
 import re
 import warnings
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 __all__ = [
     'ACTUATOR_PREFIX',
@@ -858,76 +857,6 @@ def _write_inputs(program, zone: str, values: Mapping[str, Any], pending: Sequen
     set_program_lines(program, kept + _input_lines(zone, values, pending))
 
 
-def _release_design_day_actuators(building: IDF, component_type: str, gone: Callable[[str], bool]) -> List[str]:
-    """Take some actuators away from the program ``CloseWindowsOnDesignDays`` of a model
-    (:mod:`accim.sim.ems.design_days`), with their lines: those of a component type whose component ``gone`` says. The
-    program and its calling manager are removed if it closes nothing else.
-
-    :param component_type: 'AirFlow Network Window/Door Opening' or 'Zone Ventilation'.
-    :param gone: The function that says whether the actuator of a component (its unique name, in upper case) goes.
-    :return: The actuators removed.
-    """
-    from accim.sim.ems.design_days import PROGRAM
-    from accim.sim.ems.programs import set_program_lines
-
-    program = building.getobject('EnergyManagementSystem:Program', PROGRAM)
-    if program is None:
-        return []
-    set_line = re.compile(r'^set\s+(\S+)\s*=', re.IGNORECASE)
-    named = {match.group(1).upper() for match in (set_line.match(line) for line in _lines(program)) if match}
-    removed = []
-    for actuator in list(building.idfobjects['EnergyManagementSystem:Actuator']):
-        if (str(actuator.Name).upper() in named
-                and str(actuator.Actuated_Component_Type).strip().upper() == component_type.upper()
-                and gone(str(actuator.Actuated_Component_Unique_Name).strip().upper())):
-            removed.append(str(actuator.Name))
-            building.removeidfobject(actuator)
-    if not removed:
-        return []
-    gone = {name.upper() for name in removed}
-    kept = [line for line in _lines(program)
-            if not (set_line.match(line) and set_line.match(line).group(1).upper() in gone)]
-    if any(set_line.match(line) for line in kept):
-        set_program_lines(program, kept)
-    else:
-        building.removeidfobject(program)
-        manager = building.getobject('EnergyManagementSystem:ProgramCallingManager', PROGRAM)
-        if manager is not None:
-            building.removeidfobject(manager)
-    return removed
-
-
-def _release_design_day_windows(building: IDF, components: Iterable[str]) -> List[str]:
-    """Take some windows away from the program ``CloseWindowsOnDesignDays`` of a model, with their actuators: those
-    that the mixed mode takes, which closes them on the design days itself (two EMS actuators of a window would undo
-    each other).
-
-    :param components: The names of the windows and doors (those of their AirflowNetwork surfaces).
-    :return: The actuators removed.
-    """
-    taken = {component.upper() for component in components}
-    return _release_design_day_actuators(building, 'AirFlow Network Window/Door Opening', taken.__contains__)
-
-
-def _release_replaced_ventilation(building: IDF) -> List[str]:
-    """Take away from the program ``CloseWindowsOnDesignDays`` of a model the actuators of the flow rates of the
-    instances of natural ventilation objects that the model no longer has, with which EnergyPlus would stop: the mixed
-    mode replaces an object of a ZoneList or SpaceList with one object per zone or space
-    (:func:`accim.sim.windows.control_ventilation_objects`), and the instances of those of a ZoneList have other names
-    where its zones have Space objects (EnergyPlus names those of the list after the spaces, ``<space> <name>``). The
-    new objects are those of the occupied zones, which the mixed mode closes on the design days itself. The actuators
-    of the other instances stay: the flow rate of an instance and the schedule with which the mixed mode opens it are
-    two components, and on the design days the flow is 0 with both.
-
-    :return: The actuators removed.
-    """
-    from accim.sim.windows import ventilation_instances
-
-    zones = [str(zone.Name) for zone in building.idfobjects['Zone']]
-    instances = {instance.upper() for instance, _, _ in ventilation_instances(building, zones)}
-    return _release_design_day_actuators(building, 'Zone Ventilation', lambda component: component not in instances)
-
-
 def _model_name(building: IDF) -> Optional[str]:
     """The name of the file of a model, for the messages (None if it was not read from a file)."""
     path = getattr(building, 'idfname', None)
@@ -1018,7 +947,6 @@ def add_mixed_mode(
     from accim.sim.ems.design_days import _design_day_sensor
     from accim.sim.model import AccimModel
     from accim.sim.pmv_index import _resolve_targets
-    from accim.sim.windows import afn_openings, uses_airflow_network
 
     if hvac_sensors not in (None, 'load'):
         raise ValueError(f"hvac_sensors must be None or 'load', not {hvac_sensors!r}.")
@@ -1058,14 +986,8 @@ def add_mixed_mode(
                 _add_sensor(building, f'{_LOAD_SENSOR}_{suffix}', target['zone_name'], _LOAD_OUTPUT)
         return set_mixed_mode_code(building, output_frequencies=output_frequencies)
 
-    # 1. The windows: those of the occupied zones, which the EMS takes (the program of the design days of the VRF
-    # systems of accim gives them up first: its actuators would release them on the other days)
-    zones = list(dict.fromkeys(target['zone_name'] for target in targets))
-    if uses_airflow_network(building):
-        released = _release_design_day_windows(building, [surface for surface, _ in afn_openings(building, zones)])
-        if released and verbose:
-            print(f'The windows of mixed mode are no longer closed by CloseWindowsOnDesignDays: the EMS actuators '
-                  f'{released} have been removed.')
+    # 1. The windows: those of the occupied zones, which the EMS takes (the program CloseWindowsOnDesignDays of the
+    # model gives them up when accim scans it: accim.sim.model.AccimModel)
     had_limits = building.getobject('ScheduleTypeLimits', 'Fractional') is not None
     model = AccimModel(building, 'vrf_mm', 'pmv', verbose=verbose, name=_model_name(building),
                        ems_names_begin_with_zone=False)
@@ -1093,11 +1015,6 @@ def add_mixed_mode(
         if limits is not None and not had_limits:
             building.removeidfobject(limits)
         return []
-    if model.natural_ventilation_type == 'Scheduled':
-        released = _release_replaced_ventilation(building)
-        if released and verbose:
-            print(f'The EMS actuators {released} of CloseWindowsOnDesignDays have been removed: the mixed mode has '
-                  f'replaced their natural ventilation objects of a list of zones with one object per zone.')
 
     # 2. The sensors of the zones with windows and the actuators of the setpoints of their thermostats, and the sensor
     # of the design days

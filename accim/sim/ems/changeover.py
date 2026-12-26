@@ -65,12 +65,15 @@ RunACCIS_<zone> runs) are written again from those of accim, with the lines of t
 (:func:`zone_program_lines` and :func:`window_program_lines`); the windows follow what the program of their zone
 decides (``ChangeoverVent_<zone>``), since the changeover has a state (the timesteps left of the trial and of the
 lock, and whether the windows were open). ``InitChangeover`` sets that state to 0 at the beginning of each
-environment.
+environment. :func:`remove_changeover` takes all of it away (``changeover_temp_diff=False`` of
+:func:`accim.sim.accis.modify_accis`).
 """
 
 import numbers
 import warnings
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+
+import numpy as np
 
 from accim.sim.ems import program_lines as pl
 
@@ -84,9 +87,12 @@ __all__ = [
     'changeover_inputs',
     'check_changeover_arguments',
     'check_changeover_code',
+    'gives_changeover',
     'has_changeover',
     'init_program_lines',
+    'remove_changeover',
     'set_changeover_code',
+    'takes_changeover_away',
     'window_program_lines',
     'zone_program_lines',
 ]
@@ -213,33 +219,47 @@ def _number(name: str, value: Any, where: str = '') -> float:
     return float(value)
 
 
+def takes_changeover_away(arguments: Mapping[str, Any]) -> bool:
+    """Whether the arguments of a zone (or of all of them) leave it without the changeover:
+    ``changeover_temp_diff=False``."""
+    value = arguments.get(ARGUMENTS[0])
+    return isinstance(value, (bool, np.bool_)) and not value
+
+
+def gives_changeover(arguments: Mapping[str, Any]) -> bool:
+    """Whether the arguments of a zone (or of all of them) give it the changeover: ``changeover_temp_diff`` is neither
+    None (not given) nor False (:func:`takes_changeover_away`)."""
+    return arguments.get(ARGUMENTS[0]) is not None and not takes_changeover_away(arguments)
+
+
 def check_changeover_arguments(changeover_temp_diff: Any = None, changeover_lock_time: Any = None,
                                changeover_trial_time: Any = None, changeover_trial_tolerance: Any = None,
                                changeover_max_air_changes: Any = None, where: str = '') -> None:
     """Check the arguments of the changeover (those that are not None): numbers, 0 or more (``changeover_temp_diff`` and
     ``changeover_trial_tolerance`` in K, ``changeover_lock_time`` and ``changeover_trial_time`` in minutes, and
-    ``changeover_max_air_changes`` in air changes per hour).
+    ``changeover_max_air_changes`` in air changes per hour). ``changeover_temp_diff`` can be False too: without the
+    changeover (since 2026-12-26).
 
     :param where: The zone, for the messages.
     :raises ValueError: If they are not valid.
     """
     for name, value in zip(ARGUMENTS, (changeover_temp_diff, changeover_lock_time, changeover_trial_time,
                                        changeover_trial_tolerance, changeover_max_air_changes)):
-        if value is not None:
+        if value is not None and not (name == ARGUMENTS[0] and takes_changeover_away({name: value})):
             _number(name, value, where)
 
 
 def changeover_inputs(arguments: Mapping[str, Any], current: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """The inputs of the changeover of a zone: none if it has no ``changeover_temp_diff`` (given in ``arguments``, or
-    its input in ``current``, the inputs that the zone has); otherwise, those of the arguments given, or those of the
-    zone, or the defaults.
+    its input in ``current``, the inputs that the zone has) or it is False; otherwise, those of the arguments given, or
+    those of the zone, or the defaults.
 
     :param arguments: The arguments of the zone (``{'changeover_temp_diff': 2, 'changeover_lock_time': 30...}``; None
         is not given).
     :param current: The inputs that the zone has (:func:`accim.sim.ems.inputs.read_inputs`).
     """
     current = dict(current or {})
-    if arguments.get(ARGUMENTS[0]) is None and INPUTS[0] not in current:
+    if takes_changeover_away(arguments) or (arguments.get(ARGUMENTS[0]) is None and INPUTS[0] not in current):
         return {}
     values = {}
     for argument, variable in zip(ARGUMENTS, INPUTS):
@@ -460,3 +480,34 @@ def set_changeover_code(idf) -> None:
     if manager is None:
         idf.newidfobject('EnergyManagementSystem:ProgramCallingManager', Name=INIT_PROGRAM,
                          EnergyPlus_Model_Calling_Point='BeginNewEnvironment', Program_Name_1=INIT_PROGRAM)
+
+
+def remove_changeover(idf, zones: Optional[Iterable[str]] = None) -> bool:
+    """Take the changeover away from some zones of a model: their inputs, the lines that it has in their programs
+    ApplyAST_<zone> and SetWindowOperation_<window> (which are those of accim again) and, once no zone has it, the
+    program InitChangeover and the EMS global variables, so that the model is as before it had it.
+
+    :param zones: The zones, by their names in the EMS objects; None for all of them.
+    :return: True if one of them had it.
+    :raises ValueError: If a program with the changeover is not that of this version of accim, whose lines are not
+        known (the model does not change then).
+    """
+    from accim.sim.ems.inputs import input_programs, remove_inputs
+    from accim.sim.ems.objects import remove_ems_objects
+
+    programs = input_programs(idf)
+    chosen = {str(zone).upper() for zone in (programs if zones is None else zones)}
+    having = _zones_with_changeover(idf)
+    taken = [zone for zone in having if zone.upper() in chosen]
+    if taken:
+        # Raises the ValueError before anything changes
+        _plan(idf, having)
+        for zone in taken:
+            remove_inputs(programs[zone], INPUTS)
+        set_changeover_code(idf)
+    if any(zone not in taken for zone in having):
+        variables = [f'{variable}_{zone}' for zone in taken for variable in STATE]
+    else:
+        variables = [*INPUTS, *(f'{variable}_{zone}' for zone in programs for variable in STATE)]
+    remove_ems_objects(idf, variables=variables)
+    return bool(taken)

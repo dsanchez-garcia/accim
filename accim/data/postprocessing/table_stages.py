@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Union
 import pandas as pd
 
 from accim.data.postprocessing import indoor_adaptation, optional_output_columns, pmv_index_columns, simulation_csv
+from accim.sim.hvac.thermostats import is_idle_thermostat
 
 
 # The outputs that Table averages over time, and over the occupant instances of a zone; it adds up the others
@@ -659,7 +660,8 @@ def find_zones(df, building, block_zone_hierarchy: Optional[dict] = None):
             in_capitals.add(name.upper())
 
     hvac = list(dict.fromkeys(thermostat.Zone_or_ZoneList_Name
-                              for thermostat in building.idfobjects['ZoneControl:Thermostat']))
+                              for thermostat in building.idfobjects['ZoneControl:Thermostat']
+                              if not is_idle_thermostat(thermostat)))
     blocks = list(dict.fromkeys(zone.split(':')[0] for zone in occupied))
 
     # The columns that still have the name of a zone with '_' ('BLOCK1_ZONE1') get it with ':'

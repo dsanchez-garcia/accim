@@ -193,16 +193,16 @@ def test_a_thermal_comfort_thermostat_is_refused_in_the_zones_with_an_option():
                               f"comfort (Fanger) thermostats of the VRF systems of accim with setpoint_type='pmv' "
                               f"control their zones with setpoints of the PMV")
     assert 'would go on heating and cooling with the windows open' in message
-    assert ('. Take hvac_off_with_windows_open away first (accim.sim.accis.modify_accis with '
-            'hvac_off_with_windows_open=False); the changeover cannot be taken away with modify_accis: start again '
-            'from the model without the ACCIS, and add the ACCIS to it without the changeover. ') in message
+    assert ('. Take hvac_off_with_windows_open and changeover_temp_diff away first (accim.sim.accis.modify_accis with '
+            'hvac_off_with_windows_open=False and changeover_temp_diff=False). ') in message
     # Some EnergyPlus zones only (those of the setpoints based on the PMV), in any case
     with pytest.raises(ValueError) as refused:
         tcz.check_thermostats(model, 'the setpoints based on the PMV', ['ZONE B', 'Zone C'])
     message = str(refused.value)
     assert message.startswith(f"The model has {CHANGEOVER} (the zones ['Zone_B']) of the ACCIS, which acts through")
     assert HVAC_OFF not in message.split('The setpoints based on the PMV have')[0]
-    assert 'would go on cooling with the windows open. The changeover cannot be taken away with modify_' in message
+    assert ('would go on cooling with the windows open. Take changeover_temp_diff away first '
+            '(accim.sim.accis.modify_accis with changeover_temp_diff=False). ') in message
     # ... and the name of the model, for those of a study
     with pytest.raises(ValueError, match=r'^The model office.idf has changeover_temp_diff \(the zones'):
         tcz.check_thermostats(model, 'the setpoints based on the PMV', ['Zone B'], where='office.idf')
@@ -411,20 +411,19 @@ def test_the_setpoints_based_on_the_pmv_refuse_the_zones_of_the_accis_with_an_op
 
 
 def test_what_gives_thermal_comfort_thermostats_refuses_the_zones_of_the_accis_with_an_option(tmp_path):
-    # The changeover, which cannot be removed from a model; and the other functions of accim that give thermal comfort
+    # Both options, which the advice of the message takes away; and the other functions of accim that give thermal comfort
     # thermostats to the zones of a model: the VRF systems with setpoint_type='pmv' (add_vrf_system of accim.sim.apmv,
     # and the ACCIS added again) and convert_standard_to_comfort_thermostats of accim.utils
     from accim.sim import apmv
-    from accim.sim.accis import add_accis_to_idf
+    from accim.sim.accis import add_accis_to_idf, modify_accis
     from accim.utils.editing import convert_standard_to_comfort_thermostats
 
     building = _accis(tmp_path, setpoint_type='temperature', hvac_mode=2, ventilation_control=2,
                       changeover_temp_diff=2, hvac_off_with_windows_open=True)
     assert tcz.zones_with_options(building) == {HVAC_OFF: ['Block1_Zone2', 'Block1_Zone1'],
                                                 CHANGEOVER: ['Block1_Zone2', 'Block1_Zone1']}
-    how = ('Take hvac_off_with_windows_open away first (accim.sim.accis.modify_accis with '
-           'hvac_off_with_windows_open=False); the changeover cannot be taken away with modify_accis: start again '
-           'from the model without the ACCIS, and add the ACCIS to it without the changeover.')
+    how = ('Take hvac_off_with_windows_open and changeover_temp_diff away first (accim.sim.accis.modify_accis with '
+           'hvac_off_with_windows_open=False and changeover_temp_diff=False).')
     _refused(lambda: apmv.apply_apmv_setpoints(building, **SETPOINTS), building,
              f"The model has {HVAC_OFF} (the zones ['Block1_Zone2', 'Block1_Zone1']) and {CHANGEOVER} (the zones "
              f"['Block1_Zone2', 'Block1_Zone1']) of the ACCIS, which act through its setpoint temperatures", how)
@@ -439,12 +438,22 @@ def test_what_gives_thermal_comfort_thermostats_refuses_the_zones_of_the_accis_w
     from accim.sim.build import check_pmv_setpoints
 
     assert check_pmv_setpoints(building, 'vrf_mm', 'temperature') is None
-    # The advice of the message: the ACCIS added again to the model keeps the changeover, and the refusal
+    # The ACCIS added again to the model keeps the options, and the refusal
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         add_accis_to_idf(building, script_type='vrf_mm', setpoint_type='temperature', **ACCIS)
     assert tcz.zones_with_options(building)[CHANGEOVER] == ['Block1_Zone2', 'Block1_Zone1']
-    _refused(lambda: apmv.apply_apmv_setpoints(building, **SETPOINTS), building, 'start again from the model without')
+    _refused(lambda: apmv.apply_apmv_setpoints(building, **SETPOINTS), building, how)
+    # The advice of the message works: one option at a time, and then the model takes the setpoints
+    modify_accis(building, hvac_off_with_windows_open=False)
+    _refused(lambda: apmv.apply_apmv_setpoints(building, **SETPOINTS), building,
+             'Take changeover_temp_diff away first (accim.sim.accis.modify_accis with changeover_temp_diff=False).')
+    modify_accis(building, changeover_temp_diff=False)
+    assert tcz.zones_with_options(building) == {}
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        apmv.apply_apmv_setpoints(building, **SETPOINTS)
+    assert len(building.idfobjects[tcz.THERMAL_COMFORT_THERMOSTAT]) == 2
 
 
 def test_the_zones_are_found_without_their_sensors_too(tmp_path):
@@ -550,32 +559,29 @@ def test_add_accis_refuses_the_options_in_the_zones_that_keep_a_fanger_thermosta
     assert _options(written) == {zone: {'HVACoffVent': 1, 'ChangeoverTempDiff': 2} for zone in ZONES}
 
 
-def test_add_accis_refuses_the_options_with_the_vrf_systems_in_a_model_that_keeps_fanger_thermostats(tmp_path):
-    # The VRF systems of accim with setpoint temperatures leave the thermal comfort thermostats of a model, which keep
-    # the control of their zones (a warning since 2026-12-25): the options are refused in them
+def test_add_accis_gives_the_options_with_the_vrf_systems_to_a_model_that_had_fanger_thermostats(tmp_path):
+    # The VRF systems of accim with setpoint temperatures replace the thermal comfort thermostats of a model (since
+    # later on 2026-12-26; until then they stayed, and the options were refused in their zones)
+    from accim.sim.accis import load_idf
+
     (tmp_path / 'source').mkdir()
     building = _model(tmp_path / 'source')
     _give_own_thermal_comfort_thermostats(building, zones=('Block1:Zone2',))
     building.saveas(str(tmp_path / 'own.idf'))
-    with pytest.raises(ValueError) as refused:
-        _add_accis(tmp_path, 'own.idf', 'vrf_mm', hvac_off_with_windows_open=True)
-    assert f"{HVAC_OFF} needs" in str(refused.value)
-    assert "the zones ['Block1_Zone2'] of own have thermal comfort (Fanger) thermostats (['Block1:Zone2 own comfort " \
-           "control'])" in str(refused.value)
-    assert sorted(name for name in os.listdir(tmp_path) if name.endswith('.idf')) == ['own.idf']
-    # The zone without such a thermostat takes it
-    [output] = _add_accis(tmp_path, 'own.idf', 'vrf_mm', zone_arguments={'Block1:Zone1': {HVAC_OFF: True}})
-    from accim.sim.accis import load_idf
-
-    assert _options(load_idf(str(tmp_path / output))) == {'Block1_Zone1': {'HVACoffVent': 1}, 'Block1_Zone2': {}}
+    [output] = _add_accis(tmp_path, 'own.idf', 'vrf_mm', hvac_off_with_windows_open=True)
+    written = load_idf(str(tmp_path / output))
+    assert not written.idfobjects[tcz.THERMAL_COMFORT_THERMOSTAT]
+    assert _options(written) == {zone: {'HVACoffVent': 1} for zone in ZONES}
 
 
-def test_add_accis_with_the_thermostats_of_the_pmv_leaves_out_an_idf_with_the_options(tmp_path):
+def test_add_accis_with_the_thermostats_of_the_pmv_takes_the_options_of_an_output_idf_away(tmp_path):
     # An output IDF of AddAccis with both options, given to AddAccis again with setpoint_type='pmv' (its VRF systems
-    # give thermal comfort thermostats to the zones): AddAccis works on the IDFs of a folder, and leaves out those
-    # that the ACCIS cannot take with a warning that has the reason, as the models with the setpoints based on the
-    # PMV. Until 2026-12-26 it wrote an output IDF with the thermostats and the options
+    # give thermal comfort thermostats to the zones, which leave no room for the options). AddAccis writes its ACCIS
+    # in full, so what the first call gave goes, as with setpoint_type='temperature'. Until 2026-12-26 it wrote an
+    # output IDF with the thermostats and the options, which did nothing
     import shutil
+
+    from accim.sim.accis import load_idf
 
     from .test_pmv_index import SAMPLE_IDF
 
@@ -598,13 +604,19 @@ def test_add_accis_with_the_thermostats_of_the_pmv_leaves_out_an_idf_with_the_op
                      ventilation_control=[0], confirm=True, verbose=False)
     finally:
         os.chdir(cwd)
-    [left_out] = [str(warning.message) for warning in caught if str(warning.message).startswith('with_options: ')]
-    assert ("with_options: The model has hvac_off_with_windows_open (the zones ['Block1_Zone2', 'Block1_Zone1']) "
-            "and changeover_temp_diff (the zones ['Block1_Zone2', 'Block1_Zone1']) of the ACCIS") in left_out
-    assert left_out.endswith('No output IDFs are generated from it.')
-    # ... and the other IDF of the folder gets its output IDF
+    assert not [warning for warning in caught if 'No output IDFs' in str(warning.message)]
     written = sorted(name for name in os.listdir(tmp_path / 'again') if '[' in name)
-    assert len(written) == 1 and written[0].startswith('plain[CS_PMV[')
+    assert [name.split('[')[0] for name in written] == ['plain', 'with_options']
+    models = [load_idf(str(tmp_path / 'again' / name)) for name in written]
+    for model in models:
+        assert len(model.idfobjects[tcz.THERMAL_COMFORT_THERMOSTAT]) == 2
+        assert _options(model) == {zone: {} for zone in ZONES}
+        assert not [program for program in model.idfobjects['EnergyManagementSystem:Program']
+                    if program.Name.startswith(('ApplyHVACoff', 'InitChangeover'))]
+    # The programs of the ACCIS are those of the model that never had them
+    programs = [{str(program.Name): [str(line).strip() for line in program.fieldvalues[2:] if str(line).strip()]
+                 for program in model.idfobjects['EnergyManagementSystem:Program']} for model in models]
+    assert programs[0] == programs[1]
 
 
 # ----------------------------------------------------------------------------------------------------------

@@ -45,7 +45,7 @@ its heating and cooling setpoints.
 
 import re
 import warnings
-from typing import Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from accim.sim.ems.objects import add_sensor
 from accim.sim.hvac.schedules import (
@@ -56,6 +56,7 @@ from accim.sim.hvac.schedules import (
     add_radiative_fraction_schedule,
     is_always_on,
 )
+from accim.sim.hvac.thermostats import give_idle_thermostats, is_idle_thermostat, remove_idle_thermostats
 from accim.sim.model import AccimModel
 from accim.sim.outputs import _model_label
 
@@ -319,12 +320,47 @@ def _thermal_comfort_controls(model: AccimModel) -> Tuple[list, list]:
     return whole, partial
 
 
-def remove_thermal_comfort_thermostats(model: AccimModel) -> List[str]:
+def _give_thermostats(model: AccimModel) -> List[str]:
+    """Give a thermostat (ZoneControl:Thermostat) to the occupied zones whose only one is a thermal comfort thermostat
+    that :func:`remove_thermal_comfort_thermostats` takes away, for :func:`set_operative_temperature_thermostats` to
+    give it the setpoints of the zone; return these zones. Until 2026-12-26 they were left without a thermostat, so
+    nothing asked their HVAC systems for heating or cooling."""
+    idf = model.idf
+    zone_lists = _zone_lists(idf)
+    whole, _ = _thermal_comfort_controls(model)
+    comfort = {zone for control in whole
+               for key in [str(control.fieldvalues[2]).strip().upper()] for zone in zone_lists.get(key, [key])}
+    others = _thermostat_zones(idf)
+    for staged in idf.idfobjects[_STAGED]:
+        key = str(staged.fieldvalues[2]).strip().upper()
+        others.update(zone_lists.get(key, [key]))
+    names = {str(thermostat.Name).strip().upper() for thermostat in idf.idfobjects['ZoneControl:Thermostat']}
+    given = []
+    for zone in model.ems_zones:
+        if zone.upper() not in comfort - others:
+            continue
+        name, number = f'{zone} Thermostat', 1
+        while name.upper() in names:
+            number += 1
+            name = f'{zone} Thermostat {number}'
+        names.add(name.upper())
+        idf.newidfobject('ZoneControl:Thermostat', Name=name, Zone_or_ZoneList_Name=zone)
+        model.log(f'Added - {name} ZoneControl:Thermostat')
+        given.append(zone)
+    model.add_conditioned_zones(given)
+    return given
+
+
+def remove_thermal_comfort_thermostats(model: AccimModel, given: Sequence[str] = ()) -> List[str]:
     """Remove the thermal comfort thermostats (ZoneControl:Thermostat:ThermalComfort, whose setpoints are values of
     the PMV of Fanger) of the occupied zones, which EnergyPlus uses instead of their temperature thermostats while
     their control type schedules are not 0, so that the zones do not follow the setpoints of accim (with
     ``existing_hvac_operative_temperature_control=True``); return their names. Those of ZoneLists with zones without
-    occupants stay, with a warning."""
+    occupants stay, with a warning.
+
+    :param given: The zones that had no other thermostat and have got one (:func:`_give_thermostats`), for the
+        message.
+    """
     whole, partial = _thermal_comfort_controls(model)
     for control in whole:
         model.idf.removeidfobject(control)
@@ -333,7 +369,9 @@ def remove_thermal_comfort_thermostats(model: AccimModel) -> List[str]:
         warnings.warn(
             f'The {_THERMAL_COMFORT} objects {_listed([str(c.Name) for c in whole])} of the model '
             f'{_model_label(model)} have been removed: EnergyPlus would control their zones with the PMV of Fanger '
-            f'instead of the setpoints of accim.', stacklevel=4)
+            f'instead of the setpoints of accim.'
+            + (f' The zones {_listed(list(given))}, which had no other thermostat, have got one with those setpoints.'
+               if given else ''), stacklevel=4)
     if partial:
         warnings.warn(own_thermal_comfort_warning(model, partial), stacklevel=4)
     return [str(c.Name) for c in whole]
@@ -361,6 +399,37 @@ def own_thermal_comfort_warning(model: AccimModel, controls=None) -> Optional[st
             f'{"; ".join(messages)}. See existing_hvac_operative_temperature_control.')
 
 
+def earlier_operative_temperature_warning(model: AccimModel) -> Optional[str]:
+    """The warning about the thermostats of the occupied zones that control the operative temperature between the
+    setpoints of accim at all times, as those of an earlier call with
+    ``existing_hvac_operative_temperature_control=True``, in a model that already has the ACCIS: ``False`` does not give
+    them back what they had in the model. None if there are none. Those of the models of DesignBuilder do it too, with
+    the same names, whatever the earlier call was, so the warning does not say that it made them so."""
+    from accim.sim.ems.previous_accis import accis_kind
+
+    idf = model.idf
+    if accis_kind(idf) is None:
+        return None
+    occupied = {zone.upper(): ems_name for zone, ems_name in zip(model.ems_zones, model.ems_names)}
+    operative = {str(c.Thermostat_Name).strip().upper() for c in idf.idfobjects[_OPERATIVE_TEMPERATURE]
+                 if str(c.Radiative_Fraction_Schedule_Name).strip().upper() == RADIATIVE_FRACTION_SCHEDULE.upper()}
+    changed = []
+    for thermostat in idf.idfobjects['ZoneControl:Thermostat']:
+        ems_name = occupied.get(str(thermostat.Zone_or_ZoneList_Name).strip().upper())
+        dual = idf.getobject(_DUAL_SETPOINT, str(thermostat.Control_1_Name).strip()) if ems_name else None
+        if (dual is not None and str(thermostat.Name).strip().upper() in operative
+                and str(thermostat.Control_Type_Schedule_Name).strip().upper() == DUAL_SETPOINT_CONTROL_SCHEDULE.upper()
+                and str(dual.Heating_Setpoint_Temperature_Schedule_Name).strip().upper()
+                == f'AHST_Sch_{ems_name}'.upper()):
+            changed.append(str(thermostat.Name))
+    if not changed:
+        return None
+    return (f'The thermostats {_listed(changed)} of the model {_model_label(model)}, which already has the ACCIS, '
+            f'control the operative temperature between the setpoints of accim at all times, and '
+            f'existing_hvac_operative_temperature_control=False does not change it. If an earlier call with True made '
+            f'them so, add the ACCIS to the model without it, in which they have the control of the model.')
+
+
 def set_operative_temperature_thermostats(model: AccimModel) -> None:
     """Make the thermostat of each occupied zone control the operative temperature of the zone between its setpoints
     at all times, as the thermostats of the VRF systems (``existing_hvac_operative_temperature_control=True``).
@@ -380,13 +449,18 @@ def set_operative_temperature_thermostats(model: AccimModel) -> None:
     The thermostats of the zones without occupants do not change. A warning lists the occupied zones without a
     thermostat (and without radiant systems that follow the setpoints, see :func:`set_radiant_setpoints`, which runs
     before), whose operative temperature accim cannot keep between the setpoints. The thermal comfort thermostats
-    (Fanger PMV) of the occupied zones are removed (see :func:`remove_thermal_comfort_thermostats`), and their staged
+    (Fanger PMV) of the occupied zones are removed (see :func:`remove_thermal_comfort_thermostats`), and the zones that
+    have no other get a ZoneControl:Thermostat object (:func:`_give_thermostats`, since 2026-12-26); their staged
     thermostats get their setpoint schedules (see :func:`set_staged_thermostat_setpoints`). The thermostats of the
     ZoneLists with occupied zones were already replaced with one thermostat per zone when accim scanned the model
-    (:class:`accim.sim.model.AccimModel`).
+    (:class:`accim.sim.model.AccimModel`). The zones with HVAC equipment and without a thermostat (those that only
+    have an extractor fan, for instance) get one that controls nothing, since EnergyPlus 25.1 stops at random with the
+    operative temperature control of the others (:func:`accim.sim.hvac.thermostats.give_idle_thermostats`).
     """
     idf = model.idf
+    remove_idle_thermostats(idf)
     occupied = {zone.upper(): (zone, ems_name) for zone, ems_name in zip(model.ems_zones, model.ems_names)}
+    given = _give_thermostats(model)
     controlled = set()
     for thermostat in list(idf.idfobjects['ZoneControl:Thermostat']):
         key = thermostat.Zone_or_ZoneList_Name.upper()
@@ -422,17 +496,23 @@ def set_operative_temperature_thermostats(model: AccimModel) -> None:
             f'cannot keep their operative temperature between them.',
             stacklevel=3,
         )
-    remove_thermal_comfort_thermostats(model)
+    remove_thermal_comfort_thermostats(model, given)
     set_staged_thermostat_setpoints(model)
+    for zone in give_idle_thermostats(idf):
+        model.log(f'{zone} has HVAC equipment and no thermostat: it has got one that controls nothing, without which '
+                  f'EnergyPlus 25.1 stops at random with the operative temperature control of the other zones')
 
 
 def _availability_objects(idf) -> Iterator:
-    """The HVAC objects with a field 'Availability Schedule Name' (see _AVAILABILITY_TYPES)."""
+    """The HVAC objects with a field 'Availability Schedule Name' (see _AVAILABILITY_TYPES), except the backup ideal
+    loads air systems of accim of an earlier call, which are always available."""
     for object_type in idf.idfobjects:
         upper = object_type.upper()
         if not upper.startswith(_AVAILABILITY_TYPES) or upper in _NOT_AVAILABILITY_TYPES:
             continue
         for obj in idf.idfobjects[object_type]:
+            if upper == 'ZONEHVAC:IDEALLOADSAIRSYSTEM' and str(obj.Name).upper().endswith(IDEAL_LOADS_BACKUP.upper()):
+                continue
             if 'Availability_Schedule_Name' in obj.fieldnames:
                 yield obj
 
@@ -695,11 +775,39 @@ def _radiant_systems(idf) -> Iterator:
             yield obj
 
 
+def _follows_accim(idf, obj) -> bool:
+    """True if a radiant system has, in it or in its design object, the setpoint schedules of a zone of accim
+    (AHST_Sch_<zone> or ACST_Sch_<zone>), as :func:`set_radiant_setpoints` gives them."""
+    holders = [obj]
+    if 'Design_Object' in obj.fieldnames:
+        design = idf.getobject(f'{_object_type(obj)}:Design', str(obj.Design_Object or '').strip())
+        holders += [] if design is None else [design]
+    heating_fields, cooling_fields, _ = _RADIANT_FIELDS[obj.key.upper()]
+    return any(str(getattr(holder, field) or '').strip().upper().startswith(('AHST_SCH_', 'ACST_SCH_'))
+               for field in (*heating_fields, *cooling_fields) for holder in holders if field in holder.fieldnames)
+
+
+def earlier_radiant_setpoints_warning(model: AccimModel) -> Optional[str]:
+    """The warning about the radiant systems, ventilated slabs and cooling panels that already follow the setpoints of
+    accim, since an earlier call with ``existing_hvac_radiant_setpoints=True``: ``False`` does not give them back the
+    setpoints that they had in the model. None if there are none."""
+    changed = [f'{_object_type(obj)} {_object_name(obj)}' for obj in _radiant_systems(model.idf)
+               if _follows_accim(model.idf, obj)]
+    if not changed:
+        return None
+    return (f'The HVAC objects {_listed(changed)} of the model {_model_label(model)} already follow the setpoints of '
+            f'accim (the schedules AHST_Sch_<zone> and ACST_Sch_<zone>), as an earlier call with '
+            f'existing_hvac_radiant_setpoints=True leaves them: False does not give them back the setpoints that they '
+            f'had. Add the ACCIS to the model without it.')
+
+
 def own_setpoints_warning(model: AccimModel) -> Optional[str]:
     """The warning about the HVAC objects that heat or cool the zones with setpoint schedules of their own, not with
     the thermostats of the zones (radiant systems, cooling panels, ventilated slabs), which do not follow the
-    setpoints of accim with ``existing_hvac_radiant_setpoints=False``, or None if the model has none."""
-    objects = [f'{_object_type(obj)} {_object_name(obj)}' for obj in _radiant_systems(model.idf)]
+    setpoints of accim with ``existing_hvac_radiant_setpoints=False``, or None if the model has none (those that
+    already follow them, since an earlier call, are those of :func:`earlier_radiant_setpoints_warning`)."""
+    objects = [f'{_object_type(obj)} {_object_name(obj)}' for obj in _radiant_systems(model.idf)
+               if not _follows_accim(model.idf, obj)]
     if not objects:
         return None
     return (f'The HVAC objects {_listed(objects)} of the model {_model_label(model)} heat or cool the zones with '
@@ -711,10 +819,11 @@ def own_setpoints_warning(model: AccimModel) -> Optional[str]:
 
 def warn_own_setpoints(model: AccimModel) -> None:
     """Warn if the existing HVAC systems have objects with setpoint schedules of their own (see
-    :func:`own_setpoints_warning`)."""
-    message = own_setpoints_warning(model)
-    if message is not None:
-        warnings.warn(message, stacklevel=3)
+    :func:`own_setpoints_warning`), or that already follow those of accim (see
+    :func:`earlier_radiant_setpoints_warning`)."""
+    for message in (own_setpoints_warning(model), earlier_radiant_setpoints_warning(model)):
+        if message is not None:
+            warnings.warn(message, stacklevel=3)
 
 
 def _equipment_zones(idf) -> Dict[Tuple[str, str], str]:
@@ -748,10 +857,13 @@ def _zone_lists(idf) -> Dict[str, List[str]]:
 
 
 def _thermostat_zones(idf) -> set:
-    """The zones (in capitals) with a thermostat (ZoneControl:Thermostat), also through a ZoneList."""
+    """The zones (in capitals) with a thermostat (ZoneControl:Thermostat), also through a ZoneList, but for the idle
+    ones of accim, which control nothing."""
     zone_lists = _zone_lists(idf)
     zones = set()
     for thermostat in idf.idfobjects['ZoneControl:Thermostat']:
+        if is_idle_thermostat(thermostat):
+            continue
         key = str(thermostat.Zone_or_ZoneList_Name).strip().upper()
         zones.update(zone_lists.get(key, [key]))
     return zones
@@ -945,6 +1057,8 @@ def add_ideal_loads_backups(model: AccimModel) -> None:
             continue
         name = f'{zone} {IDEAL_LOADS_BACKUP}'
         if idf.getobject('ZoneHVAC:IdealLoadsAirSystem', name) is not None:
+            # That of an earlier call, whose outputs the model gets too
+            model.ideal_loads_backups.append(name)
             model.log(f'{name} ZoneHVAC:IdealLoadsAirSystem already was in the model')
             continue
         supply, exhaust = f'{name} Supply Inlet', f'{name} Exhaust Outlet'

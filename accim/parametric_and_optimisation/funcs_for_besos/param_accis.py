@@ -1606,10 +1606,10 @@ def modify_ChangeoverTempDiff(idf: besos.IDF_class, value: float):
     :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
     :param value: The difference (K).
     :raises ValueError: If the value is not a number of 0 or more (None too, since 2026-12-26: it was written in the
-        programs as it was), or the model has the ACCIS of an earlier version or is not in mixed mode; or, since
-        2026-12-26, if a zone has a thermal comfort (Fanger) thermostat, which does not follow the setpoint
-        temperatures through which the changeover acts (:mod:`accim.sim.ems.thermal_comfort_zones`). Nothing changes
-        then.
+        programs as it was; and False, with which modify_accis takes the changeover away), or the model has the ACCIS
+        of an earlier version or is not in mixed mode; or, since 2026-12-26, if a zone has a thermal comfort (Fanger)
+        thermostat, which does not follow the setpoint temperatures through which the changeover acts
+        (:mod:`accim.sim.ems.thermal_comfort_zones`). Nothing changes then.
 
     Usage
     -----
@@ -1619,12 +1619,14 @@ def modify_ChangeoverTempDiff(idf: besos.IDF_class, value: float):
     --------
     result = modify_ChangeoverTempDiff(idf=..., value=2)
     """
-    from accim.sim.ems.changeover import check_changeover_arguments
+    from accim.sim.ems.changeover import check_changeover_arguments, takes_changeover_away
 
-    if value is None:
-        # None is "not given" for check_changeover_arguments, and was written as "set ChangeoverTempDiff = None"
-        raise ValueError('changeover_temp_diff must be a number of 0 or more (K), not None: the modifier gives the '
-                         'changeover to the zones, and cannot take it away.')
+    if value is None or takes_changeover_away({'changeover_temp_diff': value}):
+        # None is "not given" for check_changeover_arguments, and was written as "set ChangeoverTempDiff = None"; and
+        # False is that of the zones without the changeover
+        raise ValueError(f'changeover_temp_diff must be a number of 0 or more (K), not {value!r}: the modifier gives '
+                         f'the changeover to the zones, and cannot take it away (accim.sim.accis.modify_accis with '
+                         f'changeover_temp_diff=False does).')
     check_changeover_arguments(changeover_temp_diff=value)
     _set_changeover_input(idf, 'ChangeoverTempDiff', value)
 

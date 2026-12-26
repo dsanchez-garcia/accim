@@ -150,7 +150,11 @@ def verify_accim_simulation(
     thermostat (``AHST_Sch_<zone>`` and ``ACST_Sch_<zone>``) have -100 and 100 °C (``Check2_NoSetpoints``), and their
     HVAC system neither heats nor cools (``Check2_CoilsOff``): what the EMS read of it at the beginning of the next
     timestep is 0 (the outputs ``... Read by the EMS_<zone>`` of ``output_type='detailed'``) or, without them, the
-    outputs that the EMS sensors of its coils read are 0 in the timestep. Before 2026-12-24 nothing looked at it. In a
+    outputs that the EMS sensors of its coils read are 0 in the timestep. In the other timesteps, with all of its
+    windows closed, those schedules have the setpoints of the comfort standard while the zone is occupied (the outputs
+    ``Adaptive Heating Setpoint Temperature_<zone>`` and ``Adaptive Cooling Setpoint Temperature_<zone>``), and -100
+    and 100 °C while it is not (``Check2_SetpointsBack``, since 2026-12-26): the option gives them back to the
+    thermostat. Before 2026-12-24 nothing looked at the option. In a
     zone with the option, or with the changeover from the cooling to the windows, that a thermal comfort (Fanger)
     thermostat controls, which does not follow those schedules, every timestep with a window open in which that
     thermostat controls the zone is a mismatch of ``Check2_NoSetpoints`` (since 2026-12-26, when accim began to
@@ -1931,7 +1935,7 @@ def _window_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: fl
         model_inputs = {}
     mismatches: List[dict] = []
     lines = ['  Timestep outputs']
-    site_outputs = mean_outputs = False
+    site_outputs = mean_outputs = unknown_days = False
 
     def sensor_values(name: str) -> Tuple[Optional[np.ndarray], str]:
         """The values of the output that an EMS sensor reads, and what is missing if they are not in the outputs."""
@@ -2048,6 +2052,7 @@ def _window_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: fl
         # schedule
         design_day = sensor_values('DesignDay')[0]
         values['design_day'] = np.zeros(len(found)) if design_day is None else design_day
+        unknown_days = unknown_days or (design_day is None and _has_design_days_in_run_period(building))
         # The changeover from the cooling to the windows of its zone (accim.sim.ems.changeover), in HVAC mode 2: what
         # its program reads besides, and its inputs
         changeover = None
@@ -2117,8 +2122,19 @@ def _window_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: fl
                      "it was off is taken from the outputs of the previous timestep, which are its means, so a "
                      "window that the EMS opened after a timestep in which a coil worked in a part of it only is "
                      "reported as a mismatch.")
+    if unknown_days:
+        notes.append("  Note: the model has design days in its run period (RunPeriodControl:SpecialDays), on which the "
+                     "windows stay closed, and the outputs lack the 'Schedule Value' of 'ACCIS Design Days': an "
+                     "opening that the programs would give on them otherwise is reported as a mismatch.")
     lines[1:1] = notes
     return mismatches, lines
+
+
+def _has_design_days_in_run_period(building) -> bool:
+    """True if the model has RunPeriodControl:SpecialDays objects of the types of the design days, on which the EMS
+    closes the windows and gives the zones their setpoints, whether they are occupied or not."""
+    return any(str(days.Special_Day_Type).strip().upper() in ('SUMMERDESIGNDAY', 'WINTERDESIGNDAY')
+               for days in building.idfobjects['RunPeriodControl:SpecialDays'])
 
 
 def _hvac_off_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: float) -> Tuple[List[dict], List[str]]:
@@ -2132,7 +2148,13 @@ def _hvac_off_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: 
     (``<zone>_CoolCoil`` and ``<zone>_HeatCoil``) are 0 in the timestep, which are its means. With the existing HVAC
     systems, what the EMS reads is the load to the setpoints of the thermostat, that is, what it asks of the system:
     the equipment that does not follow the thermostat (which the option does not stop) is not seen by this check. In
-    the outputs at timestep frequency: without them, check 2 says so for the windows (:func:`_window_mismatches`).
+    the timesteps in which all of its windows are closed, those schedules have the setpoints that the EMS calculates
+    for the zone (its outputs ``Adaptive Heating Setpoint Temperature_<zone>`` and ``Adaptive Cooling Setpoint
+    Temperature_<zone>``) while it is occupied, and -100 and 100 °C while it is not (``Check2_SetpointsBack``, since
+    2026-12-26). On the design days, which the run period has if the model has RunPeriodControl:SpecialDays objects of
+    their types, the setpoints are those of the zone, occupied or not: without the output of their schedule, the
+    timesteps without occupants of such a model are not compared, and the line of the summary says so. In the outputs
+    at timestep frequency: without them, check 2 says so for the windows (:func:`_window_mismatches`).
 
     A zone with the option, or with the changeover from the cooling to the windows, and a thermal comfort (Fanger)
     thermostat, which controls it with setpoints of the PMV and does not follow those schedules
@@ -2173,6 +2195,11 @@ def _hvac_off_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: 
     sensors = _ems_sensors(building)
     actuators = {str(actuator.Name).upper(): actuator
                  for actuator in building.idfobjects['EnergyManagementSystem:Actuator']}
+    # The design days of the run period (RunPeriodControl:SpecialDays), on which the EMS gives the setpoints to the
+    # zones without occupants too
+    reported_days = outputs.get(*sensors['DESIGNDAY']) if 'DESIGNDAY' in sensors else None
+    on_design_day = np.zeros(len(outputs.timestamps), dtype=bool) if reported_days is None else reported_days == 1
+    unknown_days = reported_days is None and _has_design_days_in_run_period(building)
 
     def opening(zone: str) -> Tuple[Optional[np.ndarray], List[str]]:
         """The timesteps in which a window of the zone has an opening: that of its surface (AirflowNetwork), or the
@@ -2263,8 +2290,32 @@ def _hvac_off_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: 
                                         f'opening', tolerance)
             mismatches.extend(rows)
             lines.append(line)
-        # Neither heating nor cooling in them: what the EMS read of the HVAC system at the beginning of the next
-        # timestep (that of the first timestep of an environment is of its warm-up days), or else the means of the
+        # Its setpoints back in the timesteps with all of its windows closed: those that the EMS calculates for the
+        # zone while it is occupied, and none while it is not (ApplyAST_<zone> gives it neither), but on the design days
+        occupants = outputs.get('EMS', f'People Occupant Count_{zone}')
+        if occupants is None and f'Occ_count_{zone}'.upper() in sensors:
+            occupants = outputs.get(*sensors[f'Occ_count_{zone}'.upper()])
+        for schedule, none, side in ((f'AHST_Sch_{zone}', -100.0, 'Heating'), (f'ACST_Sch_{zone}', 100.0, 'Cooling')):
+            output = f'Adaptive {side} Setpoint Temperature_{zone}'
+            reported, setpoint = outputs.get(schedule, 'Schedule Value'), outputs.get('EMS', output)
+            absent = [name for name, values in ((f"'Schedule Value' of '{schedule}'", reported), (f"'{output}'", setpoint),
+                                                (f"'People Occupant Count_{zone}'", occupants)) if values is None]
+            if absent:
+                lines.append(f"  '{zone}' Check2_SetpointsBack: not checked, without the output {', '.join(absent)} at "
+                             f"timestep frequency (the {side.lower()} setpoint of its thermostat).")
+                continue
+            given = np.where((occupants > 0) | on_design_day, setpoint, np.nan if unknown_days else none)
+            rows, line = _mismatch_rows(outputs.timestamps, reported, np.where(opened, np.nan, given), zone,
+                                        'Check2_SetpointsBack',
+                                        f'the {side.lower()} setpoint of its thermostat (°C) with all of its windows '
+                                        f'closed, against that of its comfort standard while it is occupied and none '
+                                        f'({none:g}) while it is not', tolerance)
+            mismatches.extend(rows)
+            lines.append(line + ("; without the output 'Schedule Value' of 'ACCIS Design Days', those without occupants "
+                                 "are not compared: the model has design days in its run period "
+                                 "(RunPeriodControl:SpecialDays)" if unknown_days else ''))
+        # Neither heating nor cooling with a window open: what the EMS read of the HVAC system at the beginning of the
+        # next timestep (that of the first timestep of an environment is of its warm-up days), or else the means of the
         # timestep of the outputs that the sensors of its coils read
         readings = [outputs.get('EMS', f'{name}_{zone}') for name in HVAC_READING_OUTPUTS]
         load = [outputs.get('EMS', f'{name}_{zone}') for name in HVAC_READING_OUTPUTS_EXISTING_HVAC][0]
@@ -2604,7 +2655,8 @@ class AccimSimulationVerifier:
         (``Check2_OpeningFactor``): the opening factor of a window is not that of its EMS programs; and, with
         ``hvac_off_with_windows_open`` and in the mixed mode of the setpoints based on the PMV, those of the setpoints
         of the thermostat and of the HVAC system with the windows open (``Check2_NoSetpoints``,
-        ``Check2_CoilsOff``; and ``Check2_VentilationSetpoint`` of that mixed mode). Their columns are
+        ``Check2_CoilsOff``; ``Check2_SetpointsBack``, with ``hvac_off_with_windows_open``, those of the thermostat with
+        the windows closed; and ``Check2_VentilationSetpoint`` of that mixed mode). Their columns are
         ``['timestep', 'zone_or_window', 'check', 'description', 'value_found', 'value_expected']``.
     summary_table_setpoint : pd.DataFrame
         The number of rows of ``violations['setpoint']`` of each zone and check, with the columns

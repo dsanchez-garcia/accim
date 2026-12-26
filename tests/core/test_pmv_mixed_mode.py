@@ -801,19 +801,20 @@ def test_the_natural_ventilation_objects_of_a_model_without_an_airflow_network(t
         vents = [vent for object_type, field in VENTILATION_OBJECTS for vent in building.idfobjects[object_type]
                  if getattr(vent, field) == schedule]
         assert vents and all(float(vent.Minimum_Indoor_Temperature) == -100 for vent in vents)
-    # The program of the design days keeps its actuators of the flow rates of those objects, which are other
-    # components than the schedules: on the design days the flow is 0 with both
-    design_days = programs['CloseWindowsOnDesignDays']
-    assert len([line for line in design_days if line.endswith('= 0')]) == 2
-    assert all(actuators[line.split()[1]][1] == 'Zone Ventilation' for line in design_days if line.endswith('= 0'))
+    # The mixed mode closes them on the design days itself, with those schedules, so the program with which
+    # add_vrf_system() did it is gone, with its actuators (until 2026-12-26 it stayed: the flow was 0 with both, and
+    # the design loads are the same)
+    assert 'CloseWindowsOnDesignDays' not in programs
+    assert not [name for name, (_, kind, _) in actuators.items() if kind == 'Zone Ventilation']
+    assert all('DesignDay' in ' '.join(programs[f'apply_mixed_mode_{zone}']) for zone in zones)
 
 
 def test_the_natural_ventilation_object_of_a_zone_list_after_the_vrf_systems(tmp_path):
     # A natural ventilation object of a ZoneList, in a model whose zones have Space objects with other names:
     # EnergyPlus names its instances after the spaces ('<space> NatVent'), and add_vrf_system gives the program of the
     # design days an actuator of the flow rate of each one. The mixed mode replaces the object with one per zone
-    # ('<zone> NatVent'), so the model no longer has those instances: their actuators, with which EnergyPlus would
-    # stop, go with their lines, and the others stay
+    # ('<zone> NatVent'), so the model no longer has those instances, with whose actuators EnergyPlus would stop; and
+    # it closes the windows of its zones on the design days itself, so the program goes
     from accim.energyplus import find_energyplus
     from accim.sim import apmv
     from accim.sim.accis import load_idf
@@ -850,21 +851,14 @@ def test_the_natural_ventilation_object_of_a_zone_list_after_the_vrf_systems(tmp
     building, before, instances, actuators = model(tmp_path / 'plain', False)
     assert instances == before and len(before) == 4 and sorted(actuators.values()) == sorted(before)
     assert len([name for name in before if name.endswith(' NatVent')]) == 2
-    # In mixed mode, the two instances of the list are other ones, and the program keeps the actuators of the two
-    # that the model still has
+    # In mixed mode, the two instances of the list are other ones, and the program and its actuators are gone
     building, before, instances, actuators = model(tmp_path / 'mixed', True)
     assert len(mm.mixed_mode_zones(building)) == 2
     gone = [name for name in before if name not in instances]
     assert len(gone) == 2 and all(name.endswith(' NatVent') for name in gone)
-    assert sorted(actuators.values()) == sorted(name for name in before if name in instances)
-    lines = _programs(building)['CloseWindowsOnDesignDays']
-    assert lines == ['if DesignDay == 1', *(f'set {name} = 0' for name in actuators), 'else',
-                     *(f'set {name} = Null' for name in actuators), 'endif']
-    # Every actuator and sensor of the EMS programs of the model is declared (none of the removed ones is used)
-    names = {str(a.Name).upper() for a in building.idfobjects['EnergyManagementSystem:Actuator']}
-    used = {line.split()[1].upper() for program in _programs(building).values() for line in program
-            if line.lower().startswith('set ') and line.split()[1].upper().endswith('_DESIGNDAYFLOW')}
-    assert used <= names and len(used) == 2
+    assert actuators == {} and 'CloseWindowsOnDesignDays' not in _programs(building)
+    # None of the removed actuators is left in the EMS programs of the model
+    assert not [line for program in _programs(building).values() for line in program if '_DesignDayFlow' in line]
 
 
 needs_energyplus = pytest.mark.skipif(
