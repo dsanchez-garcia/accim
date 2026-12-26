@@ -5646,7 +5646,8 @@ reescribe `ApplyAST_<zona>` y los `SetWindowOperation_<ventana>` de sus ventanas
 líneas del relevo. Las ventanas siguen lo que decide el programa de su zona (`ChangeoverVent_<zona>`), porque el
 relevo tiene estado: los pasos que quedan de la prueba y del bloqueo y si las ventanas estaban abiertas, que el
 programa `InitChangeover` pone a 0 al empezar cada entorno. `AddAccis` y `modify_accis` tienen los cinco argumentos
-(también por zona, con `zone_arguments`); `modify_accis` conserva los que no se dan y no puede quitar el relevo. Si
+(también por zona, con `zone_arguments`); `modify_accis` conserva los que no se dan (y quita el
+relevo con `False` desde la sección 116). Si
 los programas de modo mixto de una zona no son los de esta versión de accim, la llamada da un `ValueError` y deja el
 modelo como estaba.
 
@@ -6099,3 +6100,218 @@ termostatos sustituidos, el gestor de demanda y el modelo de fallo que los nombr
 `tests/core`, 2.499 pruebas pasadas y 6 omitidas; `tests/parametric_and_optimisation`, 903; las pruebas como las
 ejecuta el flujo de GitHub, sin EnergyPlus, 2.586 pasadas y 220 omitidas; y la documentación compila con sus 52
 avisos. Lo que salió de la cuarta revisión no tiene más revisor que sus pruebas.
+
+## 115. `hvac_off_with_windows_open` y el relevo del ACCIS se rechazan en las zonas con termostato de Fanger
+
+Las dos opciones del modo mixto del ACCIS (secciones 106 y 109) actúan a través de las consignas de temperatura de
+la zona: con una ventana abierta, el EMS pone −100 y 100 °C en los horarios de las consignas del termostato (o 100 °C
+en el de refrigeración, el relevo). Una zona gobernada por un termostato de confort térmico
+(`ZoneControl:Thermostat:ThermalComfort`, de Fanger, con consignas de PMV) no sigue esos horarios: la opción quedaba
+escrita y la climatización seguía calentando y enfriando con las ventanas abiertas. Solo `AddAccis` la rechazaba, y
+solo con `setpoint_type='pmv'`; la tercera y la cuarta revisión (sección 114) encontraron otras cuatro vías por las
+que una zona así la recibía sin aviso, y lo dejaron como tarea para el autor.
+
+**La decisión.** El autor preguntó primero si el funcionamiento mejorado del modo mixto no era aplicable a las
+consignas adaptativas. Lo es, y ya lo tienen: la tarea trata solo de las zonas cuyo termostato es de PMV, cuyo modo
+mixto es el de la sección 110. De las tres salidas que planteaba la tarea (rechazar, avisar o dejarlo a la
+comprobación 2 y a la documentación), el autor eligió el 26 de diciembre de 2026 «Rechazar con error». Cómo se
+aplica en cada vía lo decidió la sesión (`notes/decisions.md`; aceptado ese día, sección 116).
+
+**La regla, en las dos direcciones** (`accim/sim/ems/thermal_comfort_zones.py`, nuevo). accim no da ninguna de las
+dos opciones a una zona con termostato de confort térmico, ni da un termostato así a una zona del ACCIS que tenga
+alguna de ellas. Siempre un `ValueError`, antes de cambiar nada del modelo:
+
+- `modify_accis()`, en las zonas que reciben la opción en esa llamada.
+- El módulo paramétrico: los modificadores `modify_HVACoffVent` (con 1) y `modify_ChangeoverTempDiff`, que escribían
+  las entradas de todas las zonas directamente; y `set_parameters`, que mira los modelos del estudio al fijar los
+  parámetros, para que el error no llegue en la primera simulación.
+- `AddAccis`, en las zonas que conservan un termostato así una vez añadido el ACCIS, con un error que nombra el IDF
+  de entrada y antes de escribir ningún IDF de salida. Con los sistemas de climatización propios del modelo y
+  `existing_hvac_operative_temperature_control=True` (el valor por defecto), el ACCIS quita esos termostatos de las
+  zonas ocupadas, que pasan a seguir sus consignas: ahí las opciones funcionan y se aceptan, como antes.
+- Lo que da esos termostatos, sobre un modelo del ACCIS cuyas zonas tengan alguna de las opciones:
+  `apply_apmv_setpoints()`, `apply_epmv_setpoints()` y `apply_pmv_setpoints()`; los sistemas VRF con
+  `setpoint_type='pmv'` (`add_accis_to_idf()` y `add_vrf_system()`; `AddAccis` deja fuera ese IDF con un aviso, como
+  hace con los demás modelos que el ACCIS no puede aceptar); y
+  `accim.utils.convert_standard_to_comfort_thermostats()`. Estos dos últimos no estaban entre las cuatro vías de la
+  tarea.
+
+Una zona sin ese termostato acepta las dos opciones, también en un modelo en el que otra zona lo tenga
+(`zone_arguments`). Lo que se rechaza es la petición: quitar la opción (`hvac_off_with_windows_open=False`) o no
+nombrarla nunca da error, así que un modelo escrito a mano con la opción y el termostato se puede seguir modificando
+y arreglando. El relevo se quita con `changeover_temp_diff=False` desde la sección 116; antes había que partir
+del modelo sin ACCIS y añadírselo sin él.
+
+Un termostato de confort térmico cuyo horario de tipo de control es un `Schedule:Constant` de 0 no gobierna nada
+en ningún momento y no cuenta. Con cualquier otro horario sí cuenta, porque gobierna la zona siempre que el horario
+no sea 0.
+
+**La comprobación 2.** En una zona con la opción (o con el relevo) y un termostato así, `Check2_NoSetpoints` daba
+por buenos los pasos con ventana abierta, porque miraba los horarios (que sí tienen −100 y 100 °C). Ahora cada uno
+de esos pasos en que el termostato gobierna la zona es una discrepancia, tengan lo que tengan los horarios. Si las
+salidas tienen el horario de tipo de control del termostato, solo se señalan los pasos en que no es 0; si no, la
+línea del resumen dice que se toma como distinto de 0.
+
+**Medido** (EnergyPlus 25.1, Sevilla, tres días de febrero; el modelo de ejemplo en modo mixto con EN 16798-1, la
+opción en una zona y, escrito a mano, un termostato de confort térmico en ella con −0,5 y 0,5). Sus ventanas tienen
+apertura en 30 pasos; en todos ellos los horarios tienen −100 y 100 °C y el termostato tiene consignas de entre 14,6
+y 27,9 °C, y las baterías trabajan en 28. `Check2_NoSetpoints` señala los 30 (antes, ninguno) y `Check2_CoilsOff`
+los 28.
+
+**La revisión independiente.** Otro agente, con una copia del árbol, el árbol anterior al lado y EnergyPlus 9.4,
+25.1 y 26.2, no encontró ninguna vía que se escape en unas 150 llamadas. Sí encontró cinco problemas de gravedad
+media, todos corregidos con su prueba (`notes/code-review-2026-12-22.md`, 7.24):
+
+- Un consejo del mensaje («o quite esos termostatos del modelo») dejaba la zona sin ningún termostato cuando las
+  consignas PMV habían sustituido al de temperatura: EnergyPlus terminaba sin errores y ninguna batería trabajaba.
+  El mensaje ya no lo dice.
+- El consejo para el relevo («vuelva a añadir el ACCIS sin él») no funcionaba: el ACCIS añadido de nuevo al mismo
+  modelo conserva el relevo. El mensaje pasó a decir lo que sí funcionaba, partir del modelo sin ACCIS, y desde la
+  sección 116 dice `changeover_temp_diff=False`.
+- Un termostato de confort térmico que no gobierna nada (horario de tipo de control a 0) se rechazaba, y la
+  comprobación 2 señalaba 78 pasos de una simulación correcta. Ahora no cuenta el que tiene un `Schedule:Constant`
+  de 0, y la comprobación 2 lee los valores de ese horario si están en las salidas.
+- La comprobación 2 daba por buena una zona con el relevo y un termostato así (en una semana de julio, 199 pasos con
+  ventana abierta y la batería de frío trabajando en 53). Ahora los señala.
+- `set_parameters` con una lista vacía de modelos daba un `AttributeError`.
+
+Y varios menores: el módulo paramétrico mira todos los modelos del estudio antes de aplicar las consignas al
+primero, sus mensajes nombran el modelo y llevan su propio consejo, la tarea del estudio paramétrico de la interfaz
+rechaza antes de su simulación de prueba, y `modify_ChangeoverTempDiff(idf, None)` da un `ValueError` (escribía
+«= None»). Dos fallos del código que ya había quedaron como tareas en `TODO.md`, y se corrigen en la sección 116:
+`accim.utils.convert_standard_to_comfort_thermostats()` da un `TypeError` con cualquier modelo que tenga un
+termostato de doble consigna, y `AddAccis` sobre un IDF de salida de `AddAccis` con alguna de las opciones quita
+sus entradas y deja su código, con lo que EnergyPlus se para.
+
+**Verificación.** `tests/core/test_thermal_comfort_zones.py` (19 pruebas: 7 con modelos ficticios, que también corren
+sin EnergyPlus, y una que simula tres días) y
+`tests/parametric_and_optimisation/test_thermal_comfort_zone_parameters.py` (7, tres de ellas sin EnergyPlus). Las
+baterías completas en el árbol final: `tests/core`, 2.518 pruebas pasadas y 6 omitidas;
+`tests/parametric_and_optimisation`, 910; las pruebas como las ejecuta el flujo de GitHub, sin EnergyPlus, 2.596 pasadas
+y 231 omitidas; y la documentación compila con sus 52 avisos. Lo que se escribió tras la revisión no tiene más revisor
+que sus pruebas.
+
+## 116. Tareas pendientes cerradas el 26 de diciembre, con las decisiones que esperaban al autor
+
+El autor pidió el 26 de diciembre seguir con las tareas pendientes de forma autónoma, tomar las decisiones en su lugar
+y registrarlo todo. Las decisiones, con su motivo y lo que haría falta para cambiarlas, están en una tabla de
+`notes/decisions.md` (el registro de ese día). También quedan aceptadas las que las secciones anteriores llaman
+provisionales, las de los registros del 23 al 26 de diciembre, salvo lo que cambia aquí. Lo que cambia en el código:
+
+**`AddAccis` sobre un IDF de salida de `AddAccis`** (`accim/sim/ems/previous_accis.py`, nuevo). Las opciones de la
+llamada anterior que tienen código EMS propio (`changeover_temp_diff`, `hvac_off_with_windows_open`, `drift_mode`,
+`report_hours_below`, `report_long_term_discomfort`, `add_building_averages`, las lecturas del HVAC de
+`output_type='detailed'` y los valores del fichero climático `epw`) se quitan antes, y los IDF de salida son los que se
+obtienen del modelo sin ACCIS. Antes su código se quedaba sin sus entradas y, con las tres primeras, EnergyPlus se
+paraba. Los modelos con el ACCIS de otro `script_type`, con el de accim 0.x, 1.0.0 o 1.1.0, o con un hook se dejan fuera
+con un aviso que dice por qué (`AddAccis`), o dan un `ValueError` (`add_accis_to_idf()`, que en los demás casos conserva
+las opciones del modelo, como hacía). Lo que la llamada anterior cambió en el HVAC se queda, con un aviso si la nueva
+pide otra cosa. Comprobado con las 28 configuraciones de `AddAccis` del *golden master*: al aplicarles otra vez su
+propia llamada sale el mismo modelo, salvo en `b24`, que lleva un hook y se deja fuera.
+
+**`accim.utils.convert_standard_to_comfort_thermostats()`** fallaba con cualquier modelo. Está escrita de nuevo, con
+sus primeras pruebas: convierte los termostatos de doble consigna, también los de una `ZoneList`, y avisa de los que
+deja como están (los de zonas sin ocupantes, los de zonas que ya tienen uno de confort térmico y los que no son de doble
+consigna).
+
+**La comprobación 2 de `verify_accim_simulation()`** vigila también que el termostato recupere sus consignas con las
+ventanas cerradas (`Check2_SetpointsBack`): las del EMS si la zona está ocupada, y −100 y 100 °C si no. Ninguna
+discrepancia en 11 configuraciones del modelo de ejemplo en cinco meses del año.
+
+**`modify_accis(changeover_temp_diff=False)`** quita el relevo, como `hvac_off_with_windows_open=False` quita su opción:
+los programas de las zonas quedan como estaban sin él.
+
+**Los sistemas VRF sustituyen a los termostatos de confort térmico del modelo**, con un aviso que los nombra
+(`remove_comfort_thermostats` de `accim/sim/hvac/vrf.py`). Antes se quedaban: con consignas de temperatura gobernaban
+ellos las zonas, y con consignas PMV EnergyPlus se paraba. En dos días de julio, las dos zonas del modelo de ejemplo se
+enfriaban más de 0,5 K por debajo de su consigna en 253 y 247 de los 288 pasos; ahora en ninguno, y los resultados son
+los del modelo sin esos termostatos.
+
+**Los termostatos del modelo, en un solo sitio** (`accim/sim/hvac/thermostats.py`, nuevo; sección 4.1.4 del uso
+detallado, nueva). Los objetos que nombran un termostato que accim sustituye se van con él (los controles de temperatura
+operativa y de humedad, con los que EnergyPlus se paraba si los termostatos no se llamaban `<zona> Thermostat`), dan un
+error antes de tocar el modelo (`DemandManager:Thermostats`) o un aviso (`FaultModel:ThermostatOffset`). El termostato
+de confort térmico de una `ZoneList` se sustituye por uno por zona; dos zonas que compartían su objeto de consignas PMV
+seguían las de la última, y ahora cada una tiene el suyo; y con `ex_ac` y `ex_mm`, las zonas que solo tenían un
+termostato de confort térmico reciben uno de temperatura, porque se quedaban sin ninguno. Los termostatos por etapas
+(`StagedDualSetpoint`) mandan sobre cualquier otro: los VRF los quitan, y las consignas basadas en el PMV avisan de
+ellos.
+
+**EnergyPlus 25.1 se paraba al azar, sin mensaje, con algunos modelos de accim.** Es un fallo suyo: si alguna zona tiene
+control de temperatura operativa, que accim añade a los termostatos de los HVAC existentes, lee también el termostato de
+las zonas con equipos de HVAC que no lo tienen (las que solo tienen un extractor, por ejemplo), fuera de su lista. Pasa
+también sin accim: 14 de 36 simulaciones de un modelo. accim da a esas zonas un termostato que no controla nada
+(`<zona> Idle Thermostat`): con él no se paró ninguna de 24 simulaciones de cuatro modelos, frente a 11 de 24 sin él, y
+los resultados de las demás son exactamente los mismos.
+
+**Las consignas basadas en el PMV en los días de diseño.** Cambia resultados. Las zonas solo tenían consignas con
+ocupantes, y casi ningún modelo los tiene en su día de diseño de invierno, así que EnergyPlus dimensionaba la
+calefacción para nada o casi nada. Ahora las tienen siempre en los días de diseño, como las del ACCIS, y en aire
+acondicionado completo las ventanas del modelo se cierran esos días:
+
+| Carga de calefacción de diseño (W) | Antes | Ahora |
+|---|---|---|
+| Modelo de ejemplo con los VRF de accim | 958 y 847 | 2.927 y 2.529 |
+| Oficina pequeña con sus bombas de calor | 0 en sus cinco zonas | 582 a 2.100 |
+| Modelo con PTAC | 206 y 161 | 4.125 y 2.485 |
+| `5ZoneAirCooled` de EnergyPlus | 0 a 351 | 2.327 a 5.642 |
+
+El efecto depende de cómo se dimensionen los equipos. En `5ZoneAirCooled` en Chicago, cuyas baterías de recalentamiento
+tenían 0 W, las zonas pasaban en enero entre 54 y 239 de sus 253 horas ocupadas por debajo del límite de calefacción, y
+ahora entre 18 y 23. Con los VRF de accim, que se dimensionan por la refrigeración, los equipos son entre un 4 y un 13 %
+más pequeños y la energía cambia un 3 % como mucho.
+
+**Las ventanas de las zonas climatizadas sin ocupantes, en los días de diseño del modo mixto** con el HVAC del modelo
+(`ex_mm` y `mixed_mode=True` de las consignas basadas en el PMV). Cambia resultados. El modo mixto solo cerraba las de
+las zonas ocupadas: una zona sin ocupantes con ventanas abiertas tenía 493 kW de carga de calefacción de diseño, que son
+3,9 kW con ellas cerradas, como están ahora. Las cierra el programa `CloseWindowsOnDesignDays`, en el que cada llamada
+de accim deja las ventanas que tendría sin las anteriores. Por eso el modo mixto de las consignas basadas en el PMV le
+quita ahora también los objetos de ventilación natural (la sección 110 dice que los conservaba), que cierra él mismo
+esos días: los resultados son los mismos.
+
+**Un fallo de EnergyPlus en las zonas con varios grupos de ocupantes** (`accim/sim/hvac/comfort_averages.py`, nuevo).
+Cambia resultados. De la versión 22.2 a la 26.2, EnergyPlus calcula mal el PMV medio de los grupos en los termostatos de
+confort térmico de todas esas zonas menos la primera, porque no pone a cero el número de ocupantes de una zona a otra:
+la consigna de refrigeración de una zona de 20 personas, después de otra de 11, era de 19,98 °C en vez de 30,97 °C, o
+EnergyPlus se paraba. En esas versiones, y solo en los modelos con dos o más zonas así, el termostato de cada una sigue
+al grupo con más ocupantes, con un aviso. Ni este fallo ni el de las simulaciones que se paran se han comunicado a los
+desarrolladores de EnergyPlus: eso le corresponde al autor.
+
+**Los resultados horarios del módulo paramétrico, agregados por sus unidades** (`hourly.py`). Cambia las tablas por día,
+mes y periodo. Antes decidían las palabras del nombre, también las de la zona: un COP de 4 salía 192 tras 48 horas, y se
+sumaba la humedad relativa de una zona llamada «Loading dock», sin aviso. Ahora decide la unidad de cada salida, las de
+EnergyPlus sin unidad se promedian, y las palabras solo cuentan si la unidad no lo dice; `agg_funcs` permite elegir,
+como antes. Contrastado con el tipo que EnergyPlus da a cada salida, de la versión 8.9 a la 26.2: antes no coincidían
+entre 486 y 613 de unas 2.800 a 3.100, y ahora entre 12 y 19.
+
+**Rechazos y avisos.** El ACCIS en modo mixto rechaza un modelo con el modo mixto de las consignas basadas en el PMV
+(los dos abrían las ventanas y ganaba el último); `set_pmv_input_parameters()` da un error cuando un objeto `People` no
+tiene campo libre para el modelo de Fanger, en vez de sustituir el primero; dos zonas cuyos nombres solo se distinguen
+en caracteres que el EMS no admite son un error también con esas consignas (una se quedaba sin control); hay un aviso
+para las zonas sin HVAC; y una optimización con modelos de eppy da un `TypeError` que dice cómo leerlos.
+
+**La humedad relativa que leen los hooks.** Faltaba medir el de la ATHB. Calcularla con la humedad absoluta media de la
+zona, en vez de leer su sensor, cambia la electricidad del HVAC de un año en Sevilla un −0,89 % en modo mixto, un
++0,02 % con el relevo y `hvac_off_with_windows_open`, y un −0,13 % en aire acondicionado completo. Una semana suelta
+puede cambiar hasta un 22 %, porque las dos simulaciones siguen caminos distintos durante días. Los hooks siguen leyendo
+su sensor.
+
+**Las consignas de la ATHB en modo mixto (A4)**, repasadas con 32 simulaciones: el diseño del autor de noviembre se
+queda como está.
+
+**Queda pendiente del autor: el confort como condición del relevo.** Esa misma tarde, al ver un año del modelo de
+ejemplo en Sevilla con las dos opciones, el autor dijo que lo más importante es que las horas queden dentro de
+confort, con ventilación o con aire acondicionado. Con los valores por defecto quedaban fuera 650 de las 6.264 horas
+ocupadas, frente a 154 del modo mixto de siempre; con `changeover_max_air_changes=10` y sin
+`hvac_off_with_windows_open`, 161, con un 13 % menos de electricidad (control de ventilación 3). Los datos y la
+propuesta están en `TODO.md`; el código no ha cambiado.
+
+**Revisiones independientes.** Tres: dos de todo el trabajo, con 23 hallazgos (uno repetido), y una de sus correcciones,
+con siete más, ninguno grave. Están corregidos, o documentados donde no había nada que cambiar, salvo uno que queda como
+tarea: un modelo con una variable del EMS llamada `DesignDay`.
+
+**Verificación.** La batería completa, sobre una copia congelada del árbol final: 2.619 pruebas pasadas y
+6 omitidas en `tests/core` (antes 2.518) y 917 pasadas en `tests/parametric_and_optimisation` (antes 910),
+sin fallos; sin EnergyPlus, como en GitHub, 2.609 pasadas y 262 omitidas; y la documentación, con los 52
+avisos de siempre. Del *golden master* cambian cuatro ficheros (`s07`, `s08`, `s10` y `s11`): una línea por zona, y en
+`s11` también el programa de los días de diseño, que se va.

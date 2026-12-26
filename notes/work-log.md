@@ -15,6 +15,76 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-26 — The pending tasks of `TODO.md`, and the decisions that waited for the author, by their delegation (same branch; committed on 2026-12-27)
+
+- **Objective**: the author asked to go on with the pending tasks without them, to take the decisions for them and to
+  write everything down, and to leave the especially hard ones for another day ("trabajando forma autónoma y toma las
+  decisiones por mí, registrando todo").
+- **Affected files**: `accim/sim` (`accis.py`, `apmv.py`, `build.py`, `model.py`, `outputs.py`, `people.py`,
+  `pmv_index.py`, `pmv_mixed_mode.py`, `results_size.py`, nine modules of `ems` and four of `hvac`; new among them,
+  `ems/previous_accis.py`, `hvac/comfort_averages.py` and `hvac/thermostats.py`), `accim/utils/editing.py` and
+  `verification.py`, three files of the parametric module, one of the reading of the results and one of the interface;
+  four test files new and eighteen changed; four golden files; the detailed use, the migration guide, the parametric
+  module and the API; and the tracking files.
+- **Finding or decision**:
+  - Fourteen entries leave [[../TODO.md]]; the decisions are a table with the reason of each one and what it takes to
+    change it ([[decisions.md#2026-12-26 — The decisions that waited for the author, and those of the pending tasks,
+    taken by Claude Code by their delegation|the decision record]]).
+  - Four things change results: with the setpoints based on the PMV, the heating of the zones was sized without
+    setpoints on the design days, and EnergyPlus 22.2 to 26.2 calculate wrongly the average PMV of the zones with
+    several groups of occupants (a bug of EnergyPlus); in mixed mode with the HVAC systems of the model, the windows of
+    the conditioned zones without occupants were open on the design days; and the tables of the parametric module by
+    day, month and run period added up ratios and percentages by the words of their names.
+  - EnergyPlus 25.1 stops at random, without a message, in some models with an operative temperature control (another
+    bug of EnergyPlus). accim avoids it with thermostats that control nothing, with the same results.
+  - The relative humidity that the hooks read does not matter in a year, and does in a single week.
+  - Four entries are new: the changeover and the hours within the limits of comfort, from what the author said on that
+    evening of a year in Seville (the defaults of the changeover are open again); the two bugs of EnergyPlus, for the
+    author to report or not; what stays of some HVAC systems when the VRF systems replace them; and a model with an EMS
+    variable named `DesignDay`.
+  - Three independent reviews: 23 findings in the work, one of them twice, and seven in the fixes of those. Fixed or
+    documented, but one that is a task.
+- **Validation**: in [[../DEVLOG.md]], the entry of this day.
+- **Next step**: committed and pushed on 2026-12-27, when the author said yes to it once they had the report, with the
+  new description of pull request #14 published. What waits for them is in [[../TODO.md]]: their answer on the
+  changeover and comfort, their look at the notebook of the SET and at the full table of the setpoints, and whether to
+  report the two bugs of EnergyPlus. The setpoints of the SET without the ACCIS wait for another session.
+
+## 2026-12-26 — `hvac_off_with_windows_open` and the changeover of the ACCIS are refused in the zones with thermal comfort (Fanger) thermostats (same branch; committed on 2026-12-27)
+
+- **Objective**: the author asked whether the improved mixed mode was not applicable to the adaptive setpoints (it
+  is, and they have it: the pending task was about the zones with thermostats of the PMV), and chose "Rechazar con
+  error" for that task of [[../TODO.md]].
+- **Affected files**: `accim/sim/ems/thermal_comfort_zones.py` (new), `accim/sim/accis.py`, `accim/sim/build.py`,
+  `accim/sim/pmv_index.py`, `accim/sim/apmv.py`, `accim/sim/ems/hvac_off.py`, `accim/sim/ems/changeover.py`,
+  `accim/utils/editing.py`, `accim/utils/verification.py`, `accim/gui/tasks.py`, `funcs_for_besos/param_accis.py`
+  and `main.py` of the parametric module; `tests/core/test_thermal_comfort_zones.py` and
+  `tests/parametric_and_optimisation/test_thermal_comfort_zone_parameters.py` (new); sections 4.2.8, 4.2.9, 4.6.1
+  and 4.8 of the detailed use, the parameters of the parametric module and the API of `accim.sim.ems`;
+  `CHANGELOG.md`, `CAMBIOS_CODIGO_v1.2.0.md` (115), `DEVLOG.md`, `TODO.md`, `notes/decisions.md`,
+  `notes/code-review-2026-12-22.md` (7.24) and this file.
+- **Finding or decision**:
+  - One rule in both directions, with a `ValueError` before anything changes: no option for a zone with a thermal
+    comfort thermostat, and no such thermostat for a zone with an option ([[decisions.md#2026-12-26 —
+    `hvac_off_with_windows_open` and the changeover of the ACCIS are refused in the zones with thermal comfort
+    (Fanger) thermostats|the decision]]: the refusal is the author's; how it is done in each way, provisional).
+  - `AddAccis` has to look at the model once the ACCIS is added: with the existing HVAC systems it removes the
+    thermal comfort thermostats of the occupied zones by default, and the options work there.
+  - Two more ways than the four of the task give the same thermostats (the VRF systems with `setpoint_type='pmv'`
+    and `convert_standard_to_comfort_thermostats()`): refused too.
+  - What check 2 passed, measured in EnergyPlus: 30 timesteps with a window open, the schedules at −100 and 100 °C in
+    all of them, and the coils working in 28.
+  - An independent reviewer found no way that gets through, and five things of medium weight, fixed
+    ([[code-review-2026-12-22.md]], 7.24): two pieces of advice of the messages that did not work (one left a zone
+    without any thermostat), a thermostat that controls nothing counted as one that does, the changeover without a
+    check of its own in check 2, and a study with an empty list of models.
+  - Two bugs of code that was there, found by it, are tasks of [[../TODO.md]]: the conversion of the thermostats of
+    `accim.utils` fails with any model, and `AddAccis` on an output IDF of `AddAccis` keeps the code of the options
+    without their inputs.
+- **Validation**: in [[../DEVLOG.md]], the entry of this day.
+- **Next step**: none here: committed on 2026-12-27 with the work of the entry above, which decided the three choices of
+  the implementation that waited for the author and did the two tasks.
+
 ## 2026-12-25 — A third and a fourth review of the mixed mode of the setpoints based on the PMV, and what they led to (same branch; committed on 2026-12-25)
 
 - **Objective**: what was written after the second review of the entry below had no reviewer but its tests, and the

@@ -35,6 +35,215 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 
 ## Entries
 
+### 2026-12-26
+#### [done] The pending tasks of `TODO.md`, with the decisions that waited for the author taken by their delegation (on the same branch; committed on 2026-12-27)
+- Context: the author asked on 2026-12-26 to go on with the pending tasks without them, to take the decisions for
+  them, to write everything down, and to leave the especially hard ones for another day. Fourteen entries of
+  `TODO.md` were taken; what each one decided is a table of `notes/decisions.md` (the record of this day).
+- Changes:
+  - **`AddAccis` on one of its own output IDFs** (`accim/sim/ems/previous_accis.py`, new): the options of the
+    earlier call that have EMS code of their own go first, so the output IDFs are those of the model without the
+    ACCIS. Checked with the 28 configurations of `AddAccis` of the golden master, each one applied again to its
+    output: the same model, but for `b24`, which has a hook and is left out with a warning. The ACCIS of another
+    script type, that of accim 0.x, 1.0.0 and 1.1.0 and the models with a hook are left out (`AddAccis`) or refused
+    (`add_accis_to_idf()`).
+  - **`accim.utils.convert_standard_to_comfort_thermostats()`** written again, with its first tests (it failed with
+    any model).
+  - **Check 2 of `verify_accim_simulation()`**: `Check2_SetpointsBack`. No mismatch in 11 configurations of the sample
+    model in five months of the year.
+  - **The windows of the conditioned zones without occupants on the design days**, in `ex_mm` and in the mixed mode of
+    the setpoints based on the PMV, which only closed those of the occupied zones: 492,567 W of design heating load in
+    such a zone, 3,928 W with them closed. The program `CloseWindowsOnDesignDays` closes them, and each call
+    leaves in it the windows that it would have without an earlier one. So the mixed mode takes away from it the
+    natural ventilation objects too, which it closes on the design days itself: in the residential model with them, the
+    design loads and two weeks of hourly results are the same with the program and without it (129 columns,
+    difference 0).
+  - **The three inconsistencies of the setpoints based on the PMV**: the ACCIS in mixed mode refuses a model with
+    the mixed mode of these setpoints; `set_pmv_input_parameters()` does not replace a model of thermal comfort of a
+    People object without a free field; and the warning of the output that the ACCIS has already says why.
+  - **What nobody had covered of the mixed mode of those setpoints**, whose simulations found four things:
+    - **A: the heating of the zones was sized without setpoints**, since they had them only with occupants, and most
+      models have none on their winter design day. Design heating loads (W), before and now: the VRF systems of accim
+      in the sample model, 958 and 847, 2,927 and 2,529; a small office of OpenStudio with its own heat pumps, 0 in
+      its five zones, 582 to 2,100; the model with PTACs, 206 and 161, 4,125 and 2,485; `5ZoneAirCooled`, 0 to 351,
+      2,327 to 5,642; the residential model, the same. In January: in `5ZoneAirCooled` in Chicago, the reheat coils
+      go from 0 to 2,718 to 5,952 W and the boiler from 14.3 to 30.4 kW, and the occupied hours below the heating
+      limit from 152, 188, 201, 239 and 54 to 22, 18, 23, 23 and 20 of 253; with the VRF systems of accim, 4 to
+      13 % smaller, 2 and 2 to 2 and 3 h of 276 in Seville, and 28 and 26 to 28 and 27 h in Chicago in mixed mode,
+      with changes of the energy of the coils of 2.4 % at most. In a year, the occupied hours below the heating limit
+      of the model with PTACs and of the office hardly change (69 and 64 to 69 and 63 h from January to March), since
+      the size of their systems follows the cooling.
+    - **B: a bug of EnergyPlus** in the average PMV of the zones with several groups of occupants
+      (`CalcZoneAirComfortSetPoints` of `ZoneTempPredictorCorrector.cc`): from version 22.2 to 26.2, the numbers of
+      people and of groups are not set to 0 from one zone to the next, so from the second zone with several groups
+      the setpoint temperature is multiplied by n2/(n1 + n2): 19.98 °C instead of 30.97 °C with 20 people after a
+      zone of 11, or EnergyPlus stops. 9.6 and 22.1 set them inside the loop. `accim/sim/hvac/comfort_averages.py`
+      (new) gives those zones the thermostat of their biggest group in those versions, with a warning, with the floor
+      areas as EnergyPlus takes them. **Nothing was reported to the developers of EnergyPlus**: that is for the author.
+    - **C and D: two silences**, now warnings: the zones without HVAC systems, with which EnergyPlus stops, and the
+      staged thermostats, whose setpoint temperatures EnergyPlus takes instead of the PMV.
+    - A year of the residential model, of the office and of the model with PTACs in mixed mode, and May in EnergyPlus
+      9.4 and 26.2: no mismatch of check 2, and no timestep with a window open and a coil with load. A week of May of
+      13 cases with hybrid ventilation managers, occupant ventilation controls, SpaceList objects, and thermostats of
+      temperature and humidity: none either, but in the two examples of EnergyPlus whose managers accim leaves (an
+      AirflowNetwork with its air distribution, which it warns of): 56 and 99 mismatches, the openings of the manager.
+      A parametric study with two processes gives the same rows from a model with the mixed mode and from one that
+      gets it from the study; an optimisation (NSGA-II, two processes) with the parameters of the mixed mode ends.
+      An optimisation does not take the models of eppy, which a `TypeError` says now. The tabs of the interface
+      were opened and looked at. Linux with EnergyPlus was dropped.
+  - **The VRF systems replace the thermal comfort thermostats of the model** (`remove_comfort_thermostats` of
+    `accim/sim/hvac/vrf.py`). In two days of July, the sample model with such thermostats and the setpoint
+    temperatures of the ACCIS was cooled more than 0.5 K below its cooling setpoint in 253 and 247 of 288 timesteps
+    (93.5 and 95.8 kWh); now its results are those of the model without them (63.3 and 63.8 kWh, none).
+  - **`changeover_temp_diff=False`** takes the changeover away (`accim/sim/ems/changeover.py`).
+  - **Another bug of EnergyPlus: simulations that stop at random** (seen while the fixes of the reviews were tried; the
+    module `accim/sim/hvac/thermostats.py`, new). With an operative temperature control
+    (`ZoneControl:Thermostat:OperativeTemperature`) in any zone, `calcMeanAirTemps` (`HeatBalanceAirManager.cc`) reads
+    the thermostat of every zone with `ZoneHVAC:EquipmentConnections`, and that of a zone that has none is
+    `TempControlledZone(0)`, outside of the array. The same code is in 9.4, 9.6, 24.2, 25.1, 25.2, 26.1, 26.2 and the
+    development branch. With 25.1, the program ends after "Initializing HVAC" with the exit code 0xC0000005 and no
+    message: a model without accim, 0 of 36 simulations with a thermostat in its two zones, 14 of 36 with one zone
+    without it, 0 of 12 without operative temperature controls; with 25.2 and 26.2, 0 of 10 each. In accim: 3 of 10
+    simulations of `ex_ac` with its default arguments and a zone with only an extractor fan (0 of 10 without the
+    controls that accim adds), and about 1 in 3 with the setpoints based on the PMV, or with the converted thermostats,
+    in a model with a conditioned zone without occupants; 0 of 30 with the VRF systems. accim gives those zones a
+    thermostat with the control type 0: 0 of 24 against 11 of 24 in four models, and the results of the simulations that
+    end are the same (110, 244, 224 and 129 columns; the largest difference is 0). In every version of EnergyPlus, since
+    the code is the same. **Not reported either.**
+  - **The default aggregation of the hourly results of the parametric module**
+    (`accim/parametric_and_optimisation/hourly.py`): the unit of each column decides first, the outputs of EnergyPlus
+    without a unit are averaged, and the words of the name of the output, without its key, decide only when the unit
+    does not say it.
+  - **The setpoints of the ATHB in mixed mode (A4)**, reviewed with 32 simulations (four weeks, the four
+    ventilation controls, with the changeover and `hvac_off_with_windows_open` and without them): no mismatch in 28;
+    the four of January with the ventilation controls 1 and 3 had 75 to 330 mismatches of the openings with the
+    standard outputs, false (none with `output_type='detailed'`, as section 4.6.1 says). The design stays.
+  - **The relative humidity that the hooks read**: the hook of the ATHB, which had not been measured, against a
+    variant that calculates it from the mean humidity ratio of the zone, in a year of the sample model in Seville.
+    The electricity of the HVAC system: 9,003 to 8,923 kWh in mixed mode (−0.89 %), 7,341 to 7,343 kWh with the
+    changeover and `hvac_off_with_windows_open` (+0.02 %), and 8,951 to 8,940 kWh in full air-conditioning
+    (−0.13 %). By weeks: a median of 0.0 % in the three, and −22 to +13, ±2 and ±6 %. A week of January simulated by
+    itself had given +30 %, which is the scatter of two paths, not an effect. The sensor stays.
+  - **Three independent reviews** (`notes/code-review-2026-12-22.md`, 7.25): two of the work above, with 23 findings,
+    one of them in both, and one of their fixes, with seven more, none of high severity. All are fixed, or documented
+    where nothing had to change, but one, which is a task (a model with an EMS variable named `DesignDay`). The third
+    led to compare the default aggregation of the hourly results with the type of every output of EnergyPlus from 8.9
+    to 26.2: 486 to 613 of 2,788 to 3,089 were not aggregated as EnergyPlus does before that day, and 12 to 19 are not
+    now.
+- Files: `accim/sim/ems/previous_accis.py`, `accim/sim/hvac/comfort_averages.py` and `accim/sim/hvac/thermostats.py`
+  (new); `accim/sim/accis.py`, `apmv.py`, `build.py`, `model.py`, `outputs.py`, `people.py`, `pmv_index.py`,
+  `pmv_mixed_mode.py` and `results_size.py`; `accim/sim/ems/changeover.py`, `design_days.py`, `drift_limiter.py`,
+  `hvac_off.py`, `long_term_discomfort.py`, `objects.py`, `setpoint_limits.py` and `thermal_comfort_zones.py`;
+  `accim/sim/hvac/existing.py` and `vrf.py`; `accim/utils/editing.py` and `verification.py`;
+  `accim/parametric_and_optimisation/hourly.py`, `main.py` and `funcs_for_besos/param_accis.py`;
+  `accim/data/postprocessing/table_stages.py`; `accim/gui/app.py`; `tests/core/test_previous_accis.py`,
+  `test_convert_thermostats.py`, `test_comfort_averages.py` and `test_hvac_thermostats.py` (new) and eighteen more;
+  the golden files `s07`, `s08`, `s10` and `s11` (one line of each zone: the setpoints on the design days; in `s11`,
+  also without the program `CloseWindowsOnDesignDays`); sections 4.1.1, 4.1.3, 4.1.4 (new), 4.2, 4.2.8, 4.2.9, 4.6.1,
+  4.8, 4.8.3 and 4.9.1 of the detailed use, the migration guide, the parametric module and the API.
+- Verification: the whole suite on a frozen copy of the final tree, on Windows with Python 3.14 and
+  EnergyPlus 9.4 to 26.2: 2,619 passed and 6 skipped in `tests/core` (2,518 before), 917 passed in
+  `tests/parametric_and_optimisation` (910 before), none failed; as the workflow of GitHub runs it, without
+  EnergyPlus, 2,609 passed and 262 skipped; the documentation, the 52 warnings of before.
+  The other 35 golden files did not change. The simulations are those of each point above.
+- Not done, and why: the setpoints of the SET without the ACCIS, left for the model that the author named for the hard
+  tasks, with what was read for its design (`TODO.md`); block F, the full table of the setpoints and the notebook of
+  the SET, which wait for the author; what stays of the HVAC systems of a model under the VRF systems, and a model
+  whose own EMS variables have names of the ACCIS (both in `TODO.md`); and the two reports to EnergyPlus: nothing was
+  sent to its developers. Not measured: the changes of the design days in whole years of other buildings, and Linux
+  and macOS with EnergyPlus.
+- Next step: none here. Once they had the report of the work, the author said yes, on 2026-12-27, to its commit and its
+  push (`dbaee154`, and `f5f28317` for the hourly results of the parametric module; `76e43681` is the entry below) and to the
+  new description of the pull request #14, published that day with what the branch has. They have not spoken of the
+  decisions yet, nor of the changeover and the hours within the limits of comfort: what waits for them is in `TODO.md`.
+
+#### [done] `hvac_off_with_windows_open` and the changeover of the ACCIS are refused in the zones with thermal comfort (Fanger) thermostats (on the same branch; committed on 2026-12-27)
+- Context: a task of `TODO.md` of 2026-12-25, left for the author by the third and the fourth review of the mixed
+  mode of the setpoints based on the PMV (`notes/code-review-2026-12-22.md`, 7.23): both options act through the
+  setpoint temperatures of the ACCIS, which a zone that a thermal comfort (Fanger) thermostat controls does not
+  follow, and only `AddAccis` with `setpoint_type='pmv'` refused them. The author asked on 2026-12-25 whether the
+  improved mixed mode was not applicable to the adaptive setpoints (it is, and they have it: the task is about the
+  zones whose thermostat is of the PMV, whose mixed mode is that of `accim.sim.pmv_mixed_mode`), and on 2026-12-26
+  chose, of the three choices of the task, "Rechazar con error". How it is done in each way was decided by the
+  session (`notes/decisions.md`, provisional).
+- Changes:
+  - **One rule, with one message** (`accim/sim/ems/thermal_comfort_zones.py`, new): accim does not give
+    `hvac_off_with_windows_open` nor `changeover_temp_diff` to a zone with a thermal comfort thermostat
+    (`check_options`), and does not give such a thermostat to a zone of the ACCIS that has one of them
+    (`check_thermostats`): a `ValueError`, before anything of the model changes. A zone has such a thermostat if a
+    `ZoneControl:Thermostat:ThermalComfort` object names it, or a `ZoneList` with it, unless its control type
+    schedule is a `Schedule:Constant` of 0 (it controls nothing then); the EnergyPlus zone of a zone of the ACCIS is
+    the key of its EMS sensor `<zone>_OpT`.
+  - **`modify_accis()`** refuses them in the zones that get one in the call (`accim/sim/accis.py`): those of a
+    model with `setpoint_type='pmv'`, or with the setpoints of `accim.sim.apmv`. A call that takes the option away,
+    or that does not name it, is not refused; one that repeats it in a zone that has it with its thermostat is.
+  - **The parametric module**: `modify_HVACoffVent` (with 1) and `modify_ChangeoverTempDiff`
+    (`funcs_for_besos/param_accis.py`), which wrote the inputs of all the zones directly, refuse them; and
+    `set_parameters` (`main.py`) looks at the models of the study when the parameters are set (`check_parameters`),
+    before it writes anything in them, as the task of the parametric study of the interface does before its test
+    simulation (`accim/gui/tasks.py`). With `'apmv setpoints'` and `'epmv setpoints'`, every model of a study is
+    looked at before the setpoints are applied to the first one. `modify_ChangeoverTempDiff(idf, None)` is a
+    `ValueError` too (it wrote "set ChangeoverTempDiff = None"; code that was there).
+  - **`AddAccis`** refuses them in the zones that keep such a thermostat once the ACCIS is added, with an error
+    that names the input IDF, before any output IDF is written. With the existing HVAC systems and
+    `existing_hvac_operative_temperature_control=True`, the default, the ACCIS removes those of the occupied zones,
+    and the options are taken, as before.
+  - **What gives the thermostats**: the setpoints based on the PMV (`apply_pmv_index_setpoints`,
+    `accim/sim/pmv_index.py`), the VRF systems with `setpoint_type='pmv'` (`check_pmv_setpoints`,
+    `accim/sim/build.py`: `add_accis_to_idf()` and `accim.sim.apmv.add_vrf_system()`; `AddAccis` leaves that IDF
+    out with a warning, as the other models that the ACCIS cannot take) and
+    `accim.utils.convert_standard_to_comfort_thermostats()` refuse a model of the ACCIS whose zones have one of the
+    options. The last two were not among the four ways of the task.
+  - **Check 2 of `verify_accim_simulation()`** (`_hvac_off_mismatches`, `accim/utils/verification.py`): in a zone
+    with the option, or with the changeover, and such a thermostat, every timestep with a window open in which that
+    thermostat controls the zone is a mismatch of `Check2_NoSetpoints`, whatever its schedules have (the values of
+    its control type schedule are read if the outputs have them; otherwise its line says that it is taken as other
+    than 0).
+  - The documentation: sections 4.2.8, 4.2.9, 4.6.1 and 4.8 of the detailed use, the parameters of the parametric
+    module, the API of `accim.sim.ems`, and the docstrings of `AddAccis`, `modify_accis`, `add_vrf_system`, the two
+    modules of the options and the two modifiers.
+- Measured (EnergyPlus 25.1, Seville, three days of February; the sample model in mixed mode with EN 16798-1, the
+  option in one zone and a thermal comfort thermostat written by hand in it, at −0.5 and 0.5): its windows have an
+  opening in 30 timesteps; in all of them its schedules have −100 and 100 °C and its thermostat has setpoints
+  between 14.6 and 27.9 °C, and its coils work in 28. `Check2_NoSetpoints` reports the 30 (none before), and
+  `Check2_CoilsOff` the 28.
+- Review: an independent reviewer (another agent, with a copy of the tree, the tree of before beside it, and
+  EnergyPlus 9.4, 25.1 and 26.2) found no way that gets through in about 150 calls, and five things of medium
+  weight, all fixed with their tests (`notes/code-review-2026-12-22.md`, 7.24): the advice of a message ("or remove
+  them from the model") left a zone without any thermostat where the setpoints had replaced the temperature one; the
+  advice for the changeover ("add the ACCIS again without it") did not work, since the ACCIS added again keeps it;
+  a thermal comfort thermostat that controls nothing (a control type schedule of 0) was refused, and reported by
+  check 2 in a simulation that was right (one with a `Schedule:Constant` of 0 is not counted now, and check 2 reads
+  the values of that schedule if the outputs have them); check 2 passed a zone with the changeover and such a
+  thermostat (in a week of July, 199 timesteps with a window open and the cooling coil working in 53 of them:
+  reported now); and `set_parameters` of a study with an empty list of models raised an `AttributeError`. And
+  smaller ones: the parametric module looks at every model of a study before it applies the setpoints to the first
+  one, and its messages name the model and have their own advice; the task of the parametric study of the interface
+  refuses before its test simulation; the names of the inputs are read in any case; `modify_ChangeoverTempDiff(idf,
+  None)` is a `ValueError` (it wrote "= None"); and `AddAccis` with `setpoint_type='pmv'` leaves an IDF with the
+  options out with a warning, as the documentation says now. Two findings in code that was there are tasks of
+  `TODO.md`: `accim.utils.convert_standard_to_comfort_thermostats()` raises a `TypeError` with any model with a dual
+  setpoint thermostat, and `AddAccis` on an output IDF of `AddAccis` with one of the options drops its inputs and
+  keeps its code, with which EnergyPlus stops.
+- Files: `accim/sim/ems/thermal_comfort_zones.py` (new), `accim/sim/accis.py`, `accim/sim/build.py`,
+  `accim/sim/pmv_index.py`, `accim/sim/apmv.py`, `accim/sim/ems/hvac_off.py`, `accim/sim/ems/changeover.py`,
+  `accim/utils/editing.py`, `accim/utils/verification.py`, `accim/gui/tasks.py`,
+  `accim/parametric_and_optimisation/funcs_for_besos/param_accis.py`, `accim/parametric_and_optimisation/main.py`,
+  `tests/core/test_thermal_comfort_zones.py` and
+  `tests/parametric_and_optimisation/test_thermal_comfort_zone_parameters.py` (new), `docs/source/4_detailed use.md`,
+  `docs/source/parametric_and_optimisation.rst`, `docs/source/api/accim.sim.ems.rst`.
+- Verification: `tests/core/test_thermal_comfort_zones.py` (19 tests: 7 with stand-in models, which run without
+  EnergyPlus too, and one that simulates three days) and
+  `tests/parametric_and_optimisation/test_thermal_comfort_zone_parameters.py` (7, 3 of them without EnergyPlus). And the
+  whole suites on the final tree, on Windows with EnergyPlus 25.1 (and the other versions that its tests need):
+  `tests/core`, 2,518 passed and 6 skipped; `tests/parametric_and_optimisation`, 910 passed; and the tests as the
+  workflow of GitHub runs them, without EnergyPlus: 2,596 passed, 231 skipped. The golden master compares its 39
+  configurations, and none changes. The documentation builds with the 52 warnings of before.
+- Next step: none here: committed on 2026-12-27 (`76e43681`) with the work of the entry above, which decided what this one
+  had left for the author (a call that repeats the option of a zone that has it with its thermostat is refused, and
+  `AddAccis` stops with such a model; `modify_accis()` takes the changeover away) and fixed the two bugs of code that
+  was there that the review found.
+
 ### 2026-12-25
 #### [done] A third and a fourth review of the mixed mode of the setpoints based on the PMV, and what they led to (on the same branch; committed on 2026-12-25)
 - Context: the entries of 2026-12-24, below, left what was written after the second review without a reviewer but
