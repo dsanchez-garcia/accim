@@ -150,7 +150,13 @@ def verify_accim_simulation(
     thermostat (``AHST_Sch_<zone>`` and ``ACST_Sch_<zone>``) have -100 and 100 °C (``Check2_NoSetpoints``), and their
     HVAC system neither heats nor cools (``Check2_CoilsOff``): what the EMS read of it at the beginning of the next
     timestep is 0 (the outputs ``... Read by the EMS_<zone>`` of ``output_type='detailed'``) or, without them, the
-    outputs that the EMS sensors of its coils read are 0 in the timestep. Before 2026-12-24 nothing looked at it.
+    outputs that the EMS sensors of its coils read are 0 in the timestep. Before 2026-12-24 nothing looked at it. In a
+    zone with the option, or with the changeover from the cooling to the windows, that a thermal comfort (Fanger)
+    thermostat controls, which does not follow those schedules, every timestep with a window open in which that
+    thermostat controls the zone is a mismatch of ``Check2_NoSetpoints`` (since 2026-12-26, when accim began to
+    refuse both in such a zone, :mod:`accim.sim.ems.thermal_comfort_zones`; until then the check passed it by the
+    values of the schedules). It controls the zone while its control type schedule is not 0: the values of that
+    schedule are read if the outputs have them, and without them it is taken to control it in all of them.
 
     *The mixed mode of the setpoints based on the PMV* (:mod:`accim.sim.pmv_mixed_mode`, ``mixed_mode=True`` in
     :func:`accim.sim.apmv.apply_apmv_setpoints` and the others): in each zone that has it, the ventilation setpoint of
@@ -2128,10 +2134,24 @@ def _hvac_off_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: 
     the equipment that does not follow the thermostat (which the option does not stop) is not seen by this check. In
     the outputs at timestep frequency: without them, check 2 says so for the windows (:func:`_window_mismatches`).
 
-    :return: The mismatches, and the lines of the summary (none if no zone of the model has the option).
+    A zone with the option, or with the changeover from the cooling to the windows, and a thermal comfort (Fanger)
+    thermostat, which controls it with setpoints of the PMV and does not follow those schedules
+    (:func:`accim.sim.ems.thermal_comfort_zones.zones_with_thermostats`): every timestep with a window open in which
+    that thermostat controls the zone is a mismatch of ``Check2_NoSetpoints``, whatever the schedules have. It
+    controls it while its control type schedule is not 0: in the timesteps in which the outputs have that schedule at
+    0, the schedules of the setpoints are compared as in any zone, and without its values in the outputs it is taken
+    to control the zone in all of them (the line of the summary says so). accim refuses both options in such a zone
+    since 2026-12-26, so the model was written by hand, or by accim before that day.
+
+    :return: The mismatches, and the lines of the summary (none if no zone of the model has the option, nor the
+        changeover with such a thermostat).
     """
+    from accim.sim.ems.changeover import INPUTS as CHANGEOVER_INPUTS
     from accim.sim.ems.changeover import _zone_windows
     from accim.sim.ems.hvac_off import INPUT, PROGRAM_PREFIX, _zones_with_option
+    from accim.sim.ems.inputs import input_programs, read_inputs
+    from accim.sim.ems.thermal_comfort_zones import (THERMAL_COMFORT_THERMOSTAT, control_type_schedule,
+                                                     zones_with_thermostats)
     from accim.sim.outputs import HVAC_READING_OUTPUTS, HVAC_READING_OUTPUTS_EXISTING_HVAC
 
     def number(value: Any) -> Optional[float]:
@@ -2140,18 +2160,23 @@ def _hvac_off_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: 
     zones = [zone for zone, inputs in _zones_with_option(building).items()
              if number(inputs.get(INPUT)) == 1 and number(inputs.get('HVACmode')) == 2
              and building.getobject('EnergyManagementSystem:Program', f'{PROGRAM_PREFIX}{zone}') is not None]
+    # The zones with the changeover (and without the option) are looked at only for their thermal comfort thermostats
+    changeover = [zone for zone, program in input_programs(building).items() if zone not in zones
+                  and CHANGEOVER_INPUTS[0] in read_inputs(program)
+                  and number(read_inputs(program).get('HVACmode')) == 2]
+    with_thermostats = zones_with_thermostats(building, zones + changeover) if zones or changeover else {}
+    changeover = [zone for zone in changeover if zone in with_thermostats]
     frame = data.get('Timestep')
-    if not zones or frame is None or frame.empty:
+    if not (zones or changeover) or frame is None or frame.empty:
         return [], []
     outputs = _Outputs(frame)
     sensors = _ems_sensors(building)
     actuators = {str(actuator.Name).upper(): actuator
                  for actuator in building.idfobjects['EnergyManagementSystem:Actuator']}
-    mismatches: List[dict] = []
-    lines = ['  Timestep outputs (hvac_off_with_windows_open: the zones with the program ApplyHVACoff_<zone>)']
-    for zone in zones:
-        # The timesteps in which a window of the zone has an opening: that of its surface (AirflowNetwork), or the
-        # value of its ventilation schedule, as in the check of each window
+
+    def opening(zone: str) -> Tuple[Optional[np.ndarray], List[str]]:
+        """The timesteps in which a window of the zone has an opening: that of its surface (AirflowNetwork), or the
+        value of its ventilation schedule, as in the check of each window; and what the outputs lack for it."""
         opened, missing = None, []
         for window in _zone_windows(building, zone):
             actuator = actuators.get(f'{window}{_WINDOW_ACTUATOR_SUFFIX}'.upper())
@@ -2167,19 +2192,72 @@ def _hvac_off_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: 
                 continue
             with np.errstate(invalid='ignore'):
                 opened = (reported > 0) if opened is None else (opened | (reported > 0))
+        return opened, missing
+
+    def fanger(zone: str, opened: np.ndarray, schedules: str, gives: str) -> np.ndarray:
+        """Report the timesteps with a window open in which a thermal comfort thermostat controls the zone, and return
+        them: all of them, unless the outputs have the control type schedules of its thermostats, which are 0 while
+        they do not control it."""
+        names = with_thermostats.get(zone, [])
+        if not names:
+            return np.zeros(len(opened), dtype=bool)
+        controls, known = np.zeros(len(opened), dtype=bool), True
+        for name in names:
+            thermostat = building.getobject(THERMAL_COMFORT_THERMOSTAT, name)
+            values = None if thermostat is None else outputs.get(control_type_schedule(thermostat), 'Schedule Value')
+            if values is None:
+                known = False
+                break
+            with np.errstate(invalid='ignore'):
+                controls |= values != 0
+        if not known:
+            controls = np.ones(len(opened), dtype=bool)
+        found = opened & controls
+        what = (f"its thermostat while one of its windows has an opening: the thermal comfort (Fanger) thermostat "
+                f"'{names[0]}' controls the zone with setpoints of the PMV, and does not follow {schedules}, to which "
+                f"{gives}")
+        mismatches.extend({
+            'timestep': outputs.timestamps[position],
+            'zone_or_window': zone,
+            'check': 'Check2_NoSetpoints',
+            'description': what,
+            'value_found': float('nan'),
+            'value_expected': float('nan'),
+        } for position in np.flatnonzero(found))
+        note = '' if known else ('; its control type schedule is not in the outputs at timestep frequency, and is '
+                                 'taken as other than 0 in all of them')
+        lines.append(f"  '{zone}' Check2_NoSetpoints ({what}): {int(found.sum())} mismatch(es) in {int(opened.sum())} "
+                     f"timesteps{note}")
+        return found
+
+    mismatches: List[dict] = []
+    lines: List[str] = []
+    if zones:
+        lines.append('  Timestep outputs (hvac_off_with_windows_open: the zones with the program ApplyHVACoff_<zone>)')
+    for zone in zones:
+        opened, missing = opening(zone)
         if missing or opened is None:
             lines.append(f"  '{zone}': not checked, without {', '.join(missing) or 'windows that accim opens'} at "
                          f"timestep frequency.")
             continue
         count = int(opened.sum())
-        # No setpoints in them: those of a zone without occupants
+        # A zone that a thermal comfort (Fanger) thermostat controls: the schedules get -100 and 100 °C and nothing
+        # follows them, so its thermostat has its setpoints, those of the PMV, in the timesteps with a window open
+        # (until 2026-12-26 this check passed them, by the values of the schedules; accim refuses the option in such a
+        # zone since that day, so the model is one written by hand, or by accim before it)
+        controlled = fanger(zone, opened, f'the schedules AHST_Sch_{zone} and ACST_Sch_{zone}',
+                            'the option gives -100 and 100 °C')
+        compared = opened & ~controlled
+        # No setpoints in the others: those of a zone without occupants
         for schedule, none, side in ((f'AHST_Sch_{zone}', -100.0, 'heating'), (f'ACST_Sch_{zone}', 100.0, 'cooling')):
+            if controlled.any() and not compared.any():
+                break
             reported = outputs.get(schedule, 'Schedule Value')
             if reported is None:
                 lines.append(f"  '{zone}' Check2_NoSetpoints: not checked, without the output 'Schedule Value' of "
                              f"'{schedule}' at timestep frequency (the {side} setpoint of its thermostat).")
                 continue
-            rows, line = _mismatch_rows(outputs.timestamps, reported, np.where(opened, none, np.nan), zone,
+            rows, line = _mismatch_rows(outputs.timestamps, reported, np.where(compared, none, np.nan), zone,
                                         'Check2_NoSetpoints',
                                         f'the {side} setpoint of its thermostat (°C) while one of its windows has an '
                                         f'opening', tolerance)
@@ -2214,6 +2292,20 @@ def _hvac_off_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: 
             lines.append(f"  '{zone}' Check2_CoilsOff: not checked, without what the EMS read of its HVAC system (the "
                          f"outputs '... Read by the EMS_{zone}', which output_type='detailed' adds) and without the "
                          f"outputs of its coils at timestep frequency.")
+    # The changeover from the cooling to the windows in a zone that a thermal comfort thermostat controls: its
+    # schedule of the cooling setpoint gets 100 °C with the windows open, and that thermostat goes on cooling (accim
+    # wrote the changeover in such zones until 2026-12-26; the fifth review of that day, with 199 timesteps with a
+    # window open and the coil cooling in 53 of them in a week of July, and no mismatch)
+    if changeover:
+        lines.append('  Timestep outputs (the changeover from the cooling to the windows in the zones with thermal '
+                     'comfort thermostats)')
+    for zone in changeover:
+        opened, missing = opening(zone)
+        if missing or opened is None:
+            lines.append(f"  '{zone}': not checked, without {', '.join(missing) or 'windows that accim opens'} at "
+                         f"timestep frequency.")
+            continue
+        fanger(zone, opened, f'the schedule ACST_Sch_{zone}', 'the changeover gives 100 °C')
     return mismatches, lines
 
 

@@ -49,6 +49,10 @@ With the VRF systems of accim (``vrf_mm``) the load is the total cooling rate of
 HVAC systems (``ex_mm``) it is the load to the cooling setpoint that the thermostat of the zone asked for
 (``<zone>_LoadToSetpoint``, which is negative for cooling: the sensible load).
 
+The changeover acts through the cooling setpoint temperature of the zone, which a thermal comfort (Fanger)
+thermostat does not follow: since 2026-12-26 accim refuses it in a zone with such a thermostat, and such a
+thermostat in a zone with the changeover (:mod:`accim.sim.ems.thermal_comfort_zones`).
+
 Measured (a year in Seville of the model of the validation study, with ``tools/mixed_mode_rules.py``, whose rule
 ``ncchg2`` is this one with the defaults and 2 K, as that script writes it): without the changeover, 24 to 51 % of the
 hours with cooling had outdoor air 2 K cooler than the zone or more; with it at 2 K, the electricity of the HVAC

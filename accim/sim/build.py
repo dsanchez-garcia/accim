@@ -42,9 +42,20 @@ def check_pmv_setpoints(idf, script_type: str, setpoint_type: str) -> None:
     comfort thermostats, which keep the control of their zones (a model of ``add_vrf_system()``, or of the ACCIS with
     ``setpoint_type='pmv'``, given to the ACCIS with setpoint temperatures).
 
-    :raises ValueError: In the two cases above.
+    And, since 2026-12-26 (decided by the author that day), it stops with ``setpoint_type='pmv'`` if a zone of the
+    model has ``hvac_off_with_windows_open`` or the changeover from the cooling to the windows of the ACCIS, which act
+    through its setpoint temperatures: the thermal comfort thermostats that the VRF systems give to the zones do not
+    follow them (:func:`accim.sim.ems.thermal_comfort_zones.check_thermostats`).
+
+    :raises ValueError: In the three cases above.
     """
     from accim.sim.pmv_index import PMV_INDICES
+
+    if setpoint_type == 'pmv':
+        from accim.sim.ems.thermal_comfort_zones import check_thermostats
+
+        check_thermostats(idf, "the VRF systems of accim with setpoint_type='pmv' (those of "
+                               "accim.sim.apmv.add_vrf_system too)")
 
     names = {str(program.Name).strip().upper(): str(program.Name)
              for program in idf.idfobjects['EnergyManagementSystem:Program']}

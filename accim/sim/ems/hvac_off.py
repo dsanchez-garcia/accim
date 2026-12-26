@@ -46,6 +46,11 @@ heating with the windows open went to 0, and the electricity of the HVAC system 
 heating limit, by 0.1 K at most; with those of the PMV, 3.2 h of cooling and 286 h of heating went to 0, and it was
 8.2 % lower, with 244 h below the heating limit instead of 32 h, by 3.7 K at most.
 
+It acts through the setpoint temperatures of the zone, which a thermal comfort (Fanger) thermostat does not follow:
+since 2026-12-26 accim refuses the option in a zone with such a thermostat, and such a thermostat in a zone with the
+option (:mod:`accim.sim.ems.thermal_comfort_zones`). The setpoints based on the PMV have a mixed mode of their own,
+in which the thermostat never has setpoints while the windows are open (:mod:`accim.sim.pmv_mixed_mode`).
+
 The programs: ``ApplyHVACoff_<zone>``, which RunACCIS_<zone> runs right after those of the windows of the zone
 (:func:`program_lines`). No other program of the model changes.
 """

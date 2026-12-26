@@ -343,7 +343,15 @@ def convert_standard_to_comfort_thermostats(
 
     Returns:
         List[str]: A list of Zone names that were successfully converted.
+
+    Raises:
+        ValueError: If a zone of the model has ``hvac_off_with_windows_open`` or the changeover from the cooling to
+            the windows of the ACCIS, which act through its setpoint temperatures: a thermal comfort thermostat does
+            not follow them (:mod:`accim.sim.ems.thermal_comfort_zones`; since 2026-12-26). The model is not changed.
     """
+    from accim.sim.ems.thermal_comfort_zones import check_thermostats
+
+    check_thermostats(idf, 'convert_standard_to_comfort_thermostats()')
 
     converted_zones = []
 

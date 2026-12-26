@@ -164,6 +164,14 @@ accim.sim.ems.static\_setpoints module
    :show-inheritance:
    :undoc-members:
 
+accim.sim.ems.thermal\_comfort\_zones module
+--------------------------------------------
+
+.. automodule:: accim.sim.ems.thermal_comfort_zones
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 Module contents
 ---------------
 

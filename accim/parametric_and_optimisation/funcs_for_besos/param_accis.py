@@ -1563,9 +1563,13 @@ def _set_changeover_input(idf, variable: str, value) -> None:
     ChangeoverTempDiff, with the defaults of the inputs that they lack (the other inputs wait in the zones without it
     for a parameter ``changeover_temp_diff``, which can come later in the plan).
 
-    :raises ValueError: If the model has the ACCIS of an earlier version, or is not in mixed mode.
+    :raises ValueError: If the model has the ACCIS of an earlier version, or is not in mixed mode; or, with
+        ChangeoverTempDiff, if a zone has a thermal comfort (Fanger) thermostat, which does not follow the setpoint
+        temperatures through which the changeover acts (:mod:`accim.sim.ems.thermal_comfort_zones`). Nothing changes
+        then.
     """
     from accim.sim.ems.changeover import ARGUMENTS, DEFAULTS, INPUTS, check_changeover_code, set_changeover_code
+    from accim.sim.ems.thermal_comfort_zones import PARAMETRIC_ADVICE, check_options, model_label
 
     zone_programs = input_programs(idf)
     if not zone_programs:
@@ -1574,7 +1578,11 @@ def _set_changeover_input(idf, variable: str, value) -> None:
     if idf.getobject('EnergyManagementSystem:Program', 'SetVST') is None:
         raise ValueError("The changeover from the cooling to the windows needs a model in mixed mode (the script types "
                          "'vrf_mm' and 'ex_mm').")
-    # Before anything changes: the programs of the zones that get the changeover must be those of this version
+    # Before anything changes: the thermostats of the zones that get the changeover must be those of the setpoint
+    # temperatures of the ACCIS (decided by the author on 2026-12-26: until then this modifier wrote it in the zones
+    # with thermal comfort thermostats, where it does nothing), and their programs those of this version
+    if variable == INPUTS[0]:
+        check_options(idf, {ARGUMENTS[0]: list(zone_programs)}, where=model_label(idf), advice=PARAMETRIC_ADVICE)
     check_changeover_code(idf, list(zone_programs) if variable == INPUTS[0] else [])
     for program in zone_programs.values():
         if set_inputs(program, {variable: value}):
@@ -1597,6 +1605,11 @@ def modify_ChangeoverTempDiff(idf: besos.IDF_class, value: float):
 
     :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
     :param value: The difference (K).
+    :raises ValueError: If the value is not a number of 0 or more (None too, since 2026-12-26: it was written in the
+        programs as it was), or the model has the ACCIS of an earlier version or is not in mixed mode; or, since
+        2026-12-26, if a zone has a thermal comfort (Fanger) thermostat, which does not follow the setpoint
+        temperatures through which the changeover acts (:mod:`accim.sim.ems.thermal_comfort_zones`). Nothing changes
+        then.
 
     Usage
     -----
@@ -1608,6 +1621,10 @@ def modify_ChangeoverTempDiff(idf: besos.IDF_class, value: float):
     """
     from accim.sim.ems.changeover import check_changeover_arguments
 
+    if value is None:
+        # None is "not given" for check_changeover_arguments, and was written as "set ChangeoverTempDiff = None"
+        raise ValueError('changeover_temp_diff must be a number of 0 or more (K), not None: the modifier gives the '
+                         'changeover to the zones, and cannot take it away.')
     check_changeover_arguments(changeover_temp_diff=value)
     _set_changeover_input(idf, 'ChangeoverTempDiff', value)
 
@@ -1708,7 +1725,9 @@ def modify_HVACoffVent(idf: besos.IDF_class, value: int):
     :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
     :param value: 1 (or True) or 0 (or False).
     :raises ValueError: If the value is another one, or the model has the ACCIS of an earlier version or is not in
-        mixed mode.
+        mixed mode; or, with 1, if a zone has a thermal comfort (Fanger) thermostat, which does not follow the
+        setpoint temperatures through which the option acts (:mod:`accim.sim.ems.thermal_comfort_zones`). Nothing
+        changes then.
 
     Usage
     -----
@@ -1719,6 +1738,7 @@ def modify_HVACoffVent(idf: besos.IDF_class, value: int):
     result = modify_HVACoffVent(idf=..., value=1)
     """
     from accim.sim.ems.hvac_off import ARGUMENT, check_hvac_off, set_hvac_off_code, set_hvac_off_input
+    from accim.sim.ems.thermal_comfort_zones import PARAMETRIC_ADVICE, check_options, model_label
 
     hvac_off = check_hvac_off(value)
     zone_programs = input_programs(idf)
@@ -1727,6 +1747,10 @@ def modify_HVACoffVent(idf: besos.IDF_class, value: int):
                          f'ACCIS with this version of accim to the model without it.')
     if idf.getobject('EnergyManagementSystem:Program', 'SetVST') is None:
         raise ValueError(f"{ARGUMENT} needs a model in mixed mode (the script types 'vrf_mm' and 'ex_mm').")
+    if hvac_off:
+        # Decided by the author on 2026-12-26: until then this modifier wrote it in the zones with thermal comfort
+        # thermostats, where it does nothing
+        check_options(idf, {ARGUMENT: list(zone_programs)}, where=model_label(idf), advice=PARAMETRIC_ADVICE)
     for program in zone_programs.values():
         set_hvac_off_input(program, hvac_off)
     set_hvac_off_code(idf)

@@ -130,6 +130,7 @@ from accim.sim.ems.static_setpoints import (
     check_static_setpoints,
     has_static_setpoints,
 )
+from accim.sim.ems.thermal_comfort_zones import check_options as check_options_of_fanger_zones
 from accim.sim.generation import (
     NO_VENTILATION,
     GenerationArguments,
@@ -1461,7 +1462,10 @@ class AddAccis:
         the windows), and the cooling stops: the thermostats of the zones with the changeover have no cooling setpoint
         while their windows are open, in every opening (the heating is as without it: ``hvac_off_with_windows_open``
         takes both setpoints away). Also for each zone in ``zone_arguments``, as the four arguments that follow, which
-        only the zones with this one use (a warning if no zone has it).
+        only the zones with this one use (a warning if no zone has it). It acts through the cooling setpoint
+        temperature of the zone, so it is a ValueError with ``setpoint_type='pmv'`` and, since 2026-12-26, in the
+        zones that keep a thermal comfort (Fanger) thermostat once the ACCIS is added, which does not follow it
+        (:mod:`accim.sim.ems.thermal_comfort_zones`).
     :param changeover_lock_time: The time (minutes; 60 by default) without another changeover after the open windows
         of a zone close because it reaches its cooling setpoint (they could not keep it below it); 0 for no lock, with
         which a zone can alternate between the windows and the cooling in every timestep. The times of the changeover
@@ -1482,7 +1486,8 @@ class AddAccis:
         close in the next timestep). It does not change when the windows open, and it goes with the changeover or
         without it. In cold weather a zone can go below its heating setpoint before its windows close, which the heating
         prevented in part: ``min_outdoor_temp_offset`` and ``min_opening_factor`` limit it. Also for each zone in
-        ``zone_arguments``.
+        ``zone_arguments``. As ``changeover_temp_diff``, a ValueError with ``setpoint_type='pmv'`` and in the zones
+        that keep a thermal comfort (Fanger) thermostat once the ACCIS is added.
     :ivar arguments: The arguments, after asking the missing ones.
     :ivar input_idfs: The input IDFs, {'input IDF name': IDF object}.
     :ivar occupied_zones: The occupied zones of each input IDF, as in the EMS objects.
@@ -1761,6 +1766,19 @@ class AddAccis:
                                   existing_hvac_widen_outdoor_temperature_limits),
                               existing_hvac_ideal_loads_backup=existing_hvac_ideal_loads_backup,
                               existing_hvac_radiant_setpoints=existing_hvac_radiant_setpoints)
+            if with_changeover or with_hvac_off:
+                # The two options act through the setpoint temperatures of the ACCIS: refused in the zones that get
+                # them and keep a thermal comfort (Fanger) thermostat once the ACCIS is in the model, which removes
+                # those of the occupied zones with the existing HVAC systems and
+                # existing_hvac_operative_temperature_control (decided by the author on 2026-12-26,
+                # accim.sim.ems.thermal_comfort_zones). Before any output IDF is written
+                own = self.zone_arguments[stem]
+                check_options_of_fanger_zones(idf, {
+                    'changeover_temp_diff': [zone for zone in model.ems_names if own.get(zone, {}).get(
+                        'changeover_temp_diff', changeover_temp_diff) is not None],
+                    HVAC_OFF_ARGUMENT: [zone for zone in model.ems_names if own.get(zone, {}).get(
+                        HVAC_OFF_ARGUMENT, hvac_off_with_windows_open)]},
+                    where=stem, zone_of=dict(zip(model.ems_names, model.ems_zones)))
             if hook_standards:
                 # Before any output IDF is written: the People objects that the hook and the Pierce model need
                 _check_sun2026_model(idf, stem)
@@ -2255,6 +2273,14 @@ def modify_accis(
     :mod:`accim.sim.ems.hvac_off`), or gives them back (False, with which the zones have the programs of before); if it
     is None, each zone stays as it is.
 
+    Both the changeover and ``hvac_off_with_windows_open`` act through the setpoint temperatures of the ACCIS, which
+    a zone that a thermal comfort (Fanger) thermostat controls does not follow (those of ``setpoint_type='pmv'``, or
+    of the setpoints of :mod:`accim.sim.apmv`): a call that gives ``changeover_temp_diff`` or
+    ``hvac_off_with_windows_open=True`` to such a zone is a ValueError since 2026-12-26, before anything changes
+    (:mod:`accim.sim.ems.thermal_comfort_zones`; until then this function wrote them there, where they do nothing).
+    The zones without such a thermostat can get them with ``zone_arguments``, and a call that takes the option away,
+    or that does not give it, is not refused.
+
     The regimes of the custom model (``custom_regimes``, see :class:`AddAccis`) are kept if it is None: a list gives
     them to the zones whose comfort standard is the custom model (99) once the arguments are set, and removes them
     from the other zones (:func:`accim.sim.ems.custom_regimes.set_custom_regimes`); an empty list removes them from
@@ -2313,8 +2339,9 @@ def modify_accis(
         given for a model of an earlier version of accim), those of the changeover are not valid (or no zone has or
         gets it, or the model is not in mixed mode, or its programs of mixed mode are not those of this version of
         accim), hvac_off_with_windows_open is neither True nor False (or is True for a model that is not in mixed
-        mode, or of an earlier version of accim), or a zone would get comfort standard 24 (INT Sun2026 SET), or another
-        category or comfort mode in a zone that has it.
+        mode, or of an earlier version of accim), a zone with a thermal comfort (Fanger) thermostat would get
+        changeover_temp_diff or hvac_off_with_windows_open, or a zone would get comfort standard 24 (INT Sun2026
+        SET), or another category or comfort mode in a zone that has it.
     """
     arguments = dict(
         comfort_standard=comfort_standard, category=category, category_cooling_offset=category_cooling_offset,
@@ -2439,6 +2466,15 @@ def modify_accis(
     hvac_off_given = bool(hvac_off) or any(HVAC_OFF_ARGUMENT in own for own in resolved.values())
     if _check_hvac_off(hvac_off.get(HVAC_OFF_ARGUMENT), resolved) and not mixed_mode:
         raise ValueError(f"{HVAC_OFF_ARGUMENT} needs a model in mixed mode (the script types 'vrf_mm' and 'ex_mm').")
+    # Both act through the setpoint temperatures of the ACCIS, which a zone with a thermal comfort (Fanger) thermostat
+    # does not follow: refused in the zones that get them in this call, before anything changes (decided by the author
+    # on 2026-12-26, accim.sim.ems.thermal_comfort_zones; AddAccis refuses them with setpoint_type='pmv', and until
+    # that day this function took them). A call that takes the option away, or does not give it, is not refused
+    check_options_of_fanger_zones(idf, {
+        'changeover_temp_diff': [zone for zone in zone_programs if {**changeover, **resolved.get(zone, {})}.get(
+            'changeover_temp_diff') is not None],
+        HVAC_OFF_ARGUMENT: [zone for zone in zone_programs
+                            if {**hvac_off, **resolved.get(zone, {})}.get(HVAC_OFF_ARGUMENT)]})
     # The window of the limiter of each zone with it, after this call, against its tolerance of the setpoints (finding
     # A9 of the self-audit of 2026-11-11), before anything changes
     for zone, program in zone_programs.items():

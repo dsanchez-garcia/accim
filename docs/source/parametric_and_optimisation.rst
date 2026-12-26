@@ -151,7 +151,10 @@ the object does to each model when it is created:
        gives it to the models without it), ``changeover_lock_time`` and ``changeover_trial_time`` (minutes),
        ``changeover_trial_tolerance`` (K) and ``changeover_max_air_changes``, and
        ``hvac_off_with_windows_open`` (1, neither heating nor cooling in a zone while its windows are open; 0,
-       without it: section 4.2.9; as options)
+       without it: section 4.2.9; as options). Since 2026-12-26, ``changeover_temp_diff`` and
+       ``hvac_off_with_windows_open`` with a value other than 0 are a ``ValueError``, when the parameters are
+       set, for a model whose zones have thermal comfort (Fanger) thermostats, which do not follow the
+       setpoint temperatures of the ACCIS through which both act (section 4.2.9)
    * - ``'accim custom model'``
      - Adds accim to each model, with the custom adaptive model
      - ``custom_slope`` (slope of the comfort temperature), ``custom_intercept`` (intercept),

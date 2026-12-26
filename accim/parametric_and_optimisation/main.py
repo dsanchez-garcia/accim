@@ -596,6 +596,13 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             # Method C of CEN/TR 16798-2 is the long-term discomfort of the setpoints based on the PMV
             report_ppd_weighted_hours = report_long_term_discomfort
             if not bypass_add_accis:
+                # A model of the ACCIS whose zones have hvac_off_with_windows_open or its changeover cannot get these
+                # setpoints (accim.sim.ems.thermal_comfort_zones, 2026-12-26): every model is looked at before the
+                # first one changes
+                from accim.sim.ems.thermal_comfort_zones import check_thermostats, model_label
+                for b in (buildings if isinstance(buildings, list) else [buildings]):
+                    if hasattr(b, 'idfobjects'):
+                        check_thermostats(b, 'the setpoints based on the PMV', where=model_label(b))
                 if isinstance(buildings, list):
                     for b in buildings:
                         apply_setpoints(building=b, output_frequencies=output_frequencies,
@@ -1428,6 +1435,15 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 not_allowed_parameters.append(p)
         if len(not_allowed_parameters) > 0 and self.parameters_type is not None:
             raise ValueError(f'The following parameters are not allowed in parameters_type {self.parameters_type}: {not_allowed_parameters}')
+        # hvac_off_with_windows_open and changeover_temp_diff act through the setpoint temperatures of the ACCIS, which
+        # a zone with a thermal comfort (Fanger) thermostat does not follow: their modifiers refuse them there, and a
+        # model that cannot take them is found now, before anything changes and not in the first simulation that
+        # writes them (decided by the author on 2026-12-26)
+        from accim.sim.ems.thermal_comfort_zones import OPTIONS as _FANGER_ZONE_OPTIONS
+        if any(name in accis_params_dict for name in _FANGER_ZONE_OPTIONS):
+            from accim.sim.ems.thermal_comfort_zones import check_parameters as check_options_of_fanger_zones
+            check_options_of_fanger_zones(
+                getattr(self, 'buildings', None) or [getattr(self, 'building', None)], accis_params_dict)
         if self.is_accim_custom_model:
             # Every loaded IDF gets the baseline of the custom model: each IDF is simulated from
             # its own copy, so a value set only in the first one would not reach the others.

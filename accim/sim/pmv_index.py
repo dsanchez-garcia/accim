@@ -924,7 +924,9 @@ def apply_pmv_index_setpoints(
         is not a boolean, an argument of the mixed mode is not valid or ``changeover_temp_diff`` is given without
         ``mixed_mode=True``, the model has the setpoints of another index, or, with the aPMV and
         ``adaptive_coefficient_by='pmv_sign'``, a cooling setpoint is negative or a heating setpoint positive
-        (:func:`check_pmv_sign_setpoints`).
+        (:func:`check_pmv_sign_setpoints`); or if a zone of the model has ``hvac_off_with_windows_open`` or the
+        changeover from the cooling to the windows of the ACCIS, which act through its setpoint temperatures
+        (:mod:`accim.sim.ems.thermal_comfort_zones`). The model is not changed then.
     """
     pmv_index = get_pmv_index(index)
     if not isinstance(report_ppd_weighted_hours, bool):
@@ -972,6 +974,12 @@ def apply_pmv_index_setpoints(
     # --- 3. ENSURE INFRASTRUCTURE ---
     # What names the thermostats that the thermal comfort ones replace, before anything changes
     _check_replaced_thermostats(building, unique_zones)
+    # ... and the zones of the ACCIS with hvac_off_with_windows_open or with its changeover, which act through its
+    # setpoint temperatures: the thermal comfort thermostats of these setpoints do not follow them (decided by the
+    # author on 2026-12-26; until then the setpoints replaced their thermostats without a word)
+    from accim.sim.ems.thermal_comfort_zones import check_thermostats
+
+    check_thermostats(building, 'the setpoints based on the PMV', unique_zones)
     # The Fanger model of the occupants, whose PMV the thermostats control and the EMS sensors read (it stops here,
     # before anything changes, if an object of the occupants has no field for it)
     _give_fanger_models(building, verbose)
