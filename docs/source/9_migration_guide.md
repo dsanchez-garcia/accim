@@ -524,6 +524,11 @@ unattended; `AddAccis` still asks for the arguments that it does not get. In a s
 - **The energy per floor area of `Table`** (kWh/m2, Wh/m2) obtained with accim 0.5.0 to 1.1.0 is twice the real one: halve
   it, or make the tables again with accim 1.2.0 from the same CSV files (section 4.7). The energy in kWh or Wh, and the
   results of `accim.parametric_and_optimisation`, are not affected.
+- **The windows of mixed mode, in two cases**: with comfort standards 4, 5 and 6 out of their applicability limits, the
+  ventilation setpoint is the middle of the setpoints plus `ventilation_setpoint_offset`, instead of 0 °C, with which the
+  windows cooled the zones down to their heating setpoint; and with ventilation controls 2 and 3 and the outdoor air at
+  0 °C or below, the opening factor is that of the difference between the indoor and outdoor temperatures, instead of
+  their sum. The other models keep their results: the new modes of `mixed_mode_control` (section 4.2.8) are options.
 - **The other values of `Table` that change**: the energy of the tables made from CSV files that are not hourly, the tables
   of the models that simulate their sizing periods (`sizing_periods=True` keeps their rows), the outputs with intensive
   units, such as the air changes per hour, and the values of the schedules, which are averaged over time and not added up,

@@ -10,7 +10,7 @@ model has are not written again (:func:`accim.sim.ems.programs.add_programs` onl
 
 - ``AddAccis`` writes the arguments of its call in the programs ``SetInputData_<zone>``, in full. The options that a
   call can add have programs of their own, or lines of their own in those of accim, which stayed there without their
-  inputs if the new call did not give them: with the changeover from the cooling to the windows,
+  inputs if the new call did not give them: with ``mixed_mode_control``,
   ``hvac_off_with_windows_open`` or the limiter of the drift of the setpoints, EnergyPlus stopped ("EMS variable not
   initialized"), and the hours below some temperatures and the long-term discomfort were counted although the call did
   not ask for them (and were an error if it did). The programs of the outdoor metric kept the values of the weather
@@ -103,10 +103,12 @@ def check_previous_accis(idf, script_type: str, new_arguments: bool = False) -> 
     :param new_arguments: True if the call writes the arguments of the ACCIS (:class:`accim.sim.accis.AddAccis`), which
         a model with the setpoints of a hook cannot take.
     :return: The kind of ACCIS that the model has (:func:`accis_kind`).
-    :raises ValueError: If the model has the ACCIS of an earlier version of accim or of another script type, or, with
-        ``new_arguments``, the setpoints of a hook.
+    :raises ValueError: If the model has the ACCIS of an earlier version of accim (or the changeover of a
+        development version of accim 1.2.0) or of another script type, or, with ``new_arguments``, the setpoints
+        of a hook.
     """
     from accim.sim.ems.hook_setpoints import hook_zones
+    from accim.sim.ems.mixed_mode_control import check_earlier_changeover
 
     kind = accis_kind(idf)
     if kind is None:
@@ -121,6 +123,7 @@ def check_previous_accis(idf, script_type: str, new_arguments: bool = False) -> 
                          f'windows are not those of script_type={script_type!r}: they would stay in the model, whose '
                          f'results would be neither those of one nor those of the other. Add the ACCIS to the model '
                          f'without it, or give {own}.')
+    check_earlier_changeover(idf)
     if new_arguments:
         zones = hook_zones(idf)
         if zones:
@@ -133,7 +136,7 @@ def check_previous_accis(idf, script_type: str, new_arguments: bool = False) -> 
 
 def remove_options(idf) -> List[str]:
     """Take away from a model with the ACCIS what the options of an earlier call of
-    :class:`accim.sim.accis.AddAccis` added to it (see the module): the changeover from the cooling to the windows,
+    :class:`accim.sim.accis.AddAccis` added to it (see the module): ``mixed_mode_control``,
     ``hvac_off_with_windows_open``, the limiter of the drift of the setpoints, the hours below some temperatures, the
     long-term discomfort, the averages of the building, the readings of the HVAC systems of the output type
     'detailed' and the programs of the outdoor metric, which begin with the values of the weather file of that call
@@ -142,10 +145,10 @@ def remove_options(idf) -> List[str]:
 
     :return: The arguments of the options taken away.
     """
-    from accim.sim.ems.changeover import remove_changeover
     from accim.sim.ems.drift_limiter import remove_drift_limiter
     from accim.sim.ems.hvac_off import remove_hvac_off
     from accim.sim.ems.long_term_discomfort import remove_long_term_discomfort
+    from accim.sim.ems.mixed_mode_control import remove_mixed_mode_control
     from accim.sim.ems.objects import remove_building_averages
     from accim.sim.ems.outdoor_metric import begins_with_weather_file, has_outdoor_metric_code, set_outdoor_metric_code
     from accim.sim.ems.setpoint_limits import remove_hours_below
@@ -160,7 +163,7 @@ def remove_options(idf) -> List[str]:
         return with_weather_file
 
     options: Tuple[Tuple[str, Callable[[Any], bool]], ...] = (
-        ('changeover_temp_diff', remove_changeover),
+        ('mixed_mode_control', remove_mixed_mode_control),
         ('hvac_off_with_windows_open', remove_hvac_off),
         ('drift_mode', remove_drift_limiter),
         ('report_hours_below', remove_hours_below),

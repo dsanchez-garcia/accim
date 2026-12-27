@@ -84,6 +84,14 @@ accim.sim.ems.long\_term\_discomfort module
    :show-inheritance:
    :undoc-members:
 
+accim.sim.ems.mixed\_mode\_control module
+-----------------------------------------
+
+.. automodule:: accim.sim.ems.mixed_mode_control
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.ems.objects module
 ----------------------------
 
@@ -176,6 +184,14 @@ accim.sim.ems.thermal\_comfort\_zones module
 --------------------------------------------
 
 .. automodule:: accim.sim.ems.thermal_comfort_zones
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.sim.ems.window\_rule module
+---------------------------------
+
+.. automodule:: accim.sim.ems.window_rule
    :members:
    :show-inheritance:
    :undoc-members:

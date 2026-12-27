@@ -58,6 +58,7 @@ __all__ = [
     'HOOK_SETPOINT_OPTIONS',
     'HOOK_SETPOINT_PARAMETERS',
     'HVAC_MODES',
+    'MIXED_MODE_CONTROLS',
     'OUTPUT_FREQUENCIES',
     'OUTPUT_TYPES',
     'PARAMETRIC_DEFAULTS',
@@ -232,15 +233,23 @@ DRIFT_FIELDS = {
     'delta_heat': ('window: distance below T_rm_in (K)', '1.0'),
     'initial_T_rm_in': ('window: first T_rm_in (°C; empty: the first occupied day)', ''),
 }
-#: The changeover from the cooling to the windows of mixed mode (accim.sim.ems.changeover, 2026-12-23): argument ->
-#: (label, default); with changeover_temp_diff empty there is no changeover, and the other fields are not used.
+#: What decides when the windows take over from the HVAC system in mixed mode (accim.sim.ems.mixed_mode_control,
+#: 2026-12-27): mixed_mode_control -> its label in the forms
+MIXED_MODE_CONTROLS = {
+    'default': 'default: the windows open only if the HVAC system was off',
+    'rule': 'rule: by comparing the temperatures of the zone and outdoors',
+    'trial_and_lock': 'trial_and_lock: cooling down, trial of the windows and lock',
+}
+#: The arguments of 'trial_and_lock' (accim.sim.ems.changeover): argument -> (label, default); they are not used with
+#: the other two.
 CHANGEOVER_FIELDS = {
-    'changeover_temp_diff': ('Changeover from the cooling to the windows: the outdoor air cooler by (K; empty: none)',
-                             ''),
-    'changeover_lock_time': ('changeover: lock after the windows fail (minutes; 0: none)', '60'),
-    'changeover_trial_time': ('changeover: trial (minutes)', '20'),
-    'changeover_trial_tolerance': ('changeover: tolerance above the cooling setpoint in its trial (K)', '0.5'),
-    'changeover_max_air_changes': ('changeover: only the loads that these air changes per hour take (0: any)', '0'),
+    'changeover_temp_diff': ('trial_and_lock: outdoor air cooler than the ventilation setpoint by (K)', '2'),
+    'changeover_lock_time': ('trial_and_lock: lock after the windows fail (minutes; 0: none)', '60'),
+    'changeover_trial_time': ('trial_and_lock: trial (minutes)', '20'),
+    'changeover_trial_tolerance': ('trial_and_lock: tolerance around the ventilation setpoint in its trial (K)',
+                                   '0.5'),
+    'changeover_max_air_changes': ('trial_and_lock: only the loads that these air changes per hour take (0: any)',
+                                   '0'),
 }
 #: The static setpoints of JPN Aqilah 2025 (accim.sim.ems.static_setpoints), whose paper gives none, which are also
 #: those of INT Sun2026 SET in the timesteps without the setpoints of its hook (since 2026-12-10): argument -> (label,
@@ -342,6 +351,7 @@ ADD_ACCIS_DEFAULTS = {
     **{name: default for name, (_, default) in STATIC_SETPOINT_FIELDS.items()},
     **{name: default for name, (_, default) in SUN2026_FIELDS.items()},
     **{name: default for name, (_, default) in DRIFT_FIELDS.items()},
+    'mixed_mode_control': 'default',
     **{name: default for name, (_, default) in CHANGEOVER_FIELDS.items()},
     'hvac_off_with_windows_open': False,
     'report_hours_below': '',
@@ -405,13 +415,17 @@ PMV_MIXED_MODE_FIELDS = {
     'opening_factor_min_temp_diff': ('Opening factor: minimum temperature difference (K)', '1'),
     'min_opening_factor': ('Opening factor above the maximum difference (0 to 1)', '0.25'),
 }
-#: ... and its changeover from the cooling to the windows: argument -> (label, default), those of the changeover of
-#: AddAccis (CHANGEOVER_FIELDS; with changeover_temp_diff empty there is no changeover, and the other fields are not
-#: used) but for the tolerance of the trial, which is on the scale of the index, as the setpoints.
+#: ... and its changeover from the cooling to the windows: argument -> (label, default); with changeover_temp_diff
+#: empty there is no changeover, and the other fields are not used. The tolerance of its trial is on the scale of the
+#: index, as the setpoints.
 PMV_CHANGEOVER_FIELDS = {
-    **CHANGEOVER_FIELDS,
+    'changeover_temp_diff': ('Changeover from the cooling to the windows: the outdoor air cooler by (K; empty: none)',
+                             ''),
+    'changeover_lock_time': ('changeover: lock after the windows fail (minutes; 0: none)', '60'),
+    'changeover_trial_time': ('changeover: trial (minutes)', '20'),
     'changeover_trial_tolerance': ('changeover: tolerance above the cooling setpoint in its trial (on the scale of '
                                    'the index)', '0.1'),
+    'changeover_max_air_changes': ('changeover: only the loads that these air changes per hour take (0: any)', '0'),
 }
 #: The initial values of the form of the PMV-based setpoints (the defaults of apply_apmv_setpoints and
 #: apply_epmv_setpoints; the inputs of the PMV, empty, keep those of the model).
@@ -572,9 +586,10 @@ FIGURE_TYPES = {'scatter': 'Scatter plot (x axis: a column of the table)',
 FIGURE_COLORS = ('tab:blue', 'tab:orange', 'tab:green', 'tab:red', 'tab:purple', 'tab:brown', 'tab:pink', 'tab:gray',
                  'tab:olive', 'tab:cyan')
 
-#: The parameters of the changeover from the cooling to the windows of mixed mode (accim.sim.ems.changeover, since
-#: 2026-12-23), which the parameters types of the models of accim and of the setpoints of the hooks have
-CHANGEOVER_PARAMETERS = tuple(CHANGEOVER_FIELDS)
+#: The parameters of what decides when the windows take over from the HVAC system in mixed mode
+#: (accim.sim.ems.mixed_mode_control), which the parameters types of the models of accim and of the setpoints of the
+#: hooks have
+CHANGEOVER_PARAMETERS = ('mixed_mode_control', *CHANGEOVER_FIELDS)
 #: The parameters of the accim predefined models and of the accim custom models of the parametric module (those of
 #: accim.parametric_and_optimisation.params_dicts, which imports besos: the interface does not import it to start).
 PREDEFINED_MODEL_PARAMETERS = (
@@ -1126,7 +1141,8 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
                for name in ('opening_factor_max_temp_diff', 'opening_factor_min_temp_diff', 'min_opening_factor')},
         )
         arguments.update(changeover_arguments(form))
-        if form.get('hvac_off_with_windows_open'):
+        if form.get('hvac_off_with_windows_open') and 'mixed_mode_control' not in arguments:
+            # (the other modes than 'default' have it always)
             if setpoint_type != 'temperature':
                 raise FormError('hvac_off_with_windows_open: with the PMV-based setpoints, accim does not open the '
                                 'windows of the zones (setpoint_type temperature); uncheck it.')
@@ -1445,28 +1461,33 @@ def drift_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def changeover_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
-    """The arguments of the changeover from the cooling to the windows of mixed mode of
-    :class:`accim.sim.accis.AddAccis` (:mod:`accim.sim.ems.changeover`) from the values of its form: none if
-    ``changeover_temp_diff`` is empty; otherwise it and the numbers of the other fields (those that are empty are
-    left to their defaults). The form gives them with the script types of mixed mode only.
+    """The arguments of what decides when the windows take over from the HVAC system in mixed mode of
+    :class:`accim.sim.accis.AddAccis` (:mod:`accim.sim.ems.mixed_mode_control`) from the values of its form: none with
+    'default', ``mixed_mode_control`` with 'rule' and, with 'trial_and_lock', also the numbers of its fields (those
+    that are empty are left to their defaults). The form gives them with the script types of mixed mode only.
 
-    :raises FormError: If a value is not valid, or the changeover is given with the PMV-based setpoints (setpoint_type
-        'pmv'), whose zones accim does not ventilate.
+    :raises FormError: If a value is not valid, or another than 'default' is given with the PMV-based setpoints
+        (setpoint_type 'pmv'), whose zones accim does not ventilate.
     """
     from accim.sim.ems.changeover import check_changeover_arguments
 
-    if not _field_text(form, 'changeover_temp_diff'):
+    control = _field_text(form, 'mixed_mode_control') or 'default'
+    if control not in MIXED_MODE_CONTROLS:
+        raise FormError(f"mixed_mode_control: {control!r} is not one of {', '.join(MIXED_MODE_CONTROLS)}.")
+    if control == 'default':
         return {}
     if form.get('setpoint_type', ADD_ACCIS_DEFAULTS['setpoint_type']) != 'temperature':
-        raise FormError('changeover_temp_diff: the PMV-based setpoints have no changeover from the cooling to the '
-                        'windows (leave this field empty).')
-    arguments: Dict[str, Any] = {}
+        raise FormError("mixed_mode_control: with the PMV-based setpoints, accim does not open the windows of the "
+                        "zones (setpoint_type temperature); choose 'default'.")
+    arguments: Dict[str, Any] = {'mixed_mode_control': control}
+    if control != 'trial_and_lock':
+        return arguments
     for name in CHANGEOVER_FIELDS:
         text = _field_text(form, name)
         if text:
             arguments[name] = parse_number(text, name)
     try:
-        check_changeover_arguments(**arguments)
+        check_changeover_arguments(**{name: value for name, value in arguments.items() if name in CHANGEOVER_FIELDS})
     except ValueError as error:
         raise FormError(str(error)) from None
     return arguments

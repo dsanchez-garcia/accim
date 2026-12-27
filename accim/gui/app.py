@@ -625,7 +625,8 @@ class AddAccisTab(_Tab):
                      'setpoint_tolerance_start', 'setpoint_tolerance_end', 'setpoint_tolerance_step', 'name_suffix',
                      *forms.CUSTOM_MODEL_FIELDS, 'custom_outdoor_metric', *forms.CUSTOM_OUTDOOR_METRIC_FIELDS, 'epw',
                      'custom_regimes', *forms.SETPOINT_LIMIT_FIELDS, *forms.STATIC_SETPOINT_FIELDS,
-                     *forms.SUN2026_FIELDS, *forms.DRIFT_FIELDS, *forms.CHANGEOVER_FIELDS, 'report_hours_below',
+                     *forms.SUN2026_FIELDS, *forms.DRIFT_FIELDS, 'mixed_mode_control',
+                     *forms.CHANGEOVER_FIELDS, 'report_hours_below',
                      'long_term_range'):
             self.vars[name] = tk.StringVar(value=defaults[name])
         for name in ('keep_existing_outputs', 'add_building_averages', 'debug_ems', 'report_long_term_discomfort',
@@ -664,6 +665,7 @@ class AddAccisTab(_Tab):
         ttk.Label(self.bar, textvariable=self.count).pack(side='left', padx=6)
         self.vars['script_type'].trace_add('write', lambda *args: self.update_state())
         self.vars['setpoint_type'].trace_add('write', lambda *args: self.update_state())
+        self.vars['mixed_mode_control'].trace_add('write', lambda *args: self.update_state())
         self.update_state()
 
     def _idf_frame(self, parent) -> ttk.LabelFrame:
@@ -789,25 +791,32 @@ class AddAccisTab(_Tab):
                 ('opening_factor_min_temp_diff', 'Opening factor: minimum temperature difference:'),
                 ('min_opening_factor', 'Opening factor above the maximum difference (0 to 1):')), start=2):
             self.mixed_mode_widgets.append(_grid_entry(frame, row, label, self.vars[name]))
-        # The changeover from the cooling to the windows (accim.sim.ems.changeover): none with its first field empty
+        # What decides when the windows take over from the HVAC system (accim.sim.ems.mixed_mode_control), and the
+        # fields of 'trial_and_lock'
+        self.mixed_mode_combo = _grid_combo(frame, 8, 'Windows and HVAC system (HVAC mode 2):',
+                                            self.vars['mixed_mode_control'], tuple(forms.MIXED_MODE_CONTROLS),
+                                            width=16)
+        self.mixed_mode_widgets.append(self.mixed_mode_combo)
+        ttk.Label(frame, text='default: the windows of a zone open only if its HVAC system neither heated nor cooled. '
+                              'rule: the temperatures of the zone and of the outdoor air decide, in every timestep, '
+                              'whether it would stay within its setpoints with the windows open; it has no '
+                              'parameters. trial_and_lock: the coil lowers the zone to its ventilation setpoint, the '
+                              'windows are tried from there and, if they fail, they wait. With the last two, a zone '
+                              'is neither heated nor cooled while its windows are open.',
+                  wraplength=340, foreground='gray25').grid(row=9, column=0, columnspan=2, sticky='w', pady=(2, 0))
         self.changeover_widgets: List[Any] = []
-        for row, (name, (label, _)) in enumerate(forms.CHANGEOVER_FIELDS.items(), start=8):
+        for row, (name, (label, _)) in enumerate(forms.CHANGEOVER_FIELDS.items(), start=10):
             self.changeover_widgets.append(_grid_entry(frame, row, f'{label}:', self.vars[name], width=8))
         self.mixed_mode_widgets += self.changeover_widgets
-        ttk.Label(frame, text='The changeover: in HVAC mode 2, the windows of a zone also open when its coil cooled '
-                              'in the previous timestep and the outdoor air is cooler than the zone by that '
-                              'difference or more, and the zone is not cooled while its windows are open. Without '
-                              'it, they open only if its HVAC system neither heated nor cooled.',
-                  wraplength=340, foreground='gray25').grid(row=13, column=0, columnspan=2, sticky='w', pady=(2, 0))
         # Neither heating nor cooling while the windows are open (accim.sim.ems.hvac_off)
-        self.hvac_off_check = ttk.Checkbutton(frame, text='Neither heating nor cooling in a zone while its windows are '
-                                                          'open',
+        self.hvac_off_check = ttk.Checkbutton(frame, text='default: neither heating nor cooling in a zone while its '
+                                                          'windows are open',
                                               variable=self.vars['hvac_off_with_windows_open'])
-        self.hvac_off_check.grid(row=14, column=0, columnspan=2, sticky='w', pady=(6, 0))
+        self.hvac_off_check.grid(row=15, column=0, columnspan=2, sticky='w', pady=(6, 0))
         self.mixed_mode_widgets.append(self.hvac_off_check)
         ttk.Label(frame, text='Without it, the thermostat of a zone keeps its last setpoints while the windows are '
                               'open, and its HVAC system can start with them open (hvac_off_with_windows_open).',
-                  wraplength=340, foreground='gray25').grid(row=15, column=0, columnspan=2, sticky='w', pady=(2, 0))
+                  wraplength=340, foreground='gray25').grid(row=16, column=0, columnspan=2, sticky='w', pady=(2, 0))
         return frame
 
     def _custom_frame(self, parent) -> ttk.LabelFrame:
@@ -1037,9 +1046,12 @@ class AddAccisTab(_Tab):
         _set_state([self.ems_code_button], temperature)
         # The PMV-based setpoints have neither minimum nor maximum (decision D5 of accim 1.2.0)
         _set_state(self.limit_widgets, temperature)
-        # ... nor the changeover and the box of the HVAC system off of mixed mode, whose zones accim does not ventilate
-        # with them
-        _set_state([*self.changeover_widgets, self.hvac_off_check], mixed_mode and temperature)
+        # ... nor what decides when the windows open in mixed mode and the box of the HVAC system off, whose zones accim
+        # does not ventilate with them; and each mode has its own fields
+        control = self.vars['mixed_mode_control'].get()
+        _set_state([self.mixed_mode_combo], mixed_mode and temperature)
+        _set_state(self.changeover_widgets, mixed_mode and temperature and control == 'trial_and_lock')
+        _set_state([self.hvac_off_check], mixed_mode and temperature and control == 'default')
         self.zone_table.set_state(temperature, () if mixed_mode else ('hvac_mode', 'ventilation_control'))
         standards = self.selected_standards() if temperature else []
         _set_state(self.custom_widgets, 99 in standards)
@@ -1097,7 +1109,7 @@ class AddAccisTab(_Tab):
             # long-term discomfort are disabled
             values.update(dict.fromkeys(forms.SETPOINT_LIMIT_FIELDS, ''), custom_regimes='',
                           report_long_term_discomfort=False, long_term_range='', drift_mode='',
-                          changeover_temp_diff='', hvac_off_with_windows_open=False)
+                          mixed_mode_control='default', hvac_off_with_windows_open=False)
         return values
 
     def state(self) -> Dict[str, Any]:

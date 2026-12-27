@@ -589,7 +589,7 @@ def parametric_study(arguments: Mapping[str, Any]):
         from accim.parametric_and_optimisation import set_setpoints
 
         set_setpoints.check_parameters(simulation.buildings, arguments['accis_params_dict'])
-    # ... and so are hvac_off_with_windows_open and changeover_temp_diff for a model whose zones have thermal comfort
+    # ... and so are hvac_off_with_windows_open and mixed_mode_control for a model whose zones have thermal comfort
     # thermostats, which set_parameters refuses (2026-12-26)
     from accim.sim.ems.thermal_comfort_zones import check_parameters as check_options_of_fanger_zones
 

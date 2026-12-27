@@ -1,8 +1,8 @@
-"""Tests for the parameters ``hvac_off_with_windows_open`` and ``changeover_temp_diff`` of the parametric module in a
+"""Tests for the parameters ``hvac_off_with_windows_open`` and ``mixed_mode_control`` of the parametric module in a
 model whose zones have thermal comfort (Fanger) thermostats, which do not follow the setpoint temperatures of the ACCIS
 through which both options act (:mod:`accim.sim.ems.thermal_comfort_zones`, decided by the author on 2026-12-26).
 
-Their modifiers (``modify_HVACoffVent`` and ``modify_ChangeoverTempDiff``) write the inputs of all the zones directly,
+Their modifiers (``modify_HVACoffVent`` and ``modify_MixedModeCtrl``) write the inputs of all the zones directly,
 and until that day they wrote them in such zones without a word, where the HVAC system goes on heating and cooling
 with the windows open (the fourth review of the mixed mode of the setpoints based on the PMV, 2026-12-25). They refuse
 them now, and a study finds it when its parameters are set, not in the first simulation that would write them.
@@ -27,7 +27,7 @@ needs_idd = pytest.mark.skipif(
     not ((default_energyplus_folder('25.1') / 'Energy+.idd').exists() and SAMPLE_IDF.exists()),
     reason='needs EnergyPlus 25.1 and the sample IDF of the repository')
 ZONES = ('Block1_Zone1', 'Block1_Zone2')
-HVAC_OFF, CHANGEOVER = 'hvac_off_with_windows_open', 'changeover_temp_diff'
+HVAC_OFF, CONTROL = 'hvac_off_with_windows_open', 'mixed_mode_control'
 #: The message names the model by its file
 REFUSED = (r"needs? the setpoint temperatures of the ACCIS in control of the zones that get (it|them): the zones "
            r"\['Block1_Zone2', 'Block1_Zone1'\] of model\.idf have thermal comfort \(Fanger\) thermostats")
@@ -74,7 +74,7 @@ def test_the_modifiers_refuse_them_without_a_model_of_eppy():
     model = _stand_in(idfname='C:/studies/office.idf')
     before = _lines(model)
     for modify, value, argument in ((param_accis.modify_HVACoffVent, 1, HVAC_OFF),
-                                    (param_accis.modify_ChangeoverTempDiff, 2, CHANGEOVER)):
+                                    (param_accis.modify_MixedModeCtrl, 2, CONTROL)):
         with pytest.raises(ValueError) as refused:
             modify(model, value)
         message = str(refused.value)
@@ -85,10 +85,10 @@ def test_the_modifiers_refuse_them_without_a_model_of_eppy():
                                   f"thermal comfort (Fanger) thermostats"), message
         assert 'this model cannot have it as a parameter of a study' in message and 'zone_arguments' not in message
         assert _lines(model) == before
-    # The modifier of the changeover gives it: without a number it wrote "set ChangeoverTempDiff = None" (found by
-    # that review, in code that was there)
+    # The modifiers of the trial and lock: without a number, that of the difference wrote "set ChangeoverTempDiff =
+    # None" (found by that review, in code that was there)
     for model in (_stand_in(), _stand_in(thermostats=False)):
-        with pytest.raises(ValueError, match='changeover_temp_diff must be a number of 0 or more .K., not None'):
+        with pytest.raises(ValueError, match='changeover_temp_diff must be a number of 0 or more, not None'):
             param_accis.modify_ChangeoverTempDiff(model, None)
 
 
@@ -105,15 +105,15 @@ def test_a_study_looks_at_its_models_without_a_model_of_eppy():
     # The second model of the study is the one that cannot take them
     with pytest.raises(ValueError, match=rf"^{HVAC_OFF} needs .* of the model 2 of the 2 have thermal comfort"):
         study(free, refused_model).set_parameters(accis_params_dict={HVAC_OFF: [0, 1]})
-    with pytest.raises(ValueError, match=rf'^{CHANGEOVER} needs .* this model cannot have it as a parameter'):
-        study(refused_model).set_parameters(accis_params_dict={CHANGEOVER: [1, 2]})
+    with pytest.raises(ValueError, match=rf'^{CONTROL} needs .* this model cannot have it as a parameter'):
+        study(refused_model).set_parameters(accis_params_dict={CONTROL: [1, 2]})
     simulation = study(free)
-    simulation.set_parameters(accis_params_dict={HVAC_OFF: [0, 1], CHANGEOVER: [1, 2]})
+    simulation.set_parameters(accis_params_dict={HVAC_OFF: [0, 1], CONTROL: [1, 2]})
     assert len(simulation.parameters_list) == 2
     # A study with an empty list of models (its model is then a list: an AttributeError until that review)
     simulation = ParametricSimulation(buildings=[], epws=['Test.epw'], bypass_add_accis=True,
                                       parameters_type='accim predefined model')
-    simulation.set_parameters(accis_params_dict={HVAC_OFF: [0, 1], CHANGEOVER: [1, 2]})
+    simulation.set_parameters(accis_params_dict={HVAC_OFF: [0, 1], CONTROL: [1, 2]})
     assert len(simulation.parameters_list) == 2
 
 
@@ -141,7 +141,7 @@ def _options(idf):
     from accim.sim.ems.inputs import input_programs, read_inputs
 
     return {zone: {name: value for name, value in read_inputs(program).items()
-                   if name in ('HVACoffVent', 'ChangeoverTempDiff')}
+                   if name in ('HVACoffVent', 'MixedModeCtrl')}
             for zone, program in input_programs(idf).items()}
 
 
@@ -152,17 +152,17 @@ def test_the_modifiers_refuse_the_options_in_the_zones_with_fanger_thermostats(t
     for modify, value, argument in ((param_accis.modify_HVACoffVent, 1, HVAC_OFF),
                                     (param_accis.modify_HVACoffVent, True, HVAC_OFF),
                                     (parameters.HVACOffWithWindowsOpen().modify, 1, HVAC_OFF),
-                                    (param_accis.modify_ChangeoverTempDiff, 2, CHANGEOVER),
-                                    # 0 K gives the changeover too
-                                    (param_accis.modify_ChangeoverTempDiff, 0, CHANGEOVER),
-                                    (parameters.ChangeoverTempDiff().modify, 1.5, CHANGEOVER)):
+                                    (param_accis.modify_MixedModeCtrl, 1, CONTROL),
+                                    (param_accis.modify_MixedModeCtrl, 'trial_and_lock', CONTROL),
+                                    (parameters.MixedModeControl().modify, 2.0, CONTROL)):
         with pytest.raises(ValueError, match=rf'^{argument} {REFUSED}'):
             modify(idf, value)
         # Before anything changes
         assert _snapshot(idf) == before
-    # What takes the option away is not refused, and the other inputs of the changeover wait for it in the zones, as
-    # in any model without it
+    # What takes the options away is not refused, and the inputs of the trial and lock wait for it in the zones, as in
+    # any model without it
     param_accis.modify_HVACoffVent(idf, 0)
+    param_accis.modify_MixedModeCtrl(idf, 0)
     assert _snapshot(idf) == before
     param_accis.modify_ChangeoverLockTime(idf, 30)
     assert _options(idf) == {zone: {} for zone in ZONES}
@@ -171,8 +171,8 @@ def test_the_modifiers_refuse_the_options_in_the_zones_with_fanger_thermostats(t
     (tmp_path / 'temperature').mkdir()
     idf = _model(tmp_path / 'temperature', setpoint_type='temperature')
     param_accis.modify_HVACoffVent(idf, 1)
-    param_accis.modify_ChangeoverTempDiff(idf, 2)
-    assert _options(idf) == {zone: {'HVACoffVent': 1, 'ChangeoverTempDiff': 2} for zone in ZONES}
+    param_accis.modify_MixedModeCtrl(idf, 2)
+    assert _options(idf) == {zone: {'HVACoffVent': 1, 'MixedModeCtrl': 2} for zone in ZONES}
 
 
 @needs_idd
@@ -186,18 +186,18 @@ def test_a_study_finds_it_when_its_parameters_are_set(tmp_path, monkeypatch, par
                                           output_frequencies=['hourly'], bypass_add_accis=True, verbose=False)
     before = _snapshot(idf)
     for given, arguments in (({HVAC_OFF: [0, 1]}, HVAC_OFF),
-                             ({CHANGEOVER: [1, 2]}, CHANGEOVER),
-                             ({HVAC_OFF: [1], CHANGEOVER: [0, 2]}, f'{HVAC_OFF} and {CHANGEOVER}')):
+                             ({CONTROL: [1, 2]}, CONTROL),
+                             ({HVAC_OFF: [1], CONTROL: [0, 2]}, f'{HVAC_OFF} and {CONTROL}')):
         with pytest.raises(ValueError, match=rf'^{arguments} {REFUSED}'):
             simulation.set_parameters(accis_params_dict=dict(given))
         # ... before the model gets anything (the baseline of the custom model, for instance)
         assert _snapshot(idf) == before
-    # A study that only takes the option away, or that does not have these parameters, is not refused
+    # A study that only takes the options away, or that does not have these parameters, is not refused
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        simulation.set_parameters(accis_params_dict={HVAC_OFF: [0], 'changeover_lock_time': [30, 60]})
+        simulation.set_parameters(accis_params_dict={HVAC_OFF: [0], CONTROL: [0], 'heating_setpoint_minimum': [18, 19]})
     assert [parameter.value_descriptors[0].name for parameter in simulation.parameters_list] == [
-        HVAC_OFF, 'changeover_lock_time']
+        HVAC_OFF, CONTROL, 'heating_setpoint_minimum']
 
 
 @needs_idd
@@ -232,5 +232,5 @@ def test_a_study_without_models_takes_the_parameters():
     # The plans of a study are made without its models too (buildings=None): nothing is looked at then
     simulation = ParametricSimulation(buildings=None, epws=['Test.epw'], parameters_type='accim predefined model',
                                       bypass_add_accis=True)
-    simulation.set_parameters(accis_params_dict={HVAC_OFF: [0, 1], CHANGEOVER: [1, 2]})
-    assert [parameter.value_descriptors[0].name for parameter in simulation.parameters_list] == [HVAC_OFF, CHANGEOVER]
+    simulation.set_parameters(accis_params_dict={HVAC_OFF: [0, 1], CONTROL: [1, 2]})
+    assert [parameter.value_descriptors[0].name for parameter in simulation.parameters_list] == [HVAC_OFF, CONTROL]

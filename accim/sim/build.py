@@ -49,8 +49,8 @@ def check_pmv_setpoints(idf, script_type: str, setpoint_type: str) -> None:
     temperatures (since 2026-12-26; until then they stayed, and kept the control of their zones).
 
     And, since 2026-12-26 (decided by the author that day), it stops with ``setpoint_type='pmv'`` if a zone of the
-    model has ``hvac_off_with_windows_open`` or the changeover from the cooling to the windows of the ACCIS, which act
-    through its setpoint temperatures: the thermal comfort thermostats that the VRF systems give to the zones do not
+    model has ``hvac_off_with_windows_open``, or ``mixed_mode_control`` 'rule' or 'trial_and_lock', of the ACCIS, which
+    act through its setpoint temperatures: the thermal comfort thermostats that the VRF systems give to the zones do not
     follow them (:func:`accim.sim.ems.thermal_comfort_zones.check_thermostats`).
 
     And, since that day too, it stops with the VRF systems if a DemandManager:Thermostats object of the model names a

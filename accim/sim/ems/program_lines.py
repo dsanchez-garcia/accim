@@ -665,7 +665,7 @@ elseif ComfStand == 4 || ComfStand == 5 || ComfStand == 6
 if (PMOT >= AHSTall) && (PMOT <= ACSTaul)
 set VST = (roundedACST+roundedAHST)/2+VSToffset
 else
-set VST = 0
+set VST = (roundedACST+roundedAHST)/2+VSToffset
 endif
 else
 if (PMOT >= AHSTall) && (PMOT <= ACSTaul)
@@ -855,11 +855,7 @@ APPLY_AST_MIXED_MODE_EXISTING_HVAC = _join(_HVAC_OFF_FROM_LOAD.replace('{name}',
 #: Venting opening factor of a window or door.
 SET_MY_VOF = _lines("""
 set slope = (1 - MultiplierVOF) / (MinTempDiffVOF - MaxTempDiffVOF)
-if {window}_OutT > 0
 set {window}_TempDiffVOF = {window}_OpT - {window}_OutT
-else
-set {window}_TempDiffVOF = {window}_OpT + {window}_OutT
-endif
 if {window}_OutT > {window}_OpT
 set {window}_MyVOF = 0
 else

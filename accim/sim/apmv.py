@@ -751,7 +751,7 @@ def add_vrf_system(
     (:mod:`accim.sim.pmv_mixed_mode`).
 
     :param building: The BESOS/eppy IDF object. A model of the ACCIS whose zones have ``hvac_off_with_windows_open``
-        or the changeover from the cooling to the windows is a ValueError since 2026-12-26, before anything changes:
+        or ``mixed_mode_control`` 'rule' or 'trial_and_lock' is a ValueError since 2026-12-26, before anything changes:
         both act through the setpoint temperatures of the ACCIS, which the thermal comfort thermostats of these
         systems do not follow (:mod:`accim.sim.ems.thermal_comfort_zones`).
     :param supply_air_temp_input_method: Method for supply air temperature ('supply air temperature' or

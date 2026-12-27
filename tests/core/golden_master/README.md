@@ -1,6 +1,6 @@
 # Golden master of the output IDFs
 
-`tests/core/test_golden_master.py` checks that the output IDFs of accim do not change by accident: it runs 39
+`tests/core/test_golden_master.py` checks that the output IDFs of accim do not change by accident: it runs 40
 configurations and compares their outputs, object by object and in their order, with the outputs stored in
 `golden/`, those of accim 1.1.0. 29 of them are the configurations with which accim 1.0.0 was checked against accim
 0.8.2 (the migration guide, section 9.3, lists the differences); `b21` and `b22` came later, with the arguments of the
@@ -23,7 +23,12 @@ golden files did not change either (those of the setpoints based on the PMV with
 `accim.sim.apmv` (`s07`, `s08`, `s10` and `s11`) were written again: one line of the program of each zone, which now
 gives it its setpoints on the design days without occupants too; and `s11` lost the program
 `CloseWindowsOnDesignDays`, since the mixed mode closes on those days the natural ventilation objects that it opens (the
-design loads and two weeks of hourly results are the same with that program and without it). Since accim 1.1.0,
+design loads and two weeks of hourly results are the same with that program and without it). On 2026-12-27, with
+`mixed_mode_control` (`accim.sim.ems.mixed_mode_control`), `b25` and `b26` became those of its mode `'trial_and_lock'`,
+`b27` got its mode `'rule'` in one zone, and `b29` came with that mode and an existing HVAC system; and the golden files
+of the other 20 configurations in mixed mode were written again for two fixes, after checking that only their lines
+changed: the ventilation setpoint of comfort standards 4, 5 and 6 out of their limits (`SetVST`) and the difference
+between the temperatures of the opening factor (`SetMyVOF_<window>`). Since accim 1.1.0,
 `AddAccis` reads the models with eppy instead of besos,
 and eppy writes some numbers of the input models in another way (`2.0` as `2`, `0.00000001` as `1e-08`), with the
 same values: the golden files of the 19 `AddAccis` configurations whose numbers changed were written again then,
@@ -54,7 +59,7 @@ not change); the other 21 did not change (mixed mode, and the models without win
 
 | File | What it holds |
 | --- | --- |
-| `configs.py` | The configurations: 28 of `AddAccis` (`b01` to `b28`: all the script types, every comfort standard, category and comfort mode, PMV control, the existing HVAC systems (with the thermostats of the model in `b21`, and always available, with wider outdoor temperature limits and with backup ideal loads air systems in `b22`), comfort standard 24 (INT Sun2026 SET: next to INT EN16798 with its defaults in `b23`, and with its arguments in mixed mode in `b24`), the changeover from the cooling to the windows of mixed mode (with the VRF systems of accim in `b25`, with other arguments in one of its zones, and with an existing HVAC system in `b26`), the HVAC system off while the windows are open (with the VRF systems of accim in `b27`, in one of its two zones and with the changeover in both, and with an existing HVAC system in `b28`), OpenStudio models, EnergyPlus 25.1 and 26.2, `People:Instance`, `output_take_dataframe`, tolerance ranges...) and 11 of the in-memory functions (`s01` to `s11`: `add_accis_to_idf`, `modify_accis`, `gen_outputs_df` and the aPMV setpoints, in mixed mode in `s10`, with the windows of an AirflowNetwork and the changeover from the cooling to the windows in one of its zones, and in `s11`, with the natural ventilation objects of a model without one). With accim 0.8.2, `b10` gives no output IDF (its HVAC system has two kinds of heating coils). |
+| `configs.py` | The configurations: 29 of `AddAccis` (`b01` to `b29`: all the script types, every comfort standard, category and comfort mode, PMV control, the existing HVAC systems (with the thermostats of the model in `b21`, and always available, with wider outdoor temperature limits and with backup ideal loads air systems in `b22`), comfort standard 24 (INT Sun2026 SET: next to INT EN16798 with its defaults in `b23`, and with its arguments in mixed mode in `b24`), the trial and lock of mixed mode (with the VRF systems of accim in `b25`, with other arguments in one of its zones, and with an existing HVAC system in `b26`), the HVAC system off while the windows are open (with the VRF systems of accim in `b27`, in one of its two zones, with the rule of mixed mode in the other, and with an existing HVAC system in `b28`), that rule with an existing HVAC system (`b29`), OpenStudio models, EnergyPlus 25.1 and 26.2, `People:Instance`, `output_take_dataframe`, tolerance ranges...) and 11 of the in-memory functions (`s01` to `s11`: `add_accis_to_idf`, `modify_accis`, `gen_outputs_df` and the aPMV setpoints, in mixed mode in `s10`, with the windows of an AirflowNetwork and the changeover from the cooling to the windows in one of its zones, and in `s11`, with the natural ventilation objects of a model without one). With accim 0.8.2, `b10` gives no output IDF (its HVAC system has two kinds of heating coils). |
 | `runner.py` | Runs a configuration and writes the canonical text of its outputs; also a command-line tool (below). |
 | `inputs/` | The input models, compressed (`.idf.xz`): sample IDFs of `accim/sample_files/sample IDFs/input_IDFs`, updated to EnergyPlus 25.1 or 26.2 with `accim.utils.update_idf_version` (see `configs.INPUT_MODELS`); `vrf2zones262inst` has a `People:Definition` and a `People:Instance` object instead of each `People` object. |
 | `golden/` | The canonical outputs of accim 1.1.0, one `.txt.xz` file for each configuration (about 0.4 MB in all). |

@@ -1,9 +1,9 @@
 """Tests of the option of mixed mode with neither heating nor cooling in a zone while its windows are open
 (``hvac_off_with_windows_open``, :mod:`accim.sim.ems.hvac_off`, which the author asked for on 2026-12-24): its
-argument, its lines in the Erl interpreter of accim (with the VRF systems of accim and with the existing HVAC systems,
-alone and with the changeover from the cooling to the windows), the models that ``modify_accis`` and ``AddAccis``
-write, and, with EnergyPlus, that its results are those of the rule ``off`` of ``tools/mixed_mode_rules.py``, the same
-option as that script writes it, with which it was measured."""
+argument, its lines in the Erl interpreter of accim (with the VRF systems of accim and with the existing HVAC
+systems), the models that ``modify_accis`` and ``AddAccis`` write, and, with EnergyPlus, that its results are those of
+the rule ``off`` of ``tools/mixed_mode_rules.py``, the same option as that script writes it, with which it was
+measured."""
 import inspect
 import itertools
 import lzma
@@ -15,7 +15,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from accim.sim.ems import changeover as ch
 from accim.sim.ems import hvac_off as off
 from accim.sim.ems import program_lines as pl
 
@@ -28,31 +27,22 @@ from .test_comfort_hooks import EPW, SAMPLE_IDF, ZONES, _model, needs_energyplus
 OFF, KEPT = (100.0, -100.0), (55.0, -55.0)
 
 
-def _zone(existing_hvac=False, changeover=False, opening_factor=False):
-    """The interpreter of the programs of a zone 'Z' and of its window 'Z_Win', those of accim or, with
-    ``changeover``, those of the changeover, and of the program of the option. With ``opening_factor``, also the program
-    SetMyVOF_<window> of accim."""
-    if changeover:
-        programs = {'Zone': ch.zone_program_lines('Z', existing_hvac),
-                    'Window': ch.window_program_lines('Z_Win', 'Z', existing_hvac)}
-    else:
-        zone = pl.APPLY_AST_MIXED_MODE_EXISTING_HVAC if existing_hvac else pl.APPLY_AST_MIXED_MODE
-        window = pl.SET_WINDOW_OPERATION_EXISTING_HVAC if existing_hvac else pl.SET_WINDOW_OPERATION
-        programs = {'Zone': pl.format_lines(zone, zone='Z'), 'Window': pl.format_lines(window, window='Z_Win')}
-    programs['Off'] = off.program_lines('Z', ['Z_Win'])
+def _zone(existing_hvac=False, opening_factor=False):
+    """The interpreter of the programs of accim of a zone 'Z' and of its window 'Z_Win', and of the program of the
+    option. With ``opening_factor``, also the program SetMyVOF_<window> of accim."""
+    zone = pl.APPLY_AST_MIXED_MODE_EXISTING_HVAC if existing_hvac else pl.APPLY_AST_MIXED_MODE
+    window = pl.SET_WINDOW_OPERATION_EXISTING_HVAC if existing_hvac else pl.SET_WINDOW_OPERATION
+    programs = {'Zone': pl.format_lines(zone, zone='Z'), 'Window': pl.format_lines(window, window='Z_Win'),
+                'Off': off.program_lines('Z', ['Z_Win'])}
     if opening_factor:
         programs['MyVOF'] = pl.format_lines(pl.SET_MY_VOF, window='Z_Win')
-    erl = _erl(programs)
-    if changeover:
-        for line in ch.init_program_lines(['Z']):
-            erl.set(line.split()[1], 0.0)
-    return erl
+    return _erl(programs)
 
 
 def _timestep(erl, *args, value=1.0, **kwargs):
     """Run the programs of the zone and of its window for a timestep (:func:`tests.core.test_changeover._timestep`),
     and then that of the option; return the outputs before it and after it."""
-    before = _timestep_without(erl, *args, **kwargs)
+    before = _timestep_without(erl, *args, programs=('Zone', 'Window'), **kwargs)
     erl.set('HVACoffVent', value)
     erl.run('Off')
     return before, tuple(erl.get(name) for name in OUTPUTS)
@@ -113,13 +103,12 @@ def test_the_lines_of_the_program():
         assert (erl.get('ACST_Act_Z'), erl.get('AHST_Act_Z')) == expected, (first, second)
 
 
-@pytest.mark.parametrize('changeover', [False, True])
 @pytest.mark.parametrize('existing_hvac', [False, True])
-def test_only_the_thermostat_changes_and_only_with_the_windows_open(existing_hvac, changeover):
+def test_only_the_thermostat_changes_and_only_with_the_windows_open(existing_hvac):
     # In every HVAC mode and ventilation control, on the design days and without occupants, the option changes nothing
     # but the thermostat of HVAC mode 2 in the timesteps with the windows open, which gets no setpoints: accim leaves
-    # there those of the timestep before, and the changeover, the heating one
-    erl = _zone(existing_hvac, changeover)
+    # there those of the timestep before
+    erl = _zone(existing_hvac)
     cases = itertools.product(
         (22.0, 24.9, 25.0, 25.1, 27.0, 27.9, 28.0, 28.1),   # the operative temperature, around VST and ACST
         (5.0, 20.0, 24.9, 27.5, 30.0),                      # the outdoor air: below its minimum, cooler, warmer
@@ -133,7 +122,7 @@ def test_only_the_thermostat_changes_and_only_with_the_windows_open(existing_hva
                          design_day=design_day)
         before, after = _timestep(erl, operative, outdoor, **arguments)
         if mode == 2 and before[3] > 0:
-            assert before[:2] == ((100.0, KEPT[1]) if changeover else KEPT), (operative, outdoor, arguments)
+            assert before[:2] == KEPT, (operative, outdoor, arguments)
             assert after == (*OFF, *before[2:]), (operative, outdoor, arguments)
             opened.add(before[2:])
         else:
@@ -149,9 +138,9 @@ def test_only_the_thermostat_changes_and_only_with_the_windows_open(existing_hva
 def test_the_input_that_is_edited_to_0_leaves_the_programs_of_accim():
     # The arguments can be changed in the programs SetInputData_<zone> of an output IDF: with 0 the program of the
     # option, which the model keeps, does nothing
-    for existing_hvac, changeover in itertools.product((False, True), repeat=2):
-        before, after = _timestep(_zone(existing_hvac, changeover), 27.0, 20.0, value=0.0)
-        assert after == before == ((100.0 if changeover else KEPT[0]), KEPT[1], STEP, 0.4)
+    for existing_hvac in (False, True):
+        before, after = _timestep(_zone(existing_hvac), 27.0, 20.0, value=0.0)
+        assert after == before == (*KEPT, STEP, 0.4)
 
 
 def test_the_coil_does_not_start_with_the_windows_open():
@@ -189,14 +178,13 @@ def test_the_coil_does_not_start_with_the_windows_open():
     assert with_option == [(False, False, 28.6)] + [(True, False, 100.0)] * 6
 
 
-@pytest.mark.parametrize('changeover', [False, True])
 @pytest.mark.parametrize('existing_hvac', [False, True])
-def test_the_windows_that_an_opening_factor_of_0_shuts_are_closed_windows(existing_hvac, changeover):
+def test_the_windows_that_an_opening_factor_of_0_shuts_are_closed_windows(existing_hvac):
     # With ventilation controls 2 and 3 and a minimum opening factor of 0, the windows that the program of the zone has
     # open are shut when the outdoor air is 6 K cooler than the zone or more (SetMyVOF_<window>): in those timesteps
     # the zone has its setpoints, both of them, or it would have neither windows nor HVAC system
     def run(operative, outdoor, control, minimum_factor=0.0, occupants=2.0):
-        erl = _zone(existing_hvac, changeover, opening_factor=True)
+        erl = _zone(existing_hvac, opening_factor=True)
         return _timestep(erl, operative, outdoor, control=control, minimum_factor=minimum_factor, occupants=occupants,
                          narrowest_difference=1.0)[1]
 
@@ -212,24 +200,6 @@ def test_the_windows_that_an_opening_factor_of_0_shuts_are_closed_windows(existi
     # With ventilation controls 0 and 1 the windows open fully, whatever the difference
     for control in (0.0, 1.0):
         assert run(26.5, 19.5, control) == (*OFF, STEP, 1.0)
-
-
-def test_the_option_with_a_changeover():
-    # A changeover opens the windows although the coil cooled in the timestep before: with the option there is no
-    # heating setpoint either, and the state of the changeover is as without it
-    with_option, without = _zone(changeover=True), _zone(changeover=True)
-    rows = [(28.2, 26.0, 800.0), (28.4, 26.0, 0.0), (28.3, 26.0, 0.0), (27.9, 26.0, 0.0), (28.1, 26.0, 0.0),
-            (28.0, 20.0, 800.0), (24.9, 20.0, 0.0), (26.0, 20.0, 0.0)]
-    opened = []
-    for operative, outdoor, cooling in rows:
-        before, after = _timestep(with_option, operative, outdoor, cooling=cooling)
-        assert before == _timestep_without(without, operative, outdoor, cooling=cooling)
-        assert before[:2] == ((100.0, KEPT[1]) if before[3] > 0 else (ACST, AHST))
-        assert after == ((*OFF, STEP, 0.4) if before[3] > 0 else before)
-        for name in ch.STATE:
-            assert with_option.get(f'{name}_Z') == without.get(f'{name}_Z')
-        opened.append(after[3] > 0)
-    assert opened == [True, True, True, True, False, False, False, True]
 
 
 def test_the_box_of_the_graphical_user_interface(tmp_path):
@@ -338,38 +308,6 @@ def test_modify_accis_gives_the_option_to_the_zones_and_takes_it_away(tmp_path):
 
 
 @needs_idd
-def test_the_option_and_the_changeover_in_the_same_model(tmp_path):
-    from accim.sim.accis import modify_accis
-
-    # Whichever comes first, or both in a call: the same programs, those of the changeover and that of the option
-    given = dict(changeover_temp_diff=2), dict(hvac_off_with_windows_open=True)
-    found = []
-    for number, calls in enumerate(([*given], [*reversed(given)], [{**given[0], **given[1]}])):
-        folder = tmp_path / str(number)
-        folder.mkdir()
-        idf = _model(folder, script_type='vrf_mm')
-        modify_accis(idf, hvac_mode=2, ventilation_control=2)
-        for call in calls:
-            modify_accis(idf, **call)
-        found.append(_programs(idf))
-        assert ch.has_changeover(idf) and off.has_hvac_off(idf)
-    first = found[0]
-    for programs in found:
-        for zone in ZONES:
-            windows = _windows(first, zone)
-            assert programs[f'ApplyAST_{zone}'] == ch.zone_program_lines(zone)
-            assert programs[f'ApplyHVACoff_{zone}'] == off.program_lines(zone, windows)
-            assert programs[f'RunACCIS_{zone}'] == first[f'RunACCIS_{zone}']
-            assert sorted(programs[f'SetInputData_{zone}']) == sorted(first[f'SetInputData_{zone}'])
-        assert {name: lines for name, lines in programs.items() if not name.startswith('SetInputData_')} == {
-            name: lines for name, lines in first.items() if not name.startswith('SetInputData_')}
-    # Without the option, the changeover stays
-    modify_accis(idf, hvac_off_with_windows_open=False)
-    assert ch.has_changeover(idf) and not off.has_hvac_off(idf)
-    assert _programs(idf)[f'ApplyAST_{ZONES[0]}'] == ch.zone_program_lines(ZONES[0])
-
-
-@needs_idd
 def test_the_option_is_of_mixed_mode_and_of_this_version(tmp_path, monkeypatch):
     from accim.sim import accis
 
@@ -448,7 +386,7 @@ def test_addaccis_writes_the_option_in_its_output_idfs(tmp_path, monkeypatch):
     assert not off.has_hvac_off(idf) and 'HVACoff' not in str(_objects(idf))
     assert _objects(run('false', hvac_off_with_windows_open=False)[1]) == _objects(idf)
     # In all the zones, in one, and in all but one; the name of the output IDF does not have it, as it does not have
-    # the changeover
+    # mixed_mode_control
     for folder, given, zones in (
             ('all', dict(hvac_off_with_windows_open=True), ZONES),
             ('one', dict(zone_arguments={'Block1:Zone1': {'hvac_off_with_windows_open': True}}), ZONES[:1]),
@@ -461,13 +399,6 @@ def test_addaccis_writes_the_option_in_its_output_idfs(tmp_path, monkeypatch):
             f'SetInputData_{zone}' for zone in zones} and set(found) == set(expected), folder
         for zone in zones:
             assert sorted(found[f'SetInputData_{zone}']) == sorted(expected[f'SetInputData_{zone}'])
-    # With the changeover too (the golden master has it with the existing HVAC systems: b28)
-    _, idf = run('both', hvac_off_with_windows_open=True, changeover_temp_diff=2)
-    assert ch.has_changeover(idf) and off.has_hvac_off(idf)
-    programs = _programs(idf)
-    for zone in ZONES:
-        assert programs[f'ApplyAST_{zone}'] == ch.zone_program_lines(zone)
-        assert programs[f'ApplyHVACoff_{zone}'] == off.program_lines(zone, _windows(programs, zone))
 
     # It needs mixed mode and the adaptive setpoints, before anything is written
     folder = tmp_path / 'wrong'
@@ -538,7 +469,7 @@ def test_the_option_in_energyplus(tmp_path):
     # and ventilation control 0; the hours of its two zones together): in the model of accim, the coils heat with the
     # windows open in 5.8 h and cool in 0.3 h; with the option, in none, and its results are those of the rule off of
     # tools/mixed_mode_rules.py (the same option as that script writes it, with which it was measured in a year), in
-    # every column and row. With the changeover (2 K) too, they are those of the rule chg2
+    # every column and row.
     from accim.sim.accis import load_idf, modify_accis
 
     rules = _study()
@@ -550,9 +481,7 @@ def test_the_option_in_energyplus(tmp_path):
     rules.add_timestep_outputs(model)
     zones = rules.mixed_mode_zones(model)
     _save(model, tmp_path / 'base.idf')
-    option, changeover = dict(hvac_off_with_windows_open=True), dict(changeover_temp_diff=2)
-    models = dict(stock={}, option=option, off=dict(thermostat='off'), option_changeover={**option, **changeover},
-                  chg2=dict(thermostat='off', changeover=2.0))
+    models = dict(stock={}, option=dict(hvac_off_with_windows_open=True), off=dict(thermostat='off'))
     for name, arguments in models.items():
         model = load_idf(tmp_path / 'base.idf')
         if 'thermostat' in arguments:
@@ -562,18 +491,16 @@ def test_the_option_in_energyplus(tmp_path):
         _save(model, tmp_path / f'{name}.idf')
     _run(tmp_path, models)
     frames = {name: pd.read_csv(tmp_path / name / 'run.csv') for name in models}
-    for package, script in (('option', 'off'), ('option_changeover', 'chg2')):
-        common = [column for column in frames[package].columns if column != 'Date/Time']
-        assert len(common) > 100 and set(common) <= set(frames[script].columns)
-        for column in common:
-            assert np.array_equal(frames[package][column].to_numpy(dtype=float),
-                                  frames[script][column].to_numpy(dtype=float), equal_nan=True), (package, column)
+    common = [column for column in frames['option'].columns if column != 'Date/Time']
+    assert len(common) > 100 and set(common) <= set(frames['off'].columns)
+    for column in common:
+        assert np.array_equal(frames['option'][column].to_numpy(dtype=float),
+                              frames['off'][column].to_numpy(dtype=float), equal_nan=True), column
     rows = {name: rules.indicators(tmp_path / name / 'run.csv', zones, 6) for name in models}
     heating, cooling = 'Windows open and heating (h)', 'Windows open and cooling (h)'
     assert rows['stock'][heating] > 3 and rows['stock'][cooling] > 0
-    for name in ('option', 'option_changeover'):
-        assert rows[name][heating] == rows[name][cooling] == 0
-        assert rows[name]['Windows open (h)'] > rows['stock']['Windows open (h)']
+    assert rows['option'][heating] == rows['option'][cooling] == 0
+    assert rows['option']['Windows open (h)'] > rows['stock']['Windows open (h)']
     # What it costs: the zones cool below the heating setpoint before their windows close, 4.2 h instead of 1 h (by
     # 1.2 K at most, instead of 0.5 K), with 4.8 h of heating instead of 8.2 h
     assert rows['option']['Heating (h)'] < rows['stock']['Heating (h)'] - 1

@@ -61,8 +61,9 @@ class InputVariable:
         with the EMS code of the custom model have (:mod:`accim.sim.ems.outdoor_metric`).
     :ivar optional: True for the inputs that SetInputData_<zone> only has if they are given (the minimum of the heating
         setpoint and the maximum cooling setpoint, :mod:`accim.sim.ems.setpoint_limits`, the limiter of the drift of
-        the setpoints, :mod:`accim.sim.ems.drift_limiter`, and, in mixed mode, the changeover from the cooling to the
-        windows, :mod:`accim.sim.ems.changeover`, and the HVAC system off while the windows are open,
+        the setpoints, :mod:`accim.sim.ems.drift_limiter`, and, in mixed mode, what decides when the windows
+        take over from the HVAC system, :mod:`accim.sim.ems.mixed_mode_control`, and the HVAC system off while the
+        windows are open,
         :mod:`accim.sim.ems.hvac_off`); their default is None.
     :ivar static_only: True for the inputs of the static setpoints of the comfort standards whose standard does not
         give them (JPN Aqilah 2025, :mod:`accim.sim.ems.static_setpoints`; also those of INT Sun2026 SET in the
@@ -122,8 +123,9 @@ INPUT_VARIABLES = (
     InputVariable('MaxTempDiffVOF', 'opening_factor_max_temp_diff', 6, mixed_mode_only=True),
     InputVariable('MinTempDiffVOF', 'opening_factor_min_temp_diff', 1, mixed_mode_only=True),
     InputVariable('MultiplierVOF', 'min_opening_factor', 0.25, mixed_mode_only=True),
-    # The changeover from the cooling to the windows in mixed mode (accim.sim.ems.changeover): only the zones with
-    # changeover_temp_diff have them
+    # What decides when the windows take over from the HVAC system in mixed mode (accim.sim.ems.mixed_mode_control):
+    # only the zones with 'rule' (1) or 'trial_and_lock' (2) have it, and only the latter, its parameters
+    InputVariable('MixedModeCtrl', 'mixed_mode_control', None, optional=True),
     InputVariable('ChangeoverTempDiff', 'changeover_temp_diff', None, optional=True),
     InputVariable('ChangeoverLockTime', 'changeover_lock_time', None, optional=True),
     InputVariable('ChangeoverTrialTime', 'changeover_trial_time', None, optional=True),
@@ -150,21 +152,23 @@ def input_values(arguments: Mapping) -> Dict[str, Any]:
     the comfort standard (:func:`accim.sim.ems.standard_lines.own_metric_inputs`). The inputs of the limiter of the
     drift of the setpoints are only those of a ``drift_mode`` given, with the defaults of the arguments not given
     (:func:`accim.sim.ems.drift_limiter.drift_inputs`), and so are those of the changeover from the cooling to the
-    windows, with ``changeover_temp_diff`` (:func:`accim.sim.ems.changeover.changeover_inputs`). The input of
+    windows, with ``mixed_mode_control='trial_and_lock'`` (:func:`accim.sim.ems.mixed_mode_control.control_inputs`,
+    also the input of ``mixed_mode_control``, which a zone with 'default' does not have). The input of
     ``hvac_off_with_windows_open`` is 1 if it is True, and is left out if it is False
     (:mod:`accim.sim.ems.hvac_off`).
 
     :param arguments: The arguments, ``{'comfort_standard': 1, 'setpoint_tolerance': 0.1...}``.
     :return: The values, ``{'ComfStand': 1, 'ACSTtol': -0.1, 'AHSTtol': 0.1...}``.
     """
-    from accim.sim.ems.changeover import INPUTS as CHANGEOVER_INPUTS, changeover_inputs
+    from accim.sim.ems.changeover import INPUTS as CHANGEOVER_INPUTS
     from accim.sim.ems.drift_limiter import INPUTS as DRIFT_INPUTS, drift_inputs
     from accim.sim.ems.hvac_off import INPUT as HVAC_OFF_INPUT, check_hvac_off
+    from accim.sim.ems.mixed_mode_control import INPUT as CONTROL_INPUT, control_inputs
 
     values = {}
     for item in INPUT_VARIABLES:
         value = arguments.get(item.argument)
-        if value is None or item.variable in DRIFT_INPUTS or item.variable in CHANGEOVER_INPUTS:
+        if value is None or item.variable in (*DRIFT_INPUTS, *CHANGEOVER_INPUTS, CONTROL_INPUT):
             continue
         if item.variable == 'ACSTtol':
             value = -value
@@ -179,7 +183,7 @@ def input_values(arguments: Mapping) -> Dict[str, Any]:
             value = 1
         values[item.variable] = value
     values.update(drift_inputs(arguments))
-    values.update(changeover_inputs(arguments))
+    values.update(control_inputs(arguments))
     # The zones of a comfort standard with its own outdoor metric have it: those defined by their data
     # (accim.sim.standards), and IND IMAC R 7DRM (9), whose 7-day running mean the EMS calculates
     from accim.sim.ems.standard_lines import own_metric_inputs

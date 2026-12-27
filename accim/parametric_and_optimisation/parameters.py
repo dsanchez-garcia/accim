@@ -2424,10 +2424,9 @@ class InitialTRmIn:
 
 
 class ChangeoverTempDiff:
-    """OO wrapper for the ACCIS parameter ``changeover_temp_diff``: the difference between the temperatures of a zone
-    and of the outdoor air from which its windows take over from its cooling coil (K, 0 or more), which gives the
-    changeover to the zones without it, of the changeover from the cooling to the windows of mixed mode (the input
-    ``ChangeoverTempDiff``) of all the zones.
+    """OO wrapper for the ACCIS parameter ``changeover_temp_diff``: how much cooler than the ventilation setpoint of a
+    zone the outdoor air must be for a changeover from the cooling to the windows to be tried (K, 0 or more; 2 by
+    default), of ``mixed_mode_control`` 2, the trial and lock (the input ``ChangeoverTempDiff``), of all the zones.
 
     Usage
     -----
@@ -2481,8 +2480,8 @@ class ChangeoverTempDiff:
 
 class ChangeoverLockTime:
     """OO wrapper for the ACCIS parameter ``changeover_lock_time``: the time without another changeover after the
-    windows fail to keep a zone below its cooling setpoint (minutes; 0 for none; 60 by default), of the changeover from
-    the cooling to the windows of mixed mode (the input ``ChangeoverLockTime``) of all the zones.
+    windows fail to keep a zone cool, or its coil to lower it to its ventilation setpoint (minutes; 0 for none; 60 by
+    default), of ``mixed_mode_control`` 2, the trial and lock (the input ``ChangeoverLockTime``), of all the zones.
 
     Usage
     -----
@@ -2536,8 +2535,8 @@ class ChangeoverLockTime:
 
 class ChangeoverTrialTime:
     """OO wrapper for the ACCIS parameter ``changeover_trial_time``: the time of the trial of a changeover, in which
-    the windows stay open with the zone up to the tolerance above its cooling setpoint (minutes; 20 by default), of the
-    changeover from the cooling to the windows of mixed mode (the input ``ChangeoverTrialTime``) of all the zones.
+    the windows stay open with the zone up to the tolerance above or below its ventilation setpoint (minutes; 20 by
+    default), of ``mixed_mode_control`` 2, the trial and lock (the input ``ChangeoverTrialTime``), of all the zones.
 
     Usage
     -----
@@ -2590,9 +2589,9 @@ class ChangeoverTrialTime:
 
 
 class ChangeoverTrialTolerance:
-    """OO wrapper for the ACCIS parameter ``changeover_trial_tolerance``: how far above its cooling setpoint a zone can
-    be for a changeover to be tried, and during its trial (K; 0.5 by default), of the changeover from the cooling to
-    the windows of mixed mode (the input ``ChangeoverTrialTol``) of all the zones.
+    """OO wrapper for the ACCIS parameter ``changeover_trial_tolerance``: how far above or below its ventilation
+    setpoint a zone can be during the trial of a changeover (K; 0.5 by default), of ``mixed_mode_control`` 2, the
+    trial and lock (the input ``ChangeoverTrialTol``), of all the zones.
 
     Usage
     -----
@@ -2646,8 +2645,8 @@ class ChangeoverTrialTolerance:
 
 class ChangeoverMaxAirChanges:
     """OO wrapper for the ACCIS parameter ``changeover_max_air_changes``: the air changes per hour of outdoor air that
-    must be able to take the load of the coil for a changeover to be tried (0, the default, for no condition), of the
-    changeover from the cooling to the windows of mixed mode (the input ``ChangeoverMaxACH``) of all the zones.
+    must be able to take the load of the coil for a changeover to be tried (0, the default, for no condition), of
+    ``mixed_mode_control`` 2, the trial and lock (the input ``ChangeoverMaxACH``), of all the zones.
 
     Usage
     -----
@@ -2697,6 +2696,62 @@ class ChangeoverMaxAirChanges:
         ChangeoverMaxAirChanges().modify(idf, 10)
         """
         param_accis.modify_ChangeoverMaxACH(idf, value)
+
+
+class MixedModeControl:
+    """OO wrapper for the ACCIS parameter ``mixed_mode_control``: what decides when the windows of a zone take over from
+    its HVAC system in mixed mode (the input ``MixedModeCtrl``, :mod:`accim.sim.ems.mixed_mode_control`) of all the
+    zones: 0, the programs of always ('default'); 1, the rule ('rule'); 2, the trial and lock ('trial_and_lock'), the
+    only one with the parameters ``changeover_...``.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = MixedModeControl()
+    p.modify(idf, 1)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        MixedModeControl().name
+        'mixed_mode_control'
+        """
+        self.name = 'mixed_mode_control'
+
+    def modify(self, idf, value):
+        """Apply parameter ``mixed_mode_control`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS of this version of accim, in mixed mode.
+        value : int
+            0, 1 or 2 (or its name), written by ``param_accis.modify_MixedModeCtrl``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        MixedModeControl().modify(idf, 1)
+        """
+        param_accis.modify_MixedModeCtrl(idf, value)
 
 
 class HVACOffWithWindowsOpen:

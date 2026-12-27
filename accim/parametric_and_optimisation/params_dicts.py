@@ -90,7 +90,9 @@ accim_predef_model_params = {
     'delta_cool': param_accis.modify_DeltaCool,
     'delta_heat': param_accis.modify_DeltaHeat,
     'initial_T_rm_in': param_accis.modify_InitTrmIn,
-    # The changeover from the cooling to the windows of mixed mode (accim.sim.ems.changeover, 2026-12-23)
+    # What decides when the windows take over from the HVAC system in mixed mode (accim.sim.ems.mixed_mode_control,
+    # 2026-12-27), and the arguments of its mode 2, the trial and lock (accim.sim.ems.changeover)
+    'mixed_mode_control': param_accis.modify_MixedModeCtrl,
     'changeover_temp_diff': param_accis.modify_ChangeoverTempDiff,
     'changeover_lock_time': param_accis.modify_ChangeoverLockTime,
     'changeover_trial_time': param_accis.modify_ChangeoverTrialTime,
@@ -127,7 +129,9 @@ accim_custom_model_params = {
     'delta_cool': param_accis.modify_DeltaCool,
     'delta_heat': param_accis.modify_DeltaHeat,
     'initial_T_rm_in': param_accis.modify_InitTrmIn,
-    # The changeover from the cooling to the windows of mixed mode (accim.sim.ems.changeover, 2026-12-23)
+    # What decides when the windows take over from the HVAC system in mixed mode (accim.sim.ems.mixed_mode_control,
+    # 2026-12-27), and the arguments of its mode 2, the trial and lock (accim.sim.ems.changeover)
+    'mixed_mode_control': param_accis.modify_MixedModeCtrl,
     'changeover_temp_diff': param_accis.modify_ChangeoverTempDiff,
     'changeover_lock_time': param_accis.modify_ChangeoverLockTime,
     'changeover_trial_time': param_accis.modify_ChangeoverTrialTime,
@@ -212,6 +216,7 @@ hook_accis_params = {name: accim_predef_model_params[name] for name in (
     'delta_cool',
     'delta_heat',
     'initial_T_rm_in',
+    'mixed_mode_control',
     'changeover_temp_diff',
     'changeover_lock_time',
     'changeover_trial_time',

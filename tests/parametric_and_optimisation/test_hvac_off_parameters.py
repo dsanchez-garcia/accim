@@ -82,9 +82,9 @@ def test_the_modifier_of_the_option(tmp_path):
     # 0 takes it away: the programs are those of the model without it
     param_accis.modify_HVACoffVent(idf, 0)
     assert _programs(idf) == stock and not ho.has_hvac_off(idf) and set(_inputs(idf).values()) == {None}
-    # The wrapper class calls it, and it goes with the changeover, given before or after it
+    # The wrapper class calls it, and its input stays with another mode, given before or after it
     parameters.HVACOffWithWindowsOpen().modify(idf, True)
-    param_accis.modify_ChangeoverTempDiff(idf, 2)
+    param_accis.modify_MixedModeCtrl(idf, 1)
     both = _programs(idf)
     assert set(_inputs(idf).values()) == {1}
     param_accis.modify_HVACoffVent(idf, False)

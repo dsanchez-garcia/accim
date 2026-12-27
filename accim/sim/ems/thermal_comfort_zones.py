@@ -2,13 +2,13 @@
 # Copyright (C) 2021-2026 Daniel Sánchez-García
 # Distributed under the GNU General Public License v3 or later.
 
-"""The zones that a thermal comfort (Fanger) thermostat controls, in which two options of mixed mode of the ACCIS do
+"""The zones that a thermal comfort (Fanger) thermostat controls, in which two arguments of mixed mode of the ACCIS do
 not act, so accim refuses them there (decided by the author on 2026-12-26; ``notes/decisions.md``).
 
-``hvac_off_with_windows_open`` (:mod:`accim.sim.ems.hvac_off`) and the changeover from the cooling to the windows
-(``changeover_temp_diff``, :mod:`accim.sim.ems.changeover`) act through the setpoint temperatures of a zone: while its
-windows are open, the EMS gives -100 and 100 °C to the schedules of the heating and cooling setpoints of its
-thermostat (the first one), or 100 °C to that of the cooling setpoint (the changeover). A thermal comfort thermostat
+``hvac_off_with_windows_open`` (:mod:`accim.sim.ems.hvac_off`) and the modes 'rule' and 'trial_and_lock' of
+``mixed_mode_control`` (:mod:`accim.sim.ems.mixed_mode_control`, called an option too below) act through the setpoint
+temperatures of a zone: while its windows are open, the EMS gives -100 and 100 °C to the schedules of the heating and
+cooling setpoints of its thermostat. A thermal comfort thermostat
 (``ZoneControl:Thermostat:ThermalComfort``, whose setpoints are values of the PMV of Fanger) controls its zone
 instead of the temperature thermostat while its control type schedule is not 0: the schedules get those values,
 nothing follows them, and the HVAC system goes on heating and cooling with the windows open. Until 2026-12-26 only
@@ -20,7 +20,7 @@ Since then, the same ``ValueError``, before anything of the model changes:
 
 - to give one of the options to a zone with a thermal comfort thermostat (:func:`check_options`):
   :func:`accim.sim.accis.modify_accis`; the modifiers of the parametric module (``modify_HVACoffVent`` and
-  ``modify_ChangeoverTempDiff``, and :func:`check_parameters` when the parameters of a study are set); and
+  ``modify_MixedModeCtrl``, and :func:`check_parameters` when the parameters of a study are set); and
   :class:`accim.sim.accis.AddAccis`, for the zones that keep such a thermostat once the ACCIS is added (with the
   existing HVAC systems and ``existing_hvac_operative_temperature_control=True``, the default, the ACCIS removes those
   of the occupied zones, which then follow its setpoints, so the options work there);
@@ -33,15 +33,15 @@ Since then, the same ``ValueError``, before anything of the model changes:
 
 What is refused is the request: a call that gives an option to a zone that has it already, with its thermal comfort
 thermostat (a model written by hand, or by accim before that day), is refused too; one that takes the option away
-(``hvac_off_with_windows_open=False``, or ``changeover_temp_diff=False``), or that does not name it, is not.
+(``hvac_off_with_windows_open=False``, or ``mixed_mode_control='default'``), or that does not name it, is not.
 
 A zone has such a thermostat if a ``ZoneControl:Thermostat:ThermalComfort`` object names it, or a ZoneList with it.
 One whose control type schedule is a ``Schedule:Constant`` object of 0 controls nothing at any time and is not
 counted; with any other schedule it is, since it controls its zone whenever the schedule is not 0, and accim does not
 read the values of the schedules. The zones of the ACCIS are found by the key of their EMS sensor ``<zone>_OpT``.
 Only these functions look: the building blocks that they use (:func:`accim.sim.ems.hvac_off.set_hvac_off_input`,
-:func:`accim.sim.ems.changeover.set_changeover_code`, :func:`accim.sim.build.add_accis_objects`...) write what they
-are given.
+:func:`accim.sim.ems.mixed_mode_control.set_mixed_mode_control_code`, :func:`accim.sim.build.add_accis_objects`...)
+write what they are given.
 
 The setpoints based on the PMV have a mixed mode of their own, with neither heating nor cooling while the windows
 are open and with a changeover (:mod:`accim.sim.pmv_mixed_mode`), for the models without the ACCIS in mixed mode.
@@ -68,10 +68,13 @@ __all__ = [
 
 THERMAL_COMFORT_THERMOSTAT = 'ZoneControl:Thermostat:ThermalComfort'
 #: The arguments of the two options, with the input of each one in the programs SetInputData_<zone>
-OPTIONS = {'hvac_off_with_windows_open': 'HVACoffVent', 'changeover_temp_diff': 'ChangeoverTempDiff'}
+OPTIONS = {'hvac_off_with_windows_open': 'HVACoffVent', 'mixed_mode_control': 'MixedModeCtrl'}
 
-#: What the HVAC system of a zone would go on doing with its windows open, by option
-_STILL = {'hvac_off_with_windows_open': 'heating and cooling', 'changeover_temp_diff': 'cooling'}
+#: What the HVAC system of a zone would go on doing with its windows open
+_STILL = 'heating and cooling'
+#: How modify_accis takes each one away
+_WITHOUT = {'hvac_off_with_windows_open': 'hvac_off_with_windows_open=False',
+            'mixed_mode_control': "mixed_mode_control='default'"}
 _OWN_MIXED_MODE = ('The setpoints based on the PMV have a mixed mode of their own, with neither heating nor cooling '
                    'while the windows are open and with a changeover, for the models without the ACCIS in mixed mode '
                    '(mixed_mode=True and changeover_temp_diff of accim.sim.apmv.apply_pmv_setpoints and the others).')
@@ -215,13 +218,12 @@ def check_options(idf, given: Mapping[str, Iterable[str]], where: str = '',
     zones = list(dict.fromkeys(zone for controlled in refused.values() for zone in controlled))
     names = list(dict.fromkeys(name for controlled in refused.values() for found in controlled.values()
                                for name in found))
-    still = _STILL['hvac_off_with_windows_open' if 'hvac_off_with_windows_open' in refused else next(iter(refused))]
     it = 'them' if len(refused) > 1 else 'it'
     raise ValueError(
         f"{' and '.join(refused)} need{'' if len(refused) > 1 else 's'} the setpoint temperatures of the ACCIS in "
         f"control of the zones that get {it}: the zones {_shown(zones)}{f' of {where}' if where else ''} have thermal "
         f"comfort (Fanger) thermostats ({_shown(names)}), which control them with setpoints of the PMV and do not "
-        f"follow those temperatures, so their HVAC systems would go on {still} with the windows open. "
+        f"follow those temperatures, so their HVAC systems would go on {_STILL} with the windows open. "
         f"{(_ZONE_ADVICE if advice is None else advice).format(it=it)} {_OWN_MIXED_MODE}")
 
 
@@ -234,9 +236,9 @@ def _is_on(value: Any) -> bool:
 
 def zones_with_options(idf) -> Dict[str, List[str]]:
     """The zones of the ACCIS of a model (by their names in the EMS objects) that have each option in their inputs
-    (the programs SetInputData_<zone>): ``HVACoffVent`` = 1 and ``ChangeoverTempDiff``, by the argument of the option.
-    The names of the inputs are read in any case, as the EMS reads them. The options that no zone has are left out (so
-    it is empty for a model without them, or without the ACCIS)."""
+    (the programs SetInputData_<zone>): ``HVACoffVent`` = 1 and ``MixedModeCtrl`` other than 0, by the argument of the
+    option. The names of the inputs are read in any case, as the EMS reads them. The options that no zone has are left
+    out (so it is empty for a model without them, or without the ACCIS)."""
     from accim.sim.ems.inputs import input_programs, read_inputs
 
     found: Dict[str, List[str]] = {}
@@ -244,8 +246,8 @@ def zones_with_options(idf) -> Dict[str, List[str]]:
         inputs = {str(name).upper(): value for name, value in read_inputs(program).items()}
         if _is_on(inputs.get(OPTIONS['hvac_off_with_windows_open'].upper(), 0)):
             found.setdefault('hvac_off_with_windows_open', []).append(zone)
-        if OPTIONS['changeover_temp_diff'].upper() in inputs:
-            found.setdefault('changeover_temp_diff', []).append(zone)
+        if inputs.get(OPTIONS['mixed_mode_control'].upper(), 0) != 0:
+            found.setdefault('mixed_mode_control', []).append(zone)
     return found
 
 
@@ -272,22 +274,20 @@ def check_thermostats(idf, what: str, zones: Optional[Iterable[str]] = None, whe
     if not found:
         return
     listed = ' and '.join(f'{argument} (the zones {_shown(names)})' for argument, names in found.items())
-    still = _STILL['hvac_off_with_windows_open' if 'hvac_off_with_windows_open' in found else next(iter(found))]
     raise ValueError(
         f"The model{f' {where}' if where else ''} has {listed} of the ACCIS, which act"
         f"{'' if len(found) > 1 else 's'} through its setpoint temperatures: the thermal comfort (Fanger) thermostats "
         f"of {what} control their zones with setpoints of the PMV and do not follow those temperatures, so their HVAC "
-        f"systems would go on {still} with the windows open. Take {' and '.join(found)} away first "
-        f"(accim.sim.accis.modify_accis with {' and '.join(f'{argument}=False' for argument in found)}). "
+        f"systems would go on {_STILL} with the windows open. Take {' and '.join(found)} away first "
+        f"(accim.sim.accis.modify_accis with {' and '.join(_WITHOUT[argument] for argument in found)}). "
         f"{_OWN_MIXED_MODE}")
 
 
 def check_parameters(buildings: Iterable[Any], parameters: Mapping[str, Any]) -> None:
     """Look at the parameters of a study of the parametric module when they are set, so that an option that a model
-    cannot take is found then and not in the first simulation that writes it: ``hvac_off_with_windows_open`` with a
-    value other than 0 among its options (or in its range), and ``changeover_temp_diff``, whose every value gives the
-    changeover, in a model whose zones of the ACCIS have thermal comfort thermostats. Their modifiers write them in
-    all the zones.
+    cannot take is found then and not in the first simulation that writes it: ``hvac_off_with_windows_open`` and
+    ``mixed_mode_control`` with a value other than 0 among their options (or in their range), in a model whose zones
+    of the ACCIS have thermal comfort thermostats. Their modifiers write them in all the zones.
 
     :param buildings: The models of the study (what is not a model is left out: a study can be planned without
         them).
@@ -299,8 +299,6 @@ def check_parameters(buildings: Iterable[Any], parameters: Mapping[str, Any]) ->
     def gives(name: str) -> bool:
         if name not in parameters:
             return False
-        if name == 'changeover_temp_diff':
-            return True
         values = parameters[name]
         values = list(values) if isinstance(values, (list, tuple)) else [values]
         return any(isinstance(value, (bool, numbers.Real)) and value != 0 for value in values)

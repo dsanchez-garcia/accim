@@ -36,17 +36,16 @@ The candidates change one of three things, or several:
   difference between the temperatures: what the windows have to give to replace the coil).
 
 ``stock`` is the model as accim writes it, and ``present`` is the present rule written again by this script, as the
-candidates are: their results must be the same, which is the check of the script. The rules ``accim_chg2``,
-``accim_chg2_lock18`` and ``accim_chg2_ach10`` are not of the script: they are the changeover that accim has since
-2026-12-23 (``accim.sim.ems.changeover``; ``modify_accis(model, changeover_temp_diff=2)``...), whose results must be
-those of ``ncchg2``, ``ncchg2_lock18`` and ``ncchg2_ach10`` at six timesteps per hour: in the zones with it, accim
-stops the cooling while the windows are open, and leaves the heating as it is. ``accim_off`` and ``accim_off_chg2``
-are neither: they are the option of accim of 2026-12-24 with neither heating nor cooling while the windows are open
-(``accim.sim.ems.hvac_off``; ``modify_accis(model, hvac_off_with_windows_open=True)``), alone and with that changeover,
-whose results must be those of ``off`` and ``chg2``. (With the windows that an opening factor of 0 shuts, those of
-ventilation controls 2 and 3 with a minimum opening factor of 0 when the outdoor air is much cooler than the zone,
-accim tries no changeover and the zone has the setpoints that these options take away while the windows are open, which
-the rules of this script do not do: its models have a minimum opening factor of 0.25.)
+candidates are: their results must be the same, which is the check of the script. The rules ``accim_off``,
+``accim_rule`` and ``accim_trial`` are not of the script but of accim. The first one is its option with neither heating
+nor cooling while the windows are open (``accim.sim.ems.hvac_off``; ``modify_accis(model,
+hvac_off_with_windows_open=True)``), whose results must be those of ``off``. (With the windows that an opening factor
+of 0 shuts, those of ventilation controls 2 and 3 with a minimum opening factor of 0 when the outdoor air is much
+cooler than the zone, accim gives the zone its setpoints back, which the rules of this script do not do: its models
+have a minimum opening factor of 0.25.) The other two are the modes 'rule' and 'trial_and_lock' of its argument
+``mixed_mode_control`` (``accim.sim.ems.mixed_mode_control``, since 2026-12-27), to compare them with the candidates:
+none of these is one of them. The changeover that accim had from 2026-12-23 to that day, tried at the cooling setpoint,
+is ``ncchg2`` (and ``chg2``, with neither heating nor cooling while the windows are open).
 
 The models are those of the cases of ``tools/indoor_adaptation_study.py`` (the validation study of block F), in mixed
 mode with the VRF systems of accim, HVAC mode 2 and ventilation control 2 (``--ventilation-control``), without a
@@ -92,7 +91,7 @@ RULES = {
     'chg2_ach20': {'thermostat': 'off', 'changeover': 2.0, 'ach': 20.0},
     'chg1_ach10': {'thermostat': 'off', 'changeover': 1.0, 'ach': 10.0},
     # The same, with the heating as in the present rule while the windows are open (no cooling only): the changeover
-    # of accim
+    # that accim had from 2026-12-23 to 2026-12-27
     'nocool': {'thermostat': 'no_cooling'},
     'ncchg05': {'thermostat': 'no_cooling', 'changeover': 0.5},
     'ncchg1': {'thermostat': 'no_cooling', 'changeover': 1.0},
@@ -101,15 +100,13 @@ RULES = {
     'ncchg2_lock18': {'thermostat': 'no_cooling', 'changeover': 2.0, 'lock': 18},
     'ncchg2_hyst10': {'thermostat': 'no_cooling', 'changeover': 2.0, 'hysteresis': 1.0},
     'ncchg2_ach10': {'thermostat': 'no_cooling', 'changeover': 2.0, 'ach': 10.0},
-    # The changeover of the package (accim.sim.ems.changeover, since 2026-12-23), which modify_accis writes: with its
-    # defaults it is ncchg2, with a lock of 180 minutes ncchg2_lock18, and with 10 air changes per hour ncchg2_ach10
-    'accim_chg2': {'package': {'changeover_temp_diff': 2.0}},
-    'accim_chg2_lock18': {'package': {'changeover_temp_diff': 2.0, 'changeover_lock_time': 180}},
-    'accim_chg2_ach10': {'package': {'changeover_temp_diff': 2.0, 'changeover_max_air_changes': 10.0}},
-    # Neither heating nor cooling while the windows are open, the other option of the package (accim.sim.ems.hvac_off,
-    # since 2026-12-24): alone it is off, and with the changeover, chg2
+    # The other modes of the package (mixed_mode_control, accim.sim.ems.mixed_mode_control, since 2026-12-27), which
+    # modify_accis writes: none of the rules of this script is one of them
+    'accim_rule': {'package': {'mixed_mode_control': 'rule'}},
+    'accim_trial': {'package': {'mixed_mode_control': 'trial_and_lock'}},
+    # Neither heating nor cooling while the windows are open, the option of the package (accim.sim.ems.hvac_off, since
+    # 2026-12-24): it is off
     'accim_off': {'package': {'hvac_off_with_windows_open': True}},
-    'accim_off_chg2': {'package': {'hvac_off_with_windows_open': True, 'changeover_temp_diff': 2.0}},
 }
 #: The defaults of a rule
 DEFAULTS = {'thermostat': 'keep', 'changeover': None, 'eps': 0.5, 'grace': 2, 'lock': 6, 'hysteresis': 0.0,

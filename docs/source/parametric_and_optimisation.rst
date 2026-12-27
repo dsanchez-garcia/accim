@@ -148,12 +148,14 @@ the object does to each model when it is created:
        0, none; 1, ``'rate'``, the recommended mode; 2, ``'window'``, an experimental one that keeps both
        setpoints around the recent temperature of the zone, with much more energy: section 4.2.7 of
        :doc:`4_detailed use`; as options), ``max_drift_rate``, ``alpha_indoor``,
-       ``delta_cool``, ``delta_heat`` and ``initial_T_rm_in``; and, in mixed mode, the changeover from the
-       cooling to the windows (section 4.2.8 of :doc:`4_detailed use`): ``changeover_temp_diff`` (K, which
-       gives it to the models without it), ``changeover_lock_time`` and ``changeover_trial_time`` (minutes),
-       ``changeover_trial_tolerance`` (K) and ``changeover_max_air_changes``, and
+       ``delta_cool``, ``delta_heat`` and ``initial_T_rm_in``; and, in mixed mode, what decides when the
+       windows open, ``mixed_mode_control`` (0, ``'default'``; 1, ``'rule'``; 2, ``'trial_and_lock'``: section
+       4.2.8 of :doc:`4_detailed use`; as options), with the parameters of its trial and lock,
+       ``changeover_temp_diff`` (K), ``changeover_lock_time`` and ``changeover_trial_time`` (minutes),
+       ``changeover_trial_tolerance`` (K) and ``changeover_max_air_changes``, which are a ``ValueError`` in a
+       study without a simulation with 2, and
        ``hvac_off_with_windows_open`` (1, neither heating nor cooling in a zone while its windows are open; 0,
-       without it: section 4.2.9; as options). Since 2026-12-26, ``changeover_temp_diff`` and
+       without it: section 4.2.9; as options). Since 2026-12-26, ``mixed_mode_control`` and
        ``hvac_off_with_windows_open`` with a value other than 0 are a ``ValueError``, when the parameters are
        set, for a model whose zones have thermal comfort (Fanger) thermostats, which do not follow the
        setpoint temperatures of the ACCIS through which both act (section 4.2.9)

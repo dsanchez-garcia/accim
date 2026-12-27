@@ -1007,8 +1007,8 @@ def apply_pmv_index_setpoints(
         is not a boolean, an argument of the mixed mode is not valid or ``changeover_temp_diff`` is given without
         ``mixed_mode=True``, the model has the setpoints of another index, or, with the aPMV and
         ``adaptive_coefficient_by='pmv_sign'``, a cooling setpoint is negative or a heating setpoint positive
-        (:func:`check_pmv_sign_setpoints`); or if a zone of the model has ``hvac_off_with_windows_open`` or the
-        changeover from the cooling to the windows of the ACCIS, which act through its setpoint temperatures
+        (:func:`check_pmv_sign_setpoints`); or if a zone of the model has ``hvac_off_with_windows_open``, or
+        ``mixed_mode_control`` 'rule' or 'trial_and_lock', of the ACCIS, which act through its setpoint temperatures
         (:mod:`accim.sim.ems.thermal_comfort_zones`). The model is not changed then.
     """
     pmv_index = get_pmv_index(index)
@@ -1060,7 +1060,7 @@ def apply_pmv_index_setpoints(
     # --- 3. ENSURE INFRASTRUCTURE ---
     # What names the thermostats that the thermal comfort ones replace, before anything changes
     _check_replaced_thermostats(building, _replaced_thermostats(building, unique_zones))
-    # ... and the zones of the ACCIS with hvac_off_with_windows_open or with its changeover, which act through its
+    # ... and the zones of the ACCIS with hvac_off_with_windows_open or mixed_mode_control, which act through its
     # setpoint temperatures: the thermal comfort thermostats of these setpoints do not follow them (decided by the
     # author on 2026-12-26; until then the setpoints replaced their thermostats without a word)
     from accim.sim.ems.thermal_comfort_zones import check_thermostats

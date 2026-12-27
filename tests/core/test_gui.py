@@ -837,11 +837,9 @@ def test_the_mixed_mode_of_the_pmv_setpoints_in_the_form(tmp_path):
 
     (tmp_path / 'model.idf').write_text('')
     # The fields of the tab are the arguments of the mixed mode (since 2026-12-24), with their defaults: those of the
-    # changeover, as in the tab of AddAccis but for the tolerance of its trial, which is on the scale of the index
+    # changeover, whose names are those of the trial and lock of the tab of AddAccis, with defaults of their own
     assert list(forms.PMV_MIXED_MODE_FIELDS) == list(mm.ARGUMENTS)
     assert list(forms.PMV_CHANGEOVER_FIELDS) == list(mm.CHANGEOVER_ARGUMENTS) == list(forms.CHANGEOVER_FIELDS)
-    assert [name for name in forms.CHANGEOVER_FIELDS
-            if forms.PMV_CHANGEOVER_FIELDS[name] != forms.CHANGEOVER_FIELDS[name]] == ['changeover_trial_tolerance']
     assert forms.APMV_DEFAULTS['mixed_mode'] is False and forms.APMV_DEFAULTS['changeover_temp_diff'] == ''
     assert mm.DEFAULTS['changeover_temp_diff'] is None
     for name in (*mm.ARGUMENTS, *mm.CHANGEOVER_ARGUMENTS[1:]):
@@ -2066,13 +2064,20 @@ def test_the_fields_follow_the_script_type_and_the_comfort_standards(app):
     tab.update_state()
     assert tab.selected_standards() == [1, 99] and not tab.custom_widgets[0].instate(['disabled'])
     assert '99 = CUSTOM' in tab.categories.cget('text')
-    # The fields of the changeover from the cooling to the windows are those of mixed mode (since 2026-12-23)
+    # The mode of the windows of mixed mode (since 2026-12-27): the fields of the trial and lock are enabled with it,
+    # and the box of the HVAC system off while the windows are open, which is not checked, with 'default'
     assert len(tab.changeover_widgets) == len(forms.CHANGEOVER_FIELDS) == 5
-    assert not any(widget.instate(['disabled']) for widget in tab.changeover_widgets)
-    tab.vars['changeover_temp_diff'].set('2')
-    assert forms.add_accis_arguments(dict(tab.form(), folder='.', idfs=['model.idf']))['changeover_temp_diff'] == 2
-    # ... and so is the box of the HVAC system off while the windows are open (since 2026-12-24), which is not checked
-    assert not tab.hvac_off_check.instate(['disabled']) and tab.form()['hvac_off_with_windows_open'] is False
+    states = {}
+    for mode in forms.MIXED_MODE_CONTROLS:
+        tab.vars['mixed_mode_control'].set(mode)
+        states[mode] = ([widget.instate(['disabled']) for widget in tab.changeover_widgets],
+                        tab.hvac_off_check.instate(['disabled']))
+    assert states == {'default': ([True] * 5, False), 'rule': ([True] * 5, True), 'trial_and_lock': ([False] * 5, True)}
+    tab.vars['changeover_temp_diff'].set('3')
+    arguments = forms.add_accis_arguments(dict(tab.form(), folder='.', idfs=['model.idf']))
+    assert (arguments['mixed_mode_control'], arguments['changeover_temp_diff']) == ('trial_and_lock', 3)
+    tab.vars['mixed_mode_control'].set('default')
+    assert tab.form()['hvac_off_with_windows_open'] is False
     tab.vars['hvac_off_with_windows_open'].set(True)
     arguments = forms.add_accis_arguments(dict(tab.form(), folder='.', idfs=['model.idf']))
     assert arguments['hvac_off_with_windows_open'] is True
@@ -2080,16 +2085,17 @@ def test_the_fields_follow_the_script_type_and_the_comfort_standards(app):
     tab.vars['setpoint_type'].set('pmv')
     assert all(widget.instate(['disabled']) for widget in tab.existing_hvac_temperature_widgets)
     assert not tab.existing_hvac_widgets[-1].instate(['disabled'])
-    # ... and so do the changeover and the HVAC system off, which the form leaves out with the setpoints based on the
-    # PMV
+    # ... and so do the modes of the windows and the HVAC system off, which the form leaves out with the setpoints
+    # based on the PMV
+    tab.vars['mixed_mode_control'].set('trial_and_lock')
     assert all(widget.instate(['disabled']) for widget in [*tab.changeover_widgets, tab.hvac_off_check])
-    assert tab.form()['changeover_temp_diff'] == '' and tab.vars['changeover_temp_diff'].get() == '2'
+    assert tab.form()['mixed_mode_control'] == 'default' and tab.vars['mixed_mode_control'].get() == 'trial_and_lock'
     assert tab.form()['hvac_off_with_windows_open'] is False and tab.vars['hvac_off_with_windows_open'].get() is True
     tab.vars['setpoint_type'].set('temperature')
     tab.vars['script_type'].set('vrf_ac')
     assert all(widget.instate(['disabled']) for widget in [*tab.changeover_widgets, tab.hvac_off_check])
     arguments = forms.add_accis_arguments(dict(tab.form(), folder='.', idfs=['model.idf']))
-    assert not {'changeover_temp_diff', 'hvac_off_with_windows_open'} & set(arguments)
+    assert not {'mixed_mode_control', 'changeover_temp_diff', 'hvac_off_with_windows_open'} & set(arguments)
 
 
 def test_the_window_gives_the_arguments_of_int_sun_2026_set(app, tmp_path):

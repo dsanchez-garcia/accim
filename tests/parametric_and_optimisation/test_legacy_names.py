@@ -27,7 +27,9 @@ PARAMETERS_WITHOUT_LEGACY_NAMES = {'expectancy_factor', 'clothing_insulation', '
                                    'custom_outdoor_metric', 'custom_alpha', 'custom_days', 'static_heating_setpoint',
                                    'static_cooling_setpoint', 'drift_mode', 'max_drift_rate', 'alpha_indoor',
                                    'delta_cool', 'delta_heat', 'initial_T_rm_in',
-                                   # The changeover from the cooling to the windows of mixed mode (2026-12-23)
+                                   # What decides when the windows open in mixed mode (2026-12-27), and the
+                                   # arguments of its trial and lock (2026-12-23)
+                                   'mixed_mode_control',
                                    'changeover_temp_diff', 'changeover_lock_time', 'changeover_trial_time',
                                    'changeover_trial_tolerance', 'changeover_max_air_changes',
                                    # Neither heating nor cooling while the windows are open (2026-12-24)
