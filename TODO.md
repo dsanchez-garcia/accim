@@ -42,21 +42,11 @@ Active short-term tasks.
   - Definition of done: the results of the study (a year of each of its 5 cases in each climate) in `indicators.csv` and in a `Table` with `long_term_indicators` and `indoor_adaptation_indicators`, with the static reference (a) and the energy relative to that of the causal SET model (the sensitivity of the savings to the rate of the drift is left aside with case (v), since 2026-11-19).
   - References: `tools/indoor_adaptation_study.py`, `notes/PROPUESTA_ADAPTACION_INTERIOR_v03.md` (§4 F3), `docs/source/4_detailed use.md` (4.7.6), `notes/TRASPASO_ClaudeScience_2026-11-11_v01.md` (§4), `notes/decisions.md` (2026-11-12, 2026-11-13, 2026-11-18 and 2026-11-19).
 
-- [ ] [P2][todo] The changeover from the cooling to the windows, and the hours within the limits of comfort: the author's answer first
-  - Context: the author on 2026-12-26, once they had seen a year of the sample model in Seville with `hvac_off_with_windows_open` and the changeover (2 K and the defaults): «Lo que no me convence de lo del intento y bloqueo es que se exceda la consigna y el límite de confort y eso produzca un timestep de discomfort; para mí, algo de lo más importante es que las horas queden efectivamente dentro de confort, ya sea por ventilación o por aire acondicionado».
-  - Measured that evening (`C:/accim_work/modo_mixto_mejorado_Sevilla/confort`; EN 16798-1 category II, EnergyPlus 25.1; hours outside the limits, without the tolerance, of the 6,264 occupied ones of the two zones, and electricity of the HVAC systems):
-
-    | | Ventilation control 0 | 2 | 3 |
-    |---|---|---|---|
-    | Neither option | 167 h, 9,522 kWh | 103 h, 8,865 kWh | 154 h, 8,279 kWh |
-    | Both, with the defaults | 270 h, 6,076 kWh | — | 650 h, 6,430 kWh |
-    | Both, with `changeover_max_air_changes=10` | 221 h, 6,239 kWh | 113 h, 6,621 kWh | 543 h, 6,604 kWh |
-    | The changeover alone, with 10 | 136 h, 6,717 kWh | 93 h, 6,677 kWh | 161 h, 7,187 kWh |
-
-    The heat comes from the changeover without the condition on the load: 317 of its 537 changes with ventilation control 3 took the zone beyond the cooling limit, and 6 of 191 with 10 air changes per hour (`changeover_trial_tolerance=0` is not enough: 165 of 333). The cold comes from `hvac_off_with_windows_open`, with a window open at the heating setpoint: 450 h against 66 with ventilation control 3, 23 against 1 with 2. So the changeover alone with that condition keeps the zones within the limits about as much as the usual mixed mode (31 and 10 h more with ventilation controls 0 and 2, 7 h less with 3), with 29, 25 and 13 % less electricity; but its coils work with a window open about as often as in it.
-  - Decision for the author: whether the comfort is a condition of both options by default, although they save less. Proposed: (1) the changeover opens the windows only if they are expected to keep the zone within its limits, a condition on the load that comes by default (a value that suits any building, or the air changes of the previous openings); (2) the windows close with a margin before the zone reaches either limit, instead of at it.
-  - Definition of done: the author decides; then the rule, its defaults, `CHANGELOG.md` with the migration (the results of the models with the options change), check 2, the tests in EnergyPlus and sections 4.2.8, 4.2.9 and 4.8.3; and the year of Seville again, with the hours outside the limits of the three ventilation controls.
-  - References: `accim/sim/ems/changeover.py`, `accim/sim/ems/hvac_off.py`, `accim/sim/pmv_mixed_mode.py`; `notes/decisions.md`, 2026-12-26 (13) and 2026-12-23 (the changeover).
+- [ ] [P3][todo] The trial of the mixed mode of the setpoints based on the PMV: at its ventilation setpoint too?
+  - Context: since 2026-12-27, the trial and lock of the ACCIS (`mixed_mode_control='trial_and_lock'`) is tried at the ventilation setpoint, because at the cooling setpoint it took the zones above it (`notes/decisions.md`, that day). The mixed mode of `apply_apmv_setpoints()`, `apply_epmv_setpoints()` and `apply_pmv_setpoints()` has its own changeover, still tried at the cooling setpoint of the index: in the year of Seville of section 4.8.3, 82 and 37 hours above the cooling limit, instead of 17 and 10 without it. It was not in what the author asked for.
+  - Decision for the author: whether to move it, and whether to give these setpoints the rule too.
+  - Definition of done: both ways compared in a year of Seville and in another climate; then the rule, `CHANGELOG.md`, check 2, the tests and section 4.8.3.
+  - References: `accim/sim/pmv_mixed_mode.py`, `accim/sim/ems/changeover.py`, `accim/sim/ems/window_rule.py`.
 
 - [ ] [P3][todo] Two bugs of EnergyPlus found on 2026-12-26: whether to report them
   - Context (`DEVLOG.md`, 2026-12-26). accim avoids both since that day; nothing was sent to the developers of EnergyPlus.

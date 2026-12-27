@@ -11,6 +11,38 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-27 — Mixed mode has three modes: that of always, a rule that compares temperatures, and the trial and lock, tried at the ventilation setpoint
+
+- **Status**: **decided by the author** on 2026-12-27, in the session that studied the mixed mode in a year of Seville:
+  "sí, pon la regla en el modo mejorado y corrige los errores; no obstante, no quiero que elimines el modo de '2 K de
+  diferencia, la prueba, el bloqueo y el límite de renovaciones', aunque quiero que sea claramente diferenciado; creo que
+  ese modo puede estar bien si la prueba se hace sobre el VST en lugar de la consigna de refrigeración". And that the
+  rule does not depend on the air changes per hour: its base are the relations between the variables. The names and the
+  choices of the table are of Claude Code, provisional.
+- **Context**: the author had said on 2026-12-26 that the most important thing is that the hours are within the limits
+  of comfort, by the windows or by the air conditioning, and that a trial that takes the zone above its setpoint did not
+  convince them. The changeover of 2026-12-23 (below) took the zones above it in 148 of 1,267 and 371 of 966 changes.
+- **Decision**: `mixed_mode_control`, an argument with three values: `'default'`, `'rule'`
+  (`accim.sim.ems.window_rule`) and `'trial_and_lock'` (`accim.sim.ems.changeover`). It replaces the decision of
+  2026-12-23 on the changeover, and the proposal (13) of 2026-12-26.
+- **Alternatives considered**: an air changes condition by default (discarded by the author); the trial at the cooling
+  setpoint (it saves more, 6,076 and 6,420 kWh against 7,437 and 7,776, and takes the zones above the limit); the rule
+  instead of the trial (the author wants both).
+- **Choices of the implementation** (provisional):
+
+| Choice | Why | To change it |
+|---|---|---|
+| One argument with the name of the mode, not one for each | A zone cannot have two of them, and the author wants them clearly told apart | `accim.sim.ems.mixed_mode_control` |
+| `changeover_...` without `'trial_and_lock'` is a `ValueError`, not a warning | They would do nothing, and `changeover_temp_diff` alone gave another mode until that day | `check_arguments_of_zones` |
+| Neither heating nor cooling with the windows open is part of the two new modes, and `hvac_off_with_windows_open` is of `'default'` only | Asked for both by the author; the rule and the trial need it | `hvac_off.program_lines` |
+| The input `MixedModeCtrl` only in the zones with a mode other than `'default'` | Their output IDFs, and so their results, are those of a model without the argument | `accim.sim.ems.inputs` |
+| The mixed mode of the setpoints based on the PMV keeps its changeover at the cooling setpoint of the index | The author spoke of the ACCIS; an entry of [[../TODO.md]] asks for the comparison first | `accim.sim.pmv_mixed_mode` |
+| The two errors of `'default'` are corrected without an option to go back | They are errors, and the author asked for it | `accim.sim.ems.program_lines` |
+
+- **Consequences**: the scripts of the development version with `changeover_temp_diff` alone stop with an error that says
+  what to write (`CHANGELOG.md`; no release had it). The models of `'default'` with comfort standards 4, 5 and 6 out of
+  their limits give other results.
+
 ## 2026-12-26 — The decisions that waited for the author, and those of the pending tasks, taken by Claude Code by their delegation
 
 - **Status**: **decided by Claude Code by delegation of the author** on 2026-12-26: "Quiero que continúes trabajando en

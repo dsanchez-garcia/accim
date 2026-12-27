@@ -35,6 +35,47 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 
 ## Entries
 
+### 2026-12-27
+#### [done] `mixed_mode_control`: the rule and the trial and lock of mixed mode, and two errors of the mode of always (on the same branch; not committed)
+- Context: the author's decision of that day (`notes/decisions.md`), from a study of the mixed mode in a year of Seville
+  and in six climates, in another session. It closes the entry of `TODO.md` of the changeover and the hours within the
+  limits of comfort.
+- Changes:
+  - **`mixed_mode_control`** (`accim/sim/ems/mixed_mode_control.py`, new) in `AddAccis`, `modify_accis`,
+    `zone_arguments`, the parametric module and the interface: `'default'`, `'rule'` and `'trial_and_lock'`. The input
+    `MixedModeCtrl` (1 or 2) is in the zones with the last two only.
+  - **The rule** (`accim/sim/ems/window_rule.py`, new): `ApplyWindowRule_<zone>`, `InitWindowRule` and the output
+    `Window Decision_<zone>`.
+  - **The trial and lock** (`accim/sim/ems/changeover.py`, written again): the coil lowers the zone to its ventilation
+    setpoint and the windows are tried there; the output `Lowered to the Ventilation Setpoint_<zone>`. Its five arguments
+    are a `ValueError` without the mode.
+  - **`accim/sim/ems/hvac_off.py`**: always in the zones with the trial and lock; the option is of `'default'`.
+  - **Two errors of the mode of always**: `SetVST` gave a ventilation setpoint of 0 °C out of the limits of comfort
+    standards 4, 5 and 6; and `SetMyVOF_<window>` added the temperatures instead of subtracting them with the outdoor air
+    at 0 °C or below (and so did check 2).
+  - **Check 2 of `verify_accim_simulation()`** follows both modes. The new tests found an error in it before it was
+    finished: with ventilation controls 2 and 3 the rule opens the windows with a factor of 1 when the outdoor air is
+    cooler than the air of the zone but not than its operative temperature, and the check expected 0.
+  - `tools/mixed_mode_rules.py`: the rules `accim_rule` and `accim_trial`, instead of those of the changeover of before.
+- Verification (EnergyPlus 25.1, on drive C):
+  - The year of the sample model in Seville against that of the specification, whose programs were written apart from
+    accim: the rule, the trial and lock and `'default'` with ventilation controls 0 and 2, every timestep of every output
+    with a difference of 0 (after the review, the rule with ventilation control 2 differs in the first week of January:
+    its first effect is reduced with the opening factor). 6,270.7 and 6,945.3 kWh, 7,436.5 and 7,775.8 kWh, and 9,522.4 and 8,864.8 kWh. Check 2: no
+    mismatch in the five that it looked at.
+  - The two fixes, a year with `'default'`: London with comfort standard 5 and ventilation control 0, 3,469.8 kWh and
+    5,406 openings (3,550 and 916 before); London and Chicago with EN 16798-1 and ventilation control 2, 4,559.8 and
+    6,733.2 kWh, with the openings of before. They are the figures of the specification.
+  - The golden master: in the 20 configurations that only have the mode of always, the two fixes are the only lines that
+    change; `b25`, `b26` and `b27` have the new modes, and `b29` is new.
+  - An independent review (`notes/code-review-2026-12-22.md`, 7.26): five findings. The one of weight: with the
+    ventilation setpoint above the cooling setpoint (`cooling_setpoint_maximum`), the trial opened the windows above the
+    latter. Four fixed, and one documented: the rule is for `min_opening_factor` of 0.25 or more. The year in Seville
+    keeps its figures.
+  - The whole suites, on a frozen copy: 2,638 passed and 6 skipped in the core, 918 passed in the parametric module;
+    without EnergyPlus, 2,624 passed and 264 skipped. The documentation builds with the 52 warnings of always.
+- Left: the mixed mode of the setpoints based on the PMV keeps its trial at the cooling setpoint (an entry of `TODO.md`).
+
 ### 2026-12-26
 #### [done] The pending tasks of `TODO.md`, with the decisions that waited for the author taken by their delegation (on the same branch; committed on 2026-12-27)
 - Context: the author asked on 2026-12-26 to go on with the pending tasks without them, to take the decisions for

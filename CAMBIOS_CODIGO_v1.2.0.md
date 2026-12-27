@@ -6315,3 +6315,58 @@ tarea: un modelo con una variable del EMS llamada `DesignDay`.
 sin fallos; sin EnergyPlus, como en GitHub, 2.609 pasadas y 262 omitidas; y la documentación, con los 52
 avisos de siempre. Del *golden master* cambian cuatro ficheros (`s07`, `s08`, `s10` y `s11`): una línea por zona, y en
 `s11` también el programa de los días de diseño, que se va.
+
+## 117. El modo mixto tiene tres modos (`mixed_mode_control`), y dos errores corregidos en el de siempre
+
+Decidido por el autor el 27 de diciembre, tras ver un año del modelo de ejemplo en Sevilla: la regla nueva pasa a ser el
+modo mejorado, la prueba con bloqueo se conserva, claramente separada y hecha sobre el VST, y se corrigen los dos errores
+encontrados en el modo por defecto.
+
+**Un solo argumento.** `mixed_mode_control`, en `AddAccis`, `modify_accis` y `zone_arguments`
+(`accim/sim/ems/mixed_mode_control.py`, nuevo):
+
+| Valor | Cuándo abren las ventanas de una zona que se está refrigerando | Parámetros |
+|---|---|---|
+| `'default'` | Nunca mientras la batería tenga carga, como siempre | `hvac_off_with_windows_open` |
+| `'rule'` | Cuando las temperaturas dicen que la zona seguiría entre sus consignas | Ninguno |
+| `'trial_and_lock'` | La batería baja la zona al VST y desde ahí se prueban las ventanas; si fallan, se bloquea un tiempo | Los cinco `changeover_...` |
+
+En los dos nuevos, la climatización de la zona está siempre parada con sus ventanas abiertas. Los `changeover_...` sin
+`'trial_and_lock'` son un `ValueError`. Las zonas con `'default'` conservan sus programas.
+
+**La regla** (`accim/sim/ems/window_rule.py`, nuevo) compara en cada timestep la temperatura exterior con las del aire, las
+superficies y la operativa de la zona, y con sus consignas. Estima la temperatura más alta que tendría la zona con las
+ventanas abiertas a partir de lo que esa misma zona hizo la última vez que las abrió. La salida `Window Decision_<zone>`
+dice en cada timestep qué condición impide abrir.
+
+**La prueba con bloqueo** (`accim/sim/ems/changeover.py`) se hacía sobre la consigna de refrigeración, donde falla en
+cuanto la zona se calienta un poco. Ahora la batería baja antes la zona al VST.
+
+**Los dos errores del modo por defecto.** Con las normas 4, 5 y 6 fuera de sus límites de aplicación, el VST era 0 °C y las
+ventanas enfriaban la zona hasta la consigna de calefacción; ahora es la media de las dos consignas más
+`ventilation_setpoint_offset`. Y con `ventilation_control` 2 o 3 y el exterior a 0 °C o menos, el factor de apertura
+sumaba las dos temperaturas en vez de restarlas; el mismo error estaba en la comprobación 2.
+
+**Resultados**, un año en Sevilla (EN 16798-1, categoría II), en kWh de electricidad de la climatización:
+
+| | Control de ventilación 0 | 2 | Cambios de la batería a las ventanas que pasan la consigna |
+|---|---|---|---|
+| `'default'` | 9.522 | 8.865 | – |
+| `'trial_and_lock'` | 7.437 | 7.776 | 0 de 1.240 y 0 de 970 |
+| `'rule'` | 6.271 | 6.945 | 0 de 390 y 0 de 328 |
+
+Son los de la especificación, con diferencia 0 en todos los timesteps y salidas. En Londres con la norma 5, el primer
+arreglo pasa de 1.845 horas ocupadas de frío a 2,5.
+
+**También**: la comprobación 2 de `verify_accim_simulation()` sigue los dos modos; el módulo paramétrico tiene
+`mixed_mode_control` (0, 1 y 2); la interfaz, su lista, que activa los campos de cada modo; y
+`tools/mixed_mode_rules.py`, las reglas `accim_rule` y `accim_trial`. El modo mixto de las consignas basadas en el PMV no
+cambia: su prueba sigue en la consigna de refrigeración, y queda como tarea compararla sobre el VST.
+
+**Revisión independiente** (`notes/code-review-2026-12-22.md`, 7.26): cinco hallazgos, cuatro corregidos. El más serio: con
+la consigna de ventilación por encima de la de refrigeración (`cooling_setpoint_maximum`), la prueba abría las ventanas
+por encima de esta última. El quinto queda documentado: la regla es para un `min_opening_factor` de 0,25 o más. El año
+de Sevilla conserva sus cifras.
+
+**Verificación.** 2.638 pruebas pasan y 6 se omiten en el núcleo; 918 pasan en el módulo paramétrico; sin EnergyPlus,
+2.624 pasan y 264 se omiten. La documentación se genera con los 52 avisos de siempre.

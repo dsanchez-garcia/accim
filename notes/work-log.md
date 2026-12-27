@@ -15,6 +15,21 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-27 — `mixed_mode_control`: the rule and the trial and lock of mixed mode, and two errors of the mode of always (same branch; not committed)
+
+- **Objective**: what the author decided that day in the session of the mixed mode in Seville, which left the
+  specification and its year of results on drive C.
+- **Affected files**: `accim/sim/ems/mixed_mode_control.py` and `window_rule.py` (new), `changeover.py`, `hvac_off.py`,
+  `program_lines.py` and six more of `accim/sim`; `accim/utils/verification.py`; the parametric module; the interface;
+  `tools/mixed_mode_rules.py`; the golden files of 24 configurations; sections 4.1.2, 4.2.8, 4.2.9, 4.6.1 and 4.8.3 of
+  the detailed use, and the migration guide.
+- **Finding or decision**: [[decisions.md#2026-12-27 — Mixed mode has three modes: that of always, a rule that compares
+  temperatures, and the trial and lock, tried at the ventilation setpoint|the decision record]]. The implementation
+  gives the results of the specification, timestep by timestep.
+- **Validation**: in [[../DEVLOG.md]], the entry of this day.
+- **Next step**: the author looks at it, and says whether to commit it. A new entry of [[../TODO.md]]: the trial of the
+  mixed mode of the setpoints based on the PMV at its ventilation setpoint.
+
 ## 2026-12-26 — The pending tasks of `TODO.md`, and the decisions that waited for the author, by their delegation (same branch; committed on 2026-12-27)
 
 - **Objective**: the author asked to go on with the pending tasks without them, to take the decisions for them and to

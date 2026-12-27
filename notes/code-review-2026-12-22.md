@@ -1496,3 +1496,40 @@ Their marks were kept: seen in EnergyPlus, seen in the objects of the model, or 
 - **The tests**: after the fixes of the three, the whole suite on a frozen copy of the tree: 2,619 passed and
   6 skipped in the core, 917 passed in the parametric module, none failed; without EnergyPlus, 2,609
   passed and 262 skipped.
+
+### 7.26 The modes of the mixed mode, `mixed_mode_control`: an independent review, and its fixes (2026-12-27)
+
+One reviewer, on a copy of the tree with the work finished and its full suites running: the rule, the trial and lock,
+the two errors of the default mode, check 2, `modify_accis`, a second `AddAccis` and the parametric modifiers. 17
+simulations of the sample model and of one with existing HVAC systems in Seville, from 20 April to 20 June. Five
+findings, all reproduced:
+
+- **The trial and lock opened the windows with the zone above its cooling setpoint (H).** The ventilation setpoint does
+  not follow `cooling_setpoint_maximum`, and an offset moves it: with it above the cooling setpoint, a zone that its
+  coil held was already "at the ventilation setpoint", and the trial let it rise 0.5 K above that. With ASHRAE 55 and
+  a maximum of 25 °C, that was so in 383.8 occupied and unoccupied hours of the two months. *Fixed*: no changeover unless the ventilation setpoint is below the
+  cooling setpoint, and the limit of the trial is never above it. In that case, the windows open in no timestep after
+  one in which the zone was at its cooling setpoint or above; the occupied hours above it with the windows open are 3.3
+  and 2.3 instead of 8.0 and 7.3, and they are those of single timesteps, after which the windows close.
+- **`AddAccis` on a model with the changeover of the development version of 23 to 27 December gave a model with which
+  EnergyPlus stops (M).** Its inputs have no `MixedModeCtrl`, so its programs stayed without them. *Fixed*: it is
+  refused with a message, by `AddAccis` and `modify_accis`. No release had it.
+- **The rule took its first effect, 1/4, whatever the opening factor (M).** With `ventilation_control=2` and
+  `min_opening_factor=0.05`, the first opening took a zone 2 K above its cooling setpoint. *Fixed*: it is that of
+  windows open in full, and it is reduced with the factor. The highest excess is 0.8 K instead of 2.0 K.
+- **What the rule measures is not scaled up for windows that would open more (L).** With `min_opening_factor=0` it
+  hardly opened the windows, and with the fix above it does not open them. *Documented* (section 4.2.8.1): the rule is
+  for the default minimum opening factor, 0.25, or a larger one. To scale it up would expect more than was measured.
+- **The output `Lowered to the Ventilation Setpoint_<zone>` was 1 where nothing was lowered (L)**: HVAC modes 0 and 1,
+  design days and no occupants. *Fixed*.
+- **Found right**: check 2 without a mismatch in all of its cases, `modify_accis` in random sequences of twelve changes,
+  `AddAccis` on its own output IDFs, the 24 orders of the parametric modifiers, the names at the limit of length, and
+  no more than five nested IF blocks.
+- **After the fixes**: the year in Seville with both modes and ventilation controls 0 and 2 has the electricity of
+  before (6,270.7, 6,945.3, 7,436.5 and 7,775.8 kWh), with every output the same but in the rule with ventilation
+  control 2, whose temperatures and opening factors differ from its specification, by more than 0.001, only from 1 to
+  7 January (what the warm-up days leave); check 2, no mismatch.
+- **Not covered**: buildings whose zones are connected by doors that accim opens, other climates than Seville with the
+  fixes, and EnergyPlus versions other than 25.1.
+- **The tests**: after the fixes, 2,638 passed and 6 skipped in the core, 918 passed in the parametric module; without
+  EnergyPlus, 2,624 passed and 264 skipped.
