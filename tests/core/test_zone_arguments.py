@@ -166,11 +166,9 @@ def test_the_arguments_of_a_zone_in_an_output_idf():
      'category 85 is not a category of comfort_standard 24 (valid: [80, 90])'),
     ({'hvac_mode': 2}, False, 'hvac_mode 2 is not valid with this script type'),
     ({'hvac_mode': 1, 'ventilation_control': 2}, True, 'ventilation_control 2 is not valid with hvac_mode 1'),
-    # The automatic opening of the windows (2026-12-28) is of mixed mode, and not of its trial and lock
+    # The automatic opening of the windows (2026-12-28) is of mixed mode
     ({'ventilation_control': 4}, True, None),
     ({'ventilation_control': 4, 'mixed_mode_control': 'rule'}, True, None),
-    ({'ventilation_control': 4, 'mixed_mode_control': 'trial_and_lock'}, True,
-     "needs mixed_mode_control 'default' or 'rule', not 'trial_and_lock'"),
     ({'hvac_mode': 1, 'ventilation_control': 4}, True, 'ventilation_control 4 is not valid with hvac_mode 1'),
     ({'ventilation_control': 5}, True, 'ventilation_control 5 is not valid with hvac_mode 2'),
 ])

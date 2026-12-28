@@ -176,12 +176,9 @@ def test_the_ventilation_controls_that_do_not_exist_and_that_a_mode_does_not_hav
             check(ventilation_control=given)
     # They are not used in full air-conditioning, nor with the setpoints based on the PMV
     assert check(hvac_mode=[0], ventilation_control=[5]) == [None]
-    # The automatic opening (4) is not of the trial and lock
-    assert check(ventilation_control=[4], mixed_mode_control='rule') == [4]
-    assert check(ventilation_control=[2], mixed_mode_control='trial_and_lock') == [2]
-    with pytest.raises(ValueError, match="needs mixed_mode_control 'default' or 'rule', not 'trial_and_lock'"):
-        check(ventilation_control=[0, 4], mixed_mode_control='trial_and_lock')
-    assert check(hvac_mode=[0, 1], ventilation_control=[0, 4], mixed_mode_control='trial_and_lock') == [None, 0]
+    # The automatic opening (4) is of mixed mode, with both ways of deciding when the windows open
+    assert check(ventilation_control=[4], mixed_mode_control='rule') == check(ventilation_control=[4]) == [4]
+    assert check(hvac_mode=[0, 1], ventilation_control=[0, 4], mixed_mode_control='rule') == [None, 0]
 
 
 def test_tolerances_and_ventilation_lists_multiply_the_output_idfs():

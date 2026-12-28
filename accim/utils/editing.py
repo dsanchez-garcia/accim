@@ -369,10 +369,10 @@ def convert_standard_to_comfort_thermostats(
 
     Raises:
         ValueError: Before changing the model, if a zone of the model has ``hvac_off_with_windows_open``, or
-            ``mixed_mode_control`` 'rule' or 'trial_and_lock', of the ACCIS, which act through its setpoint
-            temperatures: a thermal comfort thermostat does not follow them (:mod:`accim.sim.ems.thermal_comfort_zones`;
-            since 2026-12-26); if a DemandManager:Thermostats object names one of the thermostats, with which EnergyPlus
-            would stop; or if a People object has no empty field for the Fanger model.
+            ``mixed_mode_control='rule'``, of the ACCIS, which act through its setpoint temperatures: a thermal comfort
+            thermostat does not follow them (:mod:`accim.sim.ems.thermal_comfort_zones`; since 2026-12-26); if a
+            DemandManager:Thermostats object names one of the thermostats, with which EnergyPlus would stop; or if a
+            People object has no empty field for the Fanger model.
     """
     from accim.sim.ems.thermal_comfort_zones import check_thermostats
     from accim.sim.hvac.comfort_averages import follow_one_group

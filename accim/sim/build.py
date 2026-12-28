@@ -15,6 +15,7 @@ from accim.sim.ems import objects as ems_objects
 from accim.sim.ems.design_days import close_windows_on_design_days
 from accim.sim.ems.programs import add_program_calling_managers, add_programs
 from accim.sim.hvac import existing, vrf
+from accim.sim.hvac.zone_systems import check_loops
 from accim.sim.model import AccimModel
 from accim.sim.people import set_comfort_models
 
@@ -49,21 +50,25 @@ def check_pmv_setpoints(idf, script_type: str, setpoint_type: str) -> None:
     temperatures (since 2026-12-26; until then they stayed, and kept the control of their zones).
 
     And, since 2026-12-26 (decided by the author that day), it stops with ``setpoint_type='pmv'`` if a zone of the
-    model has ``hvac_off_with_windows_open``, or ``mixed_mode_control`` 'rule' or 'trial_and_lock', of the ACCIS, which
-    act through its setpoint temperatures: the thermal comfort thermostats that the VRF systems give to the zones do not
-    follow them (:func:`accim.sim.ems.thermal_comfort_zones.check_thermostats`).
+    model has ``hvac_off_with_windows_open``, or ``mixed_mode_control='rule'``, of the ACCIS, which act through its
+    setpoint temperatures: the thermal comfort thermostats that the VRF systems give to the zones do not follow them
+    (:func:`accim.sim.ems.thermal_comfort_zones.check_thermostats`).
 
     And, since that day too, it stops with the VRF systems if a DemandManager:Thermostats object of the model names a
     thermostat that they replace, with which EnergyPlus would stop
     (:func:`accim.sim.hvac.vrf.check_replaced_thermostats`).
 
-    :raises ValueError: In the five cases above.
+    And, since 2026-12-28 (decided by the author that day), it stops with the VRF systems if the model has loops of air
+    or of water that serve its zones, which they would leave cut (:func:`accim.sim.hvac.zone_systems.check_loops`).
+
+    :raises ValueError: In the six cases above.
     """
     from accim.sim.hvac.thermostats import is_own_comfort_thermostat
     from accim.sim.pmv_index import PMV_INDICES
     from accim.sim.pmv_mixed_mode import PROGRAM_PREFIX as MIXED_MODE_PREFIX
 
     if script_type.startswith('vrf'):
+        check_loops(idf)
         vrf.check_replaced_thermostats(idf)
     if setpoint_type == 'pmv':
         from accim.sim.ems.thermal_comfort_zones import check_thermostats

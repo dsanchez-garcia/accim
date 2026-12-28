@@ -1,9 +1,9 @@
 """Tests of what accim refuses in the zones that a thermal comfort (Fanger) thermostat controls
 (:mod:`accim.sim.ems.thermal_comfort_zones`, decided by the author on 2026-12-26).
 
-``hvac_off_with_windows_open`` and ``mixed_mode_control`` 'rule' and 'trial_and_lock' of the ACCIS act through its
-setpoint temperatures, which such a thermostat does not follow: the schedules get -100 and 100 °C with a window open and
-the HVAC system goes on heating and cooling. Until that day only ``AddAccis`` with ``setpoint_type='pmv'`` refused them.
+``hvac_off_with_windows_open`` and ``mixed_mode_control='rule'`` of the ACCIS act through its setpoint temperatures,
+which such a thermostat does not follow: the schedules get -100 and 100 °C with a window open and the HVAC system goes
+on heating and cooling. Until that day only ``AddAccis`` with ``setpoint_type='pmv'`` refused them.
 A zone could get them, without a word, with ``modify_accis()``, with the modifiers of the parametric module
 (``tests/parametric_and_optimisation/test_thermal_comfort_zone_parameters.py``), with ``AddAccis`` on a model whose
 zones keep thermal comfort thermostats of their own, and by getting the thermostat afterwards (the setpoints based on
@@ -138,7 +138,7 @@ def test_an_option_is_refused_in_the_zones_with_a_thermal_comfort_thermostat():
                               f"get it: the zones ['Zone_A'] have thermal comfort (Fanger) thermostats "
                               f"(['Comfort A']), which control them with setpoints of the PMV")
     assert 'would go on heating and cooling with the windows open' in message
-    assert 'mixed_mode=True and changeover_temp_diff of accim.sim.apmv.apply_pmv_setpoints' in message
+    assert 'mixed_mode=True and mixed_mode_control of accim.sim.apmv.apply_pmv_setpoints' in message
     # What to do: the other zones. Not "remove those thermostats", which leaves without any thermostat a zone whose
     # temperature thermostat the setpoints based on the PMV replaced (the fifth review of 2026-12-26: no coil worked
     # in 432 timesteps of such a model, and nothing said so)
@@ -170,13 +170,13 @@ def test_an_option_is_refused_in_the_zones_with_a_thermal_comfort_thermostat():
 
 
 INPUTS = (('Zone_A', ['set ComfStand = 1', 'set HVACoffVent = 1']),
-          ('Zone_B', ['set HVACoffVent = 0', 'set MixedModeCtrl = 2', 'set ChangeoverLockTime = 60']),
-          ('Zone_C', ['set ComfStand = 1', 'set ChangeoverLockTime = 30']))
+          ('Zone_B', ['set HVACoffVent = 0', 'set MixedModeCtrl = 1']),
+          ('Zone_C', ['set ComfStand = 1', 'set HVACoffVent = 0']))
 
 
 def test_a_thermal_comfort_thermostat_is_refused_in_the_zones_with_an_option():
     model = _stand_in(inputs=INPUTS, sensors=SENSORS)
-    # HVACoffVent = 1 and MixedModeCtrl = 1 or 2 are the options; the inputs of the trial and lock wait for it
+    # HVACoffVent = 1 and MixedModeCtrl = 1 are the options
     assert tcz.zones_with_options(model) == {HVAC_OFF: ['Zone_A'], CONTROL: ['Zone_B']}
     assert tcz.zones_with_options(_stand_in()) == {}
     # The EMS reads the names in any case, and True and On are 1 for it
@@ -226,21 +226,21 @@ def test_the_parameters_of_a_study_are_looked_at_when_they_are_set():
         with pytest.raises(ValueError, match=rf"^{HVAC_OFF} needs the setpoint temperatures .* the zones "
                                              rf"\['Zone_A', 'Zone_B'\] of the model 2 of the 2 have thermal comfort"):
             tcz.check_parameters([free, model], {HVAC_OFF: values})
-    # ... and so with 1 and 2 of mixed_mode_control
+    # ... and so with 1 of mixed_mode_control
     assert tcz.check_parameters([model], {CONTROL: [0]}) is None
-    for values in ([1], [0, 2.0], (0, 2)):
+    for values in ([1], [0, 1.0], (0, 1)):
         with pytest.raises(ValueError, match=rf'^{CONTROL} needs the setpoint temperatures'):
             tcz.check_parameters([model], {CONTROL: values})
     with pytest.raises(ValueError, match=rf'^{HVAC_OFF} and {CONTROL} need the setpoint temperatures'):
-        tcz.check_parameters([model], {CONTROL: [2.0], HVAC_OFF: [1.0]})
+        tcz.check_parameters([model], {CONTROL: [1.0], HVAC_OFF: [1.0]})
     # The models without those thermostats take them, and the other parameters do not make it read the models
-    assert tcz.check_parameters([free], {CONTROL: [2.0], HVAC_OFF: [0.0, 1.0]}) is None
-    assert tcz.check_parameters([object()], {'changeover_lock_time': [30.0], 'comfort_mode': [1.0, 2.0]}) is None
+    assert tcz.check_parameters([free], {CONTROL: [1.0], HVAC_OFF: [0.0, 1.0]}) is None
+    assert tcz.check_parameters([object()], {'max_wind_speed': [30.0], 'comfort_mode': [1.0, 2.0]}) is None
     assert tcz.check_parameters([object()], {HVAC_OFF: [0.0]}) is None
     # A study without models, or with what is not a model in their place (buildings=[] made the model of the study
     # a list, and this raised an AttributeError: the fifth review of 2026-12-26)
     for models in ([], [None], [[]], [None, free]):
-        assert tcz.check_parameters(models, {CONTROL: [2.0], HVAC_OFF: [0.0, 1.0]}) is None
+        assert tcz.check_parameters(models, {CONTROL: [1.0], HVAC_OFF: [0.0, 1.0]}) is None
     # The message names the model: by its file, or by its place among those of the study; and its advice is that of
     # the parametric module, which writes the options in all the zones
     with pytest.raises(ValueError) as refused:
@@ -331,8 +331,7 @@ def test_modify_accis_refuses_the_options_in_the_zones_with_fanger_thermostats(t
              f'{HVAC_OFF} needs the setpoint temperatures of the ACCIS', both)
     _refused(lambda: modify_accis(building, mixed_mode_control='rule'), building,
              f'{CONTROL} needs the setpoint temperatures of the ACCIS', both)
-    _refused(lambda: modify_accis(building, mixed_mode_control='trial_and_lock',
-                                  changeover_lock_time=30, hvac_off_with_windows_open=True), building,
+    _refused(lambda: modify_accis(building, mixed_mode_control='rule', hvac_off_with_windows_open=True), building,
              f'{CONTROL} and {HVAC_OFF} need the setpoint temperatures of the ACCIS', both)
     # One zone of zone_arguments, by any of its names
     for name in ('Block1:Zone1', 'block1_zone1'):
@@ -361,13 +360,12 @@ def test_modify_accis_refuses_the_options_in_the_zones_with_fanger_thermostats(t
              "the zones ['Block1_Zone1'] have thermal comfort")
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        modify_accis(building, zone_arguments={'Block1:Zone2': {HVAC_OFF: True, CONTROL: 'trial_and_lock'}})
-    assert _options(building) == {'Block1_Zone1': {}, 'Block1_Zone2': {'HVACoffVent': 1, 'MixedModeCtrl': 2}}
+        modify_accis(building, zone_arguments={'Block1:Zone2': {HVAC_OFF: True, CONTROL: 'rule'}})
+    assert _options(building) == {'Block1_Zone1': {}, 'Block1_Zone2': {'HVACoffVent': 1, 'MixedModeCtrl': 1}}
     # A call that repeats what a zone has is refused only where the thermostat is: what is refused is the request
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        modify_accis(building, zone_arguments={'Block1:Zone2': {HVAC_OFF: True, CONTROL: 'trial_and_lock'}})
-        modify_accis(building, changeover_lock_time=30)
+        modify_accis(building, zone_arguments={'Block1:Zone2': {HVAC_OFF: True, CONTROL: 'rule'}})
     # ... also in a zone that has the option already, with its thermostat (a model written by hand)
     from accim.sim.ems.programs import set_program_lines
 
@@ -536,7 +534,7 @@ def test_add_accis_refuses_the_options_in_the_zones_that_keep_a_fanger_thermosta
                                    "thermostats (['Block1:Zone2 own comfort control', 'Block1:Zone1 own comfort "
                                    "control'])")),
             (dict(mixed_mode_control='rule'), (f'{CONTROL} needs', 'of own have thermal comfort')),
-            (dict(zone_arguments={'Block1:Zone1': {HVAC_OFF: True, CONTROL: 'trial_and_lock'}}),
+            (dict(zone_arguments={'Block1:Zone1': {HVAC_OFF: True, CONTROL: 'rule'}}),
              (f'{CONTROL} and {HVAC_OFF} need', "the zones ['Block1_Zone1'] of own have thermal comfort")),
             # The option for all the zones, but for one that keeps its thermostat: the other one keeps its own too
             (dict(hvac_off_with_windows_open=True, zone_arguments={'Block1:Zone1': {HVAC_OFF: False}}),
@@ -587,8 +585,7 @@ def test_add_accis_with_the_thermostats_of_the_pmv_takes_the_options_of_an_outpu
     from .test_pmv_index import SAMPLE_IDF
 
     shutil.copy(SAMPLE_IDF, tmp_path / 'model.idf')
-    [output] = _add_accis(tmp_path, 'model.idf', 'vrf_mm', hvac_off_with_windows_open=True,
-                          mixed_mode_control='trial_and_lock')
+    [output] = _add_accis(tmp_path, 'model.idf', 'vrf_mm', hvac_off_with_windows_open=True, mixed_mode_control='rule')
     (tmp_path / 'again').mkdir()
     shutil.copy(tmp_path / output, tmp_path / 'again' / 'with_options.idf')
     shutil.copy(SAMPLE_IDF, tmp_path / 'again' / 'plain.idf')
@@ -614,7 +611,7 @@ def test_add_accis_with_the_thermostats_of_the_pmv_takes_the_options_of_an_outpu
         assert len(model.idfobjects[tcz.THERMAL_COMFORT_THERMOSTAT]) == 2
         assert _options(model) == {zone: {} for zone in ZONES}
         assert not [program for program in model.idfobjects['EnergyManagementSystem:Program']
-                    if program.Name.startswith(('ApplyHVACoff', 'InitChangeover'))]
+                    if program.Name.startswith(('ApplyHVACoff', 'ApplyWindowRule', 'InitWindowRule'))]
     # The programs of the ACCIS are those of the model that never had them
     programs = [{str(program.Name): [str(line).strip() for line in program.fieldvalues[2:] if str(line).strip()]
                  for program in model.idfobjects['EnergyManagementSystem:Program']} for model in models]
@@ -642,13 +639,13 @@ def _zone_with_the_option_and_a_fanger_thermostat(tmp_path, output_type='standar
 
 def _window_components(building, zone):
     """The components (and the output) of the windows of a zone that the EMS opens."""
-    from accim.sim.ems.changeover import _zone_windows
+    from accim.sim.ems.programs import zone_windows
     from accim.utils import verification
 
     by_name = {str(actuator.Name).upper(): actuator
                for actuator in building.idfobjects['EnergyManagementSystem:Actuator']}
     actuators = [by_name[f'{window}{verification._WINDOW_ACTUATOR_SUFFIX}'.upper()]
-                 for window in _zone_windows(building, zone)]
+                 for window in zone_windows(building, zone)]
     assert actuators and not any('SCHEDULE' in str(a.Actuated_Component_Type).upper() for a in actuators)
     return [str(actuator.Actuated_Component_Unique_Name) for actuator in actuators]
 
@@ -735,9 +732,8 @@ def test_check_2_does_not_pass_the_setpoints_of_a_zone_with_a_fanger_thermostat(
     assert [line.split('): ')[1] for line in setpoints(lines)] == ['0 mismatch(es) in 30 timesteps'] * 2
 
 
-@pytest.mark.parametrize('mode', ['rule', 'trial_and_lock'])
-def test_check_2_does_not_pass_the_modes_in_a_zone_with_a_fanger_thermostat(tmp_path, mode):
-    # The modes give 100 and -100 °C to the schedules of the setpoints of a zone while its windows are open, and a
+def test_check_2_does_not_pass_the_rule_in_a_zone_with_a_fanger_thermostat(tmp_path):
+    # The rule gives 100 and -100 °C to the schedules of the setpoints of a zone while its windows are open, and a
     # thermal comfort thermostat goes on cooling (a model written by hand, or by accim before 2026-12-26)
     from accim.sim.people import add_thermal_comfort_model
     from accim.utils import verification
@@ -746,7 +742,7 @@ def test_check_2_does_not_pass_the_modes_in_a_zone_with_a_fanger_thermostat(tmp_
     from .test_verification import _frame, _timestamps
     from .test_verification_hvac_off import ARGUMENTS
 
-    building = add_accis(tmp_path, 'timestep', {'Block1:Zone1': {CONTROL: mode}}, **ARGUMENTS)
+    building = add_accis(tmp_path, 'timestep', {'Block1:Zone1': {CONTROL: 'rule'}}, **ARGUMENTS)
     zone = ZONES[0]
     components = _window_components(building, zone)
     timestamps = _timestamps(begin='07/01', days=1)

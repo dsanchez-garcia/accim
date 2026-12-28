@@ -11,6 +11,7 @@ from accim.sim.arguments import SUPPLY_AIR_TEMP_INPUT_METHODS
 from accim.sim.ems.objects import add_sensor
 from accim.sim.hvac import vrf_data
 from accim.sim.hvac.comfort_averages import follow_one_group
+from accim.sim.hvac.existing import _object_name, _object_type
 from accim.sim.hvac.schedules import (
     ALWAYS_ON_SCHEDULE,
     DUAL_SETPOINT_CONTROL_SCHEDULE,
@@ -31,6 +32,7 @@ from accim.sim.hvac.thermostats import (
     remove_idle_thermostats,
     thermostat_names,
 )
+from accim.sim.hvac.zone_systems import node_lists_of_setpoint_managers, nodes_of, zone_systems
 from accim.sim.model import AccimModel
 
 __all__ = [
@@ -234,25 +236,44 @@ def add_curves(model: AccimModel) -> None:
         model.log(f'{name} {object_type} Object has been added')
 
 
-def _remove_all(idf, object_type: str, removed: List[Tuple[str, str, List[str]]]) -> None:
-    """Remove all the objects of a type, and add the type, the name and the zones (if it has a field for them) of each
-    one to ``removed``."""
+def _remove_zone_systems(model: AccimModel, removed: List[Tuple[str, str, List[str]]]) -> Set[str]:
+    """Remove the HVAC systems of the zones of the model (:func:`accim.sim.hvac.zone_systems.zone_systems`), and add
+    them to ``removed``; return the names of their nodes."""
+    nodes: Set[str] = set()
+    for obj in zone_systems(model.idf):
+        object_type, name = _object_type(obj), _object_name(obj).strip()
+        removed.append((object_type, name, []))
+        nodes.update(nodes_of(obj))
+        model.idf.removeidfobject(obj)
+        model.log(f'{name} {object_type} Object has been removed')
+    return nodes
+
+
+def _remove_all(idf, object_type: str, removed: List[Tuple[str, str, List[str]]], kept: Set[str] = frozenset()) -> None:
+    """Remove all the objects of a type but those with the names in ``kept`` (in upper case), and add the type, the name
+    and the zones (if it has a field for them) of each one to ``removed``."""
     members = {str(z.Name).strip().upper(): [str(m).strip() for m in z.fieldvalues[2:] if str(m).strip()]
                for z in idf.idfobjects['ZoneList']}
-    for obj in idf.idfobjects[object_type]:
+    for obj in list(idf.idfobjects[object_type]):
+        if kept and str(obj.fieldvalues[1]).strip().upper() in kept:
+            continue
         zones = []
         if object_type in _ZONE_FIELDS:
             zone = str(getattr(obj, _ZONE_FIELDS[object_type])).strip()
             zones = members.get(zone.upper(), [zone])
         # The first field is the name of the object (or its zone, or the first node of OutdoorAir:NodeList)
         removed.append((object_type, str(obj.fieldvalues[1]).strip() if len(obj.fieldvalues) > 1 else '', zones))
-    idf.removeallidfobjects(object_type)
+        if kept:
+            idf.removeidfobject(obj)
+    if not kept:
+        idf.removeallidfobjects(object_type)
 
 
-def _warn_removed(model: AccimModel, removed: List[Tuple[str, str, List[str]]]) -> None:
+def _warn_removed(model: AccimModel, removed: List[Tuple[str, str, List[str]]], nodes: Set[str]) -> None:
     """Warn of the HVAC objects that the VRF systems do not replace: those of the zones that do not get a VRF system
     (the zones without occupants), which are left without HVAC system, and those that other objects of the model still
-    name, with which EnergyPlus would stop."""
+    name, with which EnergyPlus would stop. So it would with the EMS sensors and actuators of the nodes of the HVAC
+    systems removed (``nodes``)."""
     equipped = {zone.upper() for zone in model.zones_orig}
     without: Dict[str, List[str]] = {}
     for object_type, name, zones in removed:
@@ -273,21 +294,24 @@ def _warn_removed(model: AccimModel, removed: List[Tuple[str, str, List[str]]]) 
     for object_type in {object_type for object_type, _, _ in removed}:
         for obj in idf.idfobjects[object_type]:
             types.pop(str(obj.fieldvalues[1]).strip().upper(), None)
+            nodes = nodes - set(nodes_of(obj)) if nodes else nodes
     # An object with the name of a zone (DesignBuilder names so the design specifications of the outdoor air): the other
     # objects with that name refer to the zone
     for object_type in ('Zone', 'ZoneList', 'Space', 'SpaceList'):
         for obj in idf.idfobjects.get(object_type.upper(), []):
             types.pop(str(obj.Name).strip().upper(), None)
-    if not types:
+    if not types and not nodes:
         return
-    named = []
-    for key in idf.idfobjects:
+    named = [f'Node {str(obj.fieldvalues[2]).strip()!r} (named by {_object_type(obj)} {str(obj.Name)!r})'
+             for key in ('EnergyManagementSystem:Sensor', 'EnergyManagementSystem:Actuator')
+             for obj in idf.idfobjects[key] if str(obj.fieldvalues[2]).strip().upper() in nodes]
+    for key in idf.idfobjects if types else ():
         for obj in idf.idfobjects[key]:
             # From the second field: the first one is the name of the object, not a reference
             for value in obj.fieldvalues[2:]:
                 kinds = types.get(str(value).strip().upper())
                 if kinds:
-                    named.append(f'{"/".join(sorted(kinds))} {str(value).strip()!r} (named by {obj.fieldvalues[0]} '
+                    named.append(f'{"/".join(sorted(kinds))} {str(value).strip()!r} (named by {_object_type(obj)} '
                                  f'{str(obj.fieldvalues[1]).strip()!r})')
     if named:
         warnings.warn(f'The VRF systems of accim replace the HVAC objects of the model {model.name}, and other objects '
@@ -335,19 +359,20 @@ def add_vrf_objects(
     """Add the outdoor unit, indoor unit, thermostat, sizing and node objects of the VRF system of each zone.
 
     The objects of these types that the model had are removed, also those of the zones that do not get a VRF system
-    (the zones without occupants), with a warning that names them (:func:`_warn_removed`), and so are its ZoneHVAC:IdealLoadsAirSystem
-    objects, which no zone equipment list refers to once the VRF systems replace them. So are its staged thermostats
-    (ZoneControl:Thermostat:StagedDualSetpoint, since 2026-12-26), whose setpoints EnergyPlus gives to the systems of
-    their zones instead of those of the new thermostats, and the objects that modify the thermostats replaced
-    (:func:`_remove_references`). The outdoor units with the names of those of accim stay as they are (those of an
-    earlier call), with a warning if their EER, COP or availability schedule are not those of the call.
+    (the zones without occupants), with a warning that names them (:func:`_warn_removed`), and so are the HVAC systems
+    of its zones, with their parts (:func:`accim.sim.hvac.zone_systems.zone_systems`): the ideal loads air systems, and
+    since 2026-12-28 any others. So are its staged thermostats (ZoneControl:Thermostat:StagedDualSetpoint, since
+    2026-12-26), whose setpoints EnergyPlus gives to the systems of their zones instead of those of the new thermostats,
+    and the objects that modify the thermostats replaced (:func:`_remove_references`). The node lists of the setpoint
+    managers of the loops that stay (:func:`accim.sim.hvac.zone_systems.check_loops`) stay with them. The outdoor units
+    with the names of those of accim stay as they are (those of an earlier call), with a warning if their EER, COP or
+    availability schedule are not those of the call.
     """
     idf = model.idf
     remove_idle_thermostats(idf)
     former_thermostats = thermostat_names(idf, objects(idf, THERMOSTAT))
-    for system in list(idf.idfobjects['ZoneHVAC:IdealLoadsAirSystem']):
-        idf.removeidfobject(system)
-        model.log(f'{system.Name} ZoneHVAC:IdealLoadsAirSystem Object has been removed')
+    removed: List[Tuple[str, str, List[str]]] = []
+    nodes = _remove_zone_systems(model, removed)
     params = dict(vrf_eer=vrf_eer, vrf_cop=vrf_cop, vrf_availability_schedule=vrf_availability_schedule,
                   supply_air_temp_input_method=SUPPLY_AIR_TEMP_INPUT_METHODS[supply_air_temp_input_method])
     # The fields of the outdoor temperature limits were renamed in EnergyPlus 22.2: a new object of this type, removed
@@ -372,7 +397,6 @@ def add_vrf_objects(
 
     _warn_kept_outdoor_units(model, kept, params)
 
-    removed: List[Tuple[str, str, List[str]]] = []
     _remove_all(idf, 'OutdoorAir:NodeList', removed)
     _remove_all(idf, 'ZoneTerminalUnitList', removed)
     for zone in model.zones_orig:
@@ -401,14 +425,15 @@ def add_vrf_objects(
         ('Fan:ConstantVolume', (vrf_data.SUPPLY_FAN,), 'Fan:ConstantVolume Object'),
     ]
     for object_type, templates, message in per_zone:
-        _remove_all(idf, object_type, removed)
+        _remove_all(idf, object_type, removed,
+                    kept=node_lists_of_setpoint_managers(idf) if object_type == 'NodeList' else frozenset())
         for zone in model.zones_orig:
             for template in templates:
                 idf.newidfobject(object_type, **_fields(template, zone, **params))
             if message:
                 model.log(f'{zone} {message} has been added')
     _remove_references(model, former_thermostats - thermostat_names(idf, objects(idf, THERMOSTAT)))
-    _warn_removed(model, removed)
+    _warn_removed(model, removed, nodes)
 
 
 def add_setpoint_schedules(model: AccimModel) -> None:

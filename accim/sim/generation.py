@@ -22,9 +22,8 @@ from typing import Any, Dict, Iterator, List, Optional, Union
 import numpy as np
 
 from accim.sim.arguments import as_list, to_day_of_year
-from accim.sim.ems.auto_opening import AUTOMATIC_OPENING, CONTROLS, WRONG_CONTROL
+from accim.sim.ems.auto_opening import AUTOMATIC_OPENING
 from accim.sim.ems.inputs import input_lines, input_programs, input_values
-from accim.sim.ems.mixed_mode_control import resulting_control
 from accim.sim.ems.programs import set_program_lines
 from accim.sim.ems.setast import has_setpoints
 from accim.sim.standards import COMFORT_STANDARDS, HOOK_COMFORT_STANDARDS
@@ -101,14 +100,8 @@ class GenerationArguments:
     delta_heat: Number = 1.0
     initial_T_rm_in: Optional[Number] = None  # noqa: N815
     #: What decides when the windows take over from the HVAC system in mixed mode (see
-    #: :mod:`accim.sim.ems.mixed_mode_control`; the zones with 'default' have none of its inputs), and the arguments of
-    #: 'trial_and_lock' (:mod:`accim.sim.ems.changeover`), None for their defaults
+    #: :mod:`accim.sim.ems.mixed_mode_control`; the zones with 'default' do not have its input)
     mixed_mode_control: str = 'default'
-    changeover_temp_diff: Optional[Number] = None
-    changeover_lock_time: Optional[Number] = None
-    changeover_trial_time: Optional[Number] = None
-    changeover_trial_tolerance: Optional[Number] = None
-    changeover_max_air_changes: Optional[Number] = None
     #: Neither heating nor cooling in the zones while their windows are open in mixed mode (see
     #: :mod:`accim.sim.ems.hvac_off`; the zones without it do not have its input)
     hvac_off_with_windows_open: bool = False
@@ -327,9 +320,8 @@ def check_combinations(args: GenerationArguments, combos, setpoint_type: str = '
     :param args: The arguments.
     :param combos: Their combinations (:func:`combinations`).
     :param setpoint_type: 'pmv' for the setpoints based on the PMV, which have no comfort standard.
-    :raises ValueError: If the arguments give no output IDF, or some with a ventilation control that does not exist, or
-        that the mode of ``mixed_mode_control`` does not have (that of the zones with their own arguments is looked at
-        with the rest of them, :func:`zone_arguments_errors`).
+    :raises ValueError: If the arguments give no output IDF, or some with a ventilation control that does not exist
+        (that of the zones with their own arguments is looked at with the rest of them, :func:`zone_arguments_errors`).
     """
     if setpoint_type == 'pmv':
         return
@@ -338,8 +330,6 @@ def check_combinations(args: GenerationArguments, combos, setpoint_type: str = '
     unknown_controls = sorted(controls - set(VENTILATION_CONTROLS), key=str)
     if unknown_controls:
         raise ValueError(f'ventilation_control {unknown_controls} is not valid (valid: {list(VENTILATION_CONTROLS)}).')
-    if AUTOMATIC_OPENING in controls and args.mixed_mode_control not in CONTROLS:
-        raise ValueError(f'{WRONG_CONTROL}.')
     generated = {combination.comfort_standard for combination in combos}
     given = f'category={list(args.category)} and comfort_mode={list(args.comfort_mode)}'
     ventilation = _why_no_ventilation(args)
@@ -424,11 +414,7 @@ def zone_input_arguments(args: GenerationArguments, combination: Combination,
         static_heating_setpoint=a.static_heating_setpoint, static_cooling_setpoint=a.static_cooling_setpoint,
         drift_mode=a.drift_mode, max_drift_rate=a.max_drift_rate, alpha_indoor=a.alpha_indoor,
         delta_cool=a.delta_cool, delta_heat=a.delta_heat, initial_T_rm_in=a.initial_T_rm_in,
-        mixed_mode_control=a.mixed_mode_control, changeover_temp_diff=a.changeover_temp_diff,
-        changeover_lock_time=a.changeover_lock_time,
-        changeover_trial_time=a.changeover_trial_time, changeover_trial_tolerance=a.changeover_trial_tolerance,
-        changeover_max_air_changes=a.changeover_max_air_changes,
-        hvac_off_with_windows_open=a.hvac_off_with_windows_open,
+        mixed_mode_control=a.mixed_mode_control, hvac_off_with_windows_open=a.hvac_off_with_windows_open,
         opening_factor_max_temp_diff=a.opening_factor_max_temp_diff,
         opening_factor_min_temp_diff=a.opening_factor_min_temp_diff, min_opening_factor=a.min_opening_factor,
     )
@@ -473,8 +459,6 @@ def zone_arguments_errors(arguments: Mapping[str, Any], mixed_mode: bool) -> Lis
     elif arguments['ventilation_control'] not in ((0, 1) if hvac_mode == 1 else VENTILATION_CONTROLS):
         errors.append(f"ventilation_control {arguments['ventilation_control']!r} is not valid with "
                       f"hvac_mode {hvac_mode}")
-    elif arguments['ventilation_control'] == AUTOMATIC_OPENING and resulting_control(arguments) not in CONTROLS:
-        errors.append(WRONG_CONTROL)
     return errors
 
 

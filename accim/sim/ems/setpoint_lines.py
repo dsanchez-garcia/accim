@@ -2185,8 +2185,23 @@ set AHST = AHSTaul*0.26+16.75+AHSToffset+AHSTtol
 endif
 """),
     (15, 0): _lines("""
+if (CAT==80)
+if PMOT < 20
+set ACST = 23.5+ACSTtol
+set AHST = 21+AHSTtol
+else
+set ACST = 25.5+ACSTtol
+set AHST = 22.5+AHSTtol
+endif
+elseif (CAT==90)
+if PMOT < 20
+set ACST = 23+ACSTtol
+set AHST = 21.5+AHSTtol
+else
 set ACST = 25+ACSTtol
-set AHST = 20+AHSTtol
+set AHST = 23+AHSTtol
+endif
+endif
 """),
     (15, 1): _lines("""
 if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
@@ -2214,7 +2229,7 @@ set AHST = 22.5+AHSTtol
 endif
 elseif CAT==90
 if PMOT < AHSTall
-set AHST = 23+AHSTtol
+set AHST = 21.5+AHSTtol
 elseif PMOT > AHSTaul
 set AHST = 23+AHSTtol
 endif
@@ -2269,8 +2284,23 @@ set AHST = AHSTaul*0.56+12.74+AHSToffset+AHSTtol
 endif
 """),
     (16, 0): _lines("""
+if (CAT==80)
+if PMOT < 20
+set ACST = 23.5+ACSTtol
+set AHST = 21+AHSTtol
+else
+set ACST = 25.5+ACSTtol
+set AHST = 22.5+AHSTtol
+endif
+elseif (CAT==90)
+if PMOT < 20
+set ACST = 23+ACSTtol
+set AHST = 21.5+AHSTtol
+else
 set ACST = 25+ACSTtol
-set AHST = 20+AHSTtol
+set AHST = 23+AHSTtol
+endif
+endif
 """),
     (16, 1): _lines("""
 if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
@@ -2298,7 +2328,7 @@ set AHST = 22.5+AHSTtol
 endif
 elseif CAT==90
 if PMOT < AHSTall
-set AHST = 23+AHSTtol
+set AHST = 21.5+AHSTtol
 elseif PMOT > AHSTaul
 set AHST = 23+AHSTtol
 endif

@@ -84,8 +84,8 @@ Measured (2026-12-28; a year of the sample model with permanent occupancy in Sev
 16798-1 category II, 6 timesteps per hour): while the windows were open a part, the zones were 0.04 to 0.07 K from VST
 on average, and less than 0.2 K 94 to 97 % of the time; with the windows open, 0.8 K below it at most, the first
 timestep of each opening included. In Seville, 8,041 kWh of electricity of the HVAC system with 'default' and 7,549 with
-'rule', against 10,549 and 7,725 with ventilation control 0, and 712 and 741 openings of its two zones, against 10,970
-and 2,351. With 'rule', the HVAC system never cooled with less than 18 °C outdoors in the four climates (in 142 to 837
+'rule', against 10,549 and 7,693 with ventilation control 0, and 712 and 741 openings of its two zones, against 10,970
+and 1,872. With 'rule', the HVAC system never cooled with less than 18 °C outdoors in the four climates (in 143 to 836
 hours of each zone with ventilation control 0). In a sample house whose windows get nearly no wind in a quarter of the
 time, 0.13 to 0.16 K on average, and once 1.6 K below VST. In a week of April, with 2 timesteps per hour, 0.16 to 0.19 K
 on average; with 4, 0.07 to 0.10; and with 12 to 60, 0.01 to 0.04.
@@ -97,14 +97,13 @@ was: with one measured in a calm, the windows opened in full, and took the sampl
 and the house 3.8 K.
 """
 
-from typing import Any, Dict, Iterable, List, Mapping, Sequence
+from typing import Any, Dict, Iterable, List, Sequence
 
 from accim.sim.ems import program_lines as pl
 
 __all__ = [
     'APPLY_PREFIX',
     'AUTOMATIC_OPENING',
-    'CONTROLS',
     'INITIAL_FLOW',
     'INIT_PROGRAM',
     'LEAST_TO_OPEN',
@@ -113,7 +112,6 @@ __all__ = [
     'OUTPUTS',
     'SENSORS',
     'STATE',
-    'WRONG_CONTROL',
     'check_auto_opening_code',
     'default_program_lines',
     'has_automatic_opening',
@@ -126,11 +124,6 @@ __all__ = [
 
 #: The ventilation control (``ventilation_control``, the input ``VentCtrl``) of the automatic opening
 AUTOMATIC_OPENING = 4
-#: The modes of ``mixed_mode_control`` with which a zone can have it: 'trial_and_lock' tries the windows from the
-#: ventilation setpoint, where this opening holds the zone. And what the errors say
-CONTROLS = ('default', 'rule')
-WRONG_CONTROL = (f"ventilation_control {AUTOMATIC_OPENING} (the automatic opening of the windows) needs "
-                 f"mixed_mode_control 'default' or 'rule', not 'trial_and_lock'")
 #: The program that calculates the opening of each zone, and the one that applies it with 'default', are these prefixes
 #: and the name of the zone
 OPENING_PREFIX = 'SetAutoOpening_'
@@ -344,28 +337,24 @@ def has_automatic_opening(idf) -> bool:
         for program in idf.idfobjects['EnergyManagementSystem:Program'])
 
 
-def check_auto_opening_code(idf, controls: Mapping[str, str]) -> None:
-    """Raise the ValueError that :func:`set_auto_opening_code` would raise for a model whose zones with ventilation
-    control 4 have the modes of ``controls``, before anything changes.
+def check_auto_opening_code(idf, zones: Iterable[str]) -> None:
+    """Raise the ValueError that :func:`set_auto_opening_code` would raise for a model whose zones ``zones`` are to have
+    ventilation control 4, before anything changes.
 
-    :param controls: The ``mixed_mode_control`` of each zone with ventilation control 4.
-    :raises ValueError: If a zone has 'trial_and_lock', or its programs are not those of mixed mode of this version of
-        accim.
+    :raises ValueError: If the programs of a zone are not those of mixed mode of this version of accim.
     """
-    from accim.sim.ems.changeover import _lines
     from accim.sim.ems.inputs import RUN_PROGRAM_PREFIX
+    from accim.sim.ems.programs import get_program_lines
 
     vst = idf.getobject('EnergyManagementSystem:Program', _VST_PROGRAM)
-    for zone, control in controls.items():
-        if control not in CONTROLS:
-            raise ValueError(f'{WRONG_CONTROL} (zone {zone!r}).')
+    for zone in zones:
         program = idf.getobject('EnergyManagementSystem:Program', f'{RUN_PROGRAM_PREFIX}{zone}')
         sensors = ['DesignDay', *(f'{zone}_{name}' for name in ('OpT', 'OutT', 'WindSpeed'))]
         if not _existing_hvac(idf, zone):
             sensors += [f'{zone}_CoolCoil', f'{zone}_HeatCoil']
         if (program is None or vst is None
                 or idf.getobject('EnergyManagementSystem:InternalVariable', f'{_VOLUME_PREFIX}{zone}') is None
-                or not {pl.VST_AT_THE_CENTRE, pl.VST_AT_THE_CENTRE_AUTOMATIC} & set(_lines(vst))
+                or not {pl.VST_AT_THE_CENTRE, pl.VST_AT_THE_CENTRE_AUTOMATIC} & set(get_program_lines(vst))
                 or any(idf.getobject('EnergyManagementSystem:Sensor', name) is None for name in sensors)):
             raise ValueError(f'The EMS programs of the zone {zone!r} are not those of mixed mode of this version of '
                              f'accim: ventilation_control {AUTOMATIC_OPENING} cannot be written in it. Add the ACCIS '
@@ -380,20 +369,19 @@ def _set_ventilation_setpoint(idf, zones: Iterable[str]) -> None:
     """Give the ventilation setpoint of ventilation controls 0 and 2 to that of the automatic opening: in SetVST, if a
     zone of the model has it, and in the programs of the setpoints of the hooks of these zones
     (:mod:`accim.sim.ems.hook_setpoints`). The other models keep their programs, or have them back."""
-    from accim.sim.ems.changeover import _lines
     from accim.sim.ems.hook_setpoints import VENTILATION_PROGRAM_PREFIX, ventilation_program_lines
     from accim.sim.ems.inputs import input_programs
-    from accim.sim.ems.programs import set_program_lines
+    from accim.sim.ems.programs import get_program_lines, set_program_lines
 
     zones = set(zones)
     program = idf.getobject('EnergyManagementSystem:Program', _VST_PROGRAM)
-    wanted = [] if program is None else [(program, pl.with_automatic_opening(_lines(program), bool(zones)))]
+    wanted = [] if program is None else [(program, pl.with_automatic_opening(get_program_lines(program), bool(zones)))]
     for zone in input_programs(idf):
         program = idf.getobject('EnergyManagementSystem:Program', f'{VENTILATION_PROGRAM_PREFIX}{zone}')
         if program is not None:
             wanted.append((program, ventilation_program_lines(zone, automatic=zone in zones)))
     for program, lines in wanted:
-        if lines != _lines(program):
+        if lines != get_program_lines(program):
             set_program_lines(program, lines)
 
 
@@ -411,17 +399,16 @@ def set_auto_opening_code(idf) -> None:
 
     :raises ValueError: As :func:`check_auto_opening_code`.
     """
-    from accim.sim.ems.changeover import _lines, _zone_windows
     from accim.sim.ems.inputs import input_programs
     from accim.sim.ems.mixed_mode_control import RULE, resulting_control
     from accim.sim.ems.objects import remove_ems_objects
-    from accim.sim.ems.programs import add_program, set_program_lines
+    from accim.sim.ems.programs import add_program, get_program_lines, set_program_lines, zone_windows
     from accim.sim.ems.setpoint_limits import _declared, _insert_run_line
 
     controls = {zone: resulting_control({}, own) for zone, own in zones_with_automatic_opening(idf).items()}
     check_auto_opening_code(idf, controls)
     _set_ventilation_setpoint(idf, controls)
-    windows = {zone: _zone_windows(idf, zone) for zone in controls}
+    windows = {zone: zone_windows(idf, zone) for zone in controls}
     written = [zone for zone in controls if windows[zone]]
     applied = [zone for zone in written if controls[zone] != RULE]
     zones = list(input_programs(idf))
@@ -448,7 +435,7 @@ def set_auto_opening_code(idf) -> None:
         existing = idf.getobject('EnergyManagementSystem:Program', name)
         if existing is None:
             add_program(idf, name, lines)
-        elif _lines(existing) != lines:
+        elif get_program_lines(existing) != lines:
             set_program_lines(existing, lines)
     for zone in written:
         # After the programs of the windows, whose openings they replace, and before those of the HVAC system

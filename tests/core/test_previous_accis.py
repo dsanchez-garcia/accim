@@ -21,7 +21,7 @@ import pytest
 
 from accim.sim.ems import previous_accis as pa
 
-from .test_changeover import _programs
+from ._mixed_mode import programs_of
 from .test_comfort_hooks import EPW, IDD_25_1, SAMPLE_IDF, needs_idd
 
 ARGUMENTS = dict(script_type='vrf_mm', supply_air_temp_input_method='temperature difference', output_type='standard',
@@ -173,11 +173,9 @@ def direct(tmp_path_factory):
 OPTIONS = {
     'none': {},
     'rule': dict(mixed_mode_control='rule'),
-    'trial': dict(mixed_mode_control='trial_and_lock', changeover_temp_diff=3),
     'hvac_off': dict(hvac_off_with_windows_open=True),
     'both': dict(mixed_mode_control='rule', hvac_off_with_windows_open=True),
-    'a zone': dict(zone_arguments={'Block1:Zone1': {'mixed_mode_control': 'trial_and_lock', 'changeover_temp_diff': 1,
-                                                    'category': 3},
+    'a zone': dict(zone_arguments={'Block1:Zone1': {'mixed_mode_control': 'rule', 'category': 3},
                                    'Block1:Zone2': {'hvac_off_with_windows_open': True}}),
     'drift': dict(drift_mode='rate', heating_setpoint_minimum=18),
     'hours': dict(report_hours_below=[18], report_long_term_discomfort=True),
@@ -218,7 +216,7 @@ def test_the_weather_file_of_an_earlier_call_goes(tmp_path, monkeypatch):
 @needs_idd
 def test_the_same_options_again(tmp_path, monkeypatch):
     # The hours below some temperatures were an error with an IDF that had them
-    options = dict(mixed_mode_control='trial_and_lock', hvac_off_with_windows_open=True, drift_mode='rate',
+    options = dict(mixed_mode_control='rule', hvac_off_with_windows_open=True, drift_mode='rate',
                    report_hours_below=[18], report_long_term_discomfort=True)
     first, _ = _add(tmp_path / 'first', monkeypatch, SAMPLE_IDF, **options)
     again, _ = _add(tmp_path / 'again', monkeypatch, *first['model'], **options)
@@ -254,27 +252,28 @@ def test_the_idfs_of_the_sun2026_setpoints_are_left_out(tmp_path, monkeypatch):
 
 @needs_idd
 def test_the_changeover_of_a_development_version_is_refused(tmp_path, monkeypatch):
-    # From 2026-12-23 to 2026-12-27, a zone with the changeover had its inputs without MixedModeCtrl, and other
-    # programs: this version would leave them without their inputs, and EnergyPlus would stop
+    # From 2026-12-23 to 2026-12-28 (never in a published version) a zone could have a changeover from the cooling to the
+    # windows, with a trial and a lock, whose inputs and programs this version does not know: it would leave the
+    # programs without their inputs, and EnergyPlus would stop. The inputs of the first days, without MixedModeCtrl, and
+    # those of the last ones
     from accim.sim.accis import load_idf, modify_accis, units_from_table
 
-    first, _ = _add(tmp_path / 'first', monkeypatch, SAMPLE_IDF, mixed_mode_control='trial_and_lock')
-    idf = load_idf(first['model'][0])
-    for program in idf.idfobjects['EnergyManagementSystem:Program']:
-        lines = [str(line) for line in program.fieldvalues[2:] if 'MixedModeCtrl' not in str(line)]
-        if str(program.Name).startswith('ApplyAST_'):
-            lines = [line.replace('ChangeoverHigh', 'ChangeoverLimit') for line in lines]
-        program.obj[2:] = lines
-    before = _programs(idf)
-    for given in ('default', 'rule', 'trial_and_lock'):
-        with pytest.raises(ValueError, match='an earlier development version of accim 1.2.0'):
-            modify_accis(idf, mixed_mode_control=given)
-        assert _programs(idf) == before
-    with units_from_table():
-        idf.saveas(str(tmp_path / 'old.idf'))
-    outputs, messages = _add(tmp_path / 'again', monkeypatch, tmp_path / 'old.idf')
-    assert not outputs['model']
-    assert [message for message in messages if LEFT_OUT in message and 'development version' in message]
+    first, _ = _add(tmp_path / 'first', monkeypatch, SAMPLE_IDF)
+    for name, own in (('first_days', ['set ChangeoverTempDiff = 2', 'set ChangeoverLockTime = 60']),
+                      ('last_days', ['set MixedModeCtrl = 2', 'set ChangeoverTempDiff = 2'])):
+        idf = load_idf(first['model'][0])
+        program = idf.getobject('EnergyManagementSystem:Program', 'SetInputData_Block1_Zone1')
+        program.obj[2:] = [str(line) for line in program.fieldvalues[2:]] + own
+        before = programs_of(idf)
+        for given in (dict(mixed_mode_control='default'), dict(mixed_mode_control='rule'), dict(max_wind_speed=20)):
+            with pytest.raises(ValueError, match=r"zone 'Block1_Zone1' has the changeover .* of a development version"):
+                modify_accis(idf, **given)
+            assert programs_of(idf) == before
+        with units_from_table():
+            idf.saveas(str(tmp_path / f'{name}.idf'))
+        outputs, messages = _add(tmp_path / f'again_{name}', monkeypatch, tmp_path / f'{name}.idf')
+        assert not outputs['model']
+        assert [message for message in messages if LEFT_OUT in message and 'development version' in message]
 
 
 @needs_idd
@@ -338,22 +337,22 @@ def test_add_accis_to_idf_keeps_the_arguments_and_the_options_of_the_model(tmp_p
         warnings.simplefilter('ignore')
         add_accis_to_idf(idf, **given)
         modify_accis(idf, comfort_standard=2, category=80, comfort_mode=3, mixed_mode_control='rule',
-                     zone_arguments={'Block1:Zone1': {'mixed_mode_control': 'trial_and_lock'},
+                     zone_arguments={'Block1:Zone1': {'ventilation_control': 4},
                                      'Block1:Zone2': {'hvac_off_with_windows_open': True}})
-    before = _programs(idf)
-    assert {'InitChangeover', 'ApplyHVACoff_Block1_Zone1', 'InitWindowRule',
-            'ApplyWindowRule_Block1_Zone2'} <= set(before)
+    before = programs_of(idf)
+    assert {'InitAutoOpening', 'SetAutoOpening_Block1_Zone1', 'ApplyWindowRule_Block1_Zone1', 'InitWindowRule',
+            'ApplyWindowRule_Block1_Zone2', 'ApplyHVACoff_Block1_Zone2'} <= set(before)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         add_accis_to_idf(idf, **given)
-    assert _programs(idf) == before
+    assert programs_of(idf) == before
     assert not [warning for warning in caught if 'EMS actuators' in str(warning.message)]
     # With another script type, nothing changes in the model
     objects = {key: len(value) for key, value in idf.idfobjects.items()}
     for script_type in ('vrf_ac', 'ex_ac', 'ex_mm'):
         with pytest.raises(ValueError, match='already has the ACCIS of mixed mode with the VRF systems'):
             add_accis_to_idf(idf, **dict(given, script_type=script_type))
-    assert _programs(idf) == before and {key: len(value) for key, value in idf.idfobjects.items()} == objects
+    assert programs_of(idf) == before and {key: len(value) for key, value in idf.idfobjects.items()} == objects
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -362,8 +361,8 @@ def test_add_accis_to_idf_keeps_the_arguments_and_the_options_of_the_model(tmp_p
 
 @needs_idd
 @pytest.mark.skipif(not EPW.exists(), reason='needs the weather file of the repository')
-@pytest.mark.parametrize('option', [dict(mixed_mode_control='rule'), dict(mixed_mode_control='trial_and_lock'),
-                                    dict(hvac_off_with_windows_open=True)], ids=['rule', 'trial', 'hvac_off'])
+@pytest.mark.parametrize('option', [dict(mixed_mode_control='rule'), dict(hvac_off_with_windows_open=True)],
+                         ids=['rule', 'hvac_off'])
 def test_energyplus_runs_the_output_idf_of_an_output_idf_with_an_option(option, tmp_path, monkeypatch):
     from accim.sim.accis import load_idf, units_from_table
 

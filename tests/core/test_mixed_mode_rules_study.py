@@ -76,8 +76,7 @@ def test_the_rules_of_the_study():
                if rule and 'changeover' in rule)
     # What accim has, by its arguments of modify_accis
     assert package == {'accim_off': {'hvac_off_with_windows_open': True},
-                       'accim_rule': {'mixed_mode_control': 'rule'},
-                       'accim_trial': {'mixed_mode_control': 'trial_and_lock'}}
+                       'accim_rule': {'mixed_mode_control': 'rule'}}
     for wrong in (dict(thermostat='on'), dict(changeover=2.0), dict(changeover=2.0, thermostat='refresh'),
                   dict(thermostat='off', ach=10.0), dict(thermostat='off', changeover=0.0, ach=10.0)):
         with pytest.raises(ValueError):
@@ -125,7 +124,7 @@ def test_the_thermostat_of_a_zone_with_its_windows_open():
     assert _timestep(_rule(rules), programs, 26.0, 20.0) == (55.0, -55.0, 1 / 6, 0.4)
     assert _timestep(_rule(rules, thermostat='refresh'), programs, 26.0, 20.0) == (ACST, AHST, 1 / 6, 0.4)
     assert _timestep(_rule(rules, thermostat='off'), programs, 26.0, 20.0) == (100.0, -100.0, 1 / 6, 0.4)
-    # ... or stop its cooling only, with the heating setpoint that it had (the changeover of accim)
+    # ... or stop its cooling only, with the heating setpoint that it had
     assert _timestep(_rule(rules, thermostat='no_cooling'), programs, 26.0, 20.0) == (100.0, -55.0, 1 / 6, 0.4)
     # With the windows closed (the coil cooled, or the zone is at its cooling setpoint), the setpoints of the rule
     for rule in ({}, {'thermostat': 'refresh'}, {'thermostat': 'off'}, {'thermostat': 'no_cooling'}):

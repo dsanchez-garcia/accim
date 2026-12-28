@@ -97,10 +97,10 @@ def _running_mean_outputs(comfort_standards, comfort_modes) -> list:
     The running mean outdoor temperatures that the adaptive setpoints of some simulations use, as in the names of the
     columns of Table: 'EN16798-1' (that of CEN 15251 in EnergyPlus, RMOT in the EMS programs of accim) and 'ASHRAE 55'
     (the prevailing mean outdoor temperature, PMOT), from their comfort standards and comfort modes as in the
-    columns ComfStand and ComfMod ('CS_INT EN16798', 'CM_3'...). The static setpoints use neither. The adaptive
-    setpoints of IND IMAC R 7DRM use the outdoor metric that the EMS calculates, the mean of the 7 previous days:
-    'Tout_metric', the beginning of the name of its column (``Tout_metric (°C)``,
-    :mod:`accim.data.postprocessing.optional_output_columns`).
+    columns ComfStand and ComfMod ('CS_INT EN16798', 'CM_3'...). The static setpoints use neither, but for those whose
+    season is that of PMOT (the IND IMAC and BRA Rupp comfort standards). The adaptive setpoints of IND IMAC R 7DRM
+    use the outdoor metric that the EMS calculates, the mean of the 7 previous days: 'Tout_metric', the beginning of the
+    name of its column (``Tout_metric (°C)``, :mod:`accim.data.postprocessing.optional_output_columns`).
     """
     from accim.sim.ems.setpoint_lines import SETPOINT_LINES
     from accim.sim.standards import COMFORT_STANDARDS

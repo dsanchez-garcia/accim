@@ -12,14 +12,6 @@ accim.sim.ems.auto\_opening module
    :show-inheritance:
    :undoc-members:
 
-accim.sim.ems.changeover module
--------------------------------
-
-.. automodule:: accim.sim.ems.changeover
-   :members:
-   :show-inheritance:
-   :undoc-members:
-
 accim.sim.ems.custom\_regimes module
 ------------------------------------
 

@@ -1444,9 +1444,9 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             from accim.sim.ems.thermal_comfort_zones import check_parameters as check_options_of_fanger_zones
             check_options_of_fanger_zones(
                 getattr(self, 'buildings', None) or [getattr(self, 'building', None)], accis_params_dict)
-        # The arguments of the trial and lock of mixed mode, in a study without it
-        from accim.sim.ems.mixed_mode_control import check_parameters as check_changeover_parameters
-        check_changeover_parameters(
+        # Natural ventilation with a ventilation control of mixed mode, with which EnergyPlus stops
+        from accim.sim.ems.mixed_mode_control import check_parameters as check_mixed_mode_parameters
+        check_mixed_mode_parameters(
             getattr(self, 'buildings', None) or [getattr(self, 'building', None)], accis_params_dict)
         if self.is_accim_custom_model:
             # Every loaded IDF gets the baseline of the custom model: each IDF is simulated from

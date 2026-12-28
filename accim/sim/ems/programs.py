@@ -10,11 +10,11 @@ program RunACCIS_<zone>, which runs in each timestep: SetInputData_<zone>; SetAp
 SetAST_Master and the subprograms of the comfort standard) and SetASTnoTol; CountHours_<zone> and
 CountHoursNoApp_<zone> (the hour counters, with the setpoints of the timestep); in mixed mode, SetVST;
 ApplyAST_<zone>; and, in mixed mode, the programs of the windows of the zone (and then ApplyHVACoff_<zone>, in the
-zones with ``hvac_off_with_windows_open``, :mod:`accim.sim.ems.hvac_off`, and with ``mixed_mode_control``
-'trial_and_lock', and ApplyWindowRule_<zone> in those with 'rule', :mod:`accim.sim.ems.mixed_mode_control`; before them,
-SetAutoOpening_<zone> and ApplyAutoOpening_<zone> in the zones with ventilation control 4,
-:mod:`accim.sim.ems.auto_opening`). This is the order in which the programs of accim 0.x ran for all the zones at once,
-except that CountHours ran before SetAST, with the setpoints of the previous timestep.
+zones with ``hvac_off_with_windows_open``, :mod:`accim.sim.ems.hvac_off`, and ApplyWindowRule_<zone>, in those with
+``mixed_mode_control='rule'``, :mod:`accim.sim.ems.mixed_mode_control`; before them, SetAutoOpening_<zone> and
+ApplyAutoOpening_<zone> in the zones with ventilation control 4, :mod:`accim.sim.ems.auto_opening`). This is the order
+in which the programs of accim 0.x ran for all the zones at once, except that CountHours ran before SetAST, with the
+setpoints of the previous timestep.
 
 The programs that do not belong to a zone (SetAppLimits, ApplyCAT, SetComfTemp, SetAST, SetASTnoTol and SetVST) use
 the variables of the zone that is running (ComfStand, ACST...). Some of these variables keep their value from one
@@ -115,6 +115,11 @@ def set_program_lines(program, lines: Iterable[str]) -> None:
     del program.fieldvalues[2:]
     for number, line in enumerate(indent_lines(lines), start=1):
         program[f'Program_Line_{number}'] = line
+
+
+def get_program_lines(program) -> List[str]:
+    """The lines of an EMS program, without their indentation."""
+    return [str(line).strip() for line in program.fieldvalues[2:]]
 
 
 def indent_programs(idf) -> None:
@@ -261,6 +266,16 @@ def windows_by_zone(model: AccimModel) -> Dict[Optional[str], List[str]]:
     for window, zone in zip(model.windows, model.window_zones):
         windows.setdefault(ems_names.get(zone.upper()), []).append(window)
     return windows
+
+
+def zone_windows(idf, zone: str) -> List[str]:
+    """The windows that accim opens in a zone of a model with the ACCIS (by their names, and that of the zone, in the
+    EMS objects): those whose programs SetWindowOperation_<window> its program RunACCIS_<zone> runs."""
+    run_program = idf.getobject('EnergyManagementSystem:Program', f'{RUN_PROGRAM_PREFIX}{zone}')
+    if run_program is None:
+        return []
+    start = f'run {_WINDOW_PROGRAM_PREFIXES[-1]}'.lower()
+    return [line[len(start):] for line in get_program_lines(run_program) if line.lower().startswith(start)]
 
 
 def _run_program_lines(zone: str, windows: List[str], mixed_mode: bool) -> List[str]:

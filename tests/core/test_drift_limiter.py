@@ -545,7 +545,7 @@ def test_the_fields_of_the_limiter_in_the_graphical_user_interface(tmp_path):
         with pytest.raises(forms.FormError, match=message):
             forms.drift_arguments(dict(form, **values))
     # A form with numbers (not the texts of the window): 0 is a value, not an empty field, which got the default
-    # (found by the third review of 2026-12-23 of the same pattern in the fields of the changeover)
+    # (found by the third review of 2026-12-23)
     assert forms.drift_arguments(dict(form, delta_cool=0, alpha_indoor=0)) == dict(
         drift_mode='window', max_drift_rate=0.5, alpha_indoor=0, delta_cool=0, delta_heat=1.0, initial_T_rm_in=24)
     with pytest.raises(forms.FormError, match=r'max_drift_rate must be in \(0, None\]'):

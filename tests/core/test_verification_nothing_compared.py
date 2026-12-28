@@ -73,3 +73,15 @@ def test_the_checks_that_compare_something_pass(verify, capsys, line):
     assert result.empty and result.attrs['compared'] is True and messages == []
     assert result.attrs['not_checked'] == []
     assert 'All checks passed. No mismatches detected.' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('lines, last', [
+    (["  'W1' Check2_OpeningFactor (x): 0 mismatch(es) in 143 timesteps; open in 3"],
+     '0 mismatch(es) of the operation of the windows.'),
+    (["  'W1' Check2_OpeningFactor (x): 0 mismatch(es) in 143 timesteps; open in 3",
+      "  'W2': not checked, without its outputs.", '  Not checked: it needs the outputs at timestep frequency.'],
+     '0 mismatch(es) of the operation of the windows in what was checked: 2 line(s) above say what was not, and why.'),
+])
+def test_the_summary_of_the_verifier_says_what_it_did_not_check(verify, lines, last):
+    verify({'_window_mismatches': lines})  # (it gives their functions those lines)
+    assert verification.AccimSimulationVerifier('run.eso', 'model.idf').summary.splitlines()[-1] == last

@@ -1,13 +1,13 @@
 """Tests of the rule of mixed mode that compares temperatures (``mixed_mode_control='rule'``,
 :mod:`accim.sim.ems.window_rule`, which the author asked for on 2026-12-26 and 2026-12-27): its lines in the Erl
 interpreter of accim, condition by condition. The models with it, check 2 of ``verify_accim_simulation`` and EnergyPlus
-are in ``test_mixed_mode_control.py``, with those of the trial and lock."""
+are in ``test_mixed_mode_control.py``."""
 import pytest
 
 from accim.sim.ems import program_lines as pl
 from accim.sim.ems import window_rule as wr
 
-from .test_changeover import ACST, AHST, STEP, VST, _erl
+from ._mixed_mode import ACST, AHST, STEP, VST, erl_of
 
 OPENED, CLOSED = (100.0, -100.0, STEP, 1.0), (ACST, AHST, 0.0, 0.0)
 
@@ -17,7 +17,7 @@ def _rule(existing_hvac=False, windows=('Z_Win',), **state):
     programs = {'Rule': wr.rule_program_lines('Z', windows, existing_hvac),
                 wr.INIT_PROGRAM: wr.init_program_lines(['Z'])}
     programs.update({f'MyVOF_{window}': pl.format_lines(pl.SET_MY_VOF, window=window) for window in windows})
-    erl = _erl(programs)
+    erl = erl_of(programs)
     erl.run(wr.INIT_PROGRAM)
     for name, value in state.items():
         erl.set(f'{name}_Z', value)
@@ -125,9 +125,9 @@ def test_nobody_the_design_days_and_the_other_hvac_modes():
 
 
 def test_the_windows_stay_open_by_the_trend_of_the_zone():
-    def opened():
+    def opened(outdoor=22.0):
         erl = _rule()
-        assert _timestep(erl, 28.0, 22.0, 29.0, 27.0, cooling=800.0) == OPENED
+        assert _timestep(erl, 28.0, outdoor, 29.0, 27.0, cooling=800.0) == OPENED
         assert (erl.get('WinSteps_Z'), erl.get('WinFrom_Z')) == (1, 2)
         return erl
 
@@ -138,17 +138,40 @@ def test_the_windows_stay_open_by_the_trend_of_the_zone():
     assert _timestep(erl, 27.7, 22.0, 28.8, 24.5) == CLOSED         # 28.0
     assert erl.get('WinReason_Z') == 5 and erl.get('WinSteps_Z') == 0
     # ... and above AHST, but in the first timestep, whose change is that of the opening: OpT itself
-    erl = opened()
+    erl = opened(14.0)
     assert _timestep(erl, 24.4, 14.0, 28.0, 20.0) == OPENED         # 20.8, below AHST
     assert _timestep(erl, 22.6, 14.0, 28.0, 20.0) == CLOSED and erl.get('WinReason_Z') == 4
-    erl = opened()
+    erl = opened(14.0)
     assert _timestep(erl, 21.0, 14.0, 28.0, 20.0) == CLOSED and erl.get('WinReason_Z') == 4
-    # They close when the surfaces are at VST, not when the zone is; and with an outdoor air as warm as that of the zone
+    # They close when the surfaces are at VST, not when the zone is
     erl = opened()
     assert _timestep(erl, 24.8, 22.0, 25.1, 23.0) == OPENED
     assert _timestep(erl, 24.7, 22.0, 25.0, 23.0) == CLOSED and erl.get('WinReason_Z') == 3
-    erl = opened()
-    assert _timestep(erl, 26.0, 24.0, 27.0, 24.0) == CLOSED and erl.get('WinReason_Z') == 2
+
+
+def test_the_outdoor_air_is_compared_with_the_air_of_the_zone_of_the_same_moment():
+    # With the windows open, the air of the zone that the program reads is that of the previous timestep: it is
+    # compared with the outdoor air of that timestep (that of the opening here, 22 °C), and not with that of now
+    def after_opening(air, outdoor):
+        erl = _rule()
+        assert _timestep(erl, 28.0, 22.0, 29.0, 27.0, cooling=800.0) == OPENED
+        result = _timestep(erl, 26.0, outdoor, 27.0, air)
+        assert result == (OPENED if erl.get('WinReason_Z') == 1 else CLOSED)
+        return erl.get('WinReason_Z')
+
+    assert after_opening(22.3, 22.0) == 1
+    # A morning that warms by 0.4 K in the timestep, with the air of the zone 0.3 K warmer than the outdoor air: that of
+    # now is above the air of the zone of then, and the windows closed until 2026-12-28, and opened again
+    assert after_opening(22.3, 22.4) == 1
+    # Heat that came in with the outdoor air: it was not cooler than the air of the zone
+    assert after_opening(22.0, 21.5) == after_opening(21.9, 22.5) == 2
+    # With the windows closed the outdoor air is that of now, whatever it was: that which would come in
+    erl = _rule()
+    assert _timestep(erl, 28.0, 30.0, 29.0, 27.0, cooling=800.0) == CLOSED and erl.get('WinReason_Z') == 2
+    assert _timestep(erl, 28.0, 22.0, 29.0, 27.0, cooling=800.0) == OPENED
+    erl = _rule()
+    assert _timestep(erl, 28.0, 26.9, 29.0, 27.0, cooling=800.0) == CLOSED and erl.get('WinReason_Z') == 5
+    assert _timestep(erl, 28.0, 27.1, 29.0, 27.0, cooling=800.0) == CLOSED and erl.get('WinReason_Z') == 2
 
 
 def test_what_the_rule_measures_in_an_opening():

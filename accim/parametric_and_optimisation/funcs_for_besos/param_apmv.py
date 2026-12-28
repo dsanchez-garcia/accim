@@ -37,22 +37,20 @@ ACCIS.
 Since 2026-12-24, they also set the inputs of the mixed mode of the setpoints
 based on the PMV (:mod:`accim.sim.pmv_mixed_mode`), with
 :func:`accim.sim.pmv_mixed_mode.set_mixed_mode_inputs`: whether the EMS opens
-the windows of the zones (``change_pmv_mixed_mode_all_zones``), their
-ventilation setpoint, the limits of the outdoor air and their opening factor,
-and the changeover from the cooling to the windows
-(``change_pmv_changeover_temp_diff_all_zones``...). They are the modifiers of
-the parameters ``pmv_mixed_mode``, ``pmv_max_wind_speed``... of the parameters
-types ``'apmv setpoints'`` and ``'epmv setpoints'``. A model without the mixed
-mode gets it from any of them, with the defaults of its arguments
+the windows of the zones (``change_pmv_mixed_mode_all_zones``), what decides
+when they open (``change_pmv_mixed_mode_control_all_zones``), their
+ventilation setpoint, the limits of the outdoor air and their opening factor.
+They are the modifiers of the parameters ``pmv_mixed_mode``,
+``pmv_mixed_mode_control``, ``pmv_max_wind_speed``... of the parameters types
+``'apmv setpoints'`` and ``'epmv setpoints'``. A model without the mixed mode
+gets it from any of them, with the defaults of its arguments
 (:func:`accim.sim.pmv_mixed_mode.add_mixed_mode`), before its input is set, so
 the model that a modifier leaves does not depend on whether it had the mixed
 mode. The parameters of a simulation are applied one after the other, and
-these can come in any order: those of the changeover other than
-``pmv_changeover_temp_diff`` wait for it in the zones without the changeover
-(which have none until it comes), and each of the two temperature differences
-of the opening factor is set without checking it against the other one, which
-another parameter can change afterwards (with the maximum difference below the
-minimum one, the opening factor is a step at the maximum one).
+these can come in any order: each of the two temperature differences of the
+opening factor is set without checking it against the other one, which another
+parameter can change afterwards (with the maximum difference below the minimum
+one, the opening factor is a step at the maximum one).
 
 Usage
 -----
@@ -67,7 +65,7 @@ change_expectancy_factor_all_zones(idf, 0.7)
 change_clothing_insulation_all_zones(idf, 0.5)
 change_clothing_insulation_cooling_season_all_zones(idf, 0.5)
 change_pmv_mixed_mode_all_zones(idf, 1)
-change_pmv_changeover_temp_diff_all_zones(idf, 2)
+change_pmv_mixed_mode_control_all_zones(idf, 1)
 """
 
 import copy
@@ -844,9 +842,8 @@ def _set_mixed_mode_input(idf, argument: str, value) -> None:
     defaults of its arguments (:func:`accim.sim.pmv_mixed_mode.add_mixed_mode`), whatever the argument and its value
     are: the model that a modifier leaves does not depend on whether the model had the mixed mode.
 
-    The inputs can be set in any order, as the parameters of a simulation come: an argument of the changeover other
-    than ``changeover_temp_diff`` waits for it in the zones without the changeover, and a temperature difference of the
-    opening factor is not checked against the other one of the zones.
+    The inputs can be set in any order, as the parameters of a simulation come: a temperature difference of the opening
+    factor is not checked against the other one of the zones.
 
     The numbers of numpy (``numpy.float64``, ``numpy.int64``, ``numpy.bool_``..., as the plans of the simulations have
     them) are made numbers of Python.
@@ -864,7 +861,8 @@ def _set_mixed_mode_input(idf, argument: str, value) -> None:
     if callable(item):
         value = item()
     if value is None:
-        raise ValueError(f"{argument} must be {'True or False' if argument == 'mixed_mode' else 'a number'}, not None.")
+        kinds = {'mixed_mode': 'True or False', 'mixed_mode_control': "'default' or 'rule'"}
+        raise ValueError(f"{argument} must be {kinds.get(argument, 'a number')}, not None.")
     check_arguments({argument: value})
     if not has_mixed_mode(idf):
         add_mixed_mode(idf, verbose=False)
@@ -914,6 +912,43 @@ def change_pmv_mixed_mode_all_zones(idf: besos.IDF_class, value: int):
     change_pmv_mixed_mode_all_zones(idf, 1)
     """
     _set_mixed_mode_input(idf, 'mixed_mode', value)
+
+
+def change_pmv_mixed_mode_control_all_zones(idf: besos.IDF_class, value):
+    """Set what decides when the windows of the zones take over from their HVAC systems in the mixed mode of the
+    setpoints based on the PMV (``mixed_mode_control``, the inputs ``mixed_mode_control_<zone>`` of
+    :mod:`accim.sim.pmv_mixed_mode`), of all the zones in mixed mode.
+
+    Parameters
+    ----------
+    idf : besos.IDF_class
+        IDF object with the setpoints of an index derived from the PMV. A model without the mixed mode gets it first,
+        with the defaults of its arguments (:func:`accim.sim.pmv_mixed_mode.add_mixed_mode`).
+    value : int
+        0 or 'default' (the windows open only if the HVAC system neither heated nor cooled in the previous timestep), or
+        1 or 'rule' (the rule that compares the temperatures of the zone and of the outdoor air in every timestep).
+
+    Returns
+    -------
+    None
+        The IDF is modified in place.
+
+    Raises
+    ------
+    ValueError
+        If the value is another one, or the model cannot have the mixed mode (see
+        :func:`change_pmv_mixed_mode_all_zones`).
+
+    Usage
+    -----
+    Use as the modifier of the parameter ``pmv_mixed_mode_control`` of the parameters types ``'apmv setpoints'`` and
+    ``'epmv setpoints'``.
+
+    Examples
+    --------
+    change_pmv_mixed_mode_control_all_zones(idf, 1)
+    """
+    _set_mixed_mode_input(idf, 'mixed_mode_control', value)
 
 
 def change_pmv_ventilation_setpoint_offset_all_zones(idf: besos.IDF_class, value: float):
@@ -1139,203 +1174,3 @@ def change_pmv_min_opening_factor_all_zones(idf: besos.IDF_class, value: float):
     change_pmv_min_opening_factor_all_zones(idf, 0.5)
     """
     _set_mixed_mode_input(idf, 'min_opening_factor', value)
-
-
-def change_pmv_changeover_temp_diff_all_zones(idf: besos.IDF_class, value: float):
-    """Set the difference between the temperatures of a zone and of the outdoor air from which its windows take over
-    from its cooling coil, of the changeover from the cooling to the windows of the mixed mode of the setpoints based
-    on the PMV (``changeover_temp_diff``, the inputs ``changeover_temp_diff_<zone>`` of
-    :mod:`accim.sim.pmv_mixed_mode`), of all the zones in mixed mode. It gives the changeover to the zones without it,
-    with the inputs of its other arguments that wait in them (the other parameters of the changeover, if they came
-    before this one) and the defaults of the rest; the zones that have it keep theirs.
-
-    With it, the windows of a zone also open when its coil cooled in the previous timestep (and did not heat) and the
-    outdoor air is cooler than the zone by this difference or more, with the other conditions of the windows, and the
-    cooling stops. No value takes the changeover away from a model: a difference that the outdoor air never reaches
-    (100, say) leaves the windows as without it.
-
-    Parameters
-    ----------
-    idf : besos.IDF_class
-        IDF object with the setpoints of an index derived from the PMV. A model without the mixed mode gets it first,
-        with the defaults of its arguments (:func:`accim.sim.pmv_mixed_mode.add_mixed_mode`).
-    value : float
-        The difference (K), 0 or more.
-
-    Returns
-    -------
-    None
-        The IDF is modified in place.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a number of at least 0, or the model cannot have the mixed mode (see
-        :func:`change_pmv_mixed_mode_all_zones`).
-
-    Usage
-    -----
-    Use as the modifier of the parameter ``pmv_changeover_temp_diff`` of the parameters types ``'apmv setpoints'`` and
-    ``'epmv setpoints'``.
-
-    Examples
-    --------
-    change_pmv_changeover_temp_diff_all_zones(idf, 2)
-    """
-    _set_mixed_mode_input(idf, 'changeover_temp_diff', value)
-
-
-def change_pmv_changeover_lock_time_all_zones(idf: besos.IDF_class, value: float):
-    """Set the time without another changeover after the open windows of a zone close because its index reaches its
-    cooling setpoint, of the changeover from the cooling to the windows of the mixed mode of the setpoints based on the
-    PMV (``changeover_lock_time``, the inputs ``changeover_lock_time_<zone>`` of :mod:`accim.sim.pmv_mixed_mode`), of
-    all the zones in mixed mode.
-
-    Parameters
-    ----------
-    idf : besos.IDF_class
-        IDF object with the setpoints of an index derived from the PMV. A model without the mixed mode gets it first,
-        with the defaults of its arguments (:func:`accim.sim.pmv_mixed_mode.add_mixed_mode`). In the zones without the
-        changeover, the input waits for the parameter ``pmv_changeover_temp_diff``, which can come before or after this
-        one: without it they have no changeover, and this parameter has no effect.
-    value : float
-        The time (minutes), 0 or more (0 for no lock; 60 by default). The EMS rounds it to whole timesteps.
-
-    Returns
-    -------
-    None
-        The IDF is modified in place.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a number of at least 0, or the model cannot have the mixed mode (see
-        :func:`change_pmv_mixed_mode_all_zones`).
-
-    Usage
-    -----
-    Use as the modifier of the parameter ``pmv_changeover_lock_time`` of the parameters types ``'apmv setpoints'`` and
-    ``'epmv setpoints'``.
-
-    Examples
-    --------
-    change_pmv_changeover_lock_time_all_zones(idf, 30)
-    """
-    _set_mixed_mode_input(idf, 'changeover_lock_time', value)
-
-
-def change_pmv_changeover_trial_time_all_zones(idf: besos.IDF_class, value: float):
-    """Set the time after a changeover in which the windows of a zone stay open with its index up to the tolerance of
-    the trial above its cooling setpoint, of the changeover from the cooling to the windows of the mixed mode of the
-    setpoints based on the PMV (``changeover_trial_time``, the inputs ``changeover_trial_time_<zone>`` of
-    :mod:`accim.sim.pmv_mixed_mode`), of all the zones in mixed mode.
-
-    Parameters
-    ----------
-    idf : besos.IDF_class
-        IDF object with the setpoints of an index derived from the PMV. A model without the mixed mode gets it first,
-        with the defaults of its arguments (:func:`accim.sim.pmv_mixed_mode.add_mixed_mode`). In the zones without the
-        changeover, the input waits for the parameter ``pmv_changeover_temp_diff``, which can come before or after this
-        one: without it they have no changeover, and this parameter has no effect.
-    value : float
-        The time (minutes), 0 or more; 20 by default. The EMS rounds it to whole timesteps.
-
-    Returns
-    -------
-    None
-        The IDF is modified in place.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a number of at least 0, or the model cannot have the mixed mode (see
-        :func:`change_pmv_mixed_mode_all_zones`).
-
-    Usage
-    -----
-    Use as the modifier of the parameter ``pmv_changeover_trial_time`` of the parameters types ``'apmv setpoints'``
-    and ``'epmv setpoints'``.
-
-    Examples
-    --------
-    change_pmv_changeover_trial_time_all_zones(idf, 30)
-    """
-    _set_mixed_mode_input(idf, 'changeover_trial_time', value)
-
-
-def change_pmv_changeover_trial_tolerance_all_zones(idf: besos.IDF_class, value: float):
-    """Set how far above its cooling setpoint the index of a zone can be for a changeover to be tried, and during its
-    trial, of the changeover from the cooling to the windows of the mixed mode of the setpoints based on the PMV
-    (``changeover_trial_tolerance``, the inputs ``changeover_trial_tol_<zone>`` of :mod:`accim.sim.pmv_mixed_mode`), of
-    all the zones in mixed mode.
-
-    Parameters
-    ----------
-    idf : besos.IDF_class
-        IDF object with the setpoints of an index derived from the PMV. A model without the mixed mode gets it first,
-        with the defaults of its arguments (:func:`accim.sim.pmv_mixed_mode.add_mixed_mode`). In the zones without the
-        changeover, the input waits for the parameter ``pmv_changeover_temp_diff``, which can come before or after this
-        one: without it they have no changeover, and this parameter has no effect.
-    value : float
-        The tolerance, on the scale of the index (not K, as that of the ACCIS), 0 or more; 0.1 by default.
-
-    Returns
-    -------
-    None
-        The IDF is modified in place.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a number of at least 0, or the model cannot have the mixed mode (see
-        :func:`change_pmv_mixed_mode_all_zones`).
-
-    Usage
-    -----
-    Use as the modifier of the parameter ``pmv_changeover_trial_tolerance`` of the parameters types
-    ``'apmv setpoints'`` and ``'epmv setpoints'``.
-
-    Examples
-    --------
-    change_pmv_changeover_trial_tolerance_all_zones(idf, 0.05)
-    """
-    _set_mixed_mode_input(idf, 'changeover_trial_tolerance', value)
-
-
-def change_pmv_changeover_max_air_changes_all_zones(idf: besos.IDF_class, value: float):
-    """Set the air changes per hour of outdoor air that must be able to take the load that the coil of a zone had in
-    the previous timestep for a changeover to be tried, of the changeover from the cooling to the windows of the mixed
-    mode of the setpoints based on the PMV (``changeover_max_air_changes``, the inputs ``changeover_max_ach_<zone>`` of
-    :mod:`accim.sim.pmv_mixed_mode`), of all the zones in mixed mode.
-
-    Parameters
-    ----------
-    idf : besos.IDF_class
-        IDF object with the setpoints of an index derived from the PMV. A model without the mixed mode gets it first,
-        with the defaults of its arguments (:func:`accim.sim.pmv_mixed_mode.add_mixed_mode`). In the zones without the
-        changeover, the input waits for the parameter ``pmv_changeover_temp_diff``, which can come before or after this
-        one: without it they have no changeover, and this parameter has no effect.
-    value : float
-        The air changes per hour, 0 or more; 0, the default, for no condition.
-
-    Returns
-    -------
-    None
-        The IDF is modified in place.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a number of at least 0, or the model cannot have the mixed mode (see
-        :func:`change_pmv_mixed_mode_all_zones`).
-
-    Usage
-    -----
-    Use as the modifier of the parameter ``pmv_changeover_max_air_changes`` of the parameters types
-    ``'apmv setpoints'`` and ``'epmv setpoints'``.
-
-    Examples
-    --------
-    change_pmv_changeover_max_air_changes_all_zones(idf, 10)
-    """
-    _set_mixed_mode_input(idf, 'changeover_max_air_changes', value)

@@ -124,13 +124,8 @@ INPUT_VARIABLES = (
     InputVariable('MinTempDiffVOF', 'opening_factor_min_temp_diff', 1, mixed_mode_only=True),
     InputVariable('MultiplierVOF', 'min_opening_factor', 0.25, mixed_mode_only=True),
     # What decides when the windows take over from the HVAC system in mixed mode (accim.sim.ems.mixed_mode_control):
-    # only the zones with 'rule' (1) or 'trial_and_lock' (2) have it, and only the latter, its parameters
+    # only the zones with 'rule' (1) have it
     InputVariable('MixedModeCtrl', 'mixed_mode_control', None, optional=True),
-    InputVariable('ChangeoverTempDiff', 'changeover_temp_diff', None, optional=True),
-    InputVariable('ChangeoverLockTime', 'changeover_lock_time', None, optional=True),
-    InputVariable('ChangeoverTrialTime', 'changeover_trial_time', None, optional=True),
-    InputVariable('ChangeoverTrialTol', 'changeover_trial_tolerance', None, optional=True),
-    InputVariable('ChangeoverMaxACH', 'changeover_max_air_changes', None, optional=True),
     # Neither heating nor cooling while the windows are open in mixed mode (accim.sim.ems.hvac_off): 1 in the zones
     # with hvac_off_with_windows_open=True, the only ones that have it
     InputVariable('HVACoffVent', 'hvac_off_with_windows_open', None, optional=True),
@@ -151,16 +146,13 @@ def input_values(arguments: Mapping) -> Dict[str, Any]:
     its data (:mod:`accim.sim.standards`), or with IND IMAC R 7DRM (9), the inputs of the outdoor metric are those of
     the comfort standard (:func:`accim.sim.ems.standard_lines.own_metric_inputs`). The inputs of the limiter of the
     drift of the setpoints are only those of a ``drift_mode`` given, with the defaults of the arguments not given
-    (:func:`accim.sim.ems.drift_limiter.drift_inputs`), and so are those of the changeover from the cooling to the
-    windows, with ``mixed_mode_control='trial_and_lock'`` (:func:`accim.sim.ems.mixed_mode_control.control_inputs`,
-    also the input of ``mixed_mode_control``, which a zone with 'default' does not have). The input of
-    ``hvac_off_with_windows_open`` is 1 if it is True, and is left out if it is False
-    (:mod:`accim.sim.ems.hvac_off`).
+    (:func:`accim.sim.ems.drift_limiter.drift_inputs`). A zone with ``mixed_mode_control='default'`` does not have its
+    input (:func:`accim.sim.ems.mixed_mode_control.control_inputs`), and that of ``hvac_off_with_windows_open`` is 1 if
+    it is True, and is left out if it is False (:mod:`accim.sim.ems.hvac_off`).
 
     :param arguments: The arguments, ``{'comfort_standard': 1, 'setpoint_tolerance': 0.1...}``.
     :return: The values, ``{'ComfStand': 1, 'ACSTtol': -0.1, 'AHSTtol': 0.1...}``.
     """
-    from accim.sim.ems.changeover import INPUTS as CHANGEOVER_INPUTS
     from accim.sim.ems.drift_limiter import INPUTS as DRIFT_INPUTS, drift_inputs
     from accim.sim.ems.hvac_off import INPUT as HVAC_OFF_INPUT, check_hvac_off
     from accim.sim.ems.mixed_mode_control import INPUT as CONTROL_INPUT, control_inputs
@@ -168,7 +160,7 @@ def input_values(arguments: Mapping) -> Dict[str, Any]:
     values = {}
     for item in INPUT_VARIABLES:
         value = arguments.get(item.argument)
-        if value is None or item.variable in (*DRIFT_INPUTS, *CHANGEOVER_INPUTS, CONTROL_INPUT):
+        if value is None or item.variable in (*DRIFT_INPUTS, CONTROL_INPUT):
             continue
         if item.variable == 'ACSTtol':
             value = -value

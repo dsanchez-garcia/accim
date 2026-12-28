@@ -52,6 +52,14 @@ accim.sim.hvac.vrf\_data module
    :show-inheritance:
    :undoc-members:
 
+accim.sim.hvac.zone\_systems module
+-----------------------------------
+
+.. automodule:: accim.sim.hvac.zone_systems
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 Module contents
 ---------------
 

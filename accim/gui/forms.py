@@ -31,8 +31,6 @@ __all__ = [
     'APMV_ZONE_FIELDS',
     'ATHB_SETPOINTS_PARAMETERS',
     'BACKENDS',
-    'CHANGEOVER_FIELDS',
-    'CHANGEOVER_PARAMETERS',
     'CUSTOM_MODEL_FIELDS',
     'CUSTOM_OUTDOOR_METRICS',
     'CUSTOM_OUTDOOR_METRIC_FIELDS',
@@ -66,7 +64,6 @@ __all__ = [
     'PARAMETRIC_SCRIPT_TYPES',
     'PARAMETERS_TYPES',
     'PEOPLE_INPUT_PARAMETERS',
-    'PMV_CHANGEOVER_FIELDS',
     'PMV_HOOK_SETPOINTS_PARAMETERS',
     'PMV_INDEX_FUNCTIONS',
     'PMV_INDEX_NAMES',
@@ -103,7 +100,6 @@ __all__ = [
     'apmv_zone_row_text',
     'apmv_zone_setpoints',
     'categories_hint',
-    'changeover_arguments',
     'check_output_idfs',
     'comfort_modes_hint',
     'comfort_standard_choices',
@@ -118,6 +114,7 @@ __all__ = [
     'idf_files',
     'index_setpoint_fields',
     'input_idfs',
+    'mixed_mode_control_arguments',
     'output_idf_count',
     'parametric_arguments',
     'parametric_simulation_count',
@@ -239,18 +236,6 @@ DRIFT_FIELDS = {
 MIXED_MODE_CONTROLS = {
     'default': 'default: the windows open only if the HVAC system was off',
     'rule': 'rule: by comparing the temperatures of the zone and outdoors',
-    'trial_and_lock': 'trial_and_lock: cooling down, trial of the windows and lock',
-}
-#: The arguments of 'trial_and_lock' (accim.sim.ems.changeover): argument -> (label, default); they are not used with
-#: the other two.
-CHANGEOVER_FIELDS = {
-    'changeover_temp_diff': ('trial_and_lock: outdoor air cooler than the ventilation setpoint by (K)', '2'),
-    'changeover_lock_time': ('trial_and_lock: lock after the windows fail (minutes; 0: none)', '60'),
-    'changeover_trial_time': ('trial_and_lock: trial (minutes)', '20'),
-    'changeover_trial_tolerance': ('trial_and_lock: tolerance around the ventilation setpoint in its trial (K)',
-                                   '0.5'),
-    'changeover_max_air_changes': ('trial_and_lock: only the loads that these air changes per hour take (0: any)',
-                                   '0'),
 }
 #: The static setpoints of JPN Aqilah 2025 (accim.sim.ems.static_setpoints), whose paper gives none, which are also
 #: those of INT Sun2026 SET in the timesteps without the setpoints of its hook (since 2026-12-10): argument -> (label,
@@ -353,7 +338,6 @@ ADD_ACCIS_DEFAULTS = {
     **{name: default for name, (_, default) in SUN2026_FIELDS.items()},
     **{name: default for name, (_, default) in DRIFT_FIELDS.items()},
     'mixed_mode_control': 'default',
-    **{name: default for name, (_, default) in CHANGEOVER_FIELDS.items()},
     'hvac_off_with_windows_open': False,
     'report_hours_below': '',
     'report_long_term_discomfort': False,
@@ -416,18 +400,6 @@ PMV_MIXED_MODE_FIELDS = {
     'opening_factor_min_temp_diff': ('Opening factor: minimum temperature difference (K)', '1'),
     'min_opening_factor': ('Opening factor above the maximum difference (0 to 1)', '0.25'),
 }
-#: ... and its changeover from the cooling to the windows: argument -> (label, default); with changeover_temp_diff
-#: empty there is no changeover, and the other fields are not used. The tolerance of its trial is on the scale of the
-#: index, as the setpoints.
-PMV_CHANGEOVER_FIELDS = {
-    'changeover_temp_diff': ('Changeover from the cooling to the windows: the outdoor air cooler by (K; empty: none)',
-                             ''),
-    'changeover_lock_time': ('changeover: lock after the windows fail (minutes; 0: none)', '60'),
-    'changeover_trial_time': ('changeover: trial (minutes)', '20'),
-    'changeover_trial_tolerance': ('changeover: tolerance above the cooling setpoint in its trial (on the scale of '
-                                   'the index)', '0.1'),
-    'changeover_max_air_changes': ('changeover: only the loads that these air changes per hour take (0: any)', '0'),
-}
 #: The initial values of the form of the PMV-based setpoints (the defaults of apply_apmv_setpoints and
 #: apply_epmv_setpoints; the inputs of the PMV, empty, keep those of the model).
 APMV_DEFAULTS = {
@@ -459,8 +431,8 @@ APMV_DEFAULTS = {
     **{name: '' for name in PMV_INPUT_FIELDS},
     # Mixed mode, whose box is not checked, with the defaults of its fields
     'mixed_mode': False,
+    'mixed_mode_control': 'default',
     **{name: default for name, (_, default) in PMV_MIXED_MODE_FIELDS.items()},
-    **{name: default for name, (_, default) in PMV_CHANGEOVER_FIELDS.items()},
 }
 #: The setpoints that a hook of the backend of the Python API of EnergyPlus calculates in each timestep
 #: (accim.sim.comfort_hooks), and the functions that prepare the models with the ACCIS for them: setpoints -> function.
@@ -587,10 +559,6 @@ FIGURE_TYPES = {'scatter': 'Scatter plot (x axis: a column of the table)',
 FIGURE_COLORS = ('tab:blue', 'tab:orange', 'tab:green', 'tab:red', 'tab:purple', 'tab:brown', 'tab:pink', 'tab:gray',
                  'tab:olive', 'tab:cyan')
 
-#: The parameters of what decides when the windows take over from the HVAC system in mixed mode
-#: (accim.sim.ems.mixed_mode_control), which the parameters types of the models of accim and of the setpoints of the
-#: hooks have
-CHANGEOVER_PARAMETERS = ('mixed_mode_control', *CHANGEOVER_FIELDS)
 #: The parameters of the accim predefined models and of the accim custom models of the parametric module (those of
 #: accim.parametric_and_optimisation.params_dicts, which imports besos: the interface does not import it to start).
 PREDEFINED_MODEL_PARAMETERS = (
@@ -600,14 +568,14 @@ PREDEFINED_MODEL_PARAMETERS = (
     'ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed', 'setpoint_tolerance',
     'heating_setpoint_minimum', 'cooling_setpoint_maximum', 'static_heating_setpoint', 'static_cooling_setpoint',
     'drift_mode', 'max_drift_rate', 'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in',
-    *CHANGEOVER_PARAMETERS, 'hvac_off_with_windows_open',
+    'mixed_mode_control', 'hvac_off_with_windows_open',
 )
 CUSTOM_MODEL_PARAMETERS = (
     'custom_cooling_upper_limit', 'custom_cooling_lower_limit', 'custom_heating_upper_limit',
     'custom_heating_lower_limit', 'custom_upper_limit', 'custom_lower_limit', 'custom_slope', 'custom_intercept',
     'custom_cooling_offset', 'custom_heating_offset', 'custom_offset', 'heating_setpoint_minimum',
     'cooling_setpoint_maximum', 'custom_outdoor_metric', 'custom_alpha', 'custom_days', 'drift_mode', 'max_drift_rate',
-    'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in', *CHANGEOVER_PARAMETERS,
+    'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in', 'mixed_mode_control',
     'hvac_off_with_windows_open',
 )
 #: The parameters of the parameters types of the setpoints of a hook of the parametric module (since 2026-12-12; those
@@ -617,7 +585,7 @@ HOOK_ACCIS_PARAMETERS = (
     'setpoint_accuracy', 'setpoint_tolerance', 'heating_setpoint_minimum', 'cooling_setpoint_maximum', 'hvac_mode',
     'ventilation_control', 'opening_factor_max_temp_diff', 'opening_factor_min_temp_diff', 'min_opening_factor',
     'ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed', 'drift_mode', 'max_drift_rate',
-    'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in', *CHANGEOVER_PARAMETERS,
+    'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in', 'mixed_mode_control',
     'hvac_off_with_windows_open',
 )
 PEOPLE_INPUT_PARAMETERS = (
@@ -1141,9 +1109,9 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
             **{name: parse_number(form.get(name, ''), name)
                for name in ('opening_factor_max_temp_diff', 'opening_factor_min_temp_diff', 'min_opening_factor')},
         )
-        arguments.update(changeover_arguments(form))
+        arguments.update(mixed_mode_control_arguments(form))
         if form.get('hvac_off_with_windows_open') and 'mixed_mode_control' not in arguments:
-            # (the other modes than 'default' have it always)
+            # ('rule' has it always)
             if setpoint_type != 'temperature':
                 raise FormError('hvac_off_with_windows_open: with the PMV-based setpoints, accim does not open the '
                                 'windows of the zones (setpoint_type temperature); uncheck it.')
@@ -1461,17 +1429,14 @@ def drift_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     return arguments
 
 
-def changeover_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
-    """The arguments of what decides when the windows take over from the HVAC system in mixed mode of
+def mixed_mode_control_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
+    """The argument of what decides when the windows take over from the HVAC system in mixed mode of
     :class:`accim.sim.accis.AddAccis` (:mod:`accim.sim.ems.mixed_mode_control`) from the values of its form: none with
-    'default', ``mixed_mode_control`` with 'rule' and, with 'trial_and_lock', also the numbers of its fields (those
-    that are empty are left to their defaults). The form gives them with the script types of mixed mode only.
+    'default', and ``mixed_mode_control`` with 'rule'. The form gives it with the script types of mixed mode only.
 
-    :raises FormError: If a value is not valid, or another than 'default' is given with the PMV-based setpoints
+    :raises FormError: If the value is not valid, or another than 'default' is given with the PMV-based setpoints
         (setpoint_type 'pmv'), whose zones accim does not ventilate.
     """
-    from accim.sim.ems.changeover import check_changeover_arguments
-
     control = _field_text(form, 'mixed_mode_control') or 'default'
     if control not in MIXED_MODE_CONTROLS:
         raise FormError(f"mixed_mode_control: {control!r} is not one of {', '.join(MIXED_MODE_CONTROLS)}.")
@@ -1480,18 +1445,7 @@ def changeover_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     if form.get('setpoint_type', ADD_ACCIS_DEFAULTS['setpoint_type']) != 'temperature':
         raise FormError("mixed_mode_control: with the PMV-based setpoints, accim does not open the windows of the "
                         "zones (setpoint_type temperature); choose 'default'.")
-    arguments: Dict[str, Any] = {'mixed_mode_control': control}
-    if control != 'trial_and_lock':
-        return arguments
-    for name in CHANGEOVER_FIELDS:
-        text = _field_text(form, name)
-        if text:
-            arguments[name] = parse_number(text, name)
-    try:
-        check_changeover_arguments(**{name: value for name, value in arguments.items() if name in CHANGEOVER_FIELDS})
-    except ValueError as error:
-        raise FormError(str(error)) from None
-    return arguments
+    return {'mixed_mode_control': control}
 
 
 def _generation(arguments: Mapping[str, Any]):
@@ -1527,7 +1481,7 @@ def check_output_idfs(arguments: Mapping[str, Any]) -> int:
     (:func:`accim.sim.generation.check_combinations`).
 
     :raises FormError: If the arguments give no output IDF, with the categories and the comfort modes of each comfort
-        standard, or some that AddAccis cannot write (the automatic opening of the windows with 'trial_and_lock').
+        standard, or some that AddAccis cannot write.
     """
     from accim.sim.generation import check_combinations
 
@@ -1845,13 +1799,11 @@ def pmv_mixed_mode_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     """The arguments of the mixed mode of the PMV-based setpoints (:mod:`accim.sim.pmv_mixed_mode`), which the
     functions of the three indices take (:data:`PMV_INDEX_FUNCTIONS`), from the values of their form: none if the box
     ``mixed_mode`` is not checked, whatever its other fields say, so that the function is called as before it had
-    mixed mode; otherwise ``mixed_mode=True``, the numbers of the fields of the windows
-    (:data:`PMV_MIXED_MODE_FIELDS`) and, if ``changeover_temp_diff`` is not empty, it and the numbers of the other
-    fields of the changeover (:data:`PMV_CHANGEOVER_FIELDS`; those that are empty are left to their defaults). A field
-    that the form does not have takes its default of :data:`APMV_DEFAULTS`.
+    mixed mode; otherwise ``mixed_mode=True``, ``mixed_mode_control`` if it is not 'default', and the numbers of the
+    fields of the windows (:data:`PMV_MIXED_MODE_FIELDS`). A field that the form does not have takes its default of
+    :data:`APMV_DEFAULTS`.
 
-    :raises FormError: If a value is not valid (:func:`accim.sim.pmv_mixed_mode.check_arguments`), or
-        ``changeover_temp_diff`` is given without the box of mixed mode, which the changeover needs.
+    :raises FormError: If a value is not valid (:func:`accim.sim.pmv_mixed_mode.check_arguments`).
     """
     from accim.sim.pmv_mixed_mode import check_arguments
 
@@ -1861,14 +1813,11 @@ def pmv_mixed_mode_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         return '' if value is None else str(value).strip()
 
     if not form.get('mixed_mode'):
-        if text('changeover_temp_diff'):
-            raise FormError('changeover_temp_diff: the changeover from the cooling to the windows needs mixed mode '
-                            '(mixed_mode); check its box, or leave this field empty.')
         return {}
     arguments: Dict[str, Any] = {'mixed_mode': True}
+    if text('mixed_mode_control') not in ('', 'default'):
+        arguments['mixed_mode_control'] = text('mixed_mode_control')
     arguments.update({name: parse_number(text(name), name) for name in PMV_MIXED_MODE_FIELDS})
-    if text('changeover_temp_diff'):
-        arguments.update({name: parse_number(text(name), name) for name in PMV_CHANGEOVER_FIELDS if text(name)})
     try:
         check_arguments(arguments)
     except ValueError as error:
@@ -1925,7 +1874,7 @@ def apmv_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         apmv['adaptive_coefficient_by'] = _choice(
             {'adaptive_coefficient_by': form.get('adaptive_coefficient_by') or 'season'}, 'adaptive_coefficient_by',
             ADAPTIVE_COEFFICIENT_BY)
-    # The windows of mixed mode and its changeover, only with its box: without it, the function is called as before
+    # The windows of mixed mode, only with its box: without it, the function is called as before
     apmv.update(pmv_mixed_mode_arguments(form))
     pmv_inputs = {name: parse_number(form.get(name), name) for name in PMV_INPUT_FIELDS
                   if str(form.get(name, '')).strip()}

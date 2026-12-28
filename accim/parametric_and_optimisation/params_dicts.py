@@ -36,7 +36,7 @@ the ATHB and of the PMV have the prefixes ``athb_`` and ``pmv_hook_`` (``athb_me
 setpoints'`` and ``'epmv setpoints'``, and ``pmv_hook_cooling_setpoint`` and ``pmv_hook_heating_setpoint`` those of
 :func:`accim.sim.comfort_hooks.apply_pmv_hook_setpoints`). And those of the mixed mode of the setpoints based on the
 PMV (:data:`pmv_mixed_mode_params`, of ``'apmv setpoints'`` and ``'epmv setpoints'``) have the prefix ``pmv_``
-(``pmv_mixed_mode``, ``pmv_changeover_temp_diff``, ``pmv_max_wind_speed``...): ``changeover_temp_diff``,
+(``pmv_mixed_mode``, ``pmv_mixed_mode_control``, ``pmv_max_wind_speed``...): ``mixed_mode_control``,
 ``max_wind_speed``... are the parameters of the ACCIS, with other modifiers.
 
 Usage
@@ -91,13 +91,8 @@ accim_predef_model_params = {
     'delta_heat': param_accis.modify_DeltaHeat,
     'initial_T_rm_in': param_accis.modify_InitTrmIn,
     # What decides when the windows take over from the HVAC system in mixed mode (accim.sim.ems.mixed_mode_control,
-    # 2026-12-27), and the arguments of its mode 2, the trial and lock (accim.sim.ems.changeover)
+    # 2026-12-27; it takes 0 and 1)
     'mixed_mode_control': param_accis.modify_MixedModeCtrl,
-    'changeover_temp_diff': param_accis.modify_ChangeoverTempDiff,
-    'changeover_lock_time': param_accis.modify_ChangeoverLockTime,
-    'changeover_trial_time': param_accis.modify_ChangeoverTrialTime,
-    'changeover_trial_tolerance': param_accis.modify_ChangeoverTrialTol,
-    'changeover_max_air_changes': param_accis.modify_ChangeoverMaxACH,
     # Neither heating nor cooling while the windows are open in mixed mode (accim.sim.ems.hvac_off, 2026-12-24; it
     # takes 1 and 0)
     'hvac_off_with_windows_open': param_accis.modify_HVACoffVent,
@@ -130,37 +125,26 @@ accim_custom_model_params = {
     'delta_heat': param_accis.modify_DeltaHeat,
     'initial_T_rm_in': param_accis.modify_InitTrmIn,
     # What decides when the windows take over from the HVAC system in mixed mode (accim.sim.ems.mixed_mode_control,
-    # 2026-12-27), and the arguments of its mode 2, the trial and lock (accim.sim.ems.changeover)
+    # 2026-12-27; it takes 0 and 1)
     'mixed_mode_control': param_accis.modify_MixedModeCtrl,
-    'changeover_temp_diff': param_accis.modify_ChangeoverTempDiff,
-    'changeover_lock_time': param_accis.modify_ChangeoverLockTime,
-    'changeover_trial_time': param_accis.modify_ChangeoverTrialTime,
-    'changeover_trial_tolerance': param_accis.modify_ChangeoverTrialTol,
-    'changeover_max_air_changes': param_accis.modify_ChangeoverMaxACH,
     # Neither heating nor cooling while the windows are open in mixed mode (accim.sim.ems.hvac_off, 2026-12-24; it
     # takes 1 and 0)
     'hvac_off_with_windows_open': param_accis.modify_HVACoffVent,
 }
 #: The mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`, 2026-12-24): its arguments, with
-#: the prefix ``pmv_``, since ``changeover_temp_diff``, ``max_wind_speed``... are the parameters of the ACCIS above,
-#: with other modifiers (and ``ventilation_setpoint_offset`` and ``changeover_trial_tolerance`` are K there, and on the
-#: scale of the index here). ``pmv_mixed_mode`` takes 1 and 0, which keeps the windows closed; a model without the
-#: mixed mode gets it from the modifier of any of them, with the defaults of its arguments
+#: the prefix ``pmv_``, since ``mixed_mode_control``, ``max_wind_speed``... are the parameters of the ACCIS above, with
+#: other modifiers (and ``ventilation_setpoint_offset`` is K there, and on the scale of the index here).
+#: ``pmv_mixed_mode`` takes 1 and 0, which keeps the windows closed, and ``pmv_mixed_mode_control`` 0 ('default') and 1
+#: ('rule'); a model without the mixed mode gets it from the modifier of any of them, with the defaults of its arguments
 pmv_mixed_mode_params = {
     'pmv_mixed_mode': param_apmv.change_pmv_mixed_mode_all_zones,
+    'pmv_mixed_mode_control': param_apmv.change_pmv_mixed_mode_control_all_zones,
     'pmv_ventilation_setpoint_offset': param_apmv.change_pmv_ventilation_setpoint_offset_all_zones,
     'pmv_min_outdoor_temp': param_apmv.change_pmv_min_outdoor_temp_all_zones,
     'pmv_max_wind_speed': param_apmv.change_pmv_max_wind_speed_all_zones,
     'pmv_opening_factor_max_temp_diff': param_apmv.change_pmv_opening_factor_max_temp_diff_all_zones,
     'pmv_opening_factor_min_temp_diff': param_apmv.change_pmv_opening_factor_min_temp_diff_all_zones,
     'pmv_min_opening_factor': param_apmv.change_pmv_min_opening_factor_all_zones,
-    # The changeover from the cooling to the windows: pmv_changeover_temp_diff gives it to the zones, for which the
-    # others wait in the zones without it (the parameters of a simulation come in any order)
-    'pmv_changeover_temp_diff': param_apmv.change_pmv_changeover_temp_diff_all_zones,
-    'pmv_changeover_lock_time': param_apmv.change_pmv_changeover_lock_time_all_zones,
-    'pmv_changeover_trial_time': param_apmv.change_pmv_changeover_trial_time_all_zones,
-    'pmv_changeover_trial_tolerance': param_apmv.change_pmv_changeover_trial_tolerance_all_zones,
-    'pmv_changeover_max_air_changes': param_apmv.change_pmv_changeover_max_air_changes_all_zones,
 }
 apmv_setpoints_params = {
     # apmv setpoints parameters
@@ -189,7 +173,7 @@ epmv_setpoints_params = {
     'activity_level': param_apmv.change_activity_level_all_zones,
     'air_velocity': param_apmv.change_air_velocity_all_zones,
     # The mixed mode of the setpoints based on the PMV (accim.sim.pmv_mixed_mode, 2026-12-24; pmv_mixed_mode takes 1
-    # and 0; its ventilation setpoint offset and the tolerance of the trial of its changeover, on the ePMV scale)
+    # and 0; its ventilation setpoint offset is on the ePMV scale)
     **pmv_mixed_mode_params,
 }
 #: The parameters of the ACCIS that act on the setpoints that a hook gives to it (:mod:`accim.sim.ems.hook_setpoints`:
@@ -217,11 +201,6 @@ hook_accis_params = {name: accim_predef_model_params[name] for name in (
     'delta_heat',
     'initial_T_rm_in',
     'mixed_mode_control',
-    'changeover_temp_diff',
-    'changeover_lock_time',
-    'changeover_trial_time',
-    'changeover_trial_tolerance',
-    'changeover_max_air_changes',
     'hvac_off_with_windows_open',
 )}
 #: The inputs of the occupants in the schedules of the People objects (accim 1.2.0): the clothing insulation (clo), the

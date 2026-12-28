@@ -103,12 +103,12 @@ def check_previous_accis(idf, script_type: str, new_arguments: bool = False) -> 
     :param new_arguments: True if the call writes the arguments of the ACCIS (:class:`accim.sim.accis.AddAccis`), which
         a model with the setpoints of a hook cannot take.
     :return: The kind of ACCIS that the model has (:func:`accis_kind`).
-    :raises ValueError: If the model has the ACCIS of an earlier version of accim (or the changeover of a
-        development version of accim 1.2.0) or of another script type, or, with ``new_arguments``, the setpoints
-        of a hook.
+    :raises ValueError: If the model has the ACCIS of an earlier version of accim (or the changeover from the cooling to
+        the windows of a development version of accim 1.2.0) or of another script type, or, with ``new_arguments``, the
+        setpoints of a hook.
     """
     from accim.sim.ems.hook_setpoints import hook_zones
-    from accim.sim.ems.mixed_mode_control import check_earlier_changeover
+    from accim.sim.ems.mixed_mode_control import check_no_changeover
 
     kind = accis_kind(idf)
     if kind is None:
@@ -123,7 +123,7 @@ def check_previous_accis(idf, script_type: str, new_arguments: bool = False) -> 
                          f'windows are not those of script_type={script_type!r}: they would stay in the model, whose '
                          f'results would be neither those of one nor those of the other. Add the ACCIS to the model '
                          f'without it, or give {own}.')
-    check_earlier_changeover(idf)
+    check_no_changeover(idf)
     if new_arguments:
         zones = hook_zones(idf)
         if zones:

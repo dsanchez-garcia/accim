@@ -644,7 +644,13 @@ set ZoneFloorArea_{zone} = ZFA_{zone}
 set ZoneAirVolume_{zone} = ZAV_{zone}
 """)
 
-#: Ventilation setpoint temperature.
+#: Ventilation setpoint temperature: with the ventilation controls 0 and 2, the comfort temperature within the
+#: applicability limits of the comfort standard, which is the middle of its adaptive setpoints, and the middle of the
+#: setpoints of the zone out of them; always the middle of the setpoints with the static ones (the comfort modes below 1,
+#: 0 and those of comfort standards 13 and 14 from 0.1 to 0.5), which do not follow the comfort temperature (since accim
+#: 1.2.0, the decision of 2026-12-28: before, it was the comfort temperature too, which in summer is above the static
+#: cooling setpoint, so the windows never opened, and in winter could be below the heating setpoint). With the ventilation
+#: controls 1 and 3, the heating setpoint.
 SET_VST = _lines("""
 set MinOutTemp = roundedAHST - MinOToffset
 if (VentCtrl == 0) || (VentCtrl==2)
@@ -658,6 +664,8 @@ set VST = (roundedACST+roundedAHST)/2+VSToffset
 elseif (CurrentTime < 24)
 set VST = (roundedACST+roundedAHST)/2+VSToffset
 endif
+elseif ComfMod < 1
+set VST = (roundedACST+roundedAHST)/2+VSToffset
 elseif ComfStand == 1
 if (RMOT >= AHSTall) && (RMOT <= ACSTaul)
 set VST = ComfTemp+VSToffset

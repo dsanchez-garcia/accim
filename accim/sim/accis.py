@@ -56,10 +56,7 @@ from accim.sim.arguments import (
     to_day_of_year,
 )
 from accim.sim.build import add_accis_objects, add_outputs, check_pmv_setpoints
-from accim.sim.ems.auto_opening import AUTOMATIC_OPENING, WRONG_CONTROL, has_automatic_opening
-from accim.sim.ems.auto_opening import CONTROLS as AUTOMATIC_OPENING_CONTROLS
-from accim.sim.ems.changeover import ARGUMENTS as CHANGEOVER_ARGUMENTS
-from accim.sim.ems.changeover import INPUTS as CHANGEOVER_INPUTS
+from accim.sim.ems.auto_opening import AUTOMATIC_OPENING, has_automatic_opening
 from accim.sim.ems.custom_regimes import set_custom_regimes, set_standard_regimes, uses_hvac_conditions
 from accim.sim.ems.drift_limiter import ARGUMENTS as DRIFT_ARGUMENTS
 from accim.sim.ems.drift_limiter import DEFAULTS as DRIFT_DEFAULTS
@@ -87,7 +84,7 @@ from accim.sim.ems.mixed_mode_control import (
     check_arguments_of_zones,
     check_control,
     check_control_code,
-    control_inputs,
+    check_no_changeover,
     has_control_code,
     resulting_control,
     set_mixed_mode_control_code,
@@ -866,7 +863,7 @@ _NOT_ASKED_ARGUMENTS = (('custom_outdoor_metric', 'pmot'), ('custom_alpha', 0.8)
                         ('heating_setpoint_minimum', None), ('cooling_setpoint_maximum', None),
                         *zip(STATIC_SETPOINT_ARGUMENTS, STATIC_SETPOINT_DEFAULTS), *DRIFT_DEFAULTS.items(),
                         *((name, None) for name in _SUN2026_ARGUMENTS), (CONTROL_ARGUMENT, 'default'),
-                        *((name, None) for name in CHANGEOVER_ARGUMENTS), (HVAC_OFF_ARGUMENT, False))
+                        (HVAC_OFF_ARGUMENT, False))
 
 
 #: The text of :func:`_warn_rmot_start` for the zones of JPN Aqilah 2025 that lose the running mean of the weather file
@@ -1456,36 +1453,17 @@ class AddAccis:
           timestep, so they stay closed while the coil holds the zone at its cooling setpoint.
         - 'rule': the temperatures of the zone and of the outdoor air are compared in every timestep to know whether
           the zone would stay within its setpoints with the windows open (:mod:`accim.sim.ems.window_rule`). It has no
-          parameters.
-        - 'trial_and_lock': the coil lowers the zone to its ventilation setpoint, the windows are tried from there and,
-          if they fail, no other changeover is tried for some time (:mod:`accim.sim.ems.changeover`), with the five
-          arguments that follow, which are a ValueError with the other two.
-
-        With 'rule' and 'trial_and_lock', the HVAC system of a zone neither heats nor cools while its windows are
-        open. Both act through the setpoint temperatures of the zone, so they are a ValueError with
-        ``setpoint_type='pmv'`` and in the zones that keep a thermal comfort (Fanger) thermostat once the ACCIS is
-        added, which does not follow them (:mod:`accim.sim.ems.thermal_comfort_zones`).
-    :param changeover_temp_diff: 'trial_and_lock': how much cooler than the ventilation setpoint of the zone the
-        outdoor air must be for a changeover from the cooling to the windows to be tried (K, 0 or more). None (the
-        default, as in the next four) for 2.
-    :param changeover_lock_time: 'trial_and_lock': the time (minutes) without another changeover after the open windows
-        of a zone close because they could not keep it cool, or after its coil could not lower it to its ventilation
-        setpoint in this time; 0 for no lock. None for 60. The times are rounded to whole timesteps.
-    :param changeover_trial_time: 'trial_and_lock': the time (minutes) after a changeover in which the windows stay
-        open with the zone up to ``changeover_trial_tolerance`` above or below its ventilation setpoint. None for 20.
-    :param changeover_trial_tolerance: 'trial_and_lock': how far from its ventilation setpoint (K) a zone can be during
-        a trial. None for 0.5.
-    :param changeover_max_air_changes: 'trial_and_lock': 0 for no condition; with a number above 0 (air changes per
-        hour), a changeover is tried only if that number of air changes per hour of outdoor air could take the load
-        that the coil had before it began to lower the zone (for the buildings whose windows cannot take the place of
-        their coils). None for 0.
+          parameters, and the HVAC system of a zone neither heats nor cools while its windows are open. It acts through
+          the setpoint temperatures of the zone, so it is a ValueError with ``setpoint_type='pmv'`` and in the zones
+          that keep a thermal comfort (Fanger) thermostat once the ACCIS is added, which does not follow them
+          (:mod:`accim.sim.ems.thermal_comfort_zones`).
     :param hvac_off_with_windows_open: Mixed mode (HVAC mode 2 of the script types 'vrf_mm' and 'ex_mm'): True for
         neither heating nor cooling in a zone while its windows are open (:mod:`accim.sim.ems.hvac_off`): in those
         timesteps its thermostat has the setpoints of a zone without occupants, 100 °C for cooling and -100 °C for
         heating. False (the default) for the output IDFs without it, whose thermostats keep, while the windows are open,
         the setpoints of the last timestep with them closed, so that a coil can heat or cool with the windows open (they
         close in the next timestep). It does not change when the windows open. It is of
-        ``mixed_mode_control='default'``: the other two have it always. In cold weather a zone can go below its heating
+        ``mixed_mode_control='default'``: 'rule' has it always. In cold weather a zone can go below its heating
         setpoint before its windows close, which the heating prevented in part: ``min_outdoor_temp_offset`` and
         ``min_opening_factor`` limit it. Also for each zone in ``zone_arguments``. As ``mixed_mode_control``, a
         ValueError with ``setpoint_type='pmv'`` and in the zones that keep a thermal comfort (Fanger) thermostat once
@@ -1593,11 +1571,6 @@ class AddAccis:
         ems_relaxation: Optional[Number] = None,
         ems_slope: Optional[Number] = None,
         mixed_mode_control: str = 'default',
-        changeover_temp_diff: Optional[Number] = None,
-        changeover_lock_time: Optional[Number] = None,
-        changeover_trial_time: Optional[Number] = None,
-        changeover_trial_tolerance: Optional[Number] = None,
-        changeover_max_air_changes: Optional[Number] = None,
         hvac_off_with_windows_open: bool = False,
     ):
         check_idf_writer(idf_writer)
@@ -1620,18 +1593,10 @@ class AddAccis:
         if not has_drift:
             _warn_unused_drift_arguments(drift, checked_zone_arguments)
         mixed_mode_control = check_control(mixed_mode_control)
-        changeover = dict(mixed_mode_control=mixed_mode_control, changeover_temp_diff=changeover_temp_diff,
-                          changeover_lock_time=changeover_lock_time,
-                          changeover_trial_time=changeover_trial_time,
-                          changeover_trial_tolerance=changeover_trial_tolerance,
-                          changeover_max_air_changes=changeover_max_air_changes)
-        check_arguments_of_zones(changeover, checked_zone_arguments)
-        if (AUTOMATIC_OPENING in as_list(ventilation_control if ventilation_control is not None else [])
-                and mixed_mode_control not in AUTOMATIC_OPENING_CONTROLS):
-            raise ValueError(f'{WRONG_CONTROL}.')
-        controls = {mixed_mode_control, *(resulting_control({**changeover, **own})
-                                          for own in checked_zone_arguments.values())}
-        with_control = controls != {'default'}
+        control = {CONTROL_ARGUMENT: mixed_mode_control}
+        check_arguments_of_zones(control, checked_zone_arguments)
+        with_control = {mixed_mode_control, *(resulting_control({**control, **own})
+                                              for own in checked_zone_arguments.values())} != {'default'}
         with_hvac_off = _check_hvac_off(hvac_off_with_windows_open, checked_zone_arguments)
         hours_below = check_hours_below(report_hours_below)
         regimes = check_custom_regimes(custom_regimes)
@@ -1672,11 +1637,11 @@ class AddAccis:
             raise ValueError("The conditions 'hvac_off' and 'hvac_on' of custom_regimes need mixed mode (script_type "
                              f"'vrf_mm' or 'ex_mm'), not {script_type!r}.")
         if with_control and not is_mixed_mode(script_type):
-            raise ValueError("mixed_mode_control 'rule' and 'trial_and_lock' need mixed mode (script_type 'vrf_mm' or "
-                             f"'ex_mm'), not {script_type!r}.")
+            raise ValueError("mixed_mode_control 'rule' needs mixed mode (script_type 'vrf_mm' or 'ex_mm'), not "
+                             f"{script_type!r}.")
         if with_control and setpoint_type == 'pmv':
-            raise ValueError("mixed_mode_control 'rule' and 'trial_and_lock' need setpoint_type 'temperature': with "
-                             "'pmv', the Fanger thermostats control the zones and accim does not open their windows.")
+            raise ValueError("mixed_mode_control 'rule' needs setpoint_type 'temperature': with 'pmv', the Fanger "
+                             "thermostats control the zones and accim does not open their windows.")
         if with_hvac_off and not is_mixed_mode(script_type):
             raise ValueError(f"{HVAC_OFF_ARGUMENT} needs mixed mode (script_type 'vrf_mm' or 'ex_mm'), not "
                              f"{script_type!r}.")
@@ -1791,7 +1756,7 @@ class AddAccis:
                 own = self.zone_arguments[stem]
                 check_options_of_fanger_zones(idf, {
                     CONTROL_ARGUMENT: [zone for zone in model.ems_names
-                                       if resulting_control({**changeover, **own.get(zone, {})}) != 'default'],
+                                       if resulting_control({**control, **own.get(zone, {})}) != 'default'],
                     HVAC_OFF_ARGUMENT: [zone for zone in model.ems_names if own.get(zone, {}).get(
                         HVAC_OFF_ARGUMENT, hvac_off_with_windows_open)]},
                     where=stem, zone_of=dict(zip(model.ems_names, model.ems_zones)))
@@ -1848,7 +1813,7 @@ class AddAccis:
             name_suffix=name_suffix, custom_outdoor_metric=custom_outdoor_metric, custom_alpha=custom_alpha,
             custom_days=custom_days, heating_setpoint_minimum=heating_setpoint_minimum,
             cooling_setpoint_maximum=cooling_setpoint_maximum, static_heating_setpoint=static_heating_setpoint,
-            static_cooling_setpoint=static_cooling_setpoint, **drift, **sun2026, **changeover,
+            static_cooling_setpoint=static_cooling_setpoint, **drift, **sun2026, **control,
             hvac_off_with_windows_open=hvac_off_with_windows_open)
         self.arguments.update({k: v for k, v in vars(generation).items()})
         _warn_unused_sun2026_arguments(sun2026, generation, setpoint_type)
@@ -2190,11 +2155,6 @@ def modify_accis(
     delta_heat: Optional[Number] = None,
     initial_T_rm_in: Optional[Number] = None,  # noqa: N803
     mixed_mode_control: Optional[str] = None,
-    changeover_temp_diff: Optional[Number] = None,
-    changeover_lock_time: Optional[Number] = None,
-    changeover_trial_time: Optional[Number] = None,
-    changeover_trial_tolerance: Optional[Number] = None,
-    changeover_max_air_changes: Optional[Number] = None,
     hvac_off_with_windows_open: Optional[bool] = None,
 ) -> None:
     """Set the arguments of the ACCIS of an IDF object (one value of each argument of :class:`AddAccis`), in all
@@ -2284,21 +2244,18 @@ def modify_accis(
     them; a ValueError if no zone has it). It cannot be removed.
 
     ``mixed_mode_control``, here or in ``zone_arguments``, changes what decides when the windows of the zones take over
-    from their HVAC systems in mixed mode ('default', 'rule' or 'trial_and_lock', see :class:`AddAccis` and
+    from their HVAC systems in mixed mode ('default' or 'rule', see :class:`AddAccis` and
     :mod:`accim.sim.ems.mixed_mode_control`), and their programs with it; if it is None, each zone keeps its own. With
-    'default' the zones have the programs of a model without the argument. The arguments ``changeover_...`` change
-    those of the zones with 'trial_and_lock' (the ones not given stay as they are, or get their defaults in the zones
-    that get that mode in the call); a ValueError if no zone has it after the call.
+    'default' the zones have the programs of a model without the argument.
 
     ``ventilation_control=4``, the automatic opening of the windows (:mod:`accim.sim.ems.auto_opening`), has programs of
-    its own too, which the zones get, and lose with another ventilation control; a ValueError in the zones with
-    'trial_and_lock' after the call.
+    its own too, which the zones get, and lose with another ventilation control.
 
     ``hvac_off_with_windows_open``, here or in ``zone_arguments``, takes the heating and the cooling of the zones away
     while their windows are open (True, only in mixed mode: the program ApplyHVACoff_<zone>, see :class:`AddAccis` and
     :mod:`accim.sim.ems.hvac_off`), or gives them back (False, with which the zones have the programs of before); if it
-    is None, each zone stays as it is. It is of ``mixed_mode_control='default'``: the zones with the other two always
-    have neither heating nor cooling with their windows open, whatever it says.
+    is None, each zone stays as it is. It is of ``mixed_mode_control='default'``: the zones with 'rule' always have
+    neither heating nor cooling with their windows open, whatever it says.
 
     Both ``mixed_mode_control`` (but 'default') and ``hvac_off_with_windows_open`` act through the setpoint temperatures
     of the ACCIS, which a zone that a thermal comfort (Fanger) thermostat controls does not follow (those of
@@ -2342,17 +2299,8 @@ def modify_accis(
     :param delta_cool: 'window': the largest distance of the setpoints above T_rm_in (K), or None to keep it.
     :param delta_heat: 'window': the largest distance of the setpoints below T_rm_in (K), or None to keep it.
     :param initial_T_rm_in: 'window': the first T_rm_in (°C), or None to keep it.
-    :param mixed_mode_control: Mixed mode: 'default', 'rule' or 'trial_and_lock' (see :class:`AddAccis`), or None to
-        keep that of each zone.
-    :param changeover_temp_diff: 'trial_and_lock': how much cooler than the ventilation setpoint the outdoor air must be
-        for a changeover to be tried (K, 0 or more), or None to keep it.
-    :param changeover_lock_time: 'trial_and_lock': the time without another changeover after one fails (minutes; 0 for
-        none), or None to keep it.
-    :param changeover_trial_time: 'trial_and_lock': the time of the trial of a changeover (minutes), or None to keep it.
-    :param changeover_trial_tolerance: 'trial_and_lock': how far from its ventilation setpoint a zone can be during a
-        trial (K), or None to keep it.
-    :param changeover_max_air_changes: 'trial_and_lock': the air changes per hour of outdoor air that must be able to
-        take the load of the coil for a changeover to be tried (0 for no condition), or None to keep it.
+    :param mixed_mode_control: Mixed mode: 'default' or 'rule' (see :class:`AddAccis`), or None to keep that of each
+        zone.
     :param hvac_off_with_windows_open: Mixed mode: True for neither heating nor cooling in a zone while its windows are
         open, False for the programs without it, or None to keep what each zone has.
     :raises ValueError: If the model has no ACCIS, setpoint_accuracy is negative, zone_arguments is not valid (or
@@ -2363,9 +2311,9 @@ def modify_accis(
         of JPN Aqilah 2025 or of INT Sun2026 SET are not valid, the regimes are not valid (or no zone has the custom
         model, or a condition 'hvac_off' or 'hvac_on' is given without mixed mode, or for a model of an earlier version
         of accim), the arguments of the limiter of the drift are not valid (or no zone has or gets it, or they are
-        given for a model of an earlier version of accim), mixed_mode_control or its arguments are not valid (or those
-        of 'trial_and_lock' are given without it, or the model is not in mixed mode, or its programs of mixed mode are
-        not those of this version of accim), hvac_off_with_windows_open is neither True nor False (or is True for a
+        given for a model of an earlier version of accim), mixed_mode_control is not valid (or the model is not in
+        mixed mode, or its programs of mixed mode are not those of this version of accim), hvac_off_with_windows_open is
+        neither True nor False (or is True for a
         model that is not in mixed mode, or of an earlier version of accim), a zone with a thermal comfort (Fanger)
         thermostat would get mixed_mode_control or hvac_off_with_windows_open, or a zone would get comfort standard 24
         (INT Sun2026 SET), or another category or comfort mode in a zone that has it.
@@ -2399,18 +2347,14 @@ def modify_accis(
     drift = {name: value for name, value in zip(DRIFT_ARGUMENTS, (drift_mode, max_drift_rate, alpha_indoor, delta_cool,
                                                                   delta_heat, initial_T_rm_in))
              if value is not None}
-    changeover = {name: value for name, value in zip(
-        (CONTROL_ARGUMENT, *CHANGEOVER_ARGUMENTS),
-        (mixed_mode_control, changeover_temp_diff, changeover_lock_time, changeover_trial_time,
-         changeover_trial_tolerance, changeover_max_air_changes)) if value is not None}
-    resulting_control(changeover)
+    control = {} if mixed_mode_control is None else {CONTROL_ARGUMENT: check_control(mixed_mode_control)}
     hvac_off = {} if hvac_off_with_windows_open is None else {
         HVAC_OFF_ARGUMENT: check_hvac_off(hvac_off_with_windows_open)}
     if not zone_programs:
         if hvac_off.get(HVAC_OFF_ARGUMENT):
             raise ValueError(f'The model has the ACCIS of an earlier version of accim, which has no '
                              f'{HVAC_OFF_ARGUMENT}. Add the ACCIS with this version of accim to the model without it.')
-        if set(changeover) - ({CONTROL_ARGUMENT} if resulting_control(changeover) == 'default' else set()):
+        if resulting_control(control) != 'default':
             raise ValueError('The model has the ACCIS of an earlier version of accim, which has no '
                              'mixed_mode_control. Add the ACCIS with this version of accim to the model without it.')
         if ventilation_control == AUTOMATIC_OPENING:
@@ -2479,17 +2423,17 @@ def modify_accis(
                    for zone, program in zone_programs.items()):
             raise ValueError('The arguments of the limiter of the drift of the setpoints need drift_mode: no zone has '
                              'the limiter, nor gets it in this call.')
-    # What decides when the windows take over from the HVAC system in each zone after this call, and its arguments
-    of_the_control = {zone: {name: value for name, value in {**changeover, **resolved.get(zone, {})}.items()
-                             if name in (CONTROL_ARGUMENT, *CHANGEOVER_ARGUMENTS)} for zone in zone_programs}
-    control_given = any(of_the_control.values())
+    # What decides when the windows take over from the HVAC system in each zone after this call
+    check_no_changeover(idf)
+    check_arguments_of_zones(control, resolved)
+    given_control = {zone: {name: value for name, value in {**control, **resolved.get(zone, {})}.items()
+                            if name == CONTROL_ARGUMENT} for zone in zone_programs}
+    control_given = any(given_control.values())
     own_inputs = {zone: read_inputs(program) for zone, program in zone_programs.items()}
-    if control_given:
-        check_arguments_of_zones(changeover, resolved, own_inputs)
-    controls = {zone: resulting_control(own, own_inputs[zone]) for zone, own in of_the_control.items()}
+    controls = {zone: resulting_control(own, own_inputs[zone]) for zone, own in given_control.items()}
     if control_given and not mixed_mode and set(controls.values()) - {'default'}:
-        raise ValueError("mixed_mode_control 'rule' and 'trial_and_lock' need a model in mixed mode (the script "
-                         "types 'vrf_mm' and 'ex_mm').")
+        raise ValueError("mixed_mode_control 'rule' needs a model in mixed mode (the script types 'vrf_mm' and "
+                         "'ex_mm').")
     # The zones with the automatic opening of the windows after this call (accim.sim.ems.auto_opening), whose programs
     # depend on what decides when they open
     given_controls = {zone: resolved.get(zone, {}).get('ventilation_control', ventilation_control)
@@ -2508,7 +2452,7 @@ def modify_accis(
     # on 2026-12-26, accim.sim.ems.thermal_comfort_zones; AddAccis refuses them with setpoint_type='pmv', and until
     # that day this function took them). A call that takes the option away, or does not give it, is not refused
     check_options_of_fanger_zones(idf, {
-        CONTROL_ARGUMENT: [zone for zone, own in of_the_control.items() if own and controls[zone] != 'default'],
+        CONTROL_ARGUMENT: [zone for zone, own in given_control.items() if own and controls[zone] != 'default'],
         HVAC_OFF_ARGUMENT: [zone for zone in zone_programs
                             if {**hvac_off, **resolved.get(zone, {})}.get(HVAC_OFF_ARGUMENT)]})
     # The window of the limiter of each zone with it, after this call, against its tolerance of the setpoints (finding
@@ -2534,19 +2478,15 @@ def modify_accis(
     for zone, program in zone_programs.items():
         current = read_inputs(program)
         given = {**{name: value for name, value in arguments.items() if value is not None}, **outdoor_metric, **limits,
-                 **statics, **hvac_off, **resolved.get(zone, {})}
+                 **statics, **control, **hvac_off, **resolved.get(zone, {})}
         values = input_values({**_start_arguments(current, given), **given})
         # The limiter of the drift: its arguments given, or those of the zone (accim.sim.ems.drift_limiter)
         values = {name: value for name, value in values.items() if name not in DRIFT_INPUTS}
         values.update(drift_inputs({name: value for name, value in {**drift, **resolved.get(zone, {})}.items()
                                     if name in DRIFT_ARGUMENTS}, current))
-        # mixed_mode_control and the arguments of 'trial_and_lock': those given, or those of the zone
-        # (accim.sim.ems.mixed_mode_control). The zone loses the inputs of the mode that it no longer has
-        values = {name: value for name, value in values.items() if name not in (CONTROL_INPUT, *CHANGEOVER_INPUTS)}
-        if of_the_control[zone]:
-            control_values = control_inputs(of_the_control[zone], current)
-            remove_inputs(program, [name for name in (CONTROL_INPUT, *CHANGEOVER_INPUTS) if name not in control_values])
-            values.update(control_values)
+        # (a zone with mixed_mode_control='default' does not have its input: accim.sim.ems.mixed_mode_control)
+        if given_control[zone] and CONTROL_INPUT not in values:
+            remove_inputs(program, [CONTROL_INPUT])
         # The zones that keep a comfort standard with its own outdoor metric keep it: those defined by their data
         # (accim.sim.standards), and IND IMAC R 7DRM (9)
         own_metric = own_metric_inputs(current.get('ComfStand')) if 'ComfStand' not in values else None
@@ -2565,7 +2505,7 @@ def modify_accis(
         # setpoints of the zones without them
         new_lines = [f'set {name} = {values[name]}' for name in not_set
                      if name in OUTDOOR_METRIC_INPUTS or name in SETPOINT_LIMIT_INPUTS or name in DRIFT_INPUTS
-                     or name in (CONTROL_INPUT, *CHANGEOVER_INPUTS)]
+                     or name == CONTROL_INPUT]
         # The static setpoints of the zones of JPN Aqilah 2025 (or of INT Sun2026 SET) without them: those given, or
         # the defaults
         if has_static_setpoints(values.get('ComfStand', current.get('ComfStand'))):

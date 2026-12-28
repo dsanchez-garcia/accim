@@ -96,9 +96,9 @@ def _air_volume_of_the_accis(building):
 
 def test_the_mixed_mode_on_a_model_of_the_accis_keeps_what_is_of_the_accis(tmp_path):
     # The ACCIS has an EMS internal variable of the air volume of each zone (ZAV_<zone>), which its program
-    # SetGeoVar<zone> reads, and the output 'Zone Air Volume_<zone>'. The changeover of the mixed mode had an internal
-    # variable and an output with those names, and the mixed mode removed them from the zones without the changeover:
-    # EnergyPlus stopped with "ZAV_<zone> has not been initialized" (the third review of 2026-12-24)
+    # SetGeoVar<zone> reads, and the output 'Zone Air Volume_<zone>'. The mixed mode removed them when it took what was
+    # its own from the zones, and EnergyPlus stopped with "ZAV_<zone> has not been initialized" (the third review of
+    # 2026-12-24)
     from accim.sim import apmv
     from accim.sim import pmv_mixed_mode as mm
     from accim.sim.accis import add_accis_to_idf
@@ -110,36 +110,29 @@ def test_the_mixed_mode_on_a_model_of_the_accis_keeps_what_is_of_the_accis(tmp_p
     before = _air_volume_of_the_accis(building)
     assert len(before[0]) == 2 and len(before[1]) == 2 and before[2]
 
-    def own():
-        return sorted(str(variable.Name) for variable in building.idfobjects['EnergyManagementSystem:InternalVariable']
-                      if str(variable.Name).startswith('mm_air_volume_'))
-
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        # Without the changeover
+        # With 'default', with the rule in one zone, and with 'default' again
         apmv.apply_apmv_setpoints(building, mixed_mode=True, **SETPOINTS)
-        assert _air_volume_of_the_accis(building) == before and own() == []
-        assert len(mm.mixed_mode_zones(building)) == 2
-        # With it in one zone, which gets an internal variable of the mixed mode; the output is that of the ACCIS
-        mm.add_mixed_mode(building, changeover_temp_diff={'Block1:Zone1': 2}, verbose=False)
-        assert _air_volume_of_the_accis(building) == before and own() == ['mm_air_volume_Block1_Zone1']
-        # ... and without it again
+        assert _air_volume_of_the_accis(building) == before and len(mm.mixed_mode_zones(building)) == 2
+        mm.add_mixed_mode(building, mixed_mode_control={'Block1:Zone1': 'rule'}, verbose=False)
+        assert _air_volume_of_the_accis(building) == before
         mm.add_mixed_mode(building, verbose=False)
-        assert _air_volume_of_the_accis(building) == before and own() == []
+        assert _air_volume_of_the_accis(building) == before
     # Every EMS internal variable that a program of the model reads is in the model
     internals = {str(variable.Name).upper()
                  for variable in building.idfobjects['EnergyManagementSystem:InternalVariable']}
     for program in building.idfobjects['EnergyManagementSystem:Program']:
         for line in (str(value).strip() for value in program.fieldvalues[2:]):
-            if '= ZAV_' in line or '= mm_air_volume_' in line:
+            if '= ZAV_' in line:
                 assert line.split('=')[1].strip().upper() in internals, line
 
 
 @needs_energyplus
 def test_the_mixed_mode_on_a_model_of_the_accis_in_energyplus(tmp_path):
-    # Two days of May of a model of the ACCIS (vrf_ac) with the setpoints of the aPMV in mixed mode, with the
-    # changeover in one of its two zones: EnergyPlus runs it (it stopped), the windows open, and check 2 of
-    # verify_accim_simulation finds no mismatch
+    # Two days of November of a model of the ACCIS (vrf_ac) with the setpoints of the aPMV in mixed mode, with the rule in
+    # one of its two zones: EnergyPlus runs it (it stopped), the windows open, and check 2 of verify_accim_simulation
+    # finds no mismatch
     from accim.sim import apmv
     from accim.sim.accis import add_accis_to_idf
     from accim.utils.verification import verify_accim_simulation
@@ -150,9 +143,11 @@ def test_the_mixed_mode_on_a_model_of_the_accis_in_energyplus(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         add_accis_to_idf(building, script_type='vrf_ac', **ACCIS)
-        apmv.apply_apmv_setpoints(building, mixed_mode=True, changeover_temp_diff={'Block1:Zone1': 2}, **SETPOINTS)
-    results, model = _simulate(tmp_path, building, (5, 20), (5, 21))
-    assert (_column(results, 'Window Opening Factor_Block1_Zone1') > 0).sum() > 5
+        apmv.apply_apmv_setpoints(building, mixed_mode=True, mixed_mode_control={'Block1:Zone1': 'rule'},
+                                  **dict(SETPOINTS, pmv_cooling_setpoint=0.7, pmv_heating_setpoint=-0.7))
+    results, model = _simulate(tmp_path, building, (11, 13), (11, 14))
+    for zone in ('Block1_Zone1', 'Block1_Zone2'):
+        assert (_column(results, f'Window Opening Factor_{zone}') > 0).sum() > 10
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         found = verify_accim_simulation(str(tmp_path / 'ems' / 'run.eso'), str(model),

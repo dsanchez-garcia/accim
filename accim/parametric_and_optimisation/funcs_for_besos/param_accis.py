@@ -330,9 +330,8 @@ def drop_invalid_param_combinations(samples_df):
     `set_cooling_setpoint` of the parameters type 'set setpoints', whose hook cannot be made with them), and the same
     with the setpoints of the ATHB (`athb_heating_setpoint` and `athb_cooling_setpoint`, 'athb setpoints') and of the
     PMV of the hook (`pmv_hook_heating_setpoint` and `pmv_hook_cooling_setpoint`, 'pmv hook setpoints'); and, since
-    2026-12-28, those that EnergyPlus or the modifiers cannot take: a `ventilation_control` other than 0 and 1 with
-    `hvac_mode` 1 (natural ventilation), and 4 (the automatic opening) with `mixed_mode_control` 2. The
-    columns can have the names of accim 0.x and those of the development of accim 1.2.0 (`heating_setpoint_floor` and
+    2026-12-28, those with which EnergyPlus stops: a `ventilation_control` other than 0 and 1 with `hvac_mode` 1
+    (natural ventilation). The columns can have the names of accim 0.x and those of the development of accim 1.2.0 (`heating_setpoint_floor` and
     `cooling_setpoint_ceiling`, finding A23 of the same self-audit), which are kept.
 
     Parameters
@@ -435,8 +434,6 @@ def drop_invalid_param_combinations(samples_df):
         # rows stayed, and their simulations failed)
         ('ventilation_control other than 0 and 1 with hvac_mode 1',
          lambda v: v('ventilation_control') not in (0, 1) and v('hvac_mode') == 1),
-        ('ventilation_control 4 (the automatic opening) with mixed_mode_control 2 (the trial and lock)',
-         lambda v: v('ventilation_control') == 4 and v('mixed_mode_control') in (2, 'trial_and_lock')),
         ('setpoint_accuracy is negative',
          lambda v: v('setpoint_accuracy') < 0),
         ('opening_factor_max_temp_diff is not positive',
@@ -1182,8 +1179,7 @@ def modify_VentCtrl(idf: besos.IDF_class, value: int):
     
     :param idf: The eppy or besos IDF class instance.
     :param value: The value to be applied in the argument.
-    :raises ValueError: With 4, if the model has the ACCIS of an earlier version of accim, or if a zone has
-        ``mixed_mode_control='trial_and_lock'``. Nothing changes then.
+    :raises ValueError: With 4, if the model has the ACCIS of an earlier version of accim. Nothing changes then.
     :return:
     
     Usage
@@ -1596,15 +1592,13 @@ def _mixed_mode_programs(idf, argument: str) -> dict:
 def modify_MixedModeCtrl(idf: besos.IDF_class, value):
     """Modifies what decides when the windows take over from the HVAC system in mixed mode (``mixed_mode_control``, the
     input MixedModeCtrl, :mod:`accim.sim.ems.mixed_mode_control`) of all the zones: its code or its name, 0 or
-    'default', 1 or 'rule', and 2 or 'trial_and_lock', such as the options of the parametric module (numbers). The
-    zones that get 'trial_and_lock' have its other arguments given before by other parameters, or their defaults.
+    'default' and 1 or 'rule', such as the options of the parametric module (numbers).
 
     :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
     :param value: The code or the name of the mode.
     :raises ValueError: If the value is not one of them, or the model has the ACCIS of an earlier version or is not in
-        mixed mode; or, with 'rule' and 'trial_and_lock', if a zone has a thermal comfort (Fanger) thermostat, which
-        does not follow the setpoint temperatures through which they act
-        (:mod:`accim.sim.ems.thermal_comfort_zones`). Nothing changes then.
+        mixed mode; or, with 'rule', if a zone has a thermal comfort (Fanger) thermostat, which does not follow the
+        setpoint temperatures through which it acts (:mod:`accim.sim.ems.thermal_comfort_zones`). Nothing changes then.
 
     Usage
     -----
@@ -1616,10 +1610,9 @@ def modify_MixedModeCtrl(idf: besos.IDF_class, value):
     """
     from accim.sim.accis import _ems_output_frequencies
     from accim.sim.ems.auto_opening import zones_with_automatic_opening
-    from accim.sim.ems.changeover import INPUTS
-    from accim.sim.ems.mixed_mode_control import ARGUMENT, DEFAULT, INPUT
-    from accim.sim.ems.mixed_mode_control import check_control, check_control_code, control_inputs
-    from accim.sim.ems.mixed_mode_control import set_mixed_mode_control_code
+    from accim.sim.ems.mixed_mode_control import (
+        ARGUMENT, CONTROLS, DEFAULT, INPUT, check_control, check_control_code, set_mixed_mode_control_code,
+    )
     from accim.sim.ems.thermal_comfort_zones import PARAMETRIC_ADVICE, check_options, model_label
 
     control = check_control(value)
@@ -1628,139 +1621,13 @@ def modify_MixedModeCtrl(idf: besos.IDF_class, value):
         check_options(idf, {ARGUMENT: list(zone_programs)}, where=model_label(idf), advice=PARAMETRIC_ADVICE)
     check_control_code(idf, dict.fromkeys(zone_programs, control), zones_with_automatic_opening(idf))
     for program in zone_programs.values():
-        # (the inputs that the zone had: those of the other parameters, which may have come before in the plan)
-        values = control_inputs({ARGUMENT: control}, read_inputs(program))
-        remove_inputs(program, [name for name in (INPUT, *INPUTS) if name not in values])
-        missing = set_inputs(program, values)
-        if missing:
+        # (a zone with 'default' does not have the input)
+        if control == DEFAULT:
+            remove_inputs(program, [INPUT])
+        elif set_inputs(program, {INPUT: CONTROLS[control]}):
             set_program_lines(program, [str(line).strip() for line in program.fieldvalues[2:]]
-                              + [f'set {name} = {values[name]}' for name in missing])
+                              + [f'set {INPUT} = {CONTROLS[control]}'])
     set_mixed_mode_control_code(idf, _ems_output_frequencies(idf))
-
-
-def _set_changeover_input(idf, variable: str, value) -> None:
-    """Set an input of ``mixed_mode_control='trial_and_lock'`` (:mod:`accim.sim.ems.changeover`) in all the zones of a
-    model of this version of accim, adding the line to the programs SetInputData_<zone> that do not have it (it waits
-    in the zones with another mode for a parameter ``mixed_mode_control``, which can come later in the plan).
-
-    :raises ValueError: If the model has the ACCIS of an earlier version, or is not in mixed mode.
-    """
-    from accim.sim.ems.changeover import ARGUMENTS, INPUTS
-
-    for program in _mixed_mode_programs(idf, ARGUMENTS[INPUTS.index(variable)]).values():
-        if set_inputs(program, {variable: value}):
-            set_program_lines(program, [str(line).strip() for line in program.fieldvalues[2:]]
-                              + [f'set {variable} = {value}'])
-
-
-def _changeover_value(argument: str, value):
-    """The value of an argument of ``mixed_mode_control='trial_and_lock'``, checked (None is not a value).
-
-    :raises ValueError: If it is not a number of 0 or more.
-    """
-    from accim.sim.ems.changeover import check_changeover_arguments
-
-    if value is None:
-        raise ValueError(f'{argument} must be a number of 0 or more, not None.')
-    check_changeover_arguments(**{argument: value})
-    return value
-
-
-def modify_ChangeoverTempDiff(idf: besos.IDF_class, value: float):
-    """Modifies how much cooler than the ventilation setpoint of a zone the outdoor air must be for a changeover from
-    the cooling to the windows to be tried (K, 0 or more; 2 by default), of ``mixed_mode_control='trial_and_lock'``
-    (``changeover_temp_diff``, the input ChangeoverTempDiff) in all the zones.
-
-    :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
-    :param value: The difference (K).
-    :raises ValueError: If the value is not a number of 0 or more, or the model has the ACCIS of an earlier version or
-        is not in mixed mode. Nothing changes then.
-
-    Usage
-    -----
-    Use `modify_ChangeoverTempDiff` within ACCIM parametric and optimisation workflows.
-
-    Examples
-    --------
-    result = modify_ChangeoverTempDiff(idf=..., value=2)
-    """
-    _set_changeover_input(idf, 'ChangeoverTempDiff', _changeover_value('changeover_temp_diff', value))
-
-
-def modify_ChangeoverLockTime(idf: besos.IDF_class, value: float):
-    """Modifies the time without another changeover after the windows fail to keep a zone cool, or its coil to lower it
-    to its ventilation setpoint (minutes; 0 for none; 60 by default), of ``mixed_mode_control='trial_and_lock'``
-    (``changeover_lock_time``, the input ChangeoverLockTime) in all the zones.
-
-    :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
-    :param value: The time (minutes).
-
-    Usage
-    -----
-    Use `modify_ChangeoverLockTime` within ACCIM parametric and optimisation workflows.
-
-    Examples
-    --------
-    result = modify_ChangeoverLockTime(idf=..., value=30)
-    """
-    _set_changeover_input(idf, 'ChangeoverLockTime', _changeover_value('changeover_lock_time', value))
-
-
-def modify_ChangeoverTrialTime(idf: besos.IDF_class, value: float):
-    """Modifies the time of the trial of a changeover, in which the windows stay open with the zone up to the tolerance
-    above or below its ventilation setpoint (minutes; 20 by default), of ``mixed_mode_control='trial_and_lock'``
-    (``changeover_trial_time``, the input ChangeoverTrialTime) in all the zones.
-
-    :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
-    :param value: The time (minutes).
-
-    Usage
-    -----
-    Use `modify_ChangeoverTrialTime` within ACCIM parametric and optimisation workflows.
-
-    Examples
-    --------
-    result = modify_ChangeoverTrialTime(idf=..., value=30)
-    """
-    _set_changeover_input(idf, 'ChangeoverTrialTime', _changeover_value('changeover_trial_time', value))
-
-
-def modify_ChangeoverTrialTol(idf: besos.IDF_class, value: float):
-    """Modifies how far above or below its ventilation setpoint a zone can be during the trial of a changeover (K; 0.5
-    by default), of ``mixed_mode_control='trial_and_lock'`` (``changeover_trial_tolerance``, the input
-    ChangeoverTrialTol) in all the zones.
-
-    :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
-    :param value: The tolerance (K).
-
-    Usage
-    -----
-    Use `modify_ChangeoverTrialTol` within ACCIM parametric and optimisation workflows.
-
-    Examples
-    --------
-    result = modify_ChangeoverTrialTol(idf=..., value=0.3)
-    """
-    _set_changeover_input(idf, 'ChangeoverTrialTol', _changeover_value('changeover_trial_tolerance', value))
-
-
-def modify_ChangeoverMaxACH(idf: besos.IDF_class, value: float):
-    """Modifies the air changes per hour of outdoor air that must be able to take the load of the coil for a changeover
-    to be tried (0, the default, for no condition), of ``mixed_mode_control='trial_and_lock'``
-    (``changeover_max_air_changes``, the input ChangeoverMaxACH) in all the zones.
-
-    :param idf: The eppy or besos IDF class instance, with the ACCIS of this version of accim, in mixed mode.
-    :param value: The air changes per hour.
-
-    Usage
-    -----
-    Use `modify_ChangeoverMaxACH` within ACCIM parametric and optimisation workflows.
-
-    Examples
-    --------
-    result = modify_ChangeoverMaxACH(idf=..., value=10)
-    """
-    _set_changeover_input(idf, 'ChangeoverMaxACH', _changeover_value('changeover_max_air_changes', value))
 
 
 def modify_HVACoffVent(idf: besos.IDF_class, value: int):

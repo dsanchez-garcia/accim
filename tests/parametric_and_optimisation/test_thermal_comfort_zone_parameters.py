@@ -74,7 +74,7 @@ def test_the_modifiers_refuse_them_without_a_model_of_eppy():
     model = _stand_in(idfname='C:/studies/office.idf')
     before = _lines(model)
     for modify, value, argument in ((param_accis.modify_HVACoffVent, 1, HVAC_OFF),
-                                    (param_accis.modify_MixedModeCtrl, 2, CONTROL)):
+                                    (param_accis.modify_MixedModeCtrl, 1, CONTROL)):
         with pytest.raises(ValueError) as refused:
             modify(model, value)
         message = str(refused.value)
@@ -85,11 +85,6 @@ def test_the_modifiers_refuse_them_without_a_model_of_eppy():
                                   f"thermal comfort (Fanger) thermostats"), message
         assert 'this model cannot have it as a parameter of a study' in message and 'zone_arguments' not in message
         assert _lines(model) == before
-    # The modifiers of the trial and lock: without a number, that of the difference wrote "set ChangeoverTempDiff =
-    # None" (found by that review, in code that was there)
-    for model in (_stand_in(), _stand_in(thermostats=False)):
-        with pytest.raises(ValueError, match='changeover_temp_diff must be a number of 0 or more, not None'):
-            param_accis.modify_ChangeoverTempDiff(model, None)
 
 
 def test_a_study_looks_at_its_models_without_a_model_of_eppy():
@@ -153,26 +148,24 @@ def test_the_modifiers_refuse_the_options_in_the_zones_with_fanger_thermostats(t
                                     (param_accis.modify_HVACoffVent, True, HVAC_OFF),
                                     (parameters.HVACOffWithWindowsOpen().modify, 1, HVAC_OFF),
                                     (param_accis.modify_MixedModeCtrl, 1, CONTROL),
-                                    (param_accis.modify_MixedModeCtrl, 'trial_and_lock', CONTROL),
-                                    (parameters.MixedModeControl().modify, 2.0, CONTROL)):
+                                    (param_accis.modify_MixedModeCtrl, 'rule', CONTROL),
+                                    (parameters.MixedModeControl().modify, 1.0, CONTROL)):
         with pytest.raises(ValueError, match=rf'^{argument} {REFUSED}'):
             modify(idf, value)
         # Before anything changes
         assert _snapshot(idf) == before
-    # What takes the options away is not refused, and the inputs of the trial and lock wait for it in the zones, as in
-    # any model without it
+    # What takes the options away is not refused
     param_accis.modify_HVACoffVent(idf, 0)
     param_accis.modify_MixedModeCtrl(idf, 0)
     assert _snapshot(idf) == before
-    param_accis.modify_ChangeoverLockTime(idf, 30)
     assert _options(idf) == {zone: {} for zone in ZONES}
 
     # With the setpoint temperatures of the ACCIS in control of the zones, both are taken, as before
     (tmp_path / 'temperature').mkdir()
     idf = _model(tmp_path / 'temperature', setpoint_type='temperature')
     param_accis.modify_HVACoffVent(idf, 1)
-    param_accis.modify_MixedModeCtrl(idf, 2)
-    assert _options(idf) == {zone: {'HVACoffVent': 1, 'MixedModeCtrl': 2} for zone in ZONES}
+    param_accis.modify_MixedModeCtrl(idf, 1)
+    assert _options(idf) == {zone: {'HVACoffVent': 1, 'MixedModeCtrl': 1} for zone in ZONES}
 
 
 @needs_idd
@@ -186,8 +179,8 @@ def test_a_study_finds_it_when_its_parameters_are_set(tmp_path, monkeypatch, par
                                           output_frequencies=['hourly'], bypass_add_accis=True, verbose=False)
     before = _snapshot(idf)
     for given, arguments in (({HVAC_OFF: [0, 1]}, HVAC_OFF),
-                             ({CONTROL: [1, 2]}, CONTROL),
-                             ({HVAC_OFF: [1], CONTROL: [0, 2]}, f'{HVAC_OFF} and {CONTROL}')):
+                             ({CONTROL: [0, 1]}, CONTROL),
+                             ({HVAC_OFF: [1], CONTROL: [1]}, f'{HVAC_OFF} and {CONTROL}')):
         with pytest.raises(ValueError, match=rf'^{arguments} {REFUSED}'):
             simulation.set_parameters(accis_params_dict=dict(given))
         # ... before the model gets anything (the baseline of the custom model, for instance)

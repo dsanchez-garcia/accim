@@ -18,31 +18,26 @@ import pytest
 from accim.sim.ems import hvac_off as off
 from accim.sim.ems import program_lines as pl
 
-from .test_changeover import ACST, AHST, OUTPUTS, REPO, STEP, _erl, _programs, _study
-from .test_changeover import _timestep as _timestep_without
+from ._mixed_mode import (
+    ACST, AHST, OUTPUTS, REPO, STEP, erl_of, programs_of, rules_study, run_timestep, zone_programs,
+)
 from .test_comfort_hooks import EPW, SAMPLE_IDF, ZONES, _model, needs_energyplus, needs_idd
 
 #: The thermostat of a zone with the option while its windows are open, and the one that accim leaves without it (that
-#: of the timestep before: 55 and -55 °C in _timestep_without)
+#: of the timestep before: 55 and -55 °C in run_timestep)
 OFF, KEPT = (100.0, -100.0), (55.0, -55.0)
 
 
 def _zone(existing_hvac=False, opening_factor=False):
     """The interpreter of the programs of accim of a zone 'Z' and of its window 'Z_Win', and of the program of the
     option. With ``opening_factor``, also the program SetMyVOF_<window> of accim."""
-    zone = pl.APPLY_AST_MIXED_MODE_EXISTING_HVAC if existing_hvac else pl.APPLY_AST_MIXED_MODE
-    window = pl.SET_WINDOW_OPERATION_EXISTING_HVAC if existing_hvac else pl.SET_WINDOW_OPERATION
-    programs = {'Zone': pl.format_lines(zone, zone='Z'), 'Window': pl.format_lines(window, window='Z_Win'),
-                'Off': off.program_lines('Z', ['Z_Win'])}
-    if opening_factor:
-        programs['MyVOF'] = pl.format_lines(pl.SET_MY_VOF, window='Z_Win')
-    return _erl(programs)
+    return erl_of({**zone_programs(existing_hvac, opening_factor), 'Off': off.program_lines('Z', ['Z_Win'])})
 
 
 def _timestep(erl, *args, value=1.0, **kwargs):
-    """Run the programs of the zone and of its window for a timestep (:func:`tests.core.test_changeover._timestep`),
-    and then that of the option; return the outputs before it and after it."""
-    before = _timestep_without(erl, *args, programs=('Zone', 'Window'), **kwargs)
+    """Run the programs of the zone and of its window for a timestep (:func:`tests.core._mixed_mode.run_timestep`), and
+    then that of the option; return the outputs before it and after it."""
+    before = run_timestep(erl, *args, **kwargs)
     erl.set('HVACoffVent', value)
     erl.run('Off')
     return before, tuple(erl.get(name) for name in OUTPUTS)
@@ -92,7 +87,7 @@ def test_the_lines_of_the_program():
     assert {'set acst_act_{zone} = 100', 'set ahst_act_{zone} = -100'} <= {
         line.lower() for line in pl.APPLY_AST_MIXED_MODE}
     # One window open is enough, and the setpoints come back with all of them closed
-    erl = _erl({'Off': off.program_lines('Z', ['Z_Win1', 'Z_Win2'])})
+    erl = erl_of({'Off': off.program_lines('Z', ['Z_Win1', 'Z_Win2'])})
     for name, value in dict(HVACoffVent=1, HVACmode=2, Occ_count_Z=2, roundedACST=ACST, roundedAHST=AHST).items():
         erl.set(name, value)
     for first, second, expected in ((0.0, 0.0, (ACST, AHST)), (0.4, 0.0, OFF), (0.0, 0.02, OFF), (1.0, 1.0, OFF)):
@@ -259,7 +254,7 @@ def test_modify_accis_gives_the_option_to_the_zones_and_takes_it_away(tmp_path):
     idf = _model(tmp_path, script_type='vrf_mm')
     # (the first call of modify_accis gives every zone the initial values of the arguments that nobody gave)
     modify_accis(idf, hvac_mode=2, ventilation_control=2)
-    stock, text = _programs(idf), _objects(idf)
+    stock, text = programs_of(idf), _objects(idf)
     assert not off.has_hvac_off(idf) and all(len(_windows(stock, zone)) == 3 for zone in ZONES)
     # False in a model without it, and a wrong value, change nothing
     modify_accis(idf, hvac_off_with_windows_open=False)
@@ -273,22 +268,22 @@ def test_modify_accis_gives_the_option_to_the_zones_and_takes_it_away(tmp_path):
     # One zone gets it: its input, its program and the line that runs it; the other zone and the other programs, as
     # they were
     modify_accis(idf, zone_arguments={ZONES[0]: {'hvac_off_with_windows_open': True}})
-    assert _programs(idf) == _with_option(stock, [ZONES[0]]) and off.has_hvac_off(idf)
+    assert programs_of(idf) == _with_option(stock, [ZONES[0]]) and off.has_hvac_off(idf)
     declared = [str(variable.Erl_Variable_1_Name) for variable
                 in idf.idfobjects['EnergyManagementSystem:GlobalVariable']]
     assert declared.count('HVACoffVent') == 1
     # Then both of them; and all but one, which goes back to the programs of accim
     modify_accis(idf, hvac_off_with_windows_open=True)
-    both = _programs(idf)
+    both = programs_of(idf)
     assert both == _with_option(stock, ZONES)
     modify_accis(idf, hvac_off_with_windows_open=True, zone_arguments={ZONES[0]: {'hvac_off_with_windows_open': False}})
-    assert _programs(idf) == _with_option(stock, [ZONES[1]])
+    assert programs_of(idf) == _with_option(stock, [ZONES[1]])
     # None (the default) leaves each zone as it is, whatever else the call changes
     modify_accis(idf, max_wind_speed=50)
-    assert _programs(idf) == _with_option(stock, [ZONES[1]])
+    assert programs_of(idf) == _with_option(stock, [ZONES[1]])
     # Given again, or written again, it changes nothing
     modify_accis(idf, hvac_off_with_windows_open=True)
-    assert _programs(idf) == both
+    assert programs_of(idf) == both
     given = _objects(idf)
     modify_accis(idf, hvac_off_with_windows_open=True)
     off.set_hvac_off_code(idf)
@@ -299,12 +294,12 @@ def test_modify_accis_gives_the_option_to_the_zones_and_takes_it_away(tmp_path):
 
     _save(idf, tmp_path / 'off.idf')
     again = load_idf(tmp_path / 'off.idf')
-    assert _programs(again) == without_comments(both) and off.has_hvac_off(again)
+    assert programs_of(again) == without_comments(both) and off.has_hvac_off(again)
     # Taken away, from this model and from the one read, the model is that of before
     modify_accis(idf, hvac_off_with_windows_open=False)
     assert _objects(idf) == text
     modify_accis(again, hvac_off_with_windows_open=False)
-    assert _programs(again) == without_comments(stock) and not off.has_hvac_off(again)
+    assert programs_of(again) == without_comments(stock) and not off.has_hvac_off(again)
 
 
 @needs_idd
@@ -327,7 +322,7 @@ def test_the_option_is_of_mixed_mode_and_of_this_version(tmp_path, monkeypatch):
     # False asks for what such a model has already: the programs without it
     off.set_hvac_off_input(idf.getobject('EnergyManagementSystem:Program', f'SetInputData_{ZONES[0]}'), False)
     accis.modify_accis(idf, hvac_off_with_windows_open=False)
-    assert not off.has_hvac_off(idf) and not any(name.startswith('ApplyHVACoff_') for name in _programs(idf))
+    assert not off.has_hvac_off(idf) and not any(name.startswith('ApplyHVACoff_') for name in programs_of(idf))
     # A model with the ACCIS of an earlier version of accim (without the programs SetInputData_<zone>)
     monkeypatch.setattr(accis, 'input_programs', lambda idf: {})
     with pytest.raises(ValueError, match='earlier version of accim, which has no hvac_off_with_windows_open'):
@@ -341,7 +336,7 @@ def test_a_zone_without_windows_that_accim_opens(tmp_path):
 
     def without_windows(idf, zone):
         program = idf.getobject('EnergyManagementSystem:Program', f'RunACCIS_{zone}')
-        set_program_lines(program, [line for line in _programs(idf)[f'RunACCIS_{zone}']
+        set_program_lines(program, [line for line in programs_of(idf)[f'RunACCIS_{zone}']
                                     if not line.startswith('run SetWindowOperation_')])
 
     idf = _model(tmp_path, script_type='vrf_mm')
@@ -351,13 +346,13 @@ def test_a_zone_without_windows_that_accim_opens(tmp_path):
         # The other zone has windows: nothing to say
         warnings.simplefilter('error')
         modify_accis(idf, hvac_off_with_windows_open=True)
-    programs = _programs(idf)
+    programs = programs_of(idf)
     assert f'ApplyHVACoff_{ZONES[1]}' in programs and f'ApplyHVACoff_{ZONES[0]}' not in programs
     assert not any('ApplyHVACoff' in line for line in programs[f'RunACCIS_{ZONES[0]}'])
     without_windows(idf, ZONES[1])
     with pytest.warns(UserWarning, match='have hvac_off_with_windows_open and no windows that accim opens'):
         modify_accis(idf, hvac_off_with_windows_open=True)
-    assert not any(name.startswith('ApplyHVACoff_') for name in _programs(idf))
+    assert not any(name.startswith('ApplyHVACoff_') for name in programs_of(idf))
 
 
 @needs_idd
@@ -382,7 +377,7 @@ def test_addaccis_writes_the_option_in_its_output_idfs(tmp_path, monkeypatch):
 
     # Without it (the default, or False), the output IDF has none of its objects: that of before
     name, idf = run('none')
-    stock = _programs(idf)
+    stock = programs_of(idf)
     assert not off.has_hvac_off(idf) and 'HVACoff' not in str(_objects(idf))
     assert _objects(run('false', hvac_off_with_windows_open=False)[1]) == _objects(idf)
     # In all the zones, in one, and in all but one; the name of the output IDF does not have it, as it does not have
@@ -394,7 +389,7 @@ def test_addaccis_writes_the_option_in_its_output_idfs(tmp_path, monkeypatch):
                             zone_arguments={'Block1:Zone1': {'hvac_off_with_windows_open': False}}), ZONES[1:])):
         other_name, idf = run(folder, **given)
         assert other_name == name
-        found, expected = _programs(idf), _with_option(stock, zones)
+        found, expected = programs_of(idf), _with_option(stock, zones)
         assert {program for program in found if found[program] != expected.get(program)} <= {
             f'SetInputData_{zone}' for zone in zones} and set(found) == set(expected), folder
         for zone in zones:
@@ -472,7 +467,7 @@ def test_the_option_in_energyplus(tmp_path):
     # every column and row.
     from accim.sim.accis import load_idf, modify_accis
 
-    rules = _study()
+    rules = rules_study()
     model = _model(tmp_path, script_type='vrf_mm')
     run_period = model.idfobjects['RunPeriod'][0]
     run_period.Begin_Month, run_period.Begin_Day_of_Month = 11, 1
@@ -561,7 +556,7 @@ def test_the_checks_of_a_simulation_with_the_option(tmp_path, capsys):
     building = _add_accis(tmp_path, 'timestep', {'Block1:Zone1': {'hvac_off_with_windows_open': True}},
                           script_type='vrf_mm', output_type='detailed', comfort_standard=[1], category=[2],
                           comfort_mode=[3], hvac_mode=[2], ventilation_control=[2])
-    assert f'ApplyHVACoff_{ZONES[0]}' in _programs(building) and f'ApplyHVACoff_{ZONES[1]}' not in _programs(building)
+    assert f'ApplyHVACoff_{ZONES[0]}' in programs_of(building) and f'ApplyHVACoff_{ZONES[1]}' not in programs_of(building)
     surfaces = _window_surfaces(building)
     eso, model = _run_energyplus(tmp_path, building, (2, 26), (2, 28))
     with warnings.catch_warnings():

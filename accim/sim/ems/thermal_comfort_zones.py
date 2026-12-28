@@ -5,10 +5,10 @@
 """The zones that a thermal comfort (Fanger) thermostat controls, in which two arguments of mixed mode of the ACCIS do
 not act, so accim refuses them there (decided by the author on 2026-12-26; ``notes/decisions.md``).
 
-``hvac_off_with_windows_open`` (:mod:`accim.sim.ems.hvac_off`) and the modes 'rule' and 'trial_and_lock' of
-``mixed_mode_control`` (:mod:`accim.sim.ems.mixed_mode_control`, called an option too below) act through the setpoint
-temperatures of a zone: while its windows are open, the EMS gives -100 and 100 °C to the schedules of the heating and
-cooling setpoints of its thermostat. A thermal comfort thermostat
+``hvac_off_with_windows_open`` (:mod:`accim.sim.ems.hvac_off`) and the mode 'rule' of ``mixed_mode_control``
+(:mod:`accim.sim.ems.mixed_mode_control`, called an option too below) act through the setpoint temperatures of a zone:
+while its windows are open, the EMS gives -100 and 100 °C to the schedules of the heating and cooling setpoints of its
+thermostat. A thermal comfort thermostat
 (``ZoneControl:Thermostat:ThermalComfort``, whose setpoints are values of the PMV of Fanger) controls its zone
 instead of the temperature thermostat while its control type schedule is not 0: the schedules get those values,
 nothing follows them, and the HVAC system goes on heating and cooling with the windows open. Until 2026-12-26 only
@@ -44,7 +44,8 @@ Only these functions look: the building blocks that they use (:func:`accim.sim.e
 write what they are given.
 
 The setpoints based on the PMV have a mixed mode of their own, with neither heating nor cooling while the windows
-are open and with a changeover (:mod:`accim.sim.pmv_mixed_mode`), for the models without the ACCIS in mixed mode.
+are open and with the same ``mixed_mode_control`` (:mod:`accim.sim.pmv_mixed_mode`), for the models without the ACCIS in
+mixed mode.
 """
 
 import numbers
@@ -76,8 +77,8 @@ _STILL = 'heating and cooling'
 _WITHOUT = {'hvac_off_with_windows_open': 'hvac_off_with_windows_open=False',
             'mixed_mode_control': "mixed_mode_control='default'"}
 _OWN_MIXED_MODE = ('The setpoints based on the PMV have a mixed mode of their own, with neither heating nor cooling '
-                   'while the windows are open and with a changeover, for the models without the ACCIS in mixed mode '
-                   '(mixed_mode=True and changeover_temp_diff of accim.sim.apmv.apply_pmv_setpoints and the others).')
+                   'while the windows are open, for the models without the ACCIS in mixed mode (mixed_mode=True and '
+                   'mixed_mode_control of accim.sim.apmv.apply_pmv_setpoints and the others).')
 #: What to do, in the message of :func:`check_options`: for the functions that give the options to the zones that
 #: they are told, and for the parametric module, which writes them in all the zones ({it}: 'it' or 'them')
 _ZONE_ADVICE = 'Give {it} only to the zones without those thermostats (zone_arguments of AddAccis and modify_accis).'

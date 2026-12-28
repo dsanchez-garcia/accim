@@ -15,15 +15,14 @@ import pandas as pd
 import pytest
 
 from accim.sim.ems import auto_opening as ao
-from accim.sim.ems import changeover as ch
 from accim.sim.ems import hvac_off as off
 from accim.sim.ems import mixed_mode_control as mmc
 from accim.sim.ems import program_lines as pl
 from accim.sim.ems import window_rule as wr
 
-from .test_changeover import ACST, AHST, REPO, STEP, VST, _erl, _programs
+from ._mixed_mode import ACST, AHST, REPO, STEP, VST, erl_of, programs_of
 from .test_comfort_hooks import SAMPLE_IDF, ZONES, _model, needs_energyplus, needs_idd
-from .test_mixed_mode_control import ARGUMENTS, RULE, TRIAL, _names, _save, _values, _windows
+from .test_mixed_mode_control import ARGUMENTS, RULE, _names, _save, _values, _windows
 
 AUTOMATIC = dict(ventilation_control=4)
 #: What the programs of each mode leave with the windows open (55 and -55 °C are those that ApplyAST_<zone> had left),
@@ -44,7 +43,7 @@ def _zone(mode='default', existing_hvac=False, windows=('Z_Win',), steps=6, **st
     """The interpreter of the programs of a zone 'Z' with the automatic opening and one of the modes, with the state of
     InitAutoOpening, or ``state``, and ``steps`` timesteps per hour."""
     apply = wr.automatic_rule_program_lines if mode == 'rule' else ao.default_program_lines
-    erl = _erl({'Opening': ao.opening_program_lines('Z', existing_hvac), 'Apply': apply('Z', windows, existing_hvac),
+    erl = erl_of({'Opening': ao.opening_program_lines('Z', existing_hvac), 'Apply': apply('Z', windows, existing_hvac),
                 ao.INIT_PROGRAM: ao.init_program_lines(['Z'])})
     erl.windows = windows
     erl.set('ZAV_Z', VOLUME)
@@ -503,7 +502,7 @@ def test_all_the_windows_of_the_zone_open_the_same():
 def _assert_zone(idf, zone, mode, stock, existing_hvac=False):
     """That a zone has the programs, the sensors and the outputs of the automatic opening with a mode, and nothing of
     what it does not need; or none of them (``mode`` None)."""
-    programs, windows = _programs(idf), _windows(_programs(idf), zone)
+    programs, windows = programs_of(idf), _windows(programs_of(idf), zone)
     run, own = programs[f'RunACCIS_{zone}'], stock[f'RunACCIS_{zone}']
     added = {None: [], 'default': [f'run SetAutoOpening_{zone}', f'run ApplyAutoOpening_{zone}'],
              'rule': [f'run SetAutoOpening_{zone}', f'run ApplyWindowRule_{zone}']}[mode]
@@ -530,7 +529,7 @@ def _assert_zone(idf, zone, mode, stock, existing_hvac=False):
     expected = {None: (), 'default': ao.OUTPUTS,
                 'rule': (*ao.OUTPUTS, 'Window Decision', *wr.AUTOMATIC_OUTPUTS)}[mode]
     assert {name for name in outputs
-            for output in (*ao.OUTPUTS, *wr.AUTOMATIC_OUTPUTS, *mmc.OUTPUTS['rule'], *mmc.OUTPUTS['trial_and_lock'])
+            for output in (*ao.OUTPUTS, *wr.AUTOMATIC_OUTPUTS, *mmc.OUTPUTS['rule'])
             if name == f'{output}_{zone}'} == {f'{output}_{zone}' for output in expected}
     declared = [str(value) for variable in idf.idfobjects['EnergyManagementSystem:GlobalVariable']
                 for value in variable.fieldvalues[1:]]
@@ -548,20 +547,14 @@ def test_modify_accis_gives_the_automatic_opening_to_each_zone(tmp_path):
 
     idf = _model(tmp_path, script_type='vrf_mm')
     modify_accis(idf, hvac_mode=2, ventilation_control=0)
-    stock, objects = _programs(idf), _values(idf)
+    stock, objects = programs_of(idf), _values(idf)
     assert not ao.has_automatic_opening(idf) and not mmc.has_control_code(idf)
-    # The trial and lock, given with it or that of the zone, is an error and changes nothing
-    for arguments in (dict(AUTOMATIC, **TRIAL), dict(zone_arguments={ZONES[0]: dict(AUTOMATIC, **TRIAL)}),
-                      dict(TRIAL, zone_arguments={ZONES[1]: AUTOMATIC})):
-        with pytest.raises(ValueError, match="ventilation_control 4 .* needs mixed_mode_control 'default' or 'rule'"):
-            modify_accis(idf, **arguments)
-        assert _values(idf) == objects
 
     # A mode for each zone
     modify_accis(idf, ventilation_control=4, zone_arguments={ZONES[1]: RULE})
     _assert_zone(idf, ZONES[0], 'default', stock)
     _assert_zone(idf, ZONES[1], 'rule', stock)
-    programs = _programs(idf)
+    programs = programs_of(idf)
     assert programs[ao.INIT_PROGRAM] == ao.init_program_lines(ao.zones_with_automatic_opening(idf))
     assert wr.INIT_PROGRAM not in programs
     assert programs['SetVST'] == pl.with_automatic_opening(stock['SetVST'], True) != stock['SetVST']
@@ -575,14 +568,10 @@ def test_modify_accis_gives_the_automatic_opening_to_each_zone(tmp_path):
     _save(idf, tmp_path / 'automatic.idf')
     again = load_idf(tmp_path / 'automatic.idf')
     assert sorted(ao.zones_with_automatic_opening(again)) == ZONES and ao.has_automatic_opening(again)
-    # The trial and lock cannot be given to a zone with it
-    with pytest.raises(ValueError, match=rf"not 'trial_and_lock' \(zone '{ZONES[0]}'\)"):
-        modify_accis(idf, zone_arguments={ZONES[0]: TRIAL})
-    assert _values(idf) == given
 
     # A zone with it and the other with the rule and another ventilation control: that one measures on its own
     modify_accis(idf, zone_arguments={ZONES[1]: dict(ventilation_control=2)})
-    programs = _programs(idf)
+    programs = programs_of(idf)
     _assert_zone(idf, ZONES[0], 'default', stock)
     assert programs[f'ApplyWindowRule_{ZONES[1]}'] == wr.rule_program_lines(ZONES[1], _windows(programs, ZONES[1]))
     assert programs[wr.INIT_PROGRAM] == wr.init_program_lines(ZONES[1:])
@@ -592,7 +581,7 @@ def test_modify_accis_gives_the_automatic_opening_to_each_zone(tmp_path):
     modify_accis(idf, mixed_mode_control='rule', ventilation_control=4)
     for zone in ZONES:
         _assert_zone(idf, zone, 'rule', stock)
-    assert wr.INIT_PROGRAM not in _programs(idf)
+    assert wr.INIT_PROGRAM not in programs_of(idf)
     # The other calls keep it; and without it, the programs and the objects of before
     modify_accis(idf, max_wind_speed=50)
     for zone in ZONES:
@@ -601,7 +590,7 @@ def test_modify_accis_gives_the_automatic_opening_to_each_zone(tmp_path):
     assert not ao.has_automatic_opening(idf)
     for zone in ZONES:
         _assert_zone(idf, zone, None, stock)
-    left = _programs(idf)
+    left = programs_of(idf)
     assert left.keys() == stock.keys()
     assert all(left[name] == lines for name, lines in stock.items() if not name.startswith('SetInputData_'))
     left = _values(idf)
@@ -623,14 +612,14 @@ def test_with_the_option_of_the_hvac_system(tmp_path):
         for call in (dict(hvac_mode=2), *calls):
             modify_accis(idf, **call)
         for zone in ZONES:
-            run = _programs(idf)[f'RunACCIS_{zone}']
+            run = programs_of(idf)[f'RunACCIS_{zone}']
             assert run.index(f'run ApplyHVACoff_{zone}') == run.index(f'run ApplyAutoOpening_{zone}') + 1, name
         # Without the automatic opening, the option stays after the programs of the windows
         modify_accis(idf, ventilation_control=0)
-        run = _programs(idf)[f'RunACCIS_{ZONES[0]}']
+        run = programs_of(idf)[f'RunACCIS_{ZONES[0]}']
         assert f'run ApplyAutoOpening_{ZONES[0]}' not in run
         assert run.index(f'run ApplyHVACoff_{ZONES[0]}') > run.index(
-            f'run SetWindowOperation_{_windows(_programs(idf), ZONES[0])[-1]}')
+            f'run SetWindowOperation_{_windows(programs_of(idf), ZONES[0])[-1]}')
 
 
 @needs_idd
@@ -652,11 +641,11 @@ def test_the_ventilation_setpoint_of_a_hook(tmp_path):
         modify_accis(idf, zone_arguments={ZONES[0]: AUTOMATIC})
         if name == 'before':
             comfort_hooks.apply_set_setpoints(idf, **hook)
-        programs = _programs(idf)
+        programs = programs_of(idf)
         for zone, automatic in zip(ZONES, (True, False)):
             assert programs[f'ApplyHookVST_{zone}'] == ventilation_program_lines(zone, automatic=automatic), name
         modify_accis(idf, ventilation_control=2)
-        assert all(_programs(idf)[f'ApplyHookVST_{zone}'] == ventilation_program_lines(zone) for zone in ZONES)
+        assert all(programs_of(idf)[f'ApplyHookVST_{zone}'] == ventilation_program_lines(zone) for zone in ZONES)
 
 
 @needs_idd
@@ -668,17 +657,17 @@ def test_it_is_of_mixed_mode_and_of_the_zones_with_windows(tmp_path, monkeypatch
         (tmp_path / name).mkdir()
     # In full air-conditioning the input means nothing, as that of the other ventilation controls
     idf = _model(tmp_path / 'ac', script_type='vrf_ac')
-    before = _programs(idf)
+    before = programs_of(idf)
     accis.modify_accis(idf, ventilation_control=4)
-    assert not ao.has_automatic_opening(idf) and _programs(idf).keys() == before.keys()
+    assert not ao.has_automatic_opening(idf) and programs_of(idf).keys() == before.keys()
 
     # A zone without windows that accim opens needs no program
     idf = _model(tmp_path / 'mm', script_type='vrf_mm')
     accis.modify_accis(idf, hvac_mode=2)
     run = idf.getobject('EnergyManagementSystem:Program', f'RunACCIS_{ZONES[0]}')
-    set_program_lines(run, [line for line in _programs(idf)[f'RunACCIS_{ZONES[0]}']
+    set_program_lines(run, [line for line in programs_of(idf)[f'RunACCIS_{ZONES[0]}']
                             if not line.startswith('run SetWindowOperation_')])
-    stock = _programs(idf)
+    stock = programs_of(idf)
     accis.modify_accis(idf, ventilation_control=4)
     _assert_zone(idf, ZONES[0], None, stock)
     _assert_zone(idf, ZONES[1], 'default', stock)
@@ -730,7 +719,7 @@ def test_addaccis_writes_it_in_its_output_idfs(tmp_path, monkeypatch):
     texts = {key: path.read_text(errors='replace') for key, path in found.items()}
     assert all(('AutoOpening' in text, pl.VST_AT_THE_CENTRE_AUTOMATIC in text) == (key == ('2', '4'),) * 2
                for key, text in texts.items())
-    stock, idf = _programs(load_idf(found['2', '0'])), load_idf(found['2', '4'])
+    stock, idf = programs_of(load_idf(found['2', '0'])), load_idf(found['2', '4'])
     for zone in ZONES:
         _assert_zone(idf, zone, 'default', stock)
     # Its outputs are requested at timestep frequency only
@@ -751,13 +740,9 @@ def test_addaccis_writes_it_in_its_output_idfs(tmp_path, monkeypatch):
     folder.mkdir()
     shutil.copy(SAMPLE_IDF, folder / 'model.idf')
     monkeypatch.chdir(folder)
-    for given, message in ((dict(TRIAL, ventilation_control=[0, 4]), "needs mixed_mode_control 'default' or 'rule'"),
-                           (dict(TRIAL, ventilation_control=[0], zone_arguments={'Block1:Zone1': AUTOMATIC}),
-                            "needs mixed_mode_control 'default' or 'rule'"),
-                           (dict(ventilation_control=[5]), 'ventilation_control'),
-                           (dict(ventilation_control=[0], zone_arguments={'Block1:Zone1': dict(ventilation_control=5)}),
-                            'ventilation_control')):
-        with pytest.raises(ValueError, match=message):
+    for given in (dict(ventilation_control=[5]),
+                  dict(ventilation_control=[0], zone_arguments={'Block1:Zone1': dict(ventilation_control=5)})):
+        with pytest.raises(ValueError, match='ventilation_control'):
             AddAccis(**{**ARGUMENTS, **given})
     assert [path.name for path in folder.iterdir()] == ['model.idf']
 
@@ -769,13 +754,13 @@ def test_the_accis_that_a_model_already_has(tmp_path):
 
     idf = _model(tmp_path, script_type='vrf_mm')
     modify_accis(idf, hvac_mode=2, ventilation_control=0)
-    stock = _programs(idf)
+    stock = programs_of(idf)
     modify_accis(idf, **AUTOMATIC, **RULE)
     # AddAccis again on that model: the output IDFs are those of the model without it
     removed = remove_options(idf)
     assert 'ventilation_control=4' in ' '.join(removed) and not ao.has_automatic_opening(idf)
-    assert _programs(idf).keys() == stock.keys()
-    assert all(_programs(idf)[name] == lines for name, lines in stock.items() if not name.startswith('SetInputData_'))
+    assert programs_of(idf).keys() == stock.keys()
+    assert all(programs_of(idf)[name] == lines for name, lines in stock.items() if not name.startswith('SetInputData_'))
 
 
 # The check of verify_accim_simulation, against the programs -----------------------------------------------------------
@@ -968,7 +953,7 @@ def test_the_automatic_opening_with_the_existing_hvac_systems_in_energyplus(tmp_
     run_period.End_Month, run_period.End_Day_of_Month = 4, 10
     modify_accis(model, comfort_standard=1, category=2, comfort_mode=3, hvac_mode=2, ventilation_control=0,
                  min_outdoor_temp_offset=50, max_wind_speed=50)
-    stock = _programs(model)
+    stock = programs_of(model)
     for name in ('Cooling Coil Total Cooling Rate', 'Heating Coil Heating Rate', 'Zone Operative Temperature',
                  'AFN Surface Venting Window or Door Opening Factor'):
         model.newidfobject('Output:Variable', Key_Value='*', Variable_Name=name, Reporting_Frequency='Timestep')
@@ -990,4 +975,4 @@ def test_the_kinds_of_programs_do_not_share_names():
     # The prefixes of the programs of the zones of every mode: remove_ems_objects removes them by their whole names
     prefixes = [ao.OPENING_PREFIX, ao.APPLY_PREFIX, wr.PROGRAM_PREFIX, off.PROGRAM_PREFIX]
     assert not any(one != other and one.startswith(other) for one, other in itertools.permutations(prefixes, 2))
-    assert not {*ao.STATE, 'AutoOpening'} & {*wr.STATE, *ch.STATE, 'WinReason'}
+    assert not {*ao.STATE, 'AutoOpening'} & {*wr.STATE, 'WinReason'}

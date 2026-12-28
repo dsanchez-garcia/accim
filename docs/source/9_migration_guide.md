@@ -528,10 +528,24 @@ unattended; `AddAccis` still asks for the arguments that it does not get. In a s
   ventilation setpoint is the middle of the setpoints plus `ventilation_setpoint_offset`, instead of 0 °C, with which the
   windows cooled the zones down to their heating setpoint; and with ventilation controls 2 and 3 and the outdoor air at
   0 °C or below, the opening factor is that of the difference between the indoor and outdoor temperatures, instead of
-  their sum. The other models keep their results: the new modes of `mixed_mode_control` (section 4.2.8) are options.
+  their sum. The other models with adaptive setpoints keep their results: the new mode of `mixed_mode_control` (section 4.2.8) is an
+  option.
+- **The ventilation setpoint of the static setpoints** (comfort mode 0, and 0.1 to 0.5 of comfort standards 13 and 14)
+  with ventilation controls 0 and 2 is the middle of the two setpoints plus `ventilation_setpoint_offset`, also within
+  the applicability limits of the comfort standard. It was the comfort temperature of the adaptive model there, often
+  above the static cooling setpoint, and then no window opened (section 4.1.2). It changes the results of comfort mode 0
+  in mixed mode, and in natural ventilation with ventilation control 0.
+- **The static setpoints of BRA Rupp NV and AC (15 and 16)**: comfort mode 0 has those of the category and the season
+  (23.5 and 21 °C in winter and 25.5 and 22.5 °C in summer with category 80; 23 and 21.5, and 25 and 23 °C with 90), as
+  until accim 0.7.7, instead of 25 and 20 °C; and category 90 with comfort mode 1 has 21.5 °C for heating below its
+  applicability limits, instead of 23 °C, the cooling setpoint (section 4.2).
+- **The VRF systems on a model with its own HVAC systems** (`vrf_ac`, `vrf_mm` and `add_vrf_system()`): the equipment of
+  its zones is removed whole, with its fans and coils, and a model whose zones are served by loops of air or of water is
+  refused, a `ValueError` (a warning of `AddAccis`, which goes on with the other IDFs), instead of a model with which
+  EnergyPlus stopped (section 4.1.5).
 - **A ventilation control that does not exist** (`ventilation_control=[7]`) is a `ValueError` of `AddAccis`: before, it
   wrote the output IDFs, and EnergyPlus stopped with them. The new one, 4, opens the windows of mixed mode as much as
-  each zone needs (section 4.2.8.3 of the detailed use).
+  each zone needs (section 4.2.8.2 of the detailed use).
 - **The other values of `Table` that change**: the energy of the tables made from CSV files that are not hourly, the tables
   of the models that simulate their sizing periods (`sizing_periods=True` keeps their rows), the outputs with intensive
   units, such as the air changes per hour, and the values of the schedules, which are averaged over time and not added up,

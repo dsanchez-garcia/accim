@@ -15,8 +15,7 @@ setpoints (:func:`add_vrf_system`, :func:`set_pmv_input_parameters`...).
 
 The models are fully air-conditioned, with the windows under the control of the model, unless ``mixed_mode=True`` is
 given to the functions of the setpoints: then the EMS opens and closes the windows of the occupied zones, with neither
-heating nor cooling while they are open, and with a changeover from the cooling to the windows as an option
-(:mod:`accim.sim.pmv_mixed_mode`).
+heating nor cooling while they are open (:mod:`accim.sim.pmv_mixed_mode`).
 """
 
 import hashlib
@@ -142,17 +141,13 @@ def apply_apmv_setpoints(
         adaptive_coefficients: Optional[str] = None,
         report_ppd_weighted_hours: bool = False,
         mixed_mode: bool = False,
+        mixed_mode_control: Union[str, int, dict] = _MIXED_MODE['mixed_mode_control'],
         ventilation_setpoint_offset: Union[float, dict] = _MIXED_MODE['ventilation_setpoint_offset'],
         min_outdoor_temp: Union[float, dict] = _MIXED_MODE['min_outdoor_temp'],
         max_wind_speed: Union[float, dict] = _MIXED_MODE['max_wind_speed'],
         opening_factor_max_temp_diff: Union[float, dict] = _MIXED_MODE['opening_factor_max_temp_diff'],
         opening_factor_min_temp_diff: Union[float, dict] = _MIXED_MODE['opening_factor_min_temp_diff'],
         min_opening_factor: Union[float, dict] = _MIXED_MODE['min_opening_factor'],
-        changeover_temp_diff: Optional[Union[float, dict]] = _MIXED_MODE['changeover_temp_diff'],
-        changeover_lock_time: Union[float, dict] = _MIXED_MODE['changeover_lock_time'],
-        changeover_trial_time: Union[float, dict] = _MIXED_MODE['changeover_trial_time'],
-        changeover_trial_tolerance: Union[float, dict] = _MIXED_MODE['changeover_trial_tolerance'],
-        changeover_max_air_changes: Union[float, dict] = _MIXED_MODE['changeover_max_air_changes'],
 ) -> IDF:
     """
     Applies setpoints based on the Adaptive Predicted Mean Vote (aPMV) index.
@@ -227,8 +222,13 @@ def apply_apmv_setpoints(
         setpoint, the outdoor air is cooler than the zone and warmer than ``min_outdoor_temp``, and the wind speed is
         not above ``max_wind_speed``; on the design days they are closed. False (the default) for the models of
         before: fully air-conditioned, with the windows under the control of the model. Each of the arguments below,
-        which are those of the mixed mode, is a number for all the zones or a dict {zone: number} whose missing zones
+        which are those of the mixed mode, is a value for all the zones or a dict {zone: value} whose missing zones
         take the default of the argument.
+    :param mixed_mode_control: What decides when the windows open, as in :class:`accim.sim.accis.AddAccis`:
+        ``'default'`` (the default), the conditions above; or ``'rule'``, the rule of the ACCIS
+        (:mod:`accim.sim.ems.window_rule`), which compares the temperatures of the zone and of the outdoor air in every
+        timestep, also while the zone is cooled, with the setpoints of the index turned into operative temperatures. Or
+        their codes, 0 and 1. ``'rule'`` needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
     :param ventilation_setpoint_offset: What is added to the middle of the heating and cooling setpoints (with their
         tolerances) for the ventilation setpoint, above which the windows open; on the scale of the index. Default is
         0: with setpoints of -0.5 and 0.5, the windows open above neutral.
@@ -240,19 +240,6 @@ def apply_apmv_setpoints(
     :param opening_factor_min_temp_diff: The difference (K) up to which the windows open fully. Default is 1.
     :param min_opening_factor: The opening factor of the windows from ``opening_factor_max_temp_diff``, between 0 and
         1 (1 opens them fully in every case; with 0 they are shut from that difference). Default is 0.25.
-    :param changeover_temp_diff: None (the default) for no changeover from the cooling to the windows. With a number
-        (K, 0 or more), the windows of a zone also open when its coil cooled in the previous timestep and the outdoor
-        air is cooler than the zone by this difference or more, with the other conditions of the windows, and the
-        cooling stops. It needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
-    :param changeover_lock_time: The time (minutes) without another changeover after the open windows of a zone close
-        because its index reaches its cooling setpoint; 0 for no lock. Default is 60.
-    :param changeover_trial_time: The time (minutes) after a changeover in which the windows stay open with the index
-        up to ``changeover_trial_tolerance`` above the cooling setpoint. Default is 20.
-    :param changeover_trial_tolerance: How far above its cooling setpoint the index of a zone can be for a changeover
-        and during its trial, on the scale of the index.
-    :param changeover_max_air_changes: 0 (the default) for no condition; with a number above 0 (air changes per hour),
-        the changeover is tried only if that number of air changes of outdoor air could take the load that the coil had
-        in the previous timestep.
     :return: The modified BESOS IDF object with EMS controls added.
 
     The arguments had other names before accim 1.0.0 (outputs_freq, other_PMV_related_outputs, adap_coeff_cooling,
@@ -291,17 +278,13 @@ def apply_apmv_setpoints(
         verbose=verbose,
         report_ppd_weighted_hours=report_ppd_weighted_hours,
         mixed_mode=mixed_mode,
+        mixed_mode_control=mixed_mode_control,
         ventilation_setpoint_offset=ventilation_setpoint_offset,
         min_outdoor_temp=min_outdoor_temp,
         max_wind_speed=max_wind_speed,
         opening_factor_max_temp_diff=opening_factor_max_temp_diff,
         opening_factor_min_temp_diff=opening_factor_min_temp_diff,
         min_opening_factor=min_opening_factor,
-        changeover_temp_diff=changeover_temp_diff,
-        changeover_lock_time=changeover_lock_time,
-        changeover_trial_time=changeover_trial_time,
-        changeover_trial_tolerance=changeover_trial_tolerance,
-        changeover_max_air_changes=changeover_max_air_changes,
     )
 
 
@@ -330,17 +313,13 @@ def apply_epmv_setpoints(
         verbose: bool = True,
         report_ppd_weighted_hours: bool = False,
         mixed_mode: bool = False,
+        mixed_mode_control: Union[str, int, dict] = _MIXED_MODE['mixed_mode_control'],
         ventilation_setpoint_offset: Union[float, dict] = _MIXED_MODE['ventilation_setpoint_offset'],
         min_outdoor_temp: Union[float, dict] = _MIXED_MODE['min_outdoor_temp'],
         max_wind_speed: Union[float, dict] = _MIXED_MODE['max_wind_speed'],
         opening_factor_max_temp_diff: Union[float, dict] = _MIXED_MODE['opening_factor_max_temp_diff'],
         opening_factor_min_temp_diff: Union[float, dict] = _MIXED_MODE['opening_factor_min_temp_diff'],
         min_opening_factor: Union[float, dict] = _MIXED_MODE['min_opening_factor'],
-        changeover_temp_diff: Optional[Union[float, dict]] = _MIXED_MODE['changeover_temp_diff'],
-        changeover_lock_time: Union[float, dict] = _MIXED_MODE['changeover_lock_time'],
-        changeover_trial_time: Union[float, dict] = _MIXED_MODE['changeover_trial_time'],
-        changeover_trial_tolerance: Union[float, dict] = _MIXED_MODE['changeover_trial_tolerance'],
-        changeover_max_air_changes: Union[float, dict] = _MIXED_MODE['changeover_max_air_changes'],
 ) -> IDF:
     """
     Applies setpoints based on the PMV with the expectancy factor (ePMV) of Fanger and Toftum (2002), ePMV = e·PMV,
@@ -402,8 +381,13 @@ def apply_epmv_setpoints(
         setpoint, the outdoor air is cooler than the zone and warmer than ``min_outdoor_temp``, and the wind speed is
         not above ``max_wind_speed``; on the design days they are closed. False (the default) for the models of
         before: fully air-conditioned, with the windows under the control of the model. Each of the arguments below,
-        which are those of the mixed mode, is a number for all the zones or a dict {zone: number} whose missing zones
+        which are those of the mixed mode, is a value for all the zones or a dict {zone: value} whose missing zones
         take the default of the argument.
+    :param mixed_mode_control: What decides when the windows open, as in :class:`accim.sim.accis.AddAccis`:
+        ``'default'`` (the default), the conditions above; or ``'rule'``, the rule of the ACCIS
+        (:mod:`accim.sim.ems.window_rule`), which compares the temperatures of the zone and of the outdoor air in every
+        timestep, also while the zone is cooled, with the setpoints of the index turned into operative temperatures. Or
+        their codes, 0 and 1. ``'rule'`` needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
     :param ventilation_setpoint_offset: What is added to the middle of the heating and cooling setpoints (with their
         tolerances) for the ventilation setpoint, above which the windows open; on the scale of the index. Default is
         0: with setpoints of -0.5 and 0.5, the windows open above neutral.
@@ -415,19 +399,6 @@ def apply_epmv_setpoints(
     :param opening_factor_min_temp_diff: The difference (K) up to which the windows open fully. Default is 1.
     :param min_opening_factor: The opening factor of the windows from ``opening_factor_max_temp_diff``, between 0 and
         1 (1 opens them fully in every case; with 0 they are shut from that difference). Default is 0.25.
-    :param changeover_temp_diff: None (the default) for no changeover from the cooling to the windows. With a number
-        (K, 0 or more), the windows of a zone also open when its coil cooled in the previous timestep and the outdoor
-        air is cooler than the zone by this difference or more, with the other conditions of the windows, and the
-        cooling stops. It needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
-    :param changeover_lock_time: The time (minutes) without another changeover after the open windows of a zone close
-        because its index reaches its cooling setpoint; 0 for no lock. Default is 60.
-    :param changeover_trial_time: The time (minutes) after a changeover in which the windows stay open with the index
-        up to ``changeover_trial_tolerance`` above the cooling setpoint. Default is 20.
-    :param changeover_trial_tolerance: How far above its cooling setpoint the index of a zone can be for a changeover
-        and during its trial, on the scale of the index.
-    :param changeover_max_air_changes: 0 (the default) for no condition; with a number above 0 (air changes per hour),
-        the changeover is tried only if that number of air changes of outdoor air could take the load that the coil had
-        in the previous timestep.
     :return: The modified IDF object.
     :raises ValueError: If an expectancy factor is not between 0.5 and 1.
     """
@@ -459,17 +430,13 @@ def apply_epmv_setpoints(
         verbose=verbose,
         report_ppd_weighted_hours=report_ppd_weighted_hours,
         mixed_mode=mixed_mode,
+        mixed_mode_control=mixed_mode_control,
         ventilation_setpoint_offset=ventilation_setpoint_offset,
         min_outdoor_temp=min_outdoor_temp,
         max_wind_speed=max_wind_speed,
         opening_factor_max_temp_diff=opening_factor_max_temp_diff,
         opening_factor_min_temp_diff=opening_factor_min_temp_diff,
         min_opening_factor=min_opening_factor,
-        changeover_temp_diff=changeover_temp_diff,
-        changeover_lock_time=changeover_lock_time,
-        changeover_trial_time=changeover_trial_time,
-        changeover_trial_tolerance=changeover_trial_tolerance,
-        changeover_max_air_changes=changeover_max_air_changes,
     )
 
 
@@ -494,17 +461,13 @@ def apply_pmv_setpoints(
         verbose: bool = True,
         report_ppd_weighted_hours: bool = False,
         mixed_mode: bool = False,
+        mixed_mode_control: Union[str, int, dict] = _MIXED_MODE['mixed_mode_control'],
         ventilation_setpoint_offset: Union[float, dict] = _MIXED_MODE['ventilation_setpoint_offset'],
         min_outdoor_temp: Union[float, dict] = _MIXED_MODE['min_outdoor_temp'],
         max_wind_speed: Union[float, dict] = _MIXED_MODE['max_wind_speed'],
         opening_factor_max_temp_diff: Union[float, dict] = _MIXED_MODE['opening_factor_max_temp_diff'],
         opening_factor_min_temp_diff: Union[float, dict] = _MIXED_MODE['opening_factor_min_temp_diff'],
         min_opening_factor: Union[float, dict] = _MIXED_MODE['min_opening_factor'],
-        changeover_temp_diff: Optional[Union[float, dict]] = _MIXED_MODE['changeover_temp_diff'],
-        changeover_lock_time: Union[float, dict] = _MIXED_MODE['changeover_lock_time'],
-        changeover_trial_time: Union[float, dict] = _MIXED_MODE['changeover_trial_time'],
-        changeover_trial_tolerance: Union[float, dict] = _MIXED_MODE['changeover_trial_tolerance'],
-        changeover_max_air_changes: Union[float, dict] = _MIXED_MODE['changeover_max_air_changes'],
 ) -> IDF:
     """
     Applies setpoints based on the predicted mean vote (PMV) of Fanger, for instance those of the categories of
@@ -543,8 +506,13 @@ def apply_pmv_setpoints(
         setpoint, the outdoor air is cooler than the zone and warmer than ``min_outdoor_temp``, and the wind speed is
         not above ``max_wind_speed``; on the design days they are closed. False (the default) for the models of
         before: fully air-conditioned, with the windows under the control of the model. Each of the arguments below,
-        which are those of the mixed mode, is a number for all the zones or a dict {zone: number} whose missing zones
+        which are those of the mixed mode, is a value for all the zones or a dict {zone: value} whose missing zones
         take the default of the argument.
+    :param mixed_mode_control: What decides when the windows open, as in :class:`accim.sim.accis.AddAccis`:
+        ``'default'`` (the default), the conditions above; or ``'rule'``, the rule of the ACCIS
+        (:mod:`accim.sim.ems.window_rule`), which compares the temperatures of the zone and of the outdoor air in every
+        timestep, also while the zone is cooled, with the setpoints of the index turned into operative temperatures. Or
+        their codes, 0 and 1. ``'rule'`` needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
     :param ventilation_setpoint_offset: What is added to the middle of the heating and cooling setpoints (with their
         tolerances) for the ventilation setpoint, above which the windows open; on the scale of the index. Default is
         0: with setpoints of -0.5 and 0.5, the windows open above neutral.
@@ -556,19 +524,6 @@ def apply_pmv_setpoints(
     :param opening_factor_min_temp_diff: The difference (K) up to which the windows open fully. Default is 1.
     :param min_opening_factor: The opening factor of the windows from ``opening_factor_max_temp_diff``, between 0 and
         1 (1 opens them fully in every case; with 0 they are shut from that difference). Default is 0.25.
-    :param changeover_temp_diff: None (the default) for no changeover from the cooling to the windows. With a number
-        (K, 0 or more), the windows of a zone also open when its coil cooled in the previous timestep and the outdoor
-        air is cooler than the zone by this difference or more, with the other conditions of the windows, and the
-        cooling stops. It needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
-    :param changeover_lock_time: The time (minutes) without another changeover after the open windows of a zone close
-        because its index reaches its cooling setpoint; 0 for no lock. Default is 60.
-    :param changeover_trial_time: The time (minutes) after a changeover in which the windows stay open with the index
-        up to ``changeover_trial_tolerance`` above the cooling setpoint. Default is 20.
-    :param changeover_trial_tolerance: How far above its cooling setpoint the index of a zone can be for a changeover
-        and during its trial, on the scale of the index.
-    :param changeover_max_air_changes: 0 (the default) for no condition; with a number above 0 (air changes per hour),
-        the changeover is tried only if that number of air changes of outdoor air could take the load that the coil had
-        in the previous timestep.
     :return: The modified IDF object.
     """
     return apply_pmv_index_setpoints(
@@ -593,17 +548,13 @@ def apply_pmv_setpoints(
         verbose=verbose,
         report_ppd_weighted_hours=report_ppd_weighted_hours,
         mixed_mode=mixed_mode,
+        mixed_mode_control=mixed_mode_control,
         ventilation_setpoint_offset=ventilation_setpoint_offset,
         min_outdoor_temp=min_outdoor_temp,
         max_wind_speed=max_wind_speed,
         opening_factor_max_temp_diff=opening_factor_max_temp_diff,
         opening_factor_min_temp_diff=opening_factor_min_temp_diff,
         min_opening_factor=min_opening_factor,
-        changeover_temp_diff=changeover_temp_diff,
-        changeover_lock_time=changeover_lock_time,
-        changeover_trial_time=changeover_trial_time,
-        changeover_trial_tolerance=changeover_trial_tolerance,
-        changeover_max_air_changes=changeover_max_air_changes,
     )
 
 
@@ -743,7 +694,8 @@ def add_vrf_system(
     Adds a Variable Refrigerant Flow (VRF) system to each occupied zone of the model, controlled by
     thermal comfort (Fanger) thermostats, on which apply_apmv_setpoints can then act. The VRF systems are
     autosized, so the zone, system and plant sizing calculations of the model are enabled, as AddAccis does.
-    They replace the zone equipment of the model, so its ZoneHVAC:IdealLoadsAirSystem objects are removed.
+    They replace the zone equipment of the model, which is removed whole: its ideal loads systems, packaged
+    terminal units, fans, coils... (:mod:`accim.sim.hvac.zone_systems`).
     The zones are fully air-conditioned, as with the ScriptType 'vrf_ac' of AddAccis: the windows and doors of the
     model keep its control, but are closed on the design days, so that EnergyPlus sizes the VRF systems with them
     closed (see :mod:`accim.sim.ems.design_days`). ``mixed_mode=True`` of the functions of the setpoints
@@ -751,9 +703,12 @@ def add_vrf_system(
     (:mod:`accim.sim.pmv_mixed_mode`).
 
     :param building: The BESOS/eppy IDF object. A model of the ACCIS whose zones have ``hvac_off_with_windows_open``
-        or ``mixed_mode_control`` 'rule' or 'trial_and_lock' is a ValueError since 2026-12-26, before anything changes:
-        both act through the setpoint temperatures of the ACCIS, which the thermal comfort thermostats of these
-        systems do not follow (:mod:`accim.sim.ems.thermal_comfort_zones`).
+        or ``mixed_mode_control`` 'rule' is a ValueError since 2026-12-26, before anything changes: both act through the
+        setpoint temperatures of the ACCIS, which the thermal comfort thermostats of these
+        systems do not follow (:mod:`accim.sim.ems.thermal_comfort_zones`). And since 2026-12-28 a model whose zones
+        are served by loops (an AirLoopHVAC, or a PlantLoop with their equipment) is a ValueError that names them:
+        EnergyPlus would stop with them without their zones. Remove them before, or apply the setpoints based on the
+        PMV to the HVAC systems that the model has, without this function.
     :param supply_air_temp_input_method: Method for supply air temperature ('supply air temperature' or
         'temperature difference').
     :param vrf_eer: Energy Efficiency Ratio for cooling.
