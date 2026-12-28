@@ -11,6 +11,53 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-28 — `ventilation_control=4`: the windows of mixed mode open as much as the zone needs to stay at its ventilation setpoint
+
+- **Status**: **asked by the author** on 2026-12-28, after seeing figures of a year with permanent occupancy: "¿habría
+  forma de automatizar el % de apertura de la ventana para evitar ese exceso de frío?", and to the proposal of a fourth
+  ventilation control, "Sí, añade el VentCtrl 4 con apertura automática; explícame cómo calcula el % de apertura, y dime
+  si lo has hecho en EMS o de otra manera". The choices of the table are of Claude Code, provisional.
+- **Context**: ventilation controls 0 to 3 open the windows in full, or by the difference between the indoor and outdoor
+  temperatures. In cold weather that is too much: a zone of the sample model in Seville fell to 14 °C with `'default'`,
+  and the windows opened and closed 10,970 times in a year. The author also said that the logic of the mixed mode is
+  natural ventilation whenever it is favourable, and the air conditioning when it is not.
+- **Decision**: ventilation control 4 (`accim.sim.ems.auto_opening`), in the EMS: in every timestep, the opening is the
+  heat that has to leave the air of the zone for it to be at its ventilation setpoint, divided by what its windows would
+  take away open in full. The flow of the windows is measured in each zone and timestep, so nobody gives a number of air
+  changes, as the author asked for the rule on 2026-12-27.
+- **Alternatives considered**: a minimum outdoor temperature (`min_outdoor_temp_offset`), which closes the windows
+  instead of opening them less; the opening factor by temperatures (2 and 3), which does not know the windows nor the
+  heat of the zone, and left a zone at 18 °C; a proportional control on the distance to the ventilation setpoint, which
+  needs a gain for each building; a first version of the calculation from the temperatures of the zone only, which
+  opened too much and too little by turns in some mornings, since the air takes half an hour to follow the windows; and
+  a second one that counted on the last flow measured, however old it was, which took a house 3.8 K below its
+  ventilation setpoint in a timestep (found by the review, `notes/code-review-2026-12-22.md`, 7.27).
+
+| Choice | Why | To change it |
+|---|---|---|
+| A ventilation control, and not another argument or another mode | It is how much the windows open, which is what `ventilation_control` says; when they open is `mixed_mode_control` | `accim.sim.ems.auto_opening` |
+| In HVAC mode 2 only, with `'default'` and `'rule'`; a `ValueError` with `'trial_and_lock'` | The trial is made at the ventilation setpoint, where this opening holds the zone: the two would work against each other. Natural ventilation (HVAC mode 1) has two controls of its own | `CONTROLS`, and `accim.sim.generation` |
+| Its ventilation setpoint is that of 0 and 2, the middle of the setpoints plus the offset | It is the one with room on both sides. At the heating setpoint (1 and 3) the zone would be held at the edge of the cold | `accim.sim.ems.program_lines.VST_AT_THE_CENTRE_AUTOMATIC` |
+| 4.5 W for each kelvin and m³ to bring the air to where it has to be | Measured in the sample model (its surfaces give 2.1 to 3.6 W more for each kelvin), and tried with 1 to 6 in the tests: what is wrong in it is corrected in the next timestep | `_SURFACES` and `_AIR` |
+| The infiltration is measured while the windows are closed, and the fans of the HVAC system count | Without the first, a house with small windows was further from its ventilation setpoint; without the second, the sample model stayed 0.12 K from it, and now 0.05 | `opening_program_lines` |
+| An opening begins with the largest flow of late (a smaller one brings it closer with a time constant of a week), and not with the last one | The flow changes with the wind while the windows are closed: the correlation of those of two moments is 0.83 with an hour between them, 0.56 with three and less than 0.2 with twelve. With the last one, the windows opened up to 100 % after a calm. A first timestep that opens less than it could costs little: from 56 kWh less to 36 more in a year in the four climates. With 72 hours instead of a week, some first timesteps were 1.1 K too cold | `_WEEK` |
+| `'rule'` decides whether to open with another flow, the one to expect: the last one during three hours, and then a third of the largest | With the largest one, it would open the windows for nothing; with the last one alone, a calm kept them shut for hours. The third is what the usual flow is of the largest one in the two sample models | `_VALID` and `_LARGEST` |
+| While they are open, the opening counts on a tenth of the largest flow or more | In a calm they would be open in full, and the wind that came back took the house 1.4 K below its ventilation setpoint in a year of Seville and 3.0 K in one of Chicago; with it, 0.9 and 1.0 K, for 3 kWh more | `_CALM` |
+| 40 air changes per hour until the first opening of each environment, which counts on three times that; and the first flow measured says how large the windows are: the largest one is three times it, or that of the 40 if it is more | Without the second part, the windows of a building where they are small stayed too closed for weeks. Without the "if it is more", a study that began in a calm would forget how large they can be: 4 in 10 of the days of the year in the house | `INITIAL_FLOW` and `_LARGEST` |
+| With the windows open less than 1 %, their flow is not measured | What enters by the cracks of a window nearly closed is not the flow of an open one: with it, a zone with packaged terminal air conditioners was 1.8 K below its ventilation setpoint in a timestep of the year, and now 0.8 | `opening_program_lines` |
+| The windows open for an opening of 0.3 % or more and close below 0.1 %; with `'rule'`, to open them the zone has to be expected 0.1 K below its cooling setpoint | With one limit for both, the windows opened and closed by turns: 279 openings in eight weeks of the house, and 157 with two (in the first version). It was 1 % to open at first, and with freezing outdoor air the zones need less: in Chicago, their windows stayed closed in the noons of winter, and the HVAC system cooled them with `'rule'` in 41 hours of the year with less than 15 °C outdoors. With 0.3 %, in none, for 1.5 % more electricity there, since the zones need in the evening the heat that the windows took away at noon (London, 0.4 % more; Seville and Tampa, the same) | `LEAST_TO_OPEN`, `MIN_OPENING` and `accim.sim.ems.window_rule.AUTOMATIC_MARGIN` |
+| With `'rule'`, its conditions come from the same heat balance, instead of from what the last opening did | The balance says how warm the zone would be with that opening; what the last opening did is of windows open in full | `accim.sim.ems.window_rule.automatic_rule_program_lines` |
+| `SetVST` has the condition of the new control only in the models with a zone that has it | The output IDFs of the other models do not change by a byte | `program_lines.with_automatic_opening` |
+| A ventilation control that does not exist is a `ValueError` of `AddAccis`, and the parametric module drops natural ventilation with ventilation controls 2 to 4, or refuses it when the parameters are set if the other one is of the model | EnergyPlus stopped with them | `check_combinations`, `drop_invalid_param_combinations`, `mixed_mode_control.check_parameters` |
+| The programs of `'rule'` and of the automatic opening start their state themselves if nobody did | EnergyPlus 26.1 stops otherwise in the timesteps that it simulates before the first day, also with the rule committed on 2026-12-27. It changes the output IDFs of `'rule'` (four lines) and no result | `accim.sim.ems.window_rule`, `opening_program_lines` |
+
+- **Consequences**: the results of the models without it do not change. In four climates, less electricity than with
+  ventilation control 0 in all the cases tried with `'default'` (10 to 58 %) and with `'rule'` (0.5 to 20 %), and from
+  six tenths to a fifteenth of the openings (section 4.2.8.3 of the detailed use). In a year of the house, 0.2 % more with
+  `'default'` and 17 % less with `'rule'`; and with the setpoints of the SET in Seville, 2 % less and 0.5 % more, but
+  no hour below 18 °C. Which modes stay, and whether the rule of ventilation controls 0 to 3 gets the same comparison
+  with the outdoor air, are questions for the author ([[../TODO.md]]).
+
 ## 2026-12-27 — Mixed mode has three modes: that of always, a rule that compares temperatures, and the trial and lock, tried at the ventilation setpoint
 
 - **Status**: **decided by the author** on 2026-12-27, in the session that studied the mixed mode in a year of Seville:

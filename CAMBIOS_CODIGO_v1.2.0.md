@@ -6370,3 +6370,73 @@ de Sevilla conserva sus cifras.
 
 **Verificación.** 2.638 pruebas pasan y 6 se omiten en el núcleo; 918 pasan en el módulo paramétrico; sin EnergyPlus,
 2.624 pasan y 264 se omiten. La documentación se genera con los 52 avisos de siempre.
+
+## 118. Las ventanas se abren lo que la zona necesita (`ventilation_control=4`)
+
+Pedido por el autor el 28 de diciembre, al ver que en días frescos la ventilación enfriaba las zonas de más: «¿habría
+forma de automatizar el % de apertura de la ventana para evitar ese exceso de frío?».
+
+**Qué es.** Un control de ventilación más, el 4, para el modo mixto (`hvac_mode` 2) con `mixed_mode_control` `'default'` o
+`'rule'`. Su consigna de ventilación (VST) es la de los controles 0 y 2. La apertura ya no es del 100 % ni depende de la
+diferencia de temperaturas: en cada timestep es la que mantiene la zona en su VST. No tiene parámetros. Con
+`'trial_and_lock'` es un `ValueError`, porque la prueba se hace justo en el VST.
+
+**Dónde está.** En el EMS: programas Erl dentro del IDF (`accim/sim/ems/auto_opening.py`, nuevo), que EnergyPlus ejecuta en
+cada zona y timestep. No hace falta Python durante la simulación. `SetAutoOpening_<zona>` calcula la apertura, y
+`ApplyAutoOpening_<zona>` (`'default'`) o `ApplyWindowRule_<zona>` (`'rule'`) decide si se abre y la aplica.
+
+**Cómo se calcula.** La apertura es el calor que hay que sacar de la zona dividido entre el que sacarían las ventanas
+abiertas del todo:
+
+1. *Aire deseado* = 2 × VST − temperatura radiante: con el aire a esa temperatura, la operativa es el VST.
+2. *Calor que hay que sacar* (W) = lo que el aire recibe de personas, equipos, luces, superficies, otras zonas y
+   ventiladores (el balance de calor del aire que da EnergyPlus), más 4,5 W por m³ y por cada grado que falta para llegar
+   al aire deseado, menos lo que ya se lleva la infiltración.
+3. *Calor con la ventana abierta del todo* (W) = caudal × (aire deseado − exterior). El caudal se mide en cada timestep con
+   las ventanas abiertas un 1 % o más, con lo que el aire exterior se llevó en el anterior: así incluye el viento, el efecto
+   chimenea y el tamaño de las ventanas.
+4. *Apertura* = 2 / 3, entre 0 y 1.
+
+En el modelo de ejemplo en Sevilla (`'rule'`, ocupación permanente), el 10 de abril a las 08:10: hay que sacar 2.137 W y
+las ventanas abiertas del todo sacarían 14.754 W, así que se abren un 14,5 %, y la zona queda a 24,60 °C (VST de 24,55). A
+las 03:10, 367 / 18.145 W = 2,0 %.
+
+**Con las ventanas cerradas** no hay caudal que medir, y el último sirve de poco a las pocas horas, porque cambia con el
+viento. Por eso cada zona recuerda dos: el mayor de los últimos días, con el que cuenta el primer timestep de una apertura
+(así abre de menos y no de más, y en el siguiente ya lo ha medido), y el que cabe esperar, con el que `'rule'` decide si
+merece la pena abrir (el último durante tres horas y después un tercio del mayor). Con ellas abiertas nunca cuenta con menos
+de una décima parte del mayor: en una calma se abrirían del todo. Hasta la primera apertura se suponen 40 renovaciones por
+hora, y el triple para abrir.
+
+**Cuándo se abren.** Con la zona por encima del VST y si hace falta al menos un 0,3 %; se cierran por debajo del 0,1 %. Al
+llegar al VST ya no se cierran: se quedan con la apertura que mantiene la zona ahí. (Con un 1 % como mínimo, que fue lo
+primero que se probó, en los mediodías de invierno de Chicago no se abrían, porque con el aire exterior a unos 0 °C basta un
+0,5-1 %, y el aire acondicionado enfriaba 41 horas al año con frío fuera.) Las demás condiciones son las del modo.
+Con `'rule'` salen del mismo balance, que también dice a qué temperatura quedaría la zona.
+
+**Resultados**, un año del modelo de ejemplo con ocupación permanente (EN 16798-1, categoría II), del control 0 al 4:
+
+| Clima | Modo | Electricidad (kWh) | Aperturas de las dos zonas |
+|---|---|---|---|
+| Sevilla | `'default'` | 10.549 → 8.041 | 10.970 → 712 |
+| | `'rule'` | 7.725 → 7.549 | 2.351 → 741 |
+| Londres | `'default'` | 7.361 → 3.128 | 9.403 → 607 |
+| | `'rule'` | 3.753 → 2.985 | 1.072 → 627 |
+| Chicago | `'default'` | 9.079 → 5.977 | 8.916 → 614 |
+| | `'rule'` | 5.848 → 5.401 | 2.041 → 643 |
+| Tampa | `'default'` | 10.764 → 9.657 | 9.303 → 624 |
+| | `'rule'` | 7.677 → 7.641 | 3.883 → 759 |
+
+Con `'rule'`, el aire acondicionado no enfría ni una hora con menos de 18 °C fuera (con el control 0, entre 142 y 837 horas
+al año en cada zona). Con las ventanas abiertas en parte, las zonas están a 0,04-0,07 K del VST de media, y con ellas
+abiertas, como mucho 0,8 K por debajo. Con las consignas SET (norma 24) en Sevilla, las horas por debajo de 18 °C pasan de 445 a ninguna.
+
+**También**: lo tienen `AddAccis`, `modify_accis`, `zone_arguments`, las preguntas de la consola, el módulo paramétrico y la
+interfaz; la comprobación 2 de `verify_accim_simulation()` vuelve a calcular la apertura (`Check2_AutomaticOpening`). Los IDF
+sin el control 4 ni `'rule'` no cambian ni un byte. Un control de ventilación que no existe es ahora un `ValueError`, y el
+módulo paramétrico descarta la ventilación natural (`hvac_mode` 1) con los controles 2 a 4: EnergyPlus se paraba con ambos.
+
+**Y un arreglo de `'rule'`**: con lo que se subió el 27 de diciembre, EnergyPlus 26.1 se paraba si una zona estaba ocupada a
+medianoche («'OPTNEXT' … has not been initialized»), porque simula unos timesteps antes del primer día, cuando los programas
+de la regla aún no tenían sus valores iniciales. Ahora se los dan ellos mismos: cuatro líneas más en los IDF con `'rule'`, con
+los mismos resultados. Lo encontró la revisión independiente (7.27 de `notes/code-review-2026-12-22.md`).

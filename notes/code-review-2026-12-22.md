@@ -1533,3 +1533,60 @@ findings, all reproduced:
   fixes, and EnergyPlus versions other than 25.1.
 - **The tests**: after the fixes, 2,638 passed and 6 skipped in the core, 918 passed in the parametric module; without
   EnergyPlus, 2,624 passed and 264 skipped.
+
+### 7.27 `ventilation_control=4`, the automatic opening of the windows: an independent review, and its fixes (2026-12-28)
+
+One reviewer, on the working copy with the work finished and its full suites passed: the calculation of the opening, its
+use by `'default'` and `'rule'`, `AddAccis`, `modify_accis`, the parametric module, check 2, the documentation and the
+tests, with simulations of the sample model and of a sample house whose windows are `ZoneVentilation` objects, for years
+and weeks in Seville, and in EnergyPlus 9.4 to 26.2. Six findings, all reproduced:
+
+- **An opening counted on the flow of the last time that the windows were open, however old it was (H).** With one
+  measured in a calm, the windows opened in full, and took the zone below its ventilation setpoint in a timestep: by
+  more than 1 K in 56 of the 917 openings of the sample model in a year with `'default'` and in 64 of the 2,042 of the
+  house with `'rule'`, and by 2.05 and 3.80 K at most. In warm weather, `'rule'` kept the windows of the house shut for
+  hours for the same reason. *Fixed*: with the windows closed, each zone remembers the largest flow of late, on which the
+  first timestep of an opening counts, and the one to expect, with which `'rule'` decides; with them open, the opening
+  counts on a tenth of the largest or more; and the first flow measured says how large the windows are. In the same two
+  years, the first timestep of an opening is 0.5 K below at most in the sample model, and at it or above in the house;
+  and with the windows open, any timestep, 0.7 and 0.9 K below.
+- **EnergyPlus 26.1 stopped with `'rule'` in a zone occupied at midnight (H), with ventilation controls 0 and 2 since the
+  rule exists (2026-12-27) and with 4**: it simulates some timesteps before `BeginNewEnvironment`, where the programs
+  that start their state had not run, and stops with "Variable = 'OPTNEXT' used in expression has not been initialized".
+  EnergyPlus 25.2 and 26.2 do not. *Fixed*: the programs start their state themselves if nobody did.
+- **The models of accim 1.0.0 accepted ventilation control 4 and `'rule'`, and EnergyPlus stopped (M)**: they have no
+  sensor `DesignDay`. *Fixed*: `modify_accis` refuses them with the message of the models of another version. Those of
+  1.1.0 have it, and simulate.
+- **The documentation and the tests hid the first one (M)**: both left out the first timestep of each opening.
+  *Fixed*: `test_auto_opening.py` counts it, and the figures of the documentation too.
+- **A parametric study with only `hvac_mode`, whose model has ventilation control 4 (or 2 and 3), accepted natural
+  ventilation, with which EnergyPlus stops (L)**, and the same with only `ventilation_control` and a model with natural
+  ventilation. It was so before. *Fixed*: a `ValueError` when the parameters are set
+  (`accim.sim.ems.mixed_mode_control.check_parameters`).
+- **Check 2 takes the two heats of the opening from the outputs of the EMS (L)**, so it sees an opening that is not
+  their quotient, but not heats that are wrong. *Documented* (section 4.6.1). An error in the heats shows in the
+  simulations of `test_auto_opening.py`, where the zones have to stay at their ventilation setpoint; and the example of
+  section 4.2.8.3 is calculated by hand from the outputs of EnergyPlus.
+- **Found right**: the 37 output IDFs of 11 configurations without ventilation control 4, the same as before by the
+  byte; the lists of `ventilation_control` that mix it with others; `AddAccis` on its own output IDFs; all the
+  transitions of `modify_accis` to and from 4, by zone and in any order; the zones and the models without windows; the
+  hook of the SET; comfort standards 0, 4, 5, 6, 9 and 23, offsets of the ventilation setpoint of ±4 K, 2 and 60
+  timesteps per hour, `hvac_off_with_windows_open` and `ex_mm`; and the parametric module.
+- **After the fixes**: the years of the table of section 4.2.8.3, simulated again: with the windows open, the zones 0.8 K
+  below their ventilation setpoint at most in the four climates, and 1.6 K, once, in the house. 14 periods of ten days
+  that begin in a calm: the first timestep of an opening, 0.8 K below at most. In 25.1, 25.2, 26.1 and 26.2, 16 cases of
+  two days with zones occupied at midnight and with those of an office: all of them end. Check 2, no mismatch in twelve
+  years, nor in two weeks in 9.4, 9.6, 25.2, 26.1 and 26.2.
+- **One choice more, measured then**: the flow is not measured with the windows open less than 1 %, where the cracks of
+  a window nearly closed passed for its flow (with the packaged terminal air conditioners, two timesteps of the year were
+  1.2 and 1.8 K below; without it, 0.8 K at most); and what the outdoor air takes away in those timesteps, over the flow
+  that is known, is taken as infiltration, so the heat balance stays exact.
+- **And another, seen in those years and not by the reviewer**: the windows open for an opening of 0.3 % or more, and not
+  of 1 %. With freezing outdoor air the zones need less than 1 %, so in Chicago their windows did not open in the noons
+  of winter, and with `'rule'` the HVAC system cooled them with less than 15 °C outdoors in 41 hours of the year (4 in
+  London). With 0.3 %, in none of the four climates.
+- **Not covered**: other climates than the four of the table, zones whose windows would have to open apart (the opening
+  is one for each zone), and other versions of EnergyPlus than those.
+- **The tests**: 43 in `tests/core/test_auto_opening.py`, 8 of them with EnergyPlus. The whole suites, on a frozen copy:
+  without EnergyPlus, 2,670 passed and 267 skipped; the same tests with it installed, 2,933 passed and 4 skipped; those
+  that simulate with it, 681 passed and 2 skipped. None fails.

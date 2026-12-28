@@ -35,8 +35,64 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 
 ## Entries
 
+### 2026-12-28
+#### [done] `ventilation_control=4`: the automatic opening of the windows in mixed mode (on the same branch; `bb78adf9`)
+- Context: the author asked for it that day, after figures of a year with permanent occupancy in which the ventilation
+  cooled the zones too much in cold weather (`notes/decisions.md`).
+- Changes:
+  - **`accim/sim/ems/auto_opening.py`** (new): in each zone with it, `SetAutoOpening_<zone>` calculates the opening from
+    the heat balance of the air of the zone (the outputs `Zone Air Heat Balance ...` of EnergyPlus), and
+    `ApplyAutoOpening_<zone>` (`'default'`) or `ApplyWindowRule_<zone>` (`'rule'`) decides whether the windows open and
+    writes their factors. The flow of the windows open in full is measured while they are open; with them closed, each
+    zone remembers the largest one of late and the one to expect. Outputs: `Automatic Opening Factor_<zone>`, `Automatic Opening Heat to Remove_<zone>` and
+    `Automatic Opening Heat Fully Open_<zone>`.
+  - **`accim/sim/ems/window_rule.py`**: the conditions of the rule with the automatic opening, from the same heat balance.
+    And its programs start their state themselves in the timesteps before the first day: with the rule committed on
+    2026-12-27, EnergyPlus 26.1 stopped if a zone was occupied at midnight.
+  - **`accim/sim/ems/program_lines.py`**: the condition of `SetVST` of the centre of the setpoints has the ventilation
+    control 4 only in the models with a zone that has it.
+  - `AddAccis`, `modify_accis`, `zone_arguments`, the questions of the console, the parametric module and the interface
+    take it; `accim/sim/ems/previous_accis.py` takes it away; and it is a `ValueError` with natural ventilation, with
+    `'trial_and_lock'` and with any ventilation control that does not exist.
+  - **Check 2 of `verify_accim_simulation()`** calculates the opening again: `Check2_AutomaticOpening`.
+  - **The parametric module** drops natural ventilation (`hvac_mode` 1) with ventilation controls 2 to 4, with which
+    EnergyPlus stopped; and a study with only one of the two parameters, whose models have the other one so, is a
+    `ValueError` when its parameters are set.
+  - `modify_accis` refuses ventilation control 4, and also `'rule'`, in the models of accim 1.0.0, which have no sensor
+    `DesignDay`: EnergyPlus stopped with them.
+- Verification (EnergyPlus 25.1, on drive C):
+  - A year of the sample model with permanent occupancy (EN 16798-1 category II) in Seville, London, Chicago and Tampa,
+    with both modes and ventilation controls 0 and 4: the table of section 4.2.8.3 of the detailed use. While the windows
+    were open a part, the zones were 0.04 to 0.07 K from their ventilation setpoint on average, 94 to 97 % of the time
+    less than 0.2 K, and with the windows open 0.8 K below it at most, the first timestep of each opening included. With
+    the rule, the HVAC system never cooled with less than 18 °C outdoors. At first it did so in 41 hours of the year in
+    Chicago: to open, the windows asked for an opening of 1 %, and with freezing outdoor air the zones need less. Now
+    they ask for 0.3 % (`LEAST_TO_OPEN`, chosen with 76 years of six variants), and all these years were simulated again.
+  - A year in Seville with the causal SET band of comfort standard 24, with its hook; with the hours of an office; with
+    packaged terminal air conditioners (`ex_mm`); with a door between the two zones that is always open, which no sample
+    model has; and in a house whose windows are `ZoneVentilation` objects, where the zones are held worse (0.13 to 0.16 K
+    on average, once 1.6 K). And a week of April with 2 to 60 timesteps per hour. In the same section.
+  - The flow that the opening counts on, in 14 periods of ten days of the house that begin in a calm: the first timestep
+    of an opening, 0.8 K below at most. With windows 30 times smaller than those of the sample model, its zones are
+    0.04 K from the ventilation setpoint on average.
+  - A week of April and one of July of the sample model, with the rule, in EnergyPlus 9.4, 9.6, 25.2, 26.1 and 26.2: they
+    end without severe errors, and check 2 has no mismatch. And two days of 16 cases in 25.1, 25.2, 26.1 and 26.2 (the
+    sample model always occupied and with the hours of an office, the packaged terminal air conditioners and the house;
+    the rule with ventilation controls 0, 2 and 4, `'default'` with 4, and `'trial_and_lock'` with 0): all of them end.
+  - The calculation of two timesteps by hand, from the outputs of EnergyPlus: the same opening (section 4.2.8.3).
+  - Check 2 in twelve of those years (Seville and London with both modes, Chicago and Tampa with `'rule'`, the door and
+    the office with `'rule'`, the air conditioners and the house with both): no mismatch.
+  - The golden master: 38 of the 40 files of before do not change; `b27` and `b29`, those of the rule, have the four lines
+    that start its state; `b30` and `b31` are new.
+  - An independent review (`notes/code-review-2026-12-22.md`, 7.27): six findings. The one of weight, that an opening
+    counted on the last flow measured, however old it was. Five fixed, and the sixth, a limit of check 2, documented.
+  - The whole suites, on a frozen copy: without EnergyPlus, 2,670 passed and 267 skipped; the same tests with it
+    installed, 2,933 passed and 4 skipped; and those that simulate with it, 681 passed and 2 skipped. None fails. The
+    documentation builds with the 52 warnings of always.
+- Left: four questions for the author, and the static setpoints of BRA Rupp with category 90 (`TODO.md`).
+
 ### 2026-12-27
-#### [done] `mixed_mode_control`: the rule and the trial and lock of mixed mode, and two errors of the mode of always (on the same branch; not committed)
+#### [done] `mixed_mode_control`: the rule and the trial and lock of mixed mode, and two errors of the mode of always (on the same branch; `91d12f05`)
 - Context: the author's decision of that day (`notes/decisions.md`), from a study of the mixed mode in a year of Seville
   and in six climates, in another session. It closes the entry of `TODO.md` of the changeover and the hours within the
   limits of comfort.

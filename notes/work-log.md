@@ -15,7 +15,24 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
-## 2026-12-27 — `mixed_mode_control`: the rule and the trial and lock of mixed mode, and two errors of the mode of always (same branch; not committed)
+## 2026-12-28 — `ventilation_control=4`: the automatic opening of the windows in mixed mode (same branch; `bb78adf9`)
+
+- **Objective**: what the author asked for that day, after looking at the figures of the modes with permanent occupancy:
+  windows that open as much as the zone needs, with an explanation of the calculation.
+- **Affected files**: `accim/sim/ems/auto_opening.py` (new), `window_rule.py`, `mixed_mode_control.py` and six more of
+  `accim/sim/ems`; `accis.py`, `generation.py` and `prompts.py`; `accim/utils/verification.py`; the parametric module; the
+  interface; two golden files new and two written again; `tests/core/test_auto_opening.py` (new) and ten more test files;
+  sections 4.1.2, 4.2.8, 4.2.8.3 (new), 4.2.9 and 4.6.1 of the detailed use, and the migration guide.
+- **Finding or decision**: [[decisions.md#2026-12-28 — `ventilation_control=4`: the windows of mixed mode open as much as
+  the zone needs to stay at its ventilation setpoint|the decision record]].
+- **Review**: one independent review, whose finding of weight changed how the flow of the windows is remembered while they
+  are closed ([[code-review-2026-12-22.md]], 7.27).
+- **Validation**: in [[../DEVLOG.md]], the entry of this day.
+- **Next step**: committed when the author asked for it. Four questions for them in [[../TODO.md]]: which of
+  the modes of mixed mode stay; the openings and closings of the rule in the mornings with ventilation controls 0 to 3; the
+  ventilation setpoint with static setpoints; and a minimum of 18 °C with the setpoints of the SET.
+
+## 2026-12-27 — `mixed_mode_control`: the rule and the trial and lock of mixed mode, and two errors of the mode of always (same branch; `91d12f05`)
 
 - **Objective**: what the author decided that day in the session of the mixed mode in Seville, which left the
   specification and its year of results on drive C.
