@@ -278,7 +278,7 @@ def cmd_run_one(args):
 
 def names_to_write(only, legacy):
     """The configurations that ``write`` runs: those given (``--only``), or all of them; with ``--legacy``, without
-    those that accim 0.x cannot run (``configs.NOT_IN_LEGACY``: comfort standard 24)."""
+    those that accim 0.x cannot run (``configs.NOT_IN_LEGACY``: comfort standard 24 and ventilation control 4)."""
     names = list(only or configs.NAMES)
     if legacy:
         names = [name for name in names if name not in configs.NOT_IN_LEGACY]

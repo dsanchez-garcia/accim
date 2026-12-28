@@ -329,7 +329,9 @@ def drop_invalid_param_combinations(samples_df):
     whose heating setpoint of the SET is not lower than the cooling one (`set_heating_setpoint` and
     `set_cooling_setpoint` of the parameters type 'set setpoints', whose hook cannot be made with them), and the same
     with the setpoints of the ATHB (`athb_heating_setpoint` and `athb_cooling_setpoint`, 'athb setpoints') and of the
-    PMV of the hook (`pmv_hook_heating_setpoint` and `pmv_hook_cooling_setpoint`, 'pmv hook setpoints'). The
+    PMV of the hook (`pmv_hook_heating_setpoint` and `pmv_hook_cooling_setpoint`, 'pmv hook setpoints'); and, since
+    2026-12-28, those that EnergyPlus or the modifiers cannot take: a `ventilation_control` other than 0 and 1 with
+    `hvac_mode` 1 (natural ventilation), and 4 (the automatic opening) with `mixed_mode_control` 2. The
     columns can have the names of accim 0.x and those of the development of accim 1.2.0 (`heating_setpoint_floor` and
     `cooling_setpoint_ceiling`, finding A23 of the same self-audit), which are kept.
 
@@ -370,7 +372,7 @@ def drop_invalid_param_combinations(samples_df):
         'heating_setpoint_minimum': 'heating_setpoint_floor', 'cooling_setpoint_maximum': 'cooling_setpoint_ceiling',
         'static_heating_setpoint': 'static_heating_setpoint', 'static_cooling_setpoint': 'static_cooling_setpoint',
         'drift_mode': 'drift_mode', 'delta_heat': 'delta_heat', 'delta_cool': 'delta_cool',
-        'setpoint_tolerance': 'ASTtol',
+        'setpoint_tolerance': 'ASTtol', 'mixed_mode_control': 'mixed_mode_control',
         # The setpoints of the SET (the parameters type 'set setpoints', accim 1.2.0)
         'set_heating_setpoint': 'set_heating_setpoint', 'set_cooling_setpoint': 'set_cooling_setpoint',
         # Those of the ATHB and of the PMV of the hook (the parameters types 'athb setpoints' and 'pmv hook setpoints')
@@ -429,6 +431,12 @@ def drop_invalid_param_combinations(samples_df):
          lambda v: v('min_outdoor_temp_offset') != 0 and v('hvac_mode') == 0),
         ('max_wind_speed with hvac_mode 0',
          lambda v: v('max_wind_speed') != 0 and v('hvac_mode') == 0),
+        # Their programs open the windows in HVAC mode 2 only: EnergyPlus stops in HVAC mode 1 (until 2026-12-28 these
+        # rows stayed, and their simulations failed)
+        ('ventilation_control other than 0 and 1 with hvac_mode 1',
+         lambda v: v('ventilation_control') not in (0, 1) and v('hvac_mode') == 1),
+        ('ventilation_control 4 (the automatic opening) with mixed_mode_control 2 (the trial and lock)',
+         lambda v: v('ventilation_control') == 4 and v('mixed_mode_control') in (2, 'trial_and_lock')),
         ('setpoint_accuracy is negative',
          lambda v: v('setpoint_accuracy') < 0),
         ('opening_factor_max_temp_diff is not positive',
@@ -1168,10 +1176,14 @@ def modify_HVACmode(idf: besos.IDF_class, value: int):
 
 
 def modify_VentCtrl(idf: besos.IDF_class, value: int):
-    """Modifies the VentCtrl argument to match the entered value.
+    """Modifies the VentCtrl argument to match the entered value. The zones get the programs of 4, the automatic opening
+    of the windows (:mod:`accim.sim.ems.auto_opening`), and lose them with another value. In the models with full
+    air-conditioning the argument means nothing, whatever its value.
     
     :param idf: The eppy or besos IDF class instance.
     :param value: The value to be applied in the argument.
+    :raises ValueError: With 4, if the model has the ACCIS of an earlier version of accim, or if a zone has
+        ``mixed_mode_control='trial_and_lock'``. Nothing changes then.
     :return:
     
     Usage
@@ -1182,7 +1194,17 @@ def modify_VentCtrl(idf: besos.IDF_class, value: int):
     --------
     result = modify_VentCtrl(idf=..., value=...)
     """
+    from accim.sim.accis import _ems_output_frequencies
+    from accim.sim.ems.auto_opening import AUTOMATIC_OPENING, has_automatic_opening
+    from accim.sim.ems.mixed_mode_control import check_control_code, resulting_control, set_mixed_mode_control_code
+
+    if value == AUTOMATIC_OPENING and idf.getobject('EnergyManagementSystem:Program', 'SetVST') is not None:
+        zone_programs = _mixed_mode_programs(idf, f'ventilation_control {AUTOMATIC_OPENING}')
+        check_control_code(idf, {zone: resulting_control({}, read_inputs(program))
+                                 for zone, program in zone_programs.items()}, zone_programs)
     _set_inputs(idf, {'VentCtrl': value})
+    if has_automatic_opening(idf):
+        set_mixed_mode_control_code(idf, _ems_output_frequencies(idf))
 
 
 def modify_VSToffset(idf: besos.IDF_class, value: float):
@@ -1558,7 +1580,7 @@ def modify_InitTrmIn(idf: besos.IDF_class, value: float):
 
 def _mixed_mode_programs(idf, argument: str) -> dict:
     """The programs SetInputData_<zone> of a model of this version of accim in mixed mode, for the parameters of
-    ``mixed_mode_control``.
+    ``mixed_mode_control`` and for ventilation control 4.
 
     :raises ValueError: If the model has the ACCIS of an earlier version, or is not in mixed mode.
     """
@@ -1593,6 +1615,7 @@ def modify_MixedModeCtrl(idf: besos.IDF_class, value):
     result = modify_MixedModeCtrl(idf=..., value=1)
     """
     from accim.sim.accis import _ems_output_frequencies
+    from accim.sim.ems.auto_opening import zones_with_automatic_opening
     from accim.sim.ems.changeover import INPUTS
     from accim.sim.ems.mixed_mode_control import ARGUMENT, DEFAULT, INPUT
     from accim.sim.ems.mixed_mode_control import check_control, check_control_code, control_inputs
@@ -1603,7 +1626,7 @@ def modify_MixedModeCtrl(idf: besos.IDF_class, value):
     zone_programs = _mixed_mode_programs(idf, ARGUMENT)
     if control != DEFAULT:
         check_options(idf, {ARGUMENT: list(zone_programs)}, where=model_label(idf), advice=PARAMETRIC_ADVICE)
-    check_control_code(idf, dict.fromkeys(zone_programs, control))
+    check_control_code(idf, dict.fromkeys(zone_programs, control), zones_with_automatic_opening(idf))
     for program in zone_programs.values():
         # (the inputs that the zone had: those of the other parameters, which may have come before in the plan)
         values = control_inputs({ARGUMENT: control}, read_inputs(program))

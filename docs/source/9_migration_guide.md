@@ -529,6 +529,9 @@ unattended; `AddAccis` still asks for the arguments that it does not get. In a s
   windows cooled the zones down to their heating setpoint; and with ventilation controls 2 and 3 and the outdoor air at
   0 °C or below, the opening factor is that of the difference between the indoor and outdoor temperatures, instead of
   their sum. The other models keep their results: the new modes of `mixed_mode_control` (section 4.2.8) are options.
+- **A ventilation control that does not exist** (`ventilation_control=[7]`) is a `ValueError` of `AddAccis`: before, it
+  wrote the output IDFs, and EnergyPlus stopped with them. The new one, 4, opens the windows of mixed mode as much as
+  each zone needs (section 4.2.8.3 of the detailed use).
 - **The other values of `Table` that change**: the energy of the tables made from CSV files that are not hourly, the tables
   of the models that simulate their sizing periods (`sizing_periods=True` keeps their rows), the outputs with intensive
   units, such as the air changes per hour, and the values of the schedules, which are averaged over time and not added up,
@@ -582,6 +585,9 @@ And in the scripts that use `accim.parametric_and_optimisation`:
   first one, as before. A `RuntimeError` is raised if all of them fail.
 - **`set_problem(minimize_outputs=[..., None])`**: in an optimisation, the outputs with `None` are reported and are not
   objectives (before, they were maximised).
+- **The plans of the predefined models** (`sampling_full_set`, `drop_invalid_param_combinations`) drop the combinations of
+  `hvac_mode` 1 (natural ventilation) with `ventilation_control` 2 or 3, which are of mixed mode: EnergyPlus stopped with
+  them.
 - **The hourly results are added up or averaged by the units of the outputs** in `get_output_df()` and the other tables
   aggregated by day, month or run period. Before, words of their names decided, those of the zones included: a COP, a
   part load ratio or the runtime fraction of a coil were added up for words such as "Cooling" or "Load", and so was the

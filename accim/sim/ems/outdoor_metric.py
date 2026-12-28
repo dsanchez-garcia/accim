@@ -843,9 +843,11 @@ def _set_custom_model_lines(idf, enabled: bool) -> None:
                     replace(program, pl.for_comfort_standards(target, standards))
         elif name.upper() == 'SETVST':
             lines = _program_lines(program)
+            # The condition of the automatic opening of the windows stays (accim.sim.ems.auto_opening)
+            automatic = pl.VST_AT_THE_CENTRE_AUTOMATIC in lines
             present = pl.registered_standards_in(lines)
-            if lines == list(pl.set_vst_lines(not enabled, present)):
-                replace(program, pl.set_vst_lines(enabled, present))
+            if pl.with_automatic_opening(lines, False) == list(pl.set_vst_lines(not enabled, present)):
+                replace(program, pl.with_automatic_opening(pl.set_vst_lines(enabled, present), automatic))
 
 
 def _remove_outdoor_metric_code(idf, zone_programs: Mapping[str, Any]) -> None:

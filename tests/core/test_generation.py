@@ -76,6 +76,9 @@ def test_arguments_that_give_no_output_idf_are_an_error():
     (dict(hvac_mode=[1], ventilation_control=[2, 3]),
      r'hvac_mode=\[1\] has natural ventilation only \(HVAC mode 1\), whose ventilation controls are 0 and 1, and '
      r'ventilation_control=\[2, 3\]'),
+    (dict(hvac_mode=[1], ventilation_control=[4]),
+     r'hvac_mode=\[1\] has natural ventilation only \(HVAC mode 1\), whose ventilation controls are 0 and 1, and '
+     r'ventilation_control=\[4\]'),
     (dict(hvac_mode=[2], ventilation_control=[0], max_wind_speed=[]), r'max_wind_speed is an empty list'),
 ])
 def test_the_error_says_why_no_output_idf_can_be_generated(arguments, reason):
@@ -147,13 +150,38 @@ def test_combinations_without_setpoints_are_skipped_with_a_warning():
 
 
 def test_natural_ventilation_has_only_the_ventilation_controls_0_and_1():
-    args = GenerationArguments(comfort_standard=[1], category=[3], comfort_mode=[3], hvac_mode=[0, 1, 2], ventilation_control=[0, 2])
+    args = GenerationArguments(comfort_standard=[1], category=[3], comfort_mode=[3], hvac_mode=[0, 1, 2],
+                               ventilation_control=[0, 2, 4])
 
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         keys = [_key(c) for c in combinations(args)]
 
-    assert keys == [(1, 3, 3, 0, None), (1, 3, 3, 1, 0), (1, 3, 3, 2, 0), (1, 3, 3, 2, 2)]
+    assert keys == [(1, 3, 3, 0, None), (1, 3, 3, 1, 0), (1, 3, 3, 2, 0), (1, 3, 3, 2, 2), (1, 3, 3, 2, 4)]
+
+
+def test_the_ventilation_controls_that_do_not_exist_and_that_a_mode_does_not_have():
+    def check(**arguments):
+        args = GenerationArguments(**dict(dict(comfort_standard=[1], category=[3], comfort_mode=[3], hvac_mode=[2]),
+                                          **arguments))
+        combos = list(combinations(args))
+        check_combinations(args, combos)
+        return [combination.ventilation_control for combination in combos]
+
+    assert check(ventilation_control=[0, 1, 2, 3, 4]) == [0, 1, 2, 3, 4]
+    # Until 2026-12-28 an output IDF with a number that is not a ventilation control was written: its EMS programs left
+    # the ventilation setpoint without a value, and EnergyPlus stopped
+    for given in ([5], [0, 5]):
+        with pytest.raises(ValueError, match=r'ventilation_control \[5\] is not valid \(valid: \[0, 1, 2, 3, 4\]\)'):
+            check(ventilation_control=given)
+    # They are not used in full air-conditioning, nor with the setpoints based on the PMV
+    assert check(hvac_mode=[0], ventilation_control=[5]) == [None]
+    # The automatic opening (4) is not of the trial and lock
+    assert check(ventilation_control=[4], mixed_mode_control='rule') == [4]
+    assert check(ventilation_control=[2], mixed_mode_control='trial_and_lock') == [2]
+    with pytest.raises(ValueError, match="needs mixed_mode_control 'default' or 'rule', not 'trial_and_lock'"):
+        check(ventilation_control=[0, 4], mixed_mode_control='trial_and_lock')
+    assert check(hvac_mode=[0, 1], ventilation_control=[0, 4], mixed_mode_control='trial_and_lock') == [None, 0]
 
 
 def test_tolerances_and_ventilation_lists_multiply_the_output_idfs():

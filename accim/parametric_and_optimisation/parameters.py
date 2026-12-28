@@ -1290,7 +1290,8 @@ class HVACmode:
         param_accis.modify_HVACmode(idf, value)
 
 class VentCtrl:
-    """OO wrapper for the ACCIS parameter ``ventilation_control`` (``VentCtrl`` in accim 0.x).
+    """OO wrapper for the ACCIS parameter ``ventilation_control`` (``VentCtrl`` in accim 0.x): 0 to 4, with 4 for the
+    automatic opening of the windows (:mod:`accim.sim.ems.auto_opening`), which needs ``mixed_mode_control`` 0 or 1.
 
     Usage
     -----

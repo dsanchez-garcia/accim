@@ -121,15 +121,22 @@ def verify_accim_simulation(
 
     *HVACmode = 2 (mixed mode):* the window is open (fully with VentCtrl 0 or 1; with the opening factor of
     ``SetMyVOF_<window>`` with VentCtrl 2 or 3) when its HVAC system neither cooled nor heated, OpT < ACST,
-    WindSpeed <= MaxWindSpeed, OutT > MinOutTemp, OutT < OpT, its zone is occupied and OpT > VST. That is the mode
-    'default' of ``mixed_mode_control`` (:mod:`accim.sim.ems.mixed_mode_control`); in the zones with another, the
-    window is open when the check, which takes one timestep after the other as the program of the zone, says so:
+    WindSpeed <= MaxWindSpeed, OutT > MinOutTemp, OutT < OpT, its zone is occupied and OpT > VST. With VentCtrl 4, the
+    automatic opening (:mod:`accim.sim.ems.auto_opening`), the window has the opening that its zone needs, under those
+    conditions but the last one, which is in that opening. The check calculates it again in every timestep from the
+    heat that has to leave the zone and that which its windows would take away open in full, as the EMS reports them
+    (``Automatic Opening Heat to Remove_<zone>`` and ``Automatic Opening Heat Fully Open_<zone>``), and compares it with
+    that of the EMS too (``Automatic Opening Factor_<zone>``, ``Check2_AutomaticOpening``).
+
+    That is the mode 'default' of ``mixed_mode_control`` (:mod:`accim.sim.ems.mixed_mode_control`); in the zones with
+    another, the window is open when the check, which takes one timestep after the other as the program of the zone,
+    says so:
 
     - 'rule' (:mod:`accim.sim.ems.window_rule`): with the conditions of the rule, and what it measures in each opening
       calculated again from the outputs (from the timesteps in which the windows were open). Until the first opening
       of an environment, what the warm-up days left of those measurements is not known, and the timesteps that depend
-      on it are not checked; the others are. The decision that the EMS reports (``Window Decision_<zone>``) is
-      compared too (``Check2_WindowDecision``).
+      on it are not checked; the others are. With VentCtrl 4 the rule has nothing else to measure, and all of them
+      are. The decision that the EMS reports (``Window Decision_<zone>``) is compared too (``Check2_WindowDecision``).
     - 'trial_and_lock' (:mod:`accim.sim.ems.changeover`): with its changeover, its trial and its lock, from the inputs
       of its own zone. The state that the warm-up days of an environment leave is not in the outputs, so its first
       timesteps are not checked until that state cannot matter: after as many timesteps in a row as the longer of the
@@ -1965,6 +1972,48 @@ def _rule_ventilates(values: Mapping[str, Any], calm: np.ndarray, control: Mappi
     return ventilates, checked, reasons
 
 
+def _automatic_opening(values: Mapping[str, Any], was_open: np.ndarray) -> np.ndarray:
+    """The opening of the windows of a zone with ventilation control 4 in each timestep, as its program
+    SetAutoOpening_<zone> calculates it (:func:`accim.sim.ems.auto_opening.opening_program_lines`), from the values that
+    it reads (those of :func:`_window_opening`), ``heat`` and ``full`` among them (the heat to remove and that which the
+    windows would take away open in full, W, that the EMS reports), and whether the windows were open in the previous
+    timestep (from the outputs)."""
+    from accim.sim.ems.auto_opening import LEAST_TO_OPEN, MIN_OPENING
+
+    heat, full = values['heat'], values['full']
+    with np.errstate(invalid='ignore', divide='ignore'):
+        opening = np.where(heat <= 0, 0.0, np.where(full <= heat, 1.0, heat / full))
+        shut = (values['operative'] <= values['ventilation_setpoint']) | (opening < LEAST_TO_OPEN)
+        opening = np.where((opening < MIN_OPENING) | (~was_open & shut), 0.0, opening)
+    return np.where(np.isfinite(values['operative'] + heat + full), opening, np.nan)
+
+
+def _automatic_ventilates(values: Mapping[str, Any], calm: np.ndarray, was_open: np.ndarray, heated: np.ndarray
+                          ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Whether the windows of a zone with ventilation control 4 and ``mixed_mode_control='rule'`` are open in each
+    timestep, as its program ApplyWindowRule_<zone> decides it
+    (:func:`accim.sim.ems.window_rule.automatic_rule_program_lines`), from the values that it reads (those of
+    :func:`_automatic_opening`, ``radiant`` and ``heating_setpoint``), ``automatic`` (that opening) and ``if_open`` (the
+    operative temperature that the EMS expects with it) among them, whether they were open in the previous timestep and
+    what the HVAC system of the zone heated in it (W).
+
+    :return: As :func:`_rule_ventilates`.
+    """
+    from accim.sim.ems.window_rule import AUTOMATIC_MARGIN
+
+    operative, outdoor, opening = values['operative'], values['outdoor'], values['automatic']
+    known = np.isfinite(opening + values['if_open'] + values['radiant'])
+    with np.errstate(invalid='ignore'):
+        # The outdoor air takes no heat from the zone if the air of the zone would not be warmer than it
+        not_cooler = values['if_open'] <= (values['radiant'] + outdoor) / 2
+        hot = np.where(was_open, np.maximum(values['if_open'], operative), values['if_open'] + AUTOMATIC_MARGIN)
+        reasons = np.select(
+            [~(values['occupants'] > 0) | (values['design_day'] == 1), not_cooler, opening <= 0,
+             was_open & (operative <= values['heating_setpoint']), hot >= values['cooling_setpoint'],
+             (heated > 0) | ~(outdoor > values['minimum_outdoor']) | ~calm], [0.0, 2.0, 3.0, 4.0, 5.0, 6.0], 1.0)
+    return reasons == 1, known, np.where(known, reasons, np.nan)
+
+
 def _changeover_ventilates(values: Mapping[str, Any], calm: np.ndarray,
                            changeover: Mapping[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
     """Whether the windows of a zone with the changeover of the mixed mode of the setpoints based on the PMV are open in
@@ -2093,9 +2142,12 @@ def _factor_if_open(vent_ctrl: int, values: Mapping[str, Any]) -> np.ndarray:
     """The opening factor that a window of a zone with ``mixed_mode_control`` 'rule' or 'trial_and_lock' has in each
     timestep if its zone has it open: 1 with ventilation controls 0 and 1, and that of SetMyVOF_<window> with 2 and 3,
     but where the outdoor air is not cooler than the operative temperature of the zone. The rule can open there, if
-    the air of the zone is warmer than its surfaces, and opens fully; the trial and lock does not."""
+    the air of the zone is warmer than its surfaces, and opens fully; the trial and lock does not. With ventilation
+    control 4 it is that which its zone needs (:func:`_automatic_opening`), with 'default' too."""
     if vent_ctrl in (0, 1):
         return np.ones(len(values['operative']))
+    if vent_ctrl == 4:
+        return values['automatic']
     with np.errstate(invalid='ignore'):
         return np.where(values['outdoor'] < values['operative'], _opening_factor(values), 1.0)
 
@@ -2109,12 +2161,14 @@ def _window_opening(hvac_mode: int, vent_ctrl: int, values: Mapping[str, np.ndar
     temperature and the wind speed of the zone), ``occupants``, ``cooling_setpoint`` (roundedACST),
     ``cooling_setpoint_no_tolerance`` (ACSTnoTol), ``ventilation_setpoint`` (VST), ``minimum_outdoor`` (MinOutTemp),
     ``design_day`` and the inputs of the zone ``MaxWindSpeed``, ``MultiplierVOF``, ``MinTempDiffVOF`` and
-    ``MaxTempDiffVOF``. None with a ventilation control that the program of the HVAC mode does not have. With
+    ``MaxTempDiffVOF``. With ventilation control 4, also ``automatic``, the opening that the zone needs in each
+    timestep (:func:`_automatic_opening`), which the program ApplyAutoOpening_<zone> gives to its windows in place of
+    the other two. None with a ventilation control that the program of the HVAC mode does not have. With
     ``decided``, whether the program of its zone has the windows open in each timestep, and whether that is known
-    (:func:`_rule_ventilates` and :func:`_trial_and_lock_ventilates`), in HVAC mode 2 the window is open when it says
-    so, and the timesteps in which it is not known are not checked.
+    (:func:`_rule_ventilates`, :func:`_automatic_ventilates` and :func:`_trial_and_lock_ventilates`), in HVAC mode 2
+    the window is open when it says so, and the timesteps in which it is not known are not checked.
     """
-    if (hvac_mode, vent_ctrl) not in ((0, vent_ctrl), (1, 0), (1, 1), (2, 0), (2, 1), (2, 2), (2, 3)):
+    if (hvac_mode, vent_ctrl) not in ((0, vent_ctrl), (1, 0), (1, 1), (2, 0), (2, 1), (2, 2), (2, 3), (2, 4)):
         return None
     operative, outdoor, wind = values['operative'], values['outdoor'], values['wind']
     my_vof = _opening_factor(values)
@@ -2135,8 +2189,13 @@ def _window_opening(hvac_mode: int, vent_ctrl: int, values: Mapping[str, np.ndar
         else:
             base = ((operative < values['cooling_setpoint']) & calm & (outdoor > values['minimum_outdoor'])
                     & (outdoor < operative) & (values['occupants'] > 0))
-            ventilates = values['hvac_off'] & base & (operative > values['ventilation_setpoint'])
-            opening = np.where(ventilates, 1.0 if vent_ctrl in (0, 1) else my_vof, 0.0)
+            if vent_ctrl == 4:
+                # ApplyAutoOpening_<zone>: the ventilation setpoint is in the opening, which is 0 below it
+                needed = values['automatic']
+                opening = np.where(np.isnan(needed), np.nan, np.where(values['hvac_off'] & base, needed, 0.0))
+            else:
+                ventilates = values['hvac_off'] & base & (operative > values['ventilation_setpoint'])
+                opening = np.where(ventilates, 1.0 if vent_ctrl in (0, 1) else my_vof, 0.0)
         opening = np.where(values['design_day'] == 1, 0.0, opening)
     # Not checked without the values of the previous timestep (the first timestep of each environment)
     return np.where(np.isnan(operative), np.nan, opening)
@@ -2159,6 +2218,7 @@ def _window_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: fl
 
     :return: The mismatches, and the lines of the summary (none if the model has no windows in mixed mode).
     """
+    from accim.sim.ems.auto_opening import AUTOMATIC_OPENING, MIN_OPENING
     from accim.sim.ems.changeover import INPUTS as CHANGEOVER_INPUTS
     from accim.sim.ems.inputs import input_programs, read_inputs
     from accim.sim.ems.mixed_mode_control import CONTROLS, RULE, TRIAL_AND_LOCK
@@ -2186,7 +2246,7 @@ def _window_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: fl
     lines = ['  Timestep outputs']
     site_outputs = mean_outputs = unknown_days = False
     modes = {code: name for name, code in CONTROLS.items()}
-    decisions_checked = set()
+    decisions_checked, openings_checked = set(), set()
 
     def sensor_values(name: str) -> Tuple[Optional[np.ndarray], str]:
         """The values of the output that an EMS sensor reads, and what is missing if they are not in the outputs."""
@@ -2306,15 +2366,16 @@ def _window_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: fl
         # What decides when the windows open in its zone in HVAC mode 2 (accim.sim.ems.mixed_mode_control): what its
         # program reads besides, and its inputs
         control = modes.get(own_inputs.get(CONTROL_INPUT, 0)) if hvac_mode == 2 else None
+        automatic = hvac_mode == 2 and vent_ctrl == AUTOMATIC_OPENING
         state = None
-        if control in (RULE, TRIAL_AND_LOCK):
+        if control in (RULE, TRIAL_AND_LOCK) or automatic:
             values['heating_setpoint'], missing_output = zone_output('Adaptive Heating Setpoint Temperature', zone)
             absent += [missing_output] if missing_output else []
             # The mean radiant temperature of the timestep, and the air temperature of the previous one: what the EMS
             # read, or else the outputs that its sensors read
             for name, output, sensor in (('radiant', 'Mean Radiant Temperature Read by the EMS', 'RadT'),
                                          ('air', 'Air Temperature Read by the EMS', 'AirT')):
-                if name == 'air' and control != RULE:
+                if name == 'air' and (control != RULE or automatic):
                     continue
                 values[name], _ = zone_output(output, zone)
                 if values[name] is None:
@@ -2322,12 +2383,26 @@ def _window_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: fl
                     absent += [missing_output] if missing_output else []
                     if name == 'air' and not missing_output:
                         values[name] = outputs.previous(values[name])
+        was_open, reported_opening = np.nan_to_num(outputs.previous(found)) > 0, None
+        if automatic:
+            reported_opening, missing_output = zone_output('Automatic Opening Factor', zone)
+            absent += [missing_output] if missing_output else []
+            read = [('heat', 'Automatic Opening Heat to Remove'), ('full', 'Automatic Opening Heat Fully Open')]
+            if control == RULE:
+                read.append(('if_open', 'Operative Temperature with the Windows Open'))
+            for name, output in read:
+                values[name], missing_output = zone_output(output, zone)
+                absent += [missing_output] if missing_output else []
+            if not absent:
+                values['automatic'] = _automatic_opening(values, was_open)
         if control in (RULE, TRIAL_AND_LOCK) and not absent:
             factor = _factor_if_open(vent_ctrl, values)
             with np.errstate(invalid='ignore'):
                 calm = values['wind'] <= values['MaxWindSpeed']
             cooling, heating = np.nan_to_num(cooling), np.nan_to_num(heating)
-            if control == RULE:
+            if control == RULE and automatic:
+                state = _automatic_ventilates(values, calm, was_open, heating)
+            elif control == RULE:
                 state = _rule_ventilates(values, calm, dict(cooled=cooling, heated=heating, found=found, factor=factor))
         if control == TRIAL_AND_LOCK and not absent:
             volume = zone_output('Zone Air Volume', zone)[0]
@@ -2351,6 +2426,16 @@ def _window_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: fl
             continue
         site_outputs = site_outputs or bool(from_site)
         mean_outputs = mean_outputs or from_means
+        # (the openings of the automatic opening are as small as MIN_OPENING)
+        opening_tolerance = min(tolerance, MIN_OPENING / 10) if automatic else tolerance
+        if automatic and zone not in openings_checked:
+            # The opening that the EMS reports of the zone, once for all of its windows
+            openings_checked.add(zone)
+            rows, line = _mismatch_rows(outputs.timestamps, reported_opening, values['automatic'], zone,
+                                        'Check2_AutomaticOpening', 'the opening factor that it needs',
+                                        opening_tolerance)
+            mismatches.extend(rows)
+            lines.append(line)
         description = 'its opening factor against that of its EMS programs'
         difference = np.abs(found - expected)
         checked = np.isfinite(difference)
@@ -2362,7 +2447,7 @@ def _window_mismatches(building, data: Mapping[str, pd.DataFrame], tolerance: fl
                       if state is not None else 'without two timesteps in a row in the outputs')
             lines.append(f"  '{window}': not checked, {reason}.")
             continue
-        bad = np.flatnonzero(checked & (np.where(checked, difference, 0) > tolerance))
+        bad = np.flatnonzero(checked & (np.where(checked, difference, 0) > opening_tolerance))
         for position in bad:
             read = (f"operative temperature of the previous timestep {values['operative'][position]:.2f} °C, cooling "
                     f"setpoint {values['cooling_setpoint'][position]:.2f} °C, ventilation setpoint "

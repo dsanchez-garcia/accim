@@ -43,13 +43,32 @@ What the rule expects comes from what each zone did in its last opening, which t
 
 Until the first measurement, the drop and the excess are 0 and the effect 1/4 (the air halfway between the outdoor air
 and the surfaces, with the windows open in full; less in proportion with less opening): the only assumption of the
-rule. The state starts again at the beginning of each environment
-(``InitWindowRule``).
+rule. The state starts again at the beginning of each environment (``InitWindowRule``; the program of the zone also runs
+it if nothing has set the state, in the timesteps that EnergyPlus simulates before the first environment: EnergyPlus
+26.1 stopped there until 2026-12-28).
 
 The program ``ApplyWindowRule_<zone>`` (:func:`rule_program_lines`) runs in RunACCIS_<zone> after those of accim, and
 replaces what they decided for the thermostat and the windows of the zone. It decides for all the windows of the zone
 together. With the VRF systems of accim, the EMS reads OpT, AirT and the rates of the coils of the previous timestep,
 and OutT and RadT of the timestep itself.
+
+With ventilation control 4 (:mod:`accim.sim.ems.auto_opening`, 2026-12-28), the program of the zone is another
+(:func:`automatic_rule_program_lines`): the opening is the one that holds the zone at its ventilation setpoint, so the
+windows do not cool it too much, and what the rule expects comes from the heat balance of the air of the zone with which
+that opening is calculated. The windows open, and stay open, if all of this is true (with the same values of
+``WinReason_<zone>``):
+
+- [2] The outdoor air would take heat from the zone: the air of the zone would be warmer than it. (Would be, and not
+  is: with the windows open they are nearly the same in the mornings, and with the comparison of the other ventilation
+  controls they would close and open again.)
+- [3] The zone needs an opening to be held at its ventilation setpoint.
+- [4] With the windows open, OpT > AHST.
+- [5] The operative temperature that the zone would have with that opening (the output ``Operative Temperature with the
+  Windows Open_<zone>``) is below ACST; and, with the windows open, OpT too. It is VST, or what is left if the windows
+  open in full take away less than what it needs, with the flow of air to expect of them (see that module). To open
+  them, it has to be 0.1 K below ACST (:data:`AUTOMATIC_MARGIN`): otherwise, when it is about ACST, the windows and the
+  cooling would take turns.
+- [6] It was not being heated, and the wind speed and the minimum outdoor temperature allow it.
 
 Measured (2026-12-27; a year of the sample model in Seville, EN 16798-1 category II, electricity of the HVAC system
 of ventilation controls 0 and 2): 6,271 and 6,945 kWh, against 9,522 and 8,865 kWh with 'default' and 10,771 kWh
@@ -65,10 +84,13 @@ import warnings
 from typing import Iterable, List, Sequence
 
 __all__ = [
+    'AUTOMATIC_MARGIN',
+    'AUTOMATIC_OUTPUTS',
     'INIT_PROGRAM',
     'INITIAL_EFFECT',
     'PROGRAM_PREFIX',
     'STATE',
+    'automatic_rule_program_lines',
     'check_rule_code',
     'init_program_lines',
     'rule_program_lines',
@@ -88,6 +110,12 @@ STATE = ('WinSteps', 'WinFrom', 'WinEffect', 'EffectAt', 'AirOver', 'OpenPrev', 
          'RadTPrev')
 #: The other global variables of each zone: the decision, and copies of what the program reads, for the outputs
 _REPORTED = ('WinReason', 'AirTRead', 'RadTRead')
+#: Those of the zones with ventilation control 4: the decision, and what the zone would be at with the windows open,
+#: which is an output of these zones (``<output>_<zone>``: the EMS variable, ``<variable>_<zone>``, and its units)
+_REPORTED_AUTOMATIC = ('WinReason', 'OpTIfOpen')
+AUTOMATIC_OUTPUTS = {'Operative Temperature with the Windows Open': ('OpTIfOpen', 'C')}
+#: How much below the cooling setpoint what is expected with that ventilation control has to be to open the windows (K)
+AUTOMATIC_MARGIN = 0.1
 _RUN_PREFIX = 'run '
 _LAST_LINE = 'set ACST_{zone} = ACST'
 
@@ -106,6 +134,11 @@ def rule_program_lines(zone: str, windows: Sequence[str], existing_hvac: bool = 
     heated = f'{z}_LoadToSetpoint > 0' if existing_hvac else f'{z}_HeatCoil > 0'
     return [
         'if HVACmode == 2',
+        # (the first timesteps that EnergyPlus runs are before the beginning of the first environment)
+        f'if EffectAt_{z} > 0',
+        'else',
+        f'run {INIT_PROGRAM}',
+        'endif',
         f'set AirTRead_{z} = {z}_AirT',
         f'set RadTRead_{z} = {z}_RadT',
         f'set OpTNext = 2*{z}_OpT - OpTPrev_{z}',
@@ -203,6 +236,72 @@ def rule_program_lines(zone: str, windows: Sequence[str], existing_hvac: bool = 
     ]
 
 
+def automatic_rule_program_lines(zone: str, windows: Sequence[str], existing_hvac: bool = False) -> List[str]:
+    """The lines of ApplyWindowRule_<zone> in the zones with ventilation control 4 (see the module), which gives the
+    windows the opening that SetAutoOpening_<zone> has calculated (:mod:`accim.sim.ems.auto_opening`).
+
+    :param zone: The name of the zone in the EMS objects.
+    :param windows: Those of its windows.
+    :param existing_hvac: As in :func:`rule_program_lines`.
+    """
+    z = zone
+    heated = f'{z}_LoadToSetpoint > 0' if existing_hvac else f'{z}_HeatCoil > 0'
+    return [
+        'if HVACmode == 2',
+        # The operative temperature with the windows open as much as the zone needs: the ventilation setpoint, and what
+        # the heat that they would not remove warms the air above it (or cools it, if there is none to remove), divided
+        # by 2. It is that with the flow to expect, and not with the one that the opening counts on
+        f'set AutoLeft = AutoHeat_{z}',
+        'set AutoTakes = 0',
+        f'if AutoOpening_{z} > 0',
+        f'set AutoTakes = AutoUsual_{z}',
+        f'set AutoLeft = @Max 0 (AutoHeat_{z} - AutoTakes*(2*VST - ({z}_RadT + {z}_OutT)))',
+        'endif',
+        f'set OpTIfOpen_{z} = VST + AutoLeft/(2*(AutoPerK_{z} + AutoLeak_{z} + AutoTakes))',
+        # The warmest that the zone is expected to be: with the windows open, also what it is; to open them, a margin
+        f'if AutoOpenPrev_{z} > 0',
+        f'set HotIfOpen = @Max OpTIfOpen_{z} {z}_OpT',
+        'else',
+        f'set HotIfOpen = OpTIfOpen_{z} + {AUTOMATIC_MARGIN}',
+        'endif',
+        # The decision, and why
+        f'set WinReason_{z} = 1',
+        f'if (Occ_count_{z} == 0) || (DesignDay == 1)',
+        f'set WinReason_{z} = 0',
+        f'elseif OpTIfOpen_{z} <= ({z}_RadT + {z}_OutT)/2',
+        f'set WinReason_{z} = 2',
+        f'elseif AutoOpening_{z} <= 0',
+        f'set WinReason_{z} = 3',
+        f'elseif (AutoOpenPrev_{z} > 0) && ({z}_OpT <= roundedAHST)',
+        f'set WinReason_{z} = 4',
+        'elseif HotIfOpen >= roundedACST',
+        f'set WinReason_{z} = 5',
+        f'elseif ({heated}) || ({z}_OutT <= MinOutTemp) || ({z}_WindSpeed > MaxWindSpeed)',
+        f'set WinReason_{z} = 6',
+        'endif',
+        f'if WinReason_{z} == 1',
+        f'set VentHours_{z} = 1*ZoneTimeStep',
+        f'set ACST_Act_{z} = 100',
+        f'set AHST_Act_{z} = -100',
+        *(f'set {window}_VentOpenFact = AutoOpening_{z}' for window in windows),
+        f'set AutoOpenPrev_{z} = AutoOpening_{z}',
+        'else',
+        f'set VentHours_{z} = 0',
+        *(f'set {window}_VentOpenFact = 0' for window in windows),
+        f'set AutoOpenPrev_{z} = 0',
+        f'if (Occ_count_{z} > 0) || (DesignDay == 1)',
+        f'set ACST_Act_{z} = roundedACST',
+        f'set AHST_Act_{z} = roundedAHST',
+        'else',
+        f'set ACST_Act_{z} = 100',
+        f'set AHST_Act_{z} = -100',
+        'endif',
+        'endif',
+        f'set AutoOutTPrev_{z} = {z}_OutT',
+        'endif',
+    ]
+
+
 def init_program_lines(zones: Iterable[str]) -> List[str]:
     """The lines of InitWindowRule, run at the beginning of each environment: the windows closed and nothing
     measured. The initial effect is that of windows open in full (``EffectAt`` = 1): less with less opening."""
@@ -234,7 +333,7 @@ def check_rule_code(idf, zones: Iterable[str]) -> None:
             raise ValueError(f"mixed_mode_control='rule' is of mixed mode (the script types 'vrf_mm' and 'ex_mm'): the "
                              f'zone {zone!r} has no windows that accim opens.')
         program = _run_program(idf, zone)
-        sensors = [f'{zone}_{name}' for name in ('OpT', 'OutT', 'WindSpeed')]
+        sensors = ['DesignDay', *(f'{zone}_{name}' for name in ('OpT', 'OutT', 'WindSpeed'))]
         sensors += ([f'{zone}_LoadToSetpoint'] if _existing_hvac(idf, zone)
                     else [f'{zone}_CoolCoil', f'{zone}_HeatCoil'])
         if (program is None or _LAST_LINE.format(zone=zone) not in _lines(program)
@@ -247,12 +346,15 @@ def check_rule_code(idf, zones: Iterable[str]) -> None:
 def set_rule_code(idf) -> None:
     """Write the program ApplyWindowRule_<zone> of the zones of a model whose input ``MixedModeCtrl`` is 1, with the
     line that runs it in RunACCIS_<zone>, its EMS global variables and the program InitWindowRule with its calling
-    manager; and remove those of the other zones. A zone without windows that accim opens has none, with a warning.
+    manager; and remove those of the other zones. A zone without windows that accim opens has none, with a warning. In
+    the zones with ventilation control 4 it is that of :func:`automatic_rule_program_lines`, whose state is that of
+    :mod:`accim.sim.ems.auto_opening`.
 
     The sensors and the outputs are those of :func:`accim.sim.ems.mixed_mode_control.set_mixed_mode_control_code`.
 
     :raises ValueError: As :func:`check_rule_code`.
     """
+    from accim.sim.ems.auto_opening import zones_with_automatic_opening
     from accim.sim.ems.changeover import _lines, _zone_windows
     from accim.sim.ems.inputs import input_programs
     from accim.sim.ems.mixed_mode_control import RULE, zones_with_control
@@ -269,20 +371,27 @@ def set_rule_code(idf) -> None:
                       f'programs do not change.', UserWarning, stacklevel=3)
     written = [zone for zone in wanted if windows[zone]]
     others = [zone for zone in input_programs(idf) if zone not in written]
+    # The zones whose windows open what ventilation control 4 says have the state of its programs
+    automatic = zones_with_automatic_opening(idf)
+    measuring = [zone for zone in written if zone not in automatic]
     remove_ems_objects(idf, programs=[*(f'{PROGRAM_PREFIX}{zone}' for zone in others),
-                                      *([] if written else [INIT_PROGRAM])],
-                       variables=[f'{name}_{zone}' for zone in others for name in (*STATE, 'WinReason')])
+                                      *([] if measuring else [INIT_PROGRAM])],
+                       variables=[f'{name}_{zone}' for zone in others for name in (*STATE, *_REPORTED_AUTOMATIC)]
+                       + [f'{name}_{zone}' for zone in written
+                          for name in (STATE if zone in automatic else _REPORTED_AUTOMATIC[1:])])
     if not written:
         return
     declared = _declared(idf)
-    new = [f'{name}_{zone}' for zone in written for name in (*STATE, *_REPORTED)
+    new = [f'{name}_{zone}' for zone in written
+           for name in ((*STATE, *_REPORTED) if zone in measuring else _REPORTED_AUTOMATIC)
            if f'{name}_{zone}'.upper() not in declared]
     for start in range(0, len(new), 10):
         idf.newidfobject('EnergyManagementSystem:GlobalVariable',
                          **{f'Erl_Variable_{n}_Name': name for n, name in enumerate(new[start:start + 10], start=1)})
-    programs = [(f'{PROGRAM_PREFIX}{zone}', rule_program_lines(zone, windows[zone], _existing_hvac(idf, zone)))
-                for zone in written]
-    for name, lines in programs + [(INIT_PROGRAM, init_program_lines(written))]:
+    programs = [(f'{PROGRAM_PREFIX}{zone}', (automatic_rule_program_lines if zone in automatic else rule_program_lines)(
+        zone, windows[zone], _existing_hvac(idf, zone))) for zone in written]
+    programs += [(INIT_PROGRAM, init_program_lines(measuring))] if measuring else []
+    for name, lines in programs:
         existing = idf.getobject('EnergyManagementSystem:Program', name)
         if existing is None:
             add_program(idf, name, lines)
@@ -296,6 +405,6 @@ def set_rule_code(idf) -> None:
         lines.insert(position, line)
         if lines != _lines(program):
             set_program_lines(program, lines)
-    if idf.getobject('EnergyManagementSystem:ProgramCallingManager', INIT_PROGRAM) is None:
+    if measuring and idf.getobject('EnergyManagementSystem:ProgramCallingManager', INIT_PROGRAM) is None:
         idf.newidfobject('EnergyManagementSystem:ProgramCallingManager', Name=INIT_PROGRAM,
                          EnergyPlus_Model_Calling_Point='BeginNewEnvironment', Program_Name_1=INIT_PROGRAM)

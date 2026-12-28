@@ -124,7 +124,7 @@ Once you run this code, you will be asked to enter some information at the termi
         cooling_season_start=dd/mm date in string format or integer to represent the day of the year, # it is the start date for the cooling season
         cooling_season_end=dd/mm date in string format or integer to represent the day of the year, # it is the end date for the cooling season
         hvac_mode=list, # it is the HVAC mode. 0 for Full AC, 1 for NV and 2 for MM. For instance: hvac_mode=[0, 2],
-        ventilation_control=list, # it is the Ventilation Control. Can be 0, 1, 2 or 3. For instance: ventilation_control=[0, 1],
+        ventilation_control=list, # it is the Ventilation Control. Can be 0, 1, 2, 3 or 4 (4: the windows open as much as the zone needs to stay at its ventilation setpoint). For instance: ventilation_control=[0, 1],
         opening_factor_max_temp_diff=float, # When the difference of operative and outdoor temperature exceeds opening_factor_max_temp_diff, windows will be opened the fraction of min_opening_factor. For instance: opening_factor_max_temp_diff=20,
         opening_factor_min_temp_diff=float, # When the difference of operative and outdoor temperature is smaller than opening_factor_min_temp_diff, windows will be fully opened. Between min and max, windows will be linearly opened. For instance: opening_factor_min_temp_diff=1,
         min_opening_factor=float, # Fraction of window to be opened when temperature difference exceeds opening_factor_max_temp_diff. For instance: min_opening_factor=0.2,

@@ -136,15 +136,16 @@ def check_previous_accis(idf, script_type: str, new_arguments: bool = False) -> 
 
 def remove_options(idf) -> List[str]:
     """Take away from a model with the ACCIS what the options of an earlier call of
-    :class:`accim.sim.accis.AddAccis` added to it (see the module): ``mixed_mode_control``,
-    ``hvac_off_with_windows_open``, the limiter of the drift of the setpoints, the hours below some temperatures, the
-    long-term discomfort, the averages of the building, the readings of the HVAC systems of the output type
-    'detailed' and the programs of the outdoor metric, which begin with the values of the weather file of that call
-    (``epw``), with their inputs, programs, variables and outputs. The model is then as one of ``AddAccis`` without
-    them; the options that the new call gives are written later, as in any other model.
+    :class:`accim.sim.accis.AddAccis` added to it (see the module): ``mixed_mode_control``, the automatic opening of the
+    windows (``ventilation_control=4``), ``hvac_off_with_windows_open``, the limiter of the drift of the setpoints, the
+    hours below some temperatures, the long-term discomfort, the averages of the building, the readings of the HVAC
+    systems of the output type 'detailed' and the programs of the outdoor metric, which begin with the values of the
+    weather file of that call (``epw``), with their inputs, programs, variables and outputs. The model is then as one of
+    ``AddAccis`` without them; the options that the new call gives are written later, as in any other model.
 
     :return: The arguments of the options taken away.
     """
+    from accim.sim.ems.auto_opening import remove_automatic_opening
     from accim.sim.ems.drift_limiter import remove_drift_limiter
     from accim.sim.ems.hvac_off import remove_hvac_off
     from accim.sim.ems.long_term_discomfort import remove_long_term_discomfort
@@ -164,6 +165,7 @@ def remove_options(idf) -> List[str]:
 
     options: Tuple[Tuple[str, Callable[[Any], bool]], ...] = (
         ('mixed_mode_control', remove_mixed_mode_control),
+        ('ventilation_control=4', remove_automatic_opening),
         ('hvac_off_with_windows_open', remove_hvac_off),
         ('drift_mode', remove_drift_limiter),
         ('report_hours_below', remove_hours_below),

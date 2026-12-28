@@ -14,11 +14,11 @@ OPENED, CLOSED = (100.0, -100.0, STEP, 1.0), (ACST, AHST, 0.0, 0.0)
 
 def _rule(existing_hvac=False, windows=('Z_Win',), **state):
     """The interpreter of the programs of a zone 'Z' with the rule, with the state of InitWindowRule, or ``state``."""
-    programs = {'Rule': wr.rule_program_lines('Z', windows, existing_hvac)}
+    programs = {'Rule': wr.rule_program_lines('Z', windows, existing_hvac),
+                wr.INIT_PROGRAM: wr.init_program_lines(['Z'])}
     programs.update({f'MyVOF_{window}': pl.format_lines(pl.SET_MY_VOF, window=window) for window in windows})
     erl = _erl(programs)
-    for line in wr.init_program_lines(['Z']):
-        erl.set(line.split()[1], float(line.split()[3]))
+    erl.run(wr.INIT_PROGRAM)
     for name, value in state.items():
         erl.set(f'{name}_Z', value)
     return erl
@@ -205,6 +205,24 @@ def test_the_initial_effect_is_that_of_windows_open_in_full():
     assert 'set WinEffect_Z = 0.25' in lines and 'set EffectAt_Z = 1' in lines
     assert len(lines) == len(wr.STATE) and all(
         line.endswith(' = 0') for line in lines if not line.startswith(('set WinEffect_', 'set EffectAt_')))
+
+
+def test_the_timesteps_before_the_first_environment():
+    # Before BeginNewEnvironment, which is when InitWindowRule runs, EnergyPlus runs two timesteps of the first day,
+    # and EnergyPlus 26.1 stops there if a program does operations with variables that nothing has set (its comparisons
+    # take them as 0): the rule sets the state itself. It did not until 2026-12-28, and stopped that version
+    erl, expected = _rule(), _rule()
+    for name in wr.STATE:
+        erl.set(f'{name}_Z', 0.0)
+    arguments = 28.0, 22.0, 29.0, 27.0
+    assert _timestep(erl, *arguments, cooling=800.0) == _timestep(expected, *arguments, cooling=800.0) == OPENED
+    assert {name: erl.get(f'{name}_Z') for name in wr.STATE} == {
+        name: expected.get(f'{name}_Z') for name in wr.STATE}
+    # ... and does not touch it from then on
+    assert erl.get('WinSteps_Z') == 1 and _timestep(erl, 26.5, 22.0, 27.5, 25.5, before=26.6) == OPENED
+    assert erl.get('WinSteps_Z') == 2
+    lines = wr.rule_program_lines('Z', ['A'])
+    assert lines[1:5] == ['if EffectAt_Z > 0', 'else', 'run InitWindowRule', 'endif']
 
 
 def test_all_the_windows_of_the_zone_open_together():

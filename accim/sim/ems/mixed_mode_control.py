@@ -19,6 +19,11 @@ decided by the author on 2026-12-27, ``notes/decisions.md``). They act in HVAC m
 With ``'rule'`` and ``'trial_and_lock'`` the HVAC system of a zone neither heats nor cools while its windows are open,
 always: it is not an option there.
 
+How much the windows open is the ventilation control (``ventilation_control``): in full with 0 and 1, by the difference
+between the temperatures with 2 and 3, and as much as the zone needs to stay at its ventilation setpoint with 4
+(:mod:`accim.sim.ems.auto_opening`, with ``'default'`` and ``'rule'``), whose programs, sensors and outputs this module
+writes too.
+
 The input of a zone is ``MixedModeCtrl`` (:data:`CONTROLS`) in its program SetInputData_<zone>, which the zones with
 ``'default'`` do not have: their programs, and so their output IDFs, are those of a model without the argument.
 :func:`set_mixed_mode_control_code` writes the programs, the sensors and the outputs of each zone from its inputs, and
@@ -29,6 +34,10 @@ import numbers
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 import numpy as np
+
+from accim.sim.ems.auto_opening import OUTPUTS as _OPENING_OUTPUTS
+from accim.sim.ems.auto_opening import SENSORS as _OPENING_SENSORS
+from accim.sim.ems.window_rule import AUTOMATIC_OUTPUTS
 
 __all__ = [
     'ARGUMENT',
@@ -45,6 +54,7 @@ __all__ = [
     'check_parameters',
     'control_inputs',
     'has_control',
+    'has_control_code',
     'remove_mixed_mode_control',
     'resulting_control',
     'set_mixed_mode_control_code',
@@ -57,8 +67,12 @@ ARGUMENT = 'mixed_mode_control'
 INPUT = 'MixedModeCtrl'
 CONTROLS = {DEFAULT: 0, RULE: 1, TRIAL_AND_LOCK: 2}
 #: The EMS sensors that the programs of the modes read besides those of accim (``<zone>_<suffix>``)
-_SENSORS = {'AirT': 'Zone Mean Air Temperature', 'RadT': 'Zone Mean Radiant Temperature'}
-_SENSORS_OF = {RULE: ('AirT', 'RadT'), TRIAL_AND_LOCK: ('RadT',)}
+_SENSORS = {'AirT': 'Zone Mean Air Temperature', 'RadT': 'Zone Mean Radiant Temperature', **_OPENING_SENSORS}
+#: The zones with ventilation control 4 (:mod:`accim.sim.ems.auto_opening`) have others: those with 'default', and those
+#: with 'rule'
+_OPENING, _OPENING_RULE = 'ventilation_control=4', f"ventilation_control=4 with {ARGUMENT}={RULE!r}"
+_SENSORS_OF = {RULE: ('AirT', 'RadT'), TRIAL_AND_LOCK: ('RadT',), _OPENING: tuple(_OPENING_SENSORS),
+               _OPENING_RULE: tuple(_OPENING_SENSORS)}
 #: The outputs of the EMS of the zones of each mode (``<output>_<zone>``): the EMS variable (``<variable>_<zone>``) and
 #: its units. They are requested at timestep frequency only: their averages say nothing
 OUTPUTS = {
@@ -72,6 +86,8 @@ OUTPUTS = {
         'Mean Radiant Temperature Read by the EMS': ('RadTRead', 'C'),
     },
 }
+_OUTPUTS_OF = {**OUTPUTS, _OPENING: _OPENING_OUTPUTS, _OPENING_RULE: {
+    'Window Decision': OUTPUTS[RULE]['Window Decision'], **AUTOMATIC_OUTPUTS, **_OPENING_OUTPUTS}}
 
 
 def check_control(value: Any, where: str = '') -> str:
@@ -148,28 +164,93 @@ def check_arguments_of_zones(arguments: Mapping[str, Any], zone_arguments: Mappi
         refuse(of_the_trial(arguments), 'no zone has it')
 
 
+def _gives(parameters: Mapping[str, Any], name: str, value: int) -> bool:
+    """True if a parameter of a study has a value among its options, or in its range."""
+    if name not in parameters:
+        return False
+    values = parameters[name]
+    if isinstance(values, tuple) and len(values) == 2:
+        return min(values) <= value <= max(values)
+    return value in (list(values) if isinstance(values, (list, tuple)) else [values])
+
+
+def _check_openings(models: Iterable[Any], parameters: Mapping[str, Any]) -> None:
+    """Raise a ValueError if a parameter of a study would give ventilation control 4 to the zones of a model with
+    'trial_and_lock', or the other way round: each simulation writes the parameters in the order of the study, so the
+    first of these two finds in the zones what the model has of the other."""
+    from accim.sim.ems.auto_opening import AUTOMATIC_OPENING, WRONG_CONTROL, zones_with_automatic_opening
+
+    opening = 'ventilation_control'
+    first = next((name for name in parameters if name in (ARGUMENT, opening)), None)
+    if first is None:
+        return
+    value, has_the_other = {
+        opening: (AUTOMATIC_OPENING, lambda model: zones_with_control(model, TRIAL_AND_LOCK)),
+        ARGUMENT: (CONTROLS[TRIAL_AND_LOCK], zones_with_automatic_opening)}[first]
+    if _gives(parameters, first, value) and any(has_the_other(model) for model in models):
+        other, it = (ARGUMENT, "'trial_and_lock'") if first == opening else (opening, AUTOMATIC_OPENING)
+        raise ValueError(f"{WRONG_CONTROL}: the parameter '{first}' has {value} among its options, and a model of the "
+                         f"study has zones with {other} {it}. Change it in the model, or give the parameter '{other}', "
+                         f"without that value, before '{first}'.")
+
+
+def _check_natural_ventilation(models: Iterable[Any], parameters: Mapping[str, Any]) -> None:
+    """Raise a ValueError if a study would simulate natural ventilation (HVAC mode 1) with a ventilation control of
+    mixed mode (2, 3 or 4), with which EnergyPlus stops, because it has one of the two parameters and a model has the
+    other. The plans with both leave those combinations out
+    (:func:`accim.parametric_and_optimisation.funcs_for_besos.param_accis.drop_invalid_param_combinations`)."""
+    from accim.sim.ems.inputs import input_programs, read_inputs
+    from accim.sim.generation import VENTILATION_CONTROLS
+
+    mode, opening = 'hvac_mode', 'ventilation_control'
+    if (mode in parameters) == (opening in parameters):
+        return
+    of_mixed_mode = [control for control in VENTILATION_CONTROLS if control not in (0, 1)]
+    given, values, other, variable, not_valid = (
+        (mode, [1], opening, 'VentCtrl', of_mixed_mode) if mode in parameters
+        else (opening, of_mixed_mode, mode, 'HVACmode', [1]))
+    values = [value for value in values if _gives(parameters, given, value)]
+    if not values:
+        return
+    for model in models:
+        # (in the models with full air-conditioning, neither means anything)
+        if model.getobject('EnergyManagementSystem:Program', 'SetVST') is None:
+            continue
+        for zone, program in input_programs(model).items():
+            value = read_inputs(program).get(variable)
+            if value in not_valid:
+                raise ValueError(f"Natural ventilation (hvac_mode 1) has the ventilation controls 0 and 1 only: the "
+                                 f"parameter '{given}' has {values[0]} among its options, and the zone {zone!r} of a "
+                                 f"model of the study has {other} {value}. Change it in the model, or add the "
+                                 f"parameter '{other}' to the study.")
+
+
 def check_parameters(buildings: Iterable[Any], parameters: Mapping[str, Any]) -> None:
-    """Look at the parameters of a study of the parametric module when they are set: the parameters ``changeover_...``
-    do nothing if neither ``mixed_mode_control`` has 2 (the trial and lock) among its options (or in its range) nor,
-    without that parameter, a zone of the models has it.
+    """Look at the parameters of a study of the parametric module when they are set, so that what no simulation could
+    do is found then:
+
+    - the parameters ``changeover_...`` do nothing if neither ``mixed_mode_control`` has 2 (the trial and lock) among
+      its options (or in its range) nor, without that parameter, a zone of the models has it;
+    - ``ventilation_control`` 4 (:mod:`accim.sim.ems.auto_opening`) cannot be given to zones with the trial and lock,
+      nor this to zones with that ventilation control;
+    - ``hvac_mode`` 1 (natural ventilation) cannot be given to zones with the ventilation controls 2, 3 and 4, nor these
+      to zones with that HVAC mode.
 
     :param buildings: The models of the study (what is not a model is left out: a study can be planned without
         them).
-    :param parameters: Its parameters of accim, ``{name: options or range}``.
-    :raises ValueError: If a parameter ``changeover_...`` would do nothing.
+    :param parameters: Its parameters of accim, ``{name: options or range}``, in their order.
+    :raises ValueError: In these cases.
     """
     from accim.sim.ems.changeover import ARGUMENTS
 
+    models = [building for building in buildings if hasattr(building, 'idfobjects')]
+    _check_openings(models, parameters)
+    _check_natural_ventilation(models, parameters)
     given = [name for name in ARGUMENTS if name in parameters]
     if not given:
         return
-    models = [building for building in buildings if hasattr(building, 'idfobjects')]
     if ARGUMENT in parameters:
-        values = parameters[ARGUMENT]
-        if isinstance(values, tuple) and len(values) == 2:
-            some = min(values) <= CONTROLS[TRIAL_AND_LOCK] <= max(values)
-        else:
-            some = CONTROLS[TRIAL_AND_LOCK] in (list(values) if isinstance(values, (list, tuple)) else [values])
+        some = _gives(parameters, ARGUMENT, CONTROLS[TRIAL_AND_LOCK])
     else:
         some = not models or any(zones_with_control(building, TRIAL_AND_LOCK) for building in models)
     if not some:
@@ -192,6 +273,16 @@ def has_control(idf) -> bool:
     return any(zones_with_control(idf, control) for control in (RULE, TRIAL_AND_LOCK))
 
 
+def has_control_code(idf) -> bool:
+    """True if :func:`set_mixed_mode_control_code` has something to write in a model, or to take away from it: a zone
+    has the mode 'rule' or 'trial_and_lock', the option ``hvac_off_with_windows_open`` or ventilation control 4 (or
+    still has its programs). The programs of the other models are those of 'default'."""
+    from accim.sim.ems.auto_opening import has_automatic_opening
+    from accim.sim.ems.hvac_off import has_hvac_off
+
+    return has_control(idf) or has_hvac_off(idf) or has_automatic_opening(idf)
+
+
 def check_earlier_changeover(idf) -> None:
     """Raise a ValueError if a zone has the changeover of the development of accim 1.2.0 from 2026-12-23 to 2026-12-27
     (the inputs of the changeover without that of the mode, and a program that is not that of accim), which this
@@ -209,28 +300,44 @@ def check_earlier_changeover(idf) -> None:
                              f'ACCIS with this version to the model without it.')
 
 
-def check_control_code(idf, controls: Mapping[str, str]) -> None:
+def _what_the_zones_have(controls: Mapping[str, str], automatic: Iterable[str]) -> Dict[str, str]:
+    """The zones with sensors and outputs besides those of accim, with what gives them to them: a key of
+    :data:`_OUTPUTS_OF`.
+
+    :param controls: The mode of the zones.
+    :param automatic: The zones with ventilation control 4.
+    """
+    return {**{zone: control for zone, control in controls.items() if control in _OUTPUTS_OF},
+            **{zone: _OPENING_RULE if controls.get(zone) == RULE else _OPENING for zone in automatic}}
+
+
+def check_control_code(idf, controls: Mapping[str, str], automatic: Iterable[str] = ()) -> None:
     """Raise the ValueError that :func:`set_mixed_mode_control_code` would raise for a model whose zones have the modes
     of ``controls``, before anything of the model changes.
 
     :param controls: The mode of each zone (by its name in the EMS objects).
-    :raises ValueError: If a zone with 'rule' or 'trial_and_lock' is not in mixed mode, or its programs are not those
-        of this version of accim, a zone has the changeover of an
+    :param automatic: The zones with ventilation control 4 (:mod:`accim.sim.ems.auto_opening`).
+    :raises ValueError: If a zone with 'rule', 'trial_and_lock' or ventilation control 4 is not in mixed mode, or its
+        programs are not those of this version of accim, a zone has both of the latter two or the changeover of an
         earlier development version, or the model has an EMS sensor of its own with the name of one of these.
     """
+    from accim.sim.ems.auto_opening import check_auto_opening_code
     from accim.sim.ems.changeover import check_changeover_code
     from accim.sim.ems.window_rule import check_rule_code
 
+    automatic = list(automatic)
     check_earlier_changeover(idf)
+    check_auto_opening_code(idf, {zone: controls.get(zone, DEFAULT) for zone in automatic})
     check_changeover_code(idf, [zone for zone, control in controls.items() if control == TRIAL_AND_LOCK])
     check_rule_code(idf, [zone for zone, control in controls.items() if control == RULE])
-    for zone, control in controls.items():
-        for suffix in _SENSORS_OF.get(control, ()):
+    for zone, control in _what_the_zones_have(controls, automatic).items():
+        for suffix in _SENSORS_OF[control]:
             sensor = idf.getobject('EnergyManagementSystem:Sensor', f'{zone}_{suffix}')
             if sensor is not None and (str(sensor.OutputVariable_or_OutputMeter_Name).strip().lower()
                                        != _SENSORS[suffix].lower()):
+                argument = f'{ARGUMENT}={control!r}' if control in CONTROLS else control
                 raise ValueError(f'The model has an EMS sensor {zone}_{suffix} that reads another output than '
-                                 f"'{_SENSORS[suffix]}', which {ARGUMENT}={control!r} needs. Rename it.")
+                                 f"'{_SENSORS[suffix]}', which {argument} needs. Rename it.")
 
 
 def _add_sensors(idf, zones: Mapping[str, str]) -> None:
@@ -244,12 +351,12 @@ def _add_sensors(idf, zones: Mapping[str, str]) -> None:
 
 
 def _remove_objects(idf, zones: Mapping[str, str]) -> None:
-    """Remove the sensors, the outputs and the copies of the sensors of the modes that the zones do not have."""
+    """Remove the sensors, the outputs and the copies of the sensors of what the zones do not have."""
     from accim.sim.ems.inputs import input_programs
     from accim.sim.ems.objects import remove_ems_objects
 
     needed = {name for zone, control in zones.items() for name in _names_of(zone, control)}
-    every = {name for zone in input_programs(idf) for control in OUTPUTS for name in _names_of(zone, control)}
+    every = {name for zone in input_programs(idf) for control in _OUTPUTS_OF for name in _names_of(zone, control)}
     unused = every - needed
     # The two with a copy of a sensor: AirTRead_<zone> and RadTRead_<zone>
     remove_ems_objects(idf, outputs=[name for kind, name in unused if kind == 'output'],
@@ -270,8 +377,9 @@ def _words(line: Any) -> List[str]:
 
 def _names_of(zone: str, control: str) -> set:
     return ({('sensor', f'{zone}_{suffix}') for suffix in _SENSORS_OF[control]}
-            | {('copy', f'{suffix}Read_{zone}') for suffix in _SENSORS_OF[control]}
-            | {('output', f'{output}_{zone}') for output in OUTPUTS[control]})
+            | {('copy', f'{variable}_{zone}') for variable, _ in _OUTPUTS_OF[control].values()
+               if variable.endswith('Read')}
+            | {('output', f'{output}_{zone}') for output in _OUTPUTS_OF[control]})
 
 
 def _add_outputs(idf, zones: Mapping[str, str], frequencies: Iterable[str]) -> None:
@@ -279,7 +387,7 @@ def _add_outputs(idf, zones: Mapping[str, str], frequencies: Iterable[str]) -> N
     requested = {str(output.Variable_Name).strip().upper() for output in idf.idfobjects['Output:Variable']
                  if str(output.Reporting_Frequency).strip().lower() == 'timestep'}
     for zone, control in zones.items():
-        for output, (variable, units) in OUTPUTS[control].items():
+        for output, (variable, units) in _OUTPUTS_OF[control].items():
             name = f'{output}_{zone}'
             if idf.getobject('EnergyManagementSystem:OutputVariable', name) is None:
                 idf.newidfobject('EnergyManagementSystem:OutputVariable', Name=name,
@@ -292,24 +400,28 @@ def _add_outputs(idf, zones: Mapping[str, str], frequencies: Iterable[str]) -> N
 
 def set_mixed_mode_control_code(idf, frequencies: Iterable[str] = ()) -> None:
     """Write the EMS code of the mode of each zone of a model from its inputs (see the module), with its sensors and its
-    outputs, and that of ``hvac_off_with_windows_open``; and remove that of the modes that the zones no longer have, so
-    that the zones with 'default' have the programs of a model without the argument.
+    outputs, and that of ``hvac_off_with_windows_open`` and of ventilation control 4; and remove that of what the zones
+    no longer have, so that the zones with 'default' have the programs of a model without the argument.
 
     :param frequencies: The reporting frequencies of the outputs of the model: those of the modes are requested if one
         of them is 'Timestep'.
     :raises ValueError: As :func:`check_control_code`.
     """
+    from accim.sim.ems.auto_opening import set_auto_opening_code, zones_with_automatic_opening
     from accim.sim.ems.changeover import _zone_windows, set_changeover_code
     from accim.sim.ems.hvac_off import set_hvac_off_code
     from accim.sim.ems.window_rule import set_rule_code
 
-    zones = {zone: control for control in (RULE, TRIAL_AND_LOCK) for zone in zones_with_control(idf, control)}
-    check_control_code(idf, zones)
+    controls = {zone: control for control in (RULE, TRIAL_AND_LOCK) for zone in zones_with_control(idf, control)}
+    automatic = zones_with_automatic_opening(idf)
+    check_control_code(idf, controls, automatic)
     set_changeover_code(idf)
+    set_auto_opening_code(idf)
     set_hvac_off_code(idf)
     set_rule_code(idf)
     # A zone without windows that accim opens has nothing to change over to: the programs of 'default'
-    zones = {zone: control for zone, control in zones.items() if _zone_windows(idf, zone)}
+    zones = {zone: control for zone, control in _what_the_zones_have(controls, automatic).items()
+             if _zone_windows(idf, zone)}
     _remove_objects(idf, zones)
     _add_sensors(idf, zones)
     _add_outputs(idf, zones, frequencies)
@@ -321,12 +433,13 @@ def remove_mixed_mode_control(idf) -> bool:
     :return: True if a zone had another.
     :raises ValueError: If the programs of a zone are not those of this version of accim. Nothing changes then.
     """
+    from accim.sim.ems.auto_opening import zones_with_automatic_opening
     from accim.sim.ems.changeover import INPUTS as CHANGEOVER_INPUTS
     from accim.sim.ems.inputs import input_programs, remove_inputs
 
     had = has_control(idf)
     check_control_code(idf, {zone: control for control in (RULE, TRIAL_AND_LOCK)
-                             for zone in zones_with_control(idf, control)})
+                             for zone in zones_with_control(idf, control)}, zones_with_automatic_opening(idf))
     # (also the arguments of the trial and lock that the parametric module left waiting in a zone without it)
     for program in input_programs(idf).values():
         remove_inputs(program, [INPUT, *CHANGEOVER_INPUTS])

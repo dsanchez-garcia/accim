@@ -161,6 +161,21 @@ def test_ask_generation_arguments_of_a_mixed_mode_model():
     assert GenerationArguments(**args).tolerances() == pytest.approx([0.1, 0.2, 0.3])
 
 
+def test_the_automatic_opening_of_the_windows_has_no_more_questions():
+    # Ventilation control 4 (2026-12-28) has none of the arguments of the opening factor of 2 and 3
+    script = _Script(_confirmed(*(
+        (text, '0 4' if text == 'Enter the Ventilation Control numbers' else answer)
+        for text, answer in MIXED_MODE_STEPS[::2]
+        if text not in ('maximum temperature difference number', 'minimum temperature difference number',
+                        'multiplier number'))))
+
+    args = prompts.ask_generation_arguments('vrf_mm', ask=script)
+
+    assert script.steps == []
+    assert args == dict(MIXED_MODE_ARGUMENTS, ventilation_control=[0, 4], opening_factor_max_temp_diff=6,
+                        opening_factor_min_temp_diff=1, min_opening_factor=0.25)
+
+
 def test_ask_generation_arguments_of_the_custom_comfort_model():
     script = _Script(_confirmed(
         ('Enter the Comfort Standard numbers', '99'),

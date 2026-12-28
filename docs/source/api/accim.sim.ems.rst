@@ -4,6 +4,14 @@ accim.sim.ems package
 Submodules
 ----------
 
+accim.sim.ems.auto\_opening module
+----------------------------------
+
+.. automodule:: accim.sim.ems.auto_opening
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.ems.changeover module
 -------------------------------
 

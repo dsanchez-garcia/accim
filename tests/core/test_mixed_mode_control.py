@@ -297,6 +297,15 @@ def test_the_programs_that_are_not_those_of_accim_are_not_written_over(tmp_path,
     with pytest.raises(ValueError, match=message):
         modify_accis(idf, **mode)
     assert _values(idf) == before
+    if mode is RULE:
+        # ... nor the models of accim 1.0.0, without the sensor of the design days that the program of the rule reads:
+        # until the review of 2026-12-28 they got it, and EnergyPlus stopped
+        sensor = idf.getobject('EnergyManagementSystem:Sensor', 'DesignDay')
+        sensor.Name = 'Mine'
+        with pytest.raises(ValueError, match=f"zone '{ZONES[0]}' are not those of mixed mode"):
+            modify_accis(idf, zone_arguments={ZONES[0]: mode})
+        sensor.Name = 'DesignDay'
+        assert _values(idf) == before
     # The zone whose programs are those of accim can still get it
     modify_accis(idf, zone_arguments={ZONES[0]: mode})
     assert list(mmc.zones_with_control(idf, mode['mixed_mode_control'])) == ZONES[:1]

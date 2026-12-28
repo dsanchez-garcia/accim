@@ -43,6 +43,8 @@ __all__ = [
     'REGISTERED_BRANCHES',
     'SET_COMF_TEMP_OUTDOOR_METRIC',
     'SET_VST_OUTDOOR_METRIC',
+    'VST_AT_THE_CENTRE',
+    'VST_AT_THE_CENTRE_AUTOMATIC',
     'apply_cat_lines',
     'chain_comfort_standards',
     'count_hours_lines',
@@ -52,6 +54,7 @@ __all__ = [
     'set_app_limits_lines',
     'set_comf_temp_lines',
     'set_vst_lines',
+    'with_automatic_opening',
 ]
 
 _COMFORT_STANDARD = re.compile(r'\(?\s*ComfStand\s*==\s*(\d+)\s*\)?', re.IGNORECASE)
@@ -678,6 +681,22 @@ elseif (VentCtrl == 1) || (VentCtrl==3)
 set VST = roundedAHST+VSToffset
 endif
 """)
+
+
+#: The condition of SetVST of the ventilation controls whose ventilation setpoint is the centre (0 and 2), and what it
+#: is in the models with a zone with the automatic opening of the windows, which has theirs (ventilation control 4,
+#: :mod:`accim.sim.ems.auto_opening`): the programs of the other models do not change.
+VST_AT_THE_CENTRE = 'if (VentCtrl == 0) || (VentCtrl==2)'
+VST_AT_THE_CENTRE_AUTOMATIC = 'if (VentCtrl == 0) || (VentCtrl==2) || (VentCtrl==4)'
+
+
+def with_automatic_opening(lines: Iterable[str], automatic: bool) -> List[str]:
+    """Some lines of SetVST with the condition of the models with the automatic opening of the windows (ventilation
+    control 4), or without it."""
+    old, new = VST_AT_THE_CENTRE, VST_AT_THE_CENTRE_AUTOMATIC
+    if not automatic:
+        old, new = new, old
+    return [new if line == old else line for line in lines]
 
 
 def _set_vst_outdoor_metric() -> Tuple[str, ...]:

@@ -397,8 +397,9 @@ class _FakeEMSModel:
 
 
 def test_pcm_of_the_initialisation_program_runs_at_begin_new_environment():
-    # Since EnergyPlus 26.2 (not 26.1: checked on 2026-11-03), a variable read before it is set in the first timestep
-    # of an environment stops the simulation. The variables that each zone keeps from one timestep to the next are read
+    # Since EnergyPlus 26.2 (not 26.1 with these programs, checked on 2026-11-03; it stops with others:
+    # test_the_rule_of_mixed_mode_simulates_with_26_1), a variable read before it is set in the first timestep of an
+    # environment stops the simulation. The variables that each zone keeps from one timestep to the next are read
     # before they are set, so InitASTvariables sets them at BeginNewEnvironment. The other programs of
     # ACCIS are run by RunACCIS_<zone>, without their own calling managers.
     idf = _FakeEMSModel(['SetComfTemp', 'SetAST_Master', 'SetAST', 'SetASTnoTol', 'InitASTvariables', 'SetInputData_Z1',
@@ -594,6 +595,52 @@ def test_custom_model_simulates_with_26_1(tmp_path):
     assert 'EnergyPlus, Version 26.1' in err
     assert 'has not been initialized' not in err
     assert 'EnergyPlus Completed Successfully' in err, err[-3000:]
+
+
+# The rule of mixed mode ('rule') with ventilation controls 0 and 4, always occupied, for 1 day. Its programs have a
+# state that is set at BeginNewEnvironment, and EnergyPlus runs some timesteps before: until 2026-12-28, 26.1 stopped
+# there with "Variable = 'OPTNEXT' used in expression has not been initialized" ('HOTIFOPEN' with ventilation control 4).
+_SIMULATE_THE_RULE_SCRIPT = """
+import os, subprocess, sys
+os.chdir(sys.argv[1])
+from pathlib import Path
+from accim.sim import accis
+from accim.sim.accis import load_idf
+from accim.sim.apmv import set_zones_always_occupied
+from accim.utils import reduce_runtime
+building = load_idf('TestModel.idf')
+set_zones_always_occupied(building, verbose=False)
+building.save()
+accis.AddAccis(
+    script_type='vrf_mm', supply_air_temp_input_method='temperature difference', output_type='simplified',
+    output_frequencies=['hourly'], keep_existing_outputs=False, energyplus_version='auto', setpoint_type='temperature',
+    comfort_standard=[1], category=[2], comfort_mode=[3], hvac_mode=[2], ventilation_control=[0, 4],
+    mixed_mode_control='rule', confirm=True, verbose=False,
+)
+for control in (0, 4):
+    [output_idf] = Path('.').glob(f'TestModel[[]*VC_{control}*.idf')
+    building = load_idf(str(output_idf))
+    reduce_runtime(idf_object=building)
+    building.idfobjects['SimulationControl'][0].Run_Simulation_for_Sizing_Periods = 'No'
+    building.saveas(f'rule_{control}.idf')
+    subprocess.run(['<energyplus>', '-w', 'Seville.epw', '-d', f'out_{control}', f'rule_{control}.idf'],
+                   capture_output=True)
+"""
+
+
+@needs_26_1
+def test_the_rule_of_mixed_mode_simulates_with_26_1(tmp_path):
+    shutil.copy(SAMPLE_IDF, tmp_path / 'TestModel.idf')
+    accim.utils.update_idf_version(str(tmp_path / 'TestModel.idf'), '26.1')
+    shutil.copy(SAMPLE_EPW, tmp_path / 'Seville.epw')
+
+    _run_in_new_process(_SIMULATE_THE_RULE_SCRIPT, tmp_path, version='26.1')
+
+    for control in (0, 4):
+        err = (tmp_path / f'out_{control}' / 'eplusout.err').read_text(encoding='utf-8', errors='ignore')
+        assert 'EnergyPlus, Version 26.1' in err
+        assert 'has not been initialized' not in err, control
+        assert 'EnergyPlus Completed Successfully' in err, err[-3000:]
 
 
 # The sample model in people/ (People objects) and the same model in instances/, where each People object

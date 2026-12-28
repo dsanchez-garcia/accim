@@ -15,7 +15,9 @@ write --legacy`` leaves them out: b21 is then b11). b23 and b24 came with comfor
 ``accim.sim.ems.changeover``; since 2026-12-27, ``mixed_mode_control='trial_and_lock'``), b27 and b28 with the HVAC
 system off with the windows open (2026-12-24, ``accim.sim.ems.hvac_off``), and b29 with the rule
 (``mixed_mode_control='rule'``, 2026-12-27, ``accim.sim.ems.window_rule``): ``runner.py write --legacy`` leaves out
-their arguments (``NEW_ARGUMENTS``). s10 and s11 came with the mixed mode of the setpoints based on the PMV (2026-12-24,
+their arguments (``NEW_ARGUMENTS``). b30 and b31 came with the automatic opening of the windows
+(``ventilation_control=4``, 2026-12-28, ``accim.sim.ems.auto_opening``), which accim 0.x does not have
+(``NOT_IN_LEGACY``). s10 and s11 came with the mixed mode of the setpoints based on the PMV (2026-12-24,
 ``accim.sim.pmv_mixed_mode``), whose arguments ``runner.py write --legacy`` leaves out too: with accim 0.x they are the
 models of the aPMV setpoints without it.
 """
@@ -166,6 +168,16 @@ BATCH = {
     'b29_ex_mm_ptac_rule': dict(models=['exptac'], kwargs=dict(
         BASE, script_type='ex_mm', comfort_standard=[2], category=[80], comfort_mode=[3], hvac_mode=[0, 2],
         ventilation_control=[2], mixed_mode_control='rule', output_frequencies=['timestep'])),
+    # the automatic opening of the windows (2026-12-28), at timestep frequency for its outputs: with the VRF systems of
+    # accim (with 'default' in one zone, and in the other with the rule), and with an existing HVAC system and the rule,
+    # in HVAC modes 0 and 2
+    'b30_vrf_mm_auto_opening': dict(models=['vrf2zones'], kwargs=dict(
+        BASE, script_type='vrf_mm', comfort_standard=[1], category=[2], comfort_mode=[3], hvac_mode=[2],
+        ventilation_control=[4], output_frequencies=['timestep'],
+        zone_arguments={'Block1:Zone2': dict(mixed_mode_control='rule')})),
+    'b31_ex_mm_ptac_auto_opening': dict(models=['exptac'], kwargs=dict(
+        BASE, script_type='ex_mm', comfort_standard=[2], category=[80], comfort_mode=[3], hvac_mode=[0, 2],
+        ventilation_control=[4], mixed_mode_control='rule', output_frequencies=['timestep'])),
 }
 
 _ADD = dict(supply_air_temp_input_method='temperature difference', output_type='standard', output_frequencies=['hourly'],
@@ -234,8 +246,9 @@ SINGLE = {
 NAMES = list(BATCH) + list(SINGLE)
 
 # The configurations that accim 0.x cannot run, which runner.py write --legacy skips: those of comfort standard 24
-# (INT Sun2026 SET), of accim 1.2.0
-NOT_IN_LEGACY = ('b23_vrf_ac_sun2026', 'b24_vrf_mm_sun2026_arguments')
+# (INT Sun2026 SET) and of ventilation control 4 (the automatic opening of the windows), of accim 1.2.0
+NOT_IN_LEGACY = ('b23_vrf_ac_sun2026', 'b24_vrf_mm_sun2026_arguments', 'b30_vrf_mm_auto_opening',
+                 'b31_ex_mm_ptac_auto_opening')
 
 # The arguments that accim 0.x does not have, which runner.py write --legacy leaves out (their values in the
 # configurations b21 and b22; accim 0.x controlled the air temperature, as b21)

@@ -29,6 +29,24 @@ def test_each_rule_is_checked_when_the_plan_has_its_columns():
     assert list(cleaned.columns) == list(plan.columns)
 
 
+def test_the_ventilation_controls_of_each_hvac_mode_and_of_the_trial_and_lock(capsys):
+    # Natural ventilation (hvac_mode 1) has the ventilation controls 0 and 1 only: EnergyPlus stops with the others.
+    # Until 2026-12-28 their rows stayed, and their simulations failed. The automatic opening (4) is not of the trial
+    # and lock (mixed_mode_control 2), and it is not used in full air-conditioning (0), as the others
+    plan = make_all_combinations({'hvac_mode': [0, 1, 2], 'ventilation_control': [0, 1, 2, 3, 4]})
+    cleaned = drop_invalid_param_combinations(plan)
+    assert cleaned.values.tolist() == [[0, 0], [1, 0], [1, 1], [2, 0], [2, 1], [2, 2], [2, 3], [2, 4]]
+    assert 'ventilation_control other than 0 and 1 with hvac_mode 1 (3)' in capsys.readouterr().out
+
+    plan = make_all_combinations({'mixed_mode_control': [0, 1, 2], 'ventilation_control': [0, 2, 4]})
+    cleaned = drop_invalid_param_combinations(plan)
+    assert cleaned.values.tolist() == [[0, 0], [0, 2], [0, 4], [1, 0], [1, 2], [1, 4], [2, 0], [2, 2]]
+    assert 'ventilation_control 4 (the automatic opening) with mixed_mode_control 2 (the trial and lock) (1)' in (
+        capsys.readouterr().out)
+    # Without one of the two parameters there is nothing to look at
+    assert len(drop_invalid_param_combinations(pd.DataFrame({'ventilation_control': [0, 2, 4]}))) == 3
+
+
 def test_rules_of_the_categories_and_the_offsets():
     plan = pd.DataFrame({
         'comfort_standard': [1, 1, 2, 22, 22, 22],

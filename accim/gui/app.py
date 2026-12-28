@@ -775,8 +775,8 @@ class AddAccisTab(_Tab):
             check = ttk.Checkbutton(modes, text=f'{mode}: {label}', variable=self.hvac_modes[mode])
             check.grid(row=row, column=0, sticky='w')
             self.mixed_mode_widgets.append(check)
-        ttk.Label(frame, text='Ventilation controls\n(2 and 3: HVAC mode 2):').grid(row=1, column=0, sticky='nw',
-                                                                                 pady=2)
+        ttk.Label(frame, text='Ventilation controls\n(2 to 4: HVAC mode 2):').grid(row=1, column=0, sticky='nw',
+                                                                                pady=2)
         controls = ttk.Frame(frame)
         controls.grid(row=1, column=1, sticky='w')
         for row, (control, label) in enumerate(forms.VENTILATION_CONTROLS.items()):

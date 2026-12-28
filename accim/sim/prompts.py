@@ -279,8 +279,10 @@ def ask_generation_arguments(script_type: str, ask: Optional[Callable[[str], str
                  '   2 = Ventilates above neutral temperature and opens doors and windows based on the customised '
                  'venting opening factor;\n'
                  '   3 = Ventilates above lower comfort limit and opens doors and windows based on the customised '
-                 'venting opening factor;\n): ',
-            '     Enter the Ventilation Control numbers separated by space: ', int, choices=[0, 1, 2, 3],
+                 'venting opening factor;\n'
+                 '   4 = Ventilates above neutral temperature and opens doors and windows as much as the zone needs to '
+                 'stay at it (automatic opening);\n): ',
+            '     Enter the Ventilation Control numbers separated by space: ', int, choices=[0, 1, 2, 3, 4],
             invalid_message='          Ventilation Control numbers are not correct. Please enter the numbers again.')
         if any(v in (2, 3) for v in args['ventilation_control']):
             args['opening_factor_max_temp_diff'] = _ask_number(

@@ -132,6 +132,29 @@ def test_arguments_without_output_idfs_say_the_valid_ones(tmp_path):
     assert forms.check_output_idfs(forms.add_accis_arguments(dict(form, set_offset='2'))) > 0
 
 
+def test_the_automatic_opening_of_the_windows_in_the_form(tmp_path):
+    # Ventilation control 4 (2026-12-28), with the modes of mixed mode that have it: the other one is an error of the
+    # form, before AddAccis starts, for the output IDFs and for a zone with its own arguments
+    assert list(forms.VENTILATION_CONTROLS) == [0, 1, 2, 3, 4]
+    assert forms.zone_field_choices('ventilation_control')[-1] == (
+        '4 = Above the comfort temperature; automatic opening')
+    for control in ('default', 'rule'):
+        form = _form(tmp_path, ventilation_control=[0, 4], mixed_mode_control=control)
+        assert forms.check_output_idfs(forms.add_accis_arguments(form)) == 2
+    # Not in natural ventilation, which has 0 and 1 only
+    form = _form(tmp_path, ventilation_control=[0, 4], hvac_mode=[1, 2])
+    assert forms.check_output_idfs(forms.add_accis_arguments(form)) == 3
+    message = "ventilation_control 4 .* needs mixed_mode_control 'default' or 'rule', not 'trial_and_lock'"
+    form = _form(tmp_path, ventilation_control=[0, 4], mixed_mode_control='trial_and_lock')
+    with pytest.raises(FormError, match=message):
+        forms.check_output_idfs(forms.add_accis_arguments(form))
+    zone = [('Block1:Zone2', 'ventilation_control=4')]
+    assert forms.add_accis_arguments(_form(tmp_path, zone_arguments=zone))['zone_arguments'] == {
+        'Block1:Zone2': {'ventilation_control': 4}}
+    with pytest.raises(FormError, match=message):
+        forms.add_accis_arguments(_form(tmp_path, zone_arguments=zone, mixed_mode_control='trial_and_lock'))
+
+
 @pytest.mark.parametrize('script_type', ['ex_ac', 'ex_mm'])
 def test_the_pmv_setpoints_need_the_vrf_systems(tmp_path, script_type):
     with pytest.raises(FormError, match='need the VRF systems of accim .* use the tab "2. PMV-based setpoints"'):

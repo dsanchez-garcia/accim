@@ -166,8 +166,9 @@ def set_hvac_off_code(idf) -> None:
     :raises ValueError: If a zone has the option and the model is not in mixed mode (or has the ACCIS of an earlier
         version of accim). Nothing changes then.
     """
+    from accim.sim.ems.auto_opening import APPLY_PREFIX
     from accim.sim.ems.changeover import _lines, _zone_windows
-    from accim.sim.ems.inputs import input_programs
+    from accim.sim.ems.inputs import RUN_PROGRAM_PREFIX, input_programs
     from accim.sim.ems.mixed_mode_control import TRIAL_AND_LOCK, zones_with_control
     from accim.sim.ems.programs import add_program, set_program_lines
     from accim.sim.ems.setpoint_limits import _declared, _insert_run_line, _remove_run_line
@@ -189,8 +190,11 @@ def set_hvac_off_code(idf) -> None:
                 add_program(idf, name, lines)
             elif _lines(existing) != lines:
                 set_program_lines(existing, lines)
-            _insert_run_line(idf, zone, f'{_RUN_PREFIX}{name}', f'{_RUN_PREFIX}{_WINDOW_PREFIX}{windows[-1]}',
-                             move=True)
+            # After the programs that open the windows: also that of the automatic opening, if the zone has it
+            after, opening = (f'{_RUN_PREFIX}{_WINDOW_PREFIX}{windows[-1]}', f'{_RUN_PREFIX}{APPLY_PREFIX}{zone}')
+            if opening in _lines(idf.getobject('EnergyManagementSystem:Program', f'{RUN_PROGRAM_PREFIX}{zone}')):
+                after = opening
+            _insert_run_line(idf, zone, f'{_RUN_PREFIX}{name}', after, move=True)
         else:
             if existing is not None:
                 idf.removeidfobject(existing)

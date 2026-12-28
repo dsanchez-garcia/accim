@@ -105,6 +105,91 @@ def test_the_parameters_of_the_trial_and_lock_need_that_mode():
 
 
 @pytest.mark.skipif(not SAMPLE_IDF.exists(), reason='needs the sample IDF of the repository')
+def test_the_modifier_of_the_ventilation_control_writes_the_automatic_opening(tmp_path):
+    # ventilation_control 4 (accim.sim.ems.auto_opening, 2026-12-28) has programs of its own: a study writes them, and
+    # takes them away with another ventilation control
+    from accim.sim.ems import auto_opening as ao
+
+    assert params_dicts.accim_predef_model_params['ventilation_control'] is param_accis.modify_VentCtrl
+    idf = _model(tmp_path)
+    param_accis.modify_HVACmode(idf, 2)
+    param_accis.modify_VentCtrl(idf, 2)
+    stock, zones = _programs(idf), sorted(_inputs(idf))
+    outputs = {str(output.Name) for output in idf.idfobjects['EnergyManagementSystem:OutputVariable']}
+    # In both orders with the rule, which needs its own programs with it
+    for modifiers in ((param_accis.modify_VentCtrl, 4), (param_accis.modify_MixedModeCtrl, 1)), (
+            (param_accis.modify_MixedModeCtrl, 1), (param_accis.modify_VentCtrl, 4)):
+        for modifier, value in modifiers:
+            modifier(idf, value)
+        for zone in zones:
+            programs = _programs(idf)
+            windows = [line.split('_', 1)[1] for line in programs[f'RunACCIS_{zone}']
+                       if line.startswith('run SetWindowOperation_')]
+            assert programs[f'SetAutoOpening_{zone}'] == ao.opening_program_lines(zone)
+            assert programs[f'ApplyWindowRule_{zone}'] == wr.automatic_rule_program_lines(zone, windows)
+        # 'default' has the program that applies it with its conditions; and another control, those of always
+        param_accis.modify_MixedModeCtrl(idf, 0)
+        assert all(f'ApplyAutoOpening_{zone}' in _programs(idf) and f'ApplyWindowRule_{zone}' not in _programs(idf)
+                   for zone in zones)
+        param_accis.modify_VentCtrl(idf, 2)
+        assert _programs(idf) == stock and not ao.has_automatic_opening(idf)
+        assert {str(output.Name) for output in idf.idfobjects['EnergyManagementSystem:OutputVariable']} == outputs
+
+    # Not with the trial and lock, whichever comes first: nothing changes
+    param_accis.modify_MixedModeCtrl(idf, 2)
+    before = _programs(idf)
+    with pytest.raises(ValueError, match="ventilation_control 4 .* needs mixed_mode_control 'default' or 'rule'"):
+        param_accis.modify_VentCtrl(idf, 4)
+    assert _programs(idf) == before
+    with pytest.raises(ValueError, match="parameter 'ventilation_control' has 4 among its options, and a model of the "
+                                         "study has zones with mixed_mode_control 'trial_and_lock'"):
+        mmc.check_parameters([idf], {'ventilation_control': [0, 4]})
+    # (the parameter that comes before takes that mode from the zones, unless it gives it too: its combinations with it
+    # are left out of the plan)
+    mmc.check_parameters([idf], {'mixed_mode_control': [0, 1], 'ventilation_control': [0, 4]})
+    mmc.check_parameters([idf], {'ventilation_control': [0, 2]})
+    param_accis.modify_MixedModeCtrl(idf, 0)
+    mmc.check_parameters([idf], {'ventilation_control': [0, 4], 'mixed_mode_control': [0, 1, 2]})
+    param_accis.modify_VentCtrl(idf, 4)
+    before = _programs(idf)
+    with pytest.raises(ValueError, match="ventilation_control 4 .* needs mixed_mode_control 'default' or 'rule'"):
+        param_accis.modify_MixedModeCtrl(idf, 2)
+    assert _programs(idf) == before
+    with pytest.raises(ValueError, match="parameter 'mixed_mode_control' has 2 among its options, and a model of the "
+                                         'study has zones with ventilation_control 4'):
+        mmc.check_parameters([idf], {'mixed_mode_control': (0, 2)})
+    mmc.check_parameters([idf], {'mixed_mode_control': [0, 1]})
+    mmc.check_parameters([idf], {'ventilation_control': [0, 2], 'mixed_mode_control': [0, 1, 2]})
+
+    # Natural ventilation has the ventilation controls 0 and 1 only: a study with one of the two parameters looks at
+    # the other in its models (with both, those combinations are left out of the plan)
+    with pytest.raises(ValueError, match="parameter 'hvac_mode' has 1 among its options, and the zone 'Block1_Zone.' "
+                                         'of a model of the study has ventilation_control 4'):
+        mmc.check_parameters([None, idf], {'hvac_mode': [1, 2]})
+    mmc.check_parameters([idf], {'hvac_mode': [0, 2]})
+    mmc.check_parameters([idf], {'hvac_mode': [1, 2], 'ventilation_control': [0, 4]})
+    mmc.check_parameters([idf], {'ventilation_control': [0, 4]})
+    param_accis.modify_VentCtrl(idf, 1)
+    mmc.check_parameters([idf], {'hvac_mode': [0, 1, 2]})
+    param_accis.modify_HVACmode(idf, 1)
+    with pytest.raises(ValueError, match="parameter 'ventilation_control' has 2 among its options, and the zone "
+                                         "'Block1_Zone.' of a model of the study has hvac_mode 1"):
+        mmc.check_parameters([idf], {'ventilation_control': [0, 2, 4]})
+    mmc.check_parameters([idf], {'ventilation_control': [0, 1]})
+
+    # In full air-conditioning it is an input that no program reads, as with the other values
+    (tmp_path / 'other').mkdir()
+    other = _model(tmp_path / 'other', script_type='vrf_ac')
+    names = set(_programs(other))
+    for value in (2, 4):
+        param_accis.modify_VentCtrl(other, value)
+        assert set(_programs(other)) == names and not ao.has_automatic_opening(other)
+        assert all(f'set VentCtrl = {value}' in lines for name, lines in _programs(other).items()
+                   if name.startswith('SetInputData_'))
+        mmc.check_parameters([other], {'hvac_mode': [1]})
+
+
+@pytest.mark.skipif(not SAMPLE_IDF.exists(), reason='needs the sample IDF of the repository')
 def test_the_modifiers_of_the_modes(tmp_path):
     idf = _model(tmp_path)
     stock = _programs(idf)

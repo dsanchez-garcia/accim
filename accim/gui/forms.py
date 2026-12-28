@@ -173,6 +173,7 @@ VENTILATION_CONTROLS = {
     1: 'Above the lower comfort limit; windows fully open',
     2: 'Above the comfort temperature; opening factor',
     3: 'Above the lower comfort limit; opening factor',
+    4: 'Above the comfort temperature; automatic opening',
 }
 BACKENDS = {'ems': 'Energy Management System of EnergyPlus', 'api': 'Python API of EnergyPlus (24.2 or later)'}
 #: The arguments of the custom comfort model (comfort_standard 99): argument -> (label, default). The defaults are
@@ -1526,19 +1527,24 @@ def check_output_idfs(arguments: Mapping[str, Any]) -> int:
     (:func:`accim.sim.generation.check_combinations`).
 
     :raises FormError: If the arguments give no output IDF, with the categories and the comfort modes of each comfort
-        standard.
+        standard, or some that AddAccis cannot write (the automatic opening of the windows with 'trial_and_lock').
     """
     from accim.sim.generation import check_combinations
 
     generation = _generation(arguments)
     combinations = _combinations(arguments, generation)
-    if combinations:
-        return len(combinations)
     reason = 'No output IDF can be generated with these arguments.'
     try:
-        check_combinations(generation, combinations, arguments['setpoint_type'])
+        # (AddAccis repeats its warnings)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            check_combinations(generation, combinations, arguments['setpoint_type'])
     except ValueError as error:
         reason = str(error)
+        if combinations:
+            raise FormError(reason) from None
+    if combinations:
+        return len(combinations)
     if set(arguments['comfort_standard']) & set(SUN2026_STANDARDS) and arguments.get('set_offset') is None:
         reason += ' Comfort mode 2 of INT Sun2026 SET also needs its offset from the neutral SET (set_offset).'
     raise FormError(reason)

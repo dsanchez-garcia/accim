@@ -153,7 +153,8 @@ the object does to each model when it is created:
        4.2.8 of :doc:`4_detailed use`; as options), with the parameters of its trial and lock,
        ``changeover_temp_diff`` (K), ``changeover_lock_time`` and ``changeover_trial_time`` (minutes),
        ``changeover_trial_tolerance`` (K) and ``changeover_max_air_changes``, which are a ``ValueError`` in a
-       study without a simulation with 2, and
+       study without a simulation with 2; ``ventilation_control`` 4 (the automatic opening of the windows,
+       section 4.2.8.3; its combinations with ``mixed_mode_control`` 2 are dropped); and
        ``hvac_off_with_windows_open`` (1, neither heating nor cooling in a zone while its windows are open; 0,
        without it: section 4.2.9; as options). Since 2026-12-26, ``mixed_mode_control`` and
        ``hvac_off_with_windows_open`` with a value other than 0 are a ``ValueError``, when the parameters are

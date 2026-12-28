@@ -133,11 +133,13 @@ def program_lines(zone: str, mixed_mode: bool = False) -> List[str]:
     return lines + ['endif', f'set {flag} = 0']
 
 
-def ventilation_program_lines(zone: str) -> List[str]:
-    """The lines of the program ApplyHookVST_<zone> of mixed mode: with the ventilation controls 0 and 2, the
-    ventilation setpoint is the midpoint of the setpoints of the zone (those of the hook) plus its offset, if the hook
-    has given them in this timestep (see the module)."""
-    return [f'if {VENTILATION_FLAG_PREFIX}{zone} == 1', 'if (VentCtrl == 0) || (VentCtrl == 2)',
+def ventilation_program_lines(zone: str, automatic: bool = False) -> List[str]:
+    """The lines of the program ApplyHookVST_<zone> of mixed mode: with the ventilation controls 0 and 2 (and 4, if the
+    zone has it: ``automatic``, :mod:`accim.sim.ems.auto_opening`), the ventilation setpoint is the midpoint of the
+    setpoints of the zone (those of the hook) plus its offset, if the hook has given them in this timestep (see the
+    module)."""
+    controls = '(VentCtrl == 0) || (VentCtrl == 2)' + (' || (VentCtrl == 4)' if automatic else '')
+    return [f'if {VENTILATION_FLAG_PREFIX}{zone} == 1', f'if {controls}',
             'set VST = (roundedACST+roundedAHST)/2+VSToffset', 'endif', 'endif']
 
 
@@ -281,12 +283,14 @@ def set_hook_setpoints_code(idf, zones: Sequence[str]) -> None:
     :param zones: The zones, by their names in the EMS objects (``Block1_Zone1``...).
     :raises ValueError: If the program RunACCIS_<zone> of a zone does not run SetAST.
     """
+    from accim.sim.ems.auto_opening import zones_with_automatic_opening
     from accim.sim.ems.programs import add_program, set_program_lines
     from accim.sim.ems.setpoint_limits import _declared, _insert_run_line
 
     zones = list(zones)
     declared = _declared(idf)
     mixed_mode = idf.getobject('EnergyManagementSystem:Program', _VENTILATION_SETPOINT_PROGRAM) is not None
+    automatic = zones_with_automatic_opening(idf)
     for zone in zones:
         names = list(zone_variables(zone)) + ([f'{VENTILATION_FLAG_PREFIX}{zone}'] if mixed_mode else [])
         new = [name for name in names if name.upper() not in declared]
@@ -303,10 +307,11 @@ def set_hook_setpoints_code(idf, zones: Sequence[str]) -> None:
         if mixed_mode:
             name = f'{VENTILATION_PROGRAM_PREFIX}{zone}'
             existing = idf.getobject('EnergyManagementSystem:Program', name)
+            lines = ventilation_program_lines(zone, automatic=zone in automatic)
             if existing is None:
-                add_program(idf, name, ventilation_program_lines(zone))
+                add_program(idf, name, lines)
             else:
-                set_program_lines(existing, ventilation_program_lines(zone))
+                set_program_lines(existing, lines)
             _insert_run_line(idf, zone, f'{_RUN_PREFIX}{name}', f'{_RUN_PREFIX}{_VENTILATION_SETPOINT_PROGRAM}')
     all_zones = hook_zones(idf)
     init = idf.getobject('EnergyManagementSystem:Program', INIT_PROGRAM)

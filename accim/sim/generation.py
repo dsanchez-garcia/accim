@@ -22,7 +22,9 @@ from typing import Any, Dict, Iterator, List, Optional, Union
 import numpy as np
 
 from accim.sim.arguments import as_list, to_day_of_year
+from accim.sim.ems.auto_opening import AUTOMATIC_OPENING, CONTROLS, WRONG_CONTROL
 from accim.sim.ems.inputs import input_lines, input_programs, input_values
+from accim.sim.ems.mixed_mode_control import resulting_control
 from accim.sim.ems.programs import set_program_lines
 from accim.sim.ems.setast import has_setpoints
 from accim.sim.standards import COMFORT_STANDARDS, HOOK_COMFORT_STANDARDS
@@ -32,6 +34,8 @@ __all__ = ['Combination', 'GenerationArguments', 'OutputIdfs', 'check_combinatio
            'set_combination', 'valid_values', 'zone_arguments_errors', 'zone_input_arguments']
 
 Number = Union[int, float]
+#: The ventilation controls (``ventilation_control``) of mixed mode (HVACmode 2)
+VENTILATION_CONTROLS = (0, 1, 2, 3, AUTOMATIC_OPENING)
 _STATIC_MODES = (0.1, 0.2, 0.3, 0.4, 0.5, 1.1, 1.2, 1.3, 1.4, 1.5)
 #: The ventilation arguments of the zones with HVACmode 0 in the output IDFs, where ventilation is not used
 NO_VENTILATION = {'ventilation_control': 0, 'ventilation_setpoint_offset': 0, 'min_outdoor_temp_offset': 7,
@@ -216,7 +220,7 @@ def _ventilation(args: GenerationArguments, comfort_standard, category, comfort_
             continue
         for ventilation_control in args.ventilation_control:
             # Natural ventilation (HVACmode 1) only has the ventilation controls 0 and 1
-            if hvac_mode == 1 and ventilation_control in (2, 3):
+            if hvac_mode == 1 and ventilation_control in (2, 3, AUTOMATIC_OPENING):
                 continue
             for ventilation_setpoint_offset in args.ventilation_setpoint_offset:
                 for min_outdoor_temp_offset in args.min_outdoor_temp_offset:
@@ -323,11 +327,19 @@ def check_combinations(args: GenerationArguments, combos, setpoint_type: str = '
     :param args: The arguments.
     :param combos: Their combinations (:func:`combinations`).
     :param setpoint_type: 'pmv' for the setpoints based on the PMV, which have no comfort standard.
-    :raises ValueError: If the arguments give no output IDF.
+    :raises ValueError: If the arguments give no output IDF, or some with a ventilation control that does not exist, or
+        that the mode of ``mixed_mode_control`` does not have (that of the zones with their own arguments is looked at
+        with the rest of them, :func:`zone_arguments_errors`).
     """
     if setpoint_type == 'pmv':
         return
     combos = list(combos)
+    controls = {combination.ventilation_control for combination in combos} - {None}
+    unknown_controls = sorted(controls - set(VENTILATION_CONTROLS), key=str)
+    if unknown_controls:
+        raise ValueError(f'ventilation_control {unknown_controls} is not valid (valid: {list(VENTILATION_CONTROLS)}).')
+    if AUTOMATIC_OPENING in controls and args.mixed_mode_control not in CONTROLS:
+        raise ValueError(f'{WRONG_CONTROL}.')
     generated = {combination.comfort_standard for combination in combos}
     given = f'category={list(args.category)} and comfort_mode={list(args.comfort_mode)}'
     ventilation = _why_no_ventilation(args)
@@ -458,9 +470,11 @@ def zone_arguments_errors(arguments: Mapping[str, Any], mixed_mode: bool) -> Lis
     if hvac_mode not in (0, 1, 2) or (hvac_mode != 0 and not mixed_mode):
         valid = [0, 1, 2] if mixed_mode else [0]
         errors.append(f'hvac_mode {hvac_mode!r} is not valid with this script type (valid: {valid})')
-    elif arguments['ventilation_control'] not in ((0, 1) if hvac_mode == 1 else (0, 1, 2, 3)):
+    elif arguments['ventilation_control'] not in ((0, 1) if hvac_mode == 1 else VENTILATION_CONTROLS):
         errors.append(f"ventilation_control {arguments['ventilation_control']!r} is not valid with "
                       f"hvac_mode {hvac_mode}")
+    elif arguments['ventilation_control'] == AUTOMATIC_OPENING and resulting_control(arguments) not in CONTROLS:
+        errors.append(WRONG_CONTROL)
     return errors
 
 

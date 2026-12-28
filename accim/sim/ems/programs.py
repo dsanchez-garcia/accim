@@ -11,9 +11,10 @@ SetAST_Master and the subprograms of the comfort standard) and SetASTnoTol; Coun
 CountHoursNoApp_<zone> (the hour counters, with the setpoints of the timestep); in mixed mode, SetVST;
 ApplyAST_<zone>; and, in mixed mode, the programs of the windows of the zone (and then ApplyHVACoff_<zone>, in the
 zones with ``hvac_off_with_windows_open``, :mod:`accim.sim.ems.hvac_off`, and with ``mixed_mode_control``
-'trial_and_lock', and ApplyWindowRule_<zone> in those with 'rule', :mod:`accim.sim.ems.mixed_mode_control`). This is the
-order in which the programs of accim 0.x ran for all the zones at once, except that CountHours ran before SetAST, with
-the setpoints of the previous timestep.
+'trial_and_lock', and ApplyWindowRule_<zone> in those with 'rule', :mod:`accim.sim.ems.mixed_mode_control`; before them,
+SetAutoOpening_<zone> and ApplyAutoOpening_<zone> in the zones with ventilation control 4,
+:mod:`accim.sim.ems.auto_opening`). This is the order in which the programs of accim 0.x ran for all the zones at once,
+except that CountHours ran before SetAST, with the setpoints of the previous timestep.
 
 The programs that do not belong to a zone (SetAppLimits, ApplyCAT, SetComfTemp, SetAST, SetASTnoTol and SetVST) use
 the variables of the zone that is running (ComfStand, ACST...). Some of these variables keep their value from one
@@ -209,10 +210,13 @@ def _set_vst_registered_branches(idf, outdoor_metric: bool, comfort_standards: O
     if program is None:
         return
     lines = [str(value).strip() for value in program.fieldvalues[2:]]
+    # The condition of the automatic opening of the windows stays, if a zone has it (accim.sim.ems.auto_opening)
+    automatic = pl.VST_AT_THE_CENTRE_AUTOMATIC in lines
     present = pl.registered_standards_in(lines)
-    if lines not in (list(pl.set_vst_lines(False, present)), list(pl.set_vst_lines(True, present))):
+    if pl.with_automatic_opening(lines, False) not in (list(pl.set_vst_lines(False, present)),
+                                                       list(pl.set_vst_lines(True, present))):
         return
-    target = list(pl.set_vst_lines(outdoor_metric, comfort_standards))
+    target = pl.with_automatic_opening(pl.set_vst_lines(outdoor_metric, comfort_standards), automatic)
     if target != lines:
         set_program_lines(program, target)
 
