@@ -36,6 +36,62 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2026-12-28
+#### [done] The decisions of the author on mixed mode, the static setpoints, BRA Rupp and the VRF systems on models with HVAC systems (on the same branch; `1f483ee5`)
+- Context: the answers of the author, that evening, to the questions that were left in `TODO.md` (`notes/decisions.md`, the
+  first entry of that day). It closes five entries of `TODO.md`: what the figures and measurements of 2026-12-28 left,
+  BRA Rupp, the trial of the mixed mode of the setpoints based on the PMV, the two bugs of EnergyPlus (they are not
+  reported) and the VRF systems on models with HVAC systems.
+- Changes:
+  - **`'trial_and_lock'` and its five `changeover_...` are gone**: `accim/sim/ems/changeover.py`, its inputs, prompts,
+    parameters, fields of the interface, the two rules of `tools/mixed_mode_rules.py`, two golden files (`b25`, `b26`) and
+    its tests. A model that has it is a `ValueError` (`accim.sim.ems.previous_accis`).
+  - **The rule compares the same moment** (`accim/sim/ems/window_rule.py`): while the windows are open, the air of the
+    zone, which the EMS reads as it was at the end of the previous timestep, with the outdoor air of that timestep
+    (`OutTWith`). The rest of the rule does not change. Check 2 does the same.
+  - **The ventilation setpoint of the static setpoints** (`SET_VST` of `accim/sim/ems/program_lines.py`): with comfort
+    modes below 1 and ventilation controls 0, 2 and 4, the middle of the setpoints.
+  - **BRA Rupp** (`accim/sim/ems/setpoint_lines.py`): comfort mode 0 by category and season, and 21.5 °C with category 90
+    and comfort mode 1.
+  - **The mixed mode of the setpoints based on the PMV** (`accim/sim/pmv_mixed_mode.py`): `mixed_mode_control`, with the
+    lines of the rule of the ACCIS (`rule_lines()`, now for both) and the setpoints of the index as operative
+    temperatures. Its changeover is gone. `pmv_mixed_mode_control` in the parametric module, and a field in the
+    interface.
+  - **`accim/sim/hvac/zone_systems.py`** (new): `check_loops()` refuses the models whose zones are served by loops, and
+    `zone_systems()` gives the whole equipment of the zones, which `accim/sim/hvac/vrf.py` removes. The node lists of the
+    setpoint managers of the loops that stay are kept.
+  - **`docs/source/html_files/full_setpoint_table.html`**: 33 rows corrected after the code (one of BRA Rupp AC, and 32 of
+    MEX Oropeza, whose seasons or categories were swapped), and its image, `docs/source/images/full_table.png`, made again
+    from it: it differs from the one of before in those 33 rows only.
+- Files: 95 changed, 4 new and 5 deleted. Among the tests, `tests/core/test_zone_systems.py` and
+  `tests/core/test_setpoints_of_every_standard.py` (every comfort standard, category and comfort mode: the setpoints do not
+  cross, and they are those of the table).
+- Verification (EnergyPlus 25.1, on drive C):
+  - The rule, 38 years of the sample model: six climates with the hours of an office and ventilation controls 0 and 2,
+    `'default'` too; four climates always occupied; category I, a door between the zones, packaged terminal air
+    conditioners, a house, and the setpoints of the SET. No coil with load and a window open at once. 24 of 3,566 changes
+    took a zone above its cooling setpoint, by 0.39 K at most, for one or two timesteps (7 of 3,975, and 0.27 K, before).
+    The windows that closed opened again within the hour once in the year of Seville always occupied, and three times in
+    that of Tampa (487 in Seville before). `'default'` gives the results of before, with a difference of 0.
+  - The static setpoints, a year in Seville always occupied: the figures of section 4.1.2, and no occupied hour below the
+    heating setpoint with the rule.
+  - The setpoints based on the PMV, 57 years: the tables of section 4.8.3. No timestep with a window open and a
+    coil with load in the years with mixed mode, and none with a severe error. With the rule in one zone, four days in
+    EnergyPlus 9.4, 26.1 and 26.2: they end, and check 2 has no mismatch.
+  - The VRF systems on 94 examples of EnergyPlus 25.1 (those with occupants and conditioned zones and without air
+    loops), on their design days: 51 are refused (50 for their water loops and one for its refrigeration chillers), 33
+    end without severe errors, and the other ten are three whose own EMS or airflow objects name what goes (accim warns), five that do not end without accim there
+    either (Python plugins and hybrid models), one that eppy cannot write, and one whose warm-up does not converge.
+  - `check_loops()` takes 0.2 s in the largest hospital of the examples (6,876 objects), whose reading takes 29.
+  - The golden master: 29 of its 40 files change, compared line by line: `SetVST` (two lines) in the 24 with mixed mode
+    or natural ventilation, BRA Rupp in nine, the comparison of the rule in three, and the programs of the PMV in two.
+  - The whole suites, on a frozen copy with this code: without EnergyPlus, 2,650 passed and 262 skipped; the same tests
+    with it installed, 2,908 passed and 4 skipped; those that simulate with it, 686 passed and 2 skipped. None fails. The
+    first run without EnergyPlus found that `test_zone_systems.py` could not be loaded there, corrected since then. The
+    documentation builds with the 52 warnings of always.
+- Left (`TODO.md`): the independent review of this code, which had not finished when the author stopped the work of that
+  day; the two differences of the full table and the spreadsheet of the author; and the automatic opening for the
+  setpoints based on the PMV.
+
 #### [done] `ventilation_control=4`: the automatic opening of the windows in mixed mode (on the same branch; `bb78adf9`)
 - Context: the author asked for it that day, after figures of a year with permanent occupancy in which the ventilation
   cooled the zones too much in cold weather (`notes/decisions.md`).
@@ -62,7 +118,7 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
     `DesignDay`: EnergyPlus stopped with them.
 - Verification (EnergyPlus 25.1, on drive C):
   - A year of the sample model with permanent occupancy (EN 16798-1 category II) in Seville, London, Chicago and Tampa,
-    with both modes and ventilation controls 0 and 4: the table of section 4.2.8.3 of the detailed use. While the windows
+    with both modes and ventilation controls 0 and 4: the table of section 4.2.8.2 of the detailed use. While the windows
     were open a part, the zones were 0.04 to 0.07 K from their ventilation setpoint on average, 94 to 97 % of the time
     less than 0.2 K, and with the windows open 0.8 K below it at most, the first timestep of each opening included. With
     the rule, the HVAC system never cooled with less than 18 °C outdoors. At first it did so in 41 hours of the year in
@@ -79,7 +135,7 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
     end without severe errors, and check 2 has no mismatch. And two days of 16 cases in 25.1, 25.2, 26.1 and 26.2 (the
     sample model always occupied and with the hours of an office, the packaged terminal air conditioners and the house;
     the rule with ventilation controls 0, 2 and 4, `'default'` with 4, and `'trial_and_lock'` with 0): all of them end.
-  - The calculation of two timesteps by hand, from the outputs of EnergyPlus: the same opening (section 4.2.8.3).
+  - The calculation of two timesteps by hand, from the outputs of EnergyPlus: the same opening (section 4.2.8.2).
   - Check 2 in twelve of those years (Seville and London with both modes, Chicago and Tampa with `'rule'`, the door and
     the office with `'rule'`, the air conditioners and the house with both): no mismatch.
   - The golden master: 38 of the 40 files of before do not change; `b27` and `b29`, those of the rule, have the four lines

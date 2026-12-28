@@ -11,6 +11,50 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-28 — Mixed mode has two modes, and the rule compares the same moment; the static setpoints, BRA Rupp, the setpoints based on the PMV, and the VRF systems on models with HVAC systems
+
+- **Status**: **decided by the author** on 2026-12-28 (evening), on the questions that the work of that day and of the
+  days before had left in `TODO.md`. To the list of ten: "1. sí 2. qué es lo que cambiarías? 3. sí 4. no 5. hay que
+  mirar en el artículo [...] 6. no puedo usar default (VST) y rule? 7. no 8. no lo tengo claro 9. pendiente 10.
+  pendiente"; and to what Claude Code proposed for 2, 5, 6 and 8 with its reasons, "me parecen bien todas tus
+  recomendaciones". The choices of the second table are of Claude Code, provisional.
+- **Context**: figures of a year with permanent occupancy of each mode and ventilation control, and the measurements of
+  `ventilation_control=4` (the next entry). None of what changes in mixed mode was in a published version; the
+  ventilation setpoint of the static setpoints and those of BRA Rupp were.
+
+| | Decision of the author | Before |
+|---|---|---|
+| 1 | `mixed_mode_control` has two values, `'default'` and `'rule'`. The trial and lock and its five `changeover_...` go | Three. The author had asked to keep it on 2026-12-27; the rule uses less electricity in the six climates of section 4.2.8, and has no parameters |
+| 2 | While the windows are open, the rule compares the outdoor air of the previous timestep with the air of the zone, which is of the end of that timestep, instead of the outdoor air of now | The windows closed when the outdoor air reached the temperature that the zone had ten minutes before, and opened again within the hour: 126 and 361 times in a year in Seville. Now, none and one |
+| 3 | The ventilation setpoint of the static setpoints (comfort mode 0) is their middle, with ventilation controls 0, 2 and 4 | The comfort temperature of the adaptive model, above the cooling setpoint in 20 to 38 % of the year in Seville: no window opened then |
+| 4 | No minimum of 18 °C for the setpoints of the SET: section 4.9.3 recommends `ventilation_control=4` | The same |
+| 5 | BRA Rupp NV and AC (15 and 16): comfort mode 0 has the static setpoints of the article of accim of 2024 (its Table 4), by category and season; and category 90 with comfort mode 1, 21.5 °C as the heating setpoint of the cold season | 25 and 20 °C in comfort mode 0, and 23 °C for both setpoints there, which crossed with the tolerance |
+| 6 | The mixed mode of the setpoints based on the PMV (`apply_apmv_setpoints()`...) has `mixed_mode_control`, with the two modes of the ACCIS, and loses its own changeover | A changeover of its own, tried at the cooling setpoint |
+| 7 | The two bugs of EnergyPlus found on 2026-12-26 are not reported | A question |
+| 8 | The VRF systems of accim on a model whose zones are served by loops: a `ValueError` before anything changes. The equipment of the zones goes whole, with its fans and coils | EnergyPlus stopped, or gave severe errors, with what accim left |
+| 9, 10 | The setpoints of the SET without the ACCIS, the table of the setpoints and the notebook of the SET: pending | The same |
+
+| Choice | Why | To change it |
+|---|---|---|
+| The condition of the static setpoints in `SetVST` is `ComfMod < 1`, in every output IDF in mixed mode or in natural ventilation | The static comfort modes are 0 and, in comfort standards 13 and 14, 0.1 to 0.5. It is two lines, and `modify_accis` can change the comfort mode afterwards | `accim.sim.ems.program_lines.SET_VST` |
+| The season of BRA Rupp changes at 20 °C of the outdoor metric of its comfort standard (PMOT) | The article says 20 °C, and the code of accim 0.7.x, which had these setpoints, compares PMOT with it | `accim.sim.ems.setpoint_lines` |
+| The full table of the setpoints (`full_setpoint_table.html`) was corrected after the code in 33 rows; two differences stay, for the author ([[../TODO.md]]) | But for the one of BRA Rupp, the code of those rows is that of accim 0.7.6, and the table had their categories or their seasons swapped | The file |
+| The rule of the setpoints based on the PMV turns the setpoints of the index into operative temperatures, with the growth of the index that the thermostat of the zone works with | EnergyPlus calculates it in every timestep for the occupants of the zone; a fixed one would be wrong with other clothes or activities | `accim.sim.pmv_mixed_mode._rule_lines` |
+| A model with loops is refused if they serve what goes: every `AirLoopHVAC`, and the `PlantLoop` and `CondenserLoop` with a component of the zones. The loops of the domestic hot water stay | They may serve something else, so accim cannot take them away, and cut they stop EnergyPlus | `accim.sim.hvac.zone_systems.check_loops` |
+| The heat pump water heaters and the refrigeration chiller sets of a zone are refused too | They are equipment of the zone and part of a system that serves something else | `accim.sim.hvac.zone_systems` |
+| The faults (`FaultModel:*`) of what goes go with it | EnergyPlus stops with a fault without its coil or its fan | `accim.sim.hvac.zone_systems.zone_systems` |
+
+- **Alternatives considered**: for 2, the comparison of ventilation control 4 (whether the air of the zone *would be*
+  warmer than the outdoor air), which needs the flow of the windows; for 8, that the whole HVAC system goes with its loops
+  but for what serves something else, which accim would have to tell apart. For 6, only `'default'`: the author asked for
+  both.
+- **Consequences**: a model with the trial and lock is a `ValueError` that says what to use. In a year with permanent
+  occupancy in Seville, London, Chicago and Tampa and ventilation control 0, the rule uses 0 to 0.7 % less electricity
+  than before the change, with 6 to 38 % fewer openings. In a year in Seville with static setpoints and the rule, 10 and
+  12 % less (ASHRAE 55 and EN 16798-1). With the setpoints based on the PMV, the rule avoids the hours below the heating
+  setpoint of `'default'`, but with −0.5 and 0.5 it opens the windows little, or never in the cold climates, and uses up
+  to 17 % more electricity there (section 4.8.3).
+
 ## 2026-12-28 — `ventilation_control=4`: the windows of mixed mode open as much as the zone needs to stay at its ventilation setpoint
 
 - **Status**: **asked by the author** on 2026-12-28, after seeing figures of a year with permanent occupancy: "¿habría
@@ -53,13 +97,15 @@ template]] to add a new entry.
 
 - **Consequences**: the results of the models without it do not change. In four climates, less electricity than with
   ventilation control 0 in all the cases tried with `'default'` (10 to 58 %) and with `'rule'` (0.5 to 20 %), and from
-  six tenths to a fifteenth of the openings (section 4.2.8.3 of the detailed use). In a year of the house, 0.2 % more with
+  six tenths to a fifteenth of the openings (section 4.2.8.2 of the detailed use). In a year of the house, 0.2 % more with
   `'default'` and 17 % less with `'rule'`; and with the setpoints of the SET in Seville, 2 % less and 0.5 % more, but
   no hour below 18 °C. Which modes stay, and whether the rule of ventilation controls 0 to 3 gets the same comparison
   with the outdoor air, are questions for the author ([[../TODO.md]]).
 
 ## 2026-12-27 — Mixed mode has three modes: that of always, a rule that compares temperatures, and the trial and lock, tried at the ventilation setpoint
 
+- **Superseded in part on 2026-12-28** by the author: the trial and lock goes, and the rule compares the outdoor air
+  and the zone of the same moment while the windows are open ([[#2026-12-28 — Mixed mode has two modes, and the rule compares the same moment; the static setpoints, BRA Rupp, the setpoints based on the PMV, and the VRF systems on models with HVAC systems|the record of that day]]).
 - **Status**: **decided by the author** on 2026-12-27, in the session that studied the mixed mode in a year of Seville:
   "sí, pon la regla en el modo mejorado y corrige los errores; no obstante, no quiero que elimines el modo de '2 K de
   diferencia, la prueba, el bloqueo y el límite de renovaciones', aunque quiero que sea claramente diferenciado; creo que
@@ -355,6 +401,8 @@ template]] to add a new entry.
 
 ## 2026-12-24 — Mixed mode of the setpoints based on the PMV (the aPMV, the ePMV and the PMV), with its changeover: the choices of the implementation
 
+- **Superseded in part on 2026-12-28** by the author: its changeover goes, and it has the two modes of
+  `mixed_mode_control` ([[#2026-12-28 — Mixed mode has two modes, and the rule compares the same moment; the static setpoints, BRA Rupp, the setpoints based on the PMV, and the VRF systems on models with HVAC systems|the record of that day]]).
 - **Status**: asked by the author on 2026-12-24, of the two tasks of `TODO.md` that the entry below left: "Haz las
   tareas del todo sobre el modo mixto con consignas adaptativas y apmv setpoints; mantén el funcionamiento actual, y
   añade el funcionamiento del todo". So choice 1 is of the author (an option, the present behaviour kept), and the
@@ -570,6 +618,7 @@ template]] to add a new entry.
 
 ## 2026-12-23 — The changeover from the cooling to the windows in mixed mode, in the package: the choices of the implementation
 
+- **Superseded on 2026-12-28** by the author: the changeover goes ([[#2026-12-28 — Mixed mode has two modes, and the rule compares the same moment; the static setpoints, BRA Rupp, the setpoints based on the PMV, and the VRF systems on models with HVAC systems|the record of that day]]).
 - **Status**: asked by the author on 2026-12-23 ("Perdona, sí, implementalo"), who had decided that day that the
   changeover is a new option of mixed mode, that its lock is an option whose length the user gives, and that the
   difference between the temperatures is the user's too (the statuses of the entry of mixed mode of `TODO.md` that

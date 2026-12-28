@@ -5608,6 +5608,9 @@ con la API dentro del proceso de pytest; corregido). La documentación compila c
 
 ## 106. El relevo de la refrigeración a las ventanas en modo mixto (`changeover_temp_diff`)
 
+> Ya no existe: desde el 28 de diciembre, su lugar es el de `mixed_mode_control='rule'` (secciones 117 y 119). Ninguna
+> versión publicada lo tuvo.
+
 El autor lo pidió el 23 de diciembre, tras comparar reglas en un año en Sevilla (sección anterior del DEVLOG de ese
 día y `tools/mixed_mode_rules.py`). Las elecciones de la implementación son de Claude Code y están en
 `notes/decisions.md`, provisionales.
@@ -5818,6 +5821,9 @@ de referencia nuevos, `b27` y `b28`; ninguno de los que había cambia. La suite 
 el jar del generador de climas futuros) y 2 fallan, también sin este cambio, porque esperan lo que hace Windows.
 
 ## 110. Modo mixto con las consignas basadas en el PMV (aPMV, ePMV y PMV), con su relevo (`mixed_mode`)
+
+> El relevo de este modo mixto ya no existe: desde el 28 de diciembre tiene `mixed_mode_control`, con `'default'` y
+> `'rule'` (sección 119).
 
 Son las dos tareas que la sección 109 dejó en `TODO.md`. El autor las pidió el 24 de diciembre: «Haz las tareas del
 todo sobre el modo mixto con consignas adaptativas y apmv setpoints; mantén el funcionamiento actual, y añade el
@@ -6318,6 +6324,9 @@ avisos de siempre. Del *golden master* cambian cuatro ficheros (`s07`, `s08`, `s
 
 ## 117. El modo mixto tiene tres modos (`mixed_mode_control`), y dos errores corregidos en el de siempre
 
+> Desde el 28 de diciembre son dos: `'trial_and_lock'` y sus cinco `changeover_...` ya no existen (sección 119). Lo que
+> sigue es lo que se hizo el 27.
+
 Decidido por el autor el 27 de diciembre, tras ver un año del modelo de ejemplo en Sevilla: la regla nueva pasa a ser el
 modo mejorado, la prueba con bloqueo se conserva, claramente separada y hecha sobre el VST, y se corrigen los dos errores
 encontrados en el modo por defecto.
@@ -6372,6 +6381,9 @@ de Sevilla conserva sus cifras.
 2.624 pasan y 264 se omiten. La documentación se genera con los 52 avisos de siempre.
 
 ## 118. Las ventanas se abren lo que la zona necesita (`ventilation_control=4`)
+
+> Las cifras de `'rule'` con el control 0 son de antes de la sección 119, que las cambia poco, y `'trial_and_lock'` ya no
+> existe.
 
 Pedido por el autor el 28 de diciembre, al ver que en días frescos la ventilación enfriaba las zonas de más: «¿habría
 forma de automatizar el % de apertura de la ventana para evitar ese exceso de frío?».
@@ -6440,3 +6452,74 @@ módulo paramétrico descarta la ventilación natural (`hvac_mode` 1) con los co
 medianoche («'OPTNEXT' … has not been initialized»), porque simula unos timesteps antes del primer día, cuando los programas
 de la regla aún no tenían sus valores iniciales. Ahora se los dan ellos mismos: cuatro líneas más en los IDF con `'rule'`, con
 los mismos resultados. Lo encontró la revisión independiente (7.27 de `notes/code-review-2026-12-22.md`).
+
+## 119. El modo mixto tiene dos modos, y otras decisiones del autor del 28 de diciembre
+
+El autor respondió ese día a las preguntas que quedaban abiertas (`notes/decisions.md`, la primera entrada de ese día).
+Esto es lo que cambia en el código.
+
+**1. `'trial_and_lock'` desaparece**, con sus cinco argumentos `changeover_...` y el módulo `accim/sim/ems/changeover.py`.
+`mixed_mode_control` tiene dos valores: `'default'` y `'rule'`. Ninguna versión publicada tuvo el tercero. Un modelo que lo
+tenga es un `ValueError` que dice qué usar.
+
+**2. `'rule'` compara temperaturas del mismo momento.** Las ventanas se cerraban en cuanto el aire exterior de ahora llegaba
+a la temperatura que tenía el aire de la zona al acabar el paso anterior, que con las ventanas abiertas es casi la misma, y
+volvían a abrirse antes de una hora. Ahora, con las ventanas abiertas, se compara con el aire exterior de ese mismo paso
+anterior. En un año de Sevilla con ocupación permanente y control de ventilación 0, las aperturas de menos de una hora
+después de cerrar pasan de 126 y 361 a 0 y 1.
+
+| Ocupación permanente, control 0 | Electricidad (kWh) | Aperturas de las dos zonas |
+|---|---|---|
+| Sevilla | 7.725 → 7.693 | 2.351 → 1.872 |
+| Londres | 3.753 → 3.753 | 1.072 → 1.008 |
+| Chicago | 5.848 → 5.809 | 2.041 → 1.262 |
+| Tampa | 7.677 → 7.634 | 3.883 → 2.620 |
+
+En seis climas con horario de oficina, 24 de los 3.566 cambios de la batería a las ventanas pasan la consigna de
+refrigeración, 0,39 K como mucho y durante uno o dos pasos de diez minutos (antes, 7 de 3.975 y 0,27 K).
+
+**3. La consigna de ventilación (VST) de las consignas estáticas** (`comfort_mode` 0, con los controles 0, 2 y 4) es el
+punto medio de las dos consignas. Antes era la temperatura de confort del modelo adaptativo, que no tiene que ver con ellas:
+en Sevilla estaba por encima de la consigna de refrigeración el 38 % del año con EN 16798-1 (categoría II) y el 20 % con
+ASHRAE 55 (80 %), y entonces no se abría ninguna ventana. Con `'rule'`, la electricidad pasa de 13.437 a 11.770 kWh y de
+11.303 a 10.153 kWh; con `'default'`, cambia un 1 %.
+
+**4. Las consignas estáticas de BRA Rupp** (normas 15 y 16) son las del artículo de accim de 2024 (su tabla 4), que son las
+que tenía accim hasta la 0.7.7:
+
+| Categoría | Invierno, refrigeración y calefacción (°C) | Verano (°C) |
+|---|---|---|
+| 80 | 23,5 y 21 | 25,5 y 22,5 |
+| 90 | 23 y 21,5 | 25 y 23 |
+
+En `comfort_mode` 0 eran 25 y 20 °C desde la versión 0.8.0. Y en `comfort_mode` 1, la categoría 90 tenía 23 °C en las dos
+consignas por debajo del límite inferior, así que con la tolerancia se cruzaban.
+
+**5. El modo mixto de las consignas basadas en el PMV** (`apply_apmv_setpoints()`, `apply_epmv_setpoints()` y
+`apply_pmv_setpoints()` con `mixed_mode=True`) tiene `mixed_mode_control`, con `'default'` y `'rule'`, y pierde su relevo.
+Como la regla compara temperaturas y estas consignas son valores de un índice, el EMS las convierte en temperaturas
+operativas en cada timestep, con lo que el índice crece por cada kelvin según el termostato de la zona. Con −0,5 y 0,5, las
+consignas distan solo 2-3 K entre sí y los dos modos abren poco las ventanas. `'rule'` evita casi todas las horas por debajo
+de la consigna de calefacción que deja `'default'` (en Londres, de 280 a unas 10 en cada zona), pero en los climas fríos no
+llega a abrirlas y gasta hasta un 17 % más. Con −0,7 y 0,7 las abre 455 y 466 horas al año en Sevilla, con un 5 % menos de
+electricidad que `'default'`. La sección 4.8.3 de la documentación tiene nueve climas.
+
+**6. Los sistemas VRF en modelos que ya tienen climatización** (`accim/sim/hvac/zone_systems.py`, nuevo). Si sus zonas
+están servidas por circuitos de aire o de agua, `vrf_ac`, `vrf_mm` y `add_vrf_system()` se paran antes de cambiar nada, con un
+mensaje que los nombra; `AddAccis` deja fuera ese modelo con un aviso. Si solo hay equipos de zona, se quitan enteros, con
+sus ventiladores, baterías y cajas de mezcla; antes quedaban restos, y EnergyPlus daba de 3 a 25 errores graves. Los
+circuitos del agua caliente sanitaria se conservan. De los 94 ejemplos de EnergyPlus 25.1 que se probaron, 51 se rechazan,
+33 terminan sin errores graves y los otros diez son casos aparte: tres cuyos objetos propios nombran lo que se quita (accim
+avisa), cinco que tampoco terminan sin accim, uno que eppy no puede escribir y uno cuyo precalentamiento no converge.
+
+**7. La tabla completa de consignas** de la documentación (`full_setpoint_table.html`) se comparó con el código en todas las
+normas, categorías y modos, y se corrigieron 33 filas (una de BRA Rupp y las demás de MEX Oropeza). La imagen
+`full_table.png` se ha vuelto a generar a partir de ese archivo. La hoja de cálculo del autor necesita los mismos cambios.
+
+**Pruebas nuevas**: `test_zone_systems.py` y `test_setpoints_of_every_standard.py`, que comprueba en todas las normas,
+categorías y modos que las consignas no se cruzan y que son las de la tabla. Cambian 29 de los 40 archivos de la
+referencia, comprobados línea a línea, y se quitan los dos del relevo.
+
+**Verificación.** Las pruebas completas, en una copia congelada con este código: sin EnergyPlus, 2.650 superadas y 262
+omitidas; las mismas con él instalado, 2.908 y 4; y las que simulan con él, 686 y 2. Ninguna falla. La documentación compila
+con sus 52 avisos de siempre.

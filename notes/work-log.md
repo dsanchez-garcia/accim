@@ -15,6 +15,22 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-28 — The decisions of the author on mixed mode, the static setpoints, BRA Rupp and the VRF systems on models with HVAC systems (same branch; `1f483ee5`)
+
+- **Objective**: the code, the tests and the documentation of what the author answered that evening to the ten questions
+  that were left.
+- **Affected files**: 95 changed, 4 new and 5 deleted (`accim/sim/ems/changeover.py`, its tests and its golden files);
+  `window_rule.py`, `program_lines.py`, `setpoint_lines.py` and `previous_accis.py` of `accim/sim/ems`; `accim/sim/pmv_mixed_mode.py`; `accim/sim/hvac/vrf.py`
+  and `zone_systems.py` (new); the parametric module, the interface and check 2; 29 golden files; sections 4.1.2, 4.1.5
+  (new), 4.2, 4.2.8, 4.8.3 and 4.9.3 of the detailed use, the full table of the setpoints and the migration guide.
+- **Finding or decision**: [[decisions.md#2026-12-28 — Mixed mode has two modes, and the rule compares the same moment; the
+  static setpoints, BRA Rupp, the setpoints based on the PMV, and the VRF systems on models with HVAC systems|the decision
+  record]]. Found on the way: 32 rows of MEX Oropeza of the full table were swapped; and with the setpoints based on the
+  PMV and a narrow band, the rule opens the windows little or never.
+- **Validation**: in [[../DEVLOG.md]], the first entry of this day.
+- **Next step**: committed when the author asked for it. Its independent review had not finished: it goes on the next day.
+  Two new questions for the author in [[../TODO.md]].
+
 ## 2026-12-28 — `ventilation_control=4`: the automatic opening of the windows in mixed mode (same branch; `bb78adf9`)
 
 - **Objective**: what the author asked for that day, after looking at the figures of the modes with permanent occupancy:
@@ -22,7 +38,7 @@ existing tracking files — it does not replace them (see
 - **Affected files**: `accim/sim/ems/auto_opening.py` (new), `window_rule.py`, `mixed_mode_control.py` and six more of
   `accim/sim/ems`; `accis.py`, `generation.py` and `prompts.py`; `accim/utils/verification.py`; the parametric module; the
   interface; two golden files new and two written again; `tests/core/test_auto_opening.py` (new) and ten more test files;
-  sections 4.1.2, 4.2.8, 4.2.8.3 (new), 4.2.9 and 4.6.1 of the detailed use, and the migration guide.
+  sections 4.1.2, 4.2.8, 4.2.8.2 (new), 4.2.9 and 4.6.1 of the detailed use, and the migration guide.
 - **Finding or decision**: [[decisions.md#2026-12-28 — `ventilation_control=4`: the windows of mixed mode open as much as
   the zone needs to stay at its ventilation setpoint|the decision record]].
 - **Review**: one independent review, whose finding of weight changed how the flow of the windows is remembered while they

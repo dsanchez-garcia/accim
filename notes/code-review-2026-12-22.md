@@ -1566,13 +1566,13 @@ and weeks in Seville, and in EnergyPlus 9.4 to 26.2. Six findings, all reproduce
 - **Check 2 takes the two heats of the opening from the outputs of the EMS (L)**, so it sees an opening that is not
   their quotient, but not heats that are wrong. *Documented* (section 4.6.1). An error in the heats shows in the
   simulations of `test_auto_opening.py`, where the zones have to stay at their ventilation setpoint; and the example of
-  section 4.2.8.3 is calculated by hand from the outputs of EnergyPlus.
+  section 4.2.8.2 is calculated by hand from the outputs of EnergyPlus.
 - **Found right**: the 37 output IDFs of 11 configurations without ventilation control 4, the same as before by the
   byte; the lists of `ventilation_control` that mix it with others; `AddAccis` on its own output IDFs; all the
   transitions of `modify_accis` to and from 4, by zone and in any order; the zones and the models without windows; the
   hook of the SET; comfort standards 0, 4, 5, 6, 9 and 23, offsets of the ventilation setpoint of ±4 K, 2 and 60
   timesteps per hour, `hvac_off_with_windows_open` and `ex_mm`; and the parametric module.
-- **After the fixes**: the years of the table of section 4.2.8.3, simulated again: with the windows open, the zones 0.8 K
+- **After the fixes**: the years of the table of section 4.2.8.2, simulated again: with the windows open, the zones 0.8 K
   below their ventilation setpoint at most in the four climates, and 1.6 K, once, in the house. 14 periods of ten days
   that begin in a calm: the first timestep of an opening, 0.8 K below at most. In 25.1, 25.2, 26.1 and 26.2, 16 cases of
   two days with zones occupied at midnight and with those of an office: all of them end. Check 2, no mismatch in twelve
