@@ -6609,5 +6609,251 @@ daba el mismo valor a las tres medias; ahora da uno distinto a cada una. El cód
 casi todo lo que quedó sin verificar el 22 de diciembre. Las rectas coinciden, y casi todas las bandas y los límites. Lo que
 más pesa de lo que no coincide es la temperatura exterior: siete normas (JPN Rijal, CHN Yang, las dos australianas, las dos
 brasileñas y la chilena) usan en accim la media de los 30 días anteriores, y en su artículo, una que da más peso a los
-últimos días. No se ha cambiado nada, porque cambiaría sus resultados: es una pregunta para el autor, con las demás
-diferencias, en `TODO.md`.
+últimos días. No se cambió nada entonces, porque cambia sus resultados: el autor lo decidió ese mismo día (sección 123).
+
+## 123. Las normas de confort, con la temperatura exterior, los límites y las horas de sus artículos
+
+El autor aceptó lo propuesto para las diferencias entre las normas de accim y sus fuentes. **Cambia los resultados de 3 a 8,
+13 a 16, 18, 20 y 21**, cuyas consignas serán otras que las de accim 1.1.0. Cuánto cambian en un año de tres climas está en la
+sección 4.2 de la documentación detallada, y lo que tenía y tiene cada norma, en `notes/comfort-standards-check-2026-12-22.md`.
+
+**1. La media de la temperatura exterior.** Todas las citadas aquí usaban la media de los 30 días anteriores de ASHRAE 55 (PMOT).
+
+| Normas | Ahora |
+| :--- | :--- |
+| JPN Rijal (3) | media exponencial con α = 0,8: la RMOT de EnergyPlus o, si se da el archivo climático (`epw`), la que calcula el EMS |
+| CHN GBT50785 (4 y 5), CHN Yang (6), AUS DeDear (14) y CHL Perez-Fargallo (21) | media ponderada de los 7 días anteriores |
+| AUS Williamson (13) | media exponencial con α = 0,65 |
+| BRA Rupp NV y AC (15 y 16) | media exponencial con α = 0,6 |
+
+EnergyPlus no calcula esas medias, así que lo hace el EMS, como ya hacía con IND IMAC R 7DRM (9). Conviene dar el archivo
+climático (`epw`) a `AddAccis` y a `modify_accis`: sin él, la media empieza con la de 30 días, y accim avisa. El artículo de 14
+no da su α: accim usa los pesos de EN 15251, los del estudio de caso del autor, y queda para que el autor lo confirme.
+
+**2. CHN GBT50785 Cold y HotMild (4 y 5).** De 18 a 28 °C (categoría I) y de 16 a 30 °C (categoría II) son en la norma
+temperaturas interiores, y accim las comparaba con la exterior, de modo que las consignas se salían de la norma: en Sevilla,
+la de refrigeración de 4 en categoría I iba de 25,9 a 33,6 °C. Ahora las dos consignas se quedan dentro de esas temperaturas,
+con 2 K al menos entre ellas, sea cual sea la temperatura exterior. Por eso, con frío, la consigna de refrigeración es de 20 °C
+(I) o de 18 °C (II): es el límite superior que da la norma para los edificios sin calefacción ni refrigeración en uso, y una zona
+con sol o cargas internas puede pedir refrigeración en invierno. La documentación lo advierte.
+
+**3. Límites, horas y categorías.** El modelo adaptativo de CHL Perez-Fargallo (21) se aplica hasta 12 °C, y no hasta 20 °C: con
+calor sus consignas bajan hasta 5,4 K. El verano de MEX Oropeza DryTropic y HumTropic (18 y 20) empieza en 22 °C (era 23) y
+llega a 40 °C (era 45). La consigna estática de calefacción de AUS Williamson y DeDear (13 y 14) es la del día hasta medianoche, y
+no hasta mediodía. Las de IND IMAC C NV y MM (7 y 8) con categoría 85, en el modo de confort 2, son las de la tabla de la
+documentación, entre las de 80 y 90.
+
+**4. IND Dhaka (11) tiene el modo de confort 0**, con las consignas estáticas del código indio, que la tabla ya le daba.
+
+**5. Los modelos de accim 1.0 y 1.1 no cambian.** `modify_accis` conserva el código de sus normas, y con él sus resultados,
+salvo que una zona pase a una norma cuyo código no tiene el modelo: entonces se escribe el de todas con esta versión, y un
+aviso dice a qué normas les cambian las consignas.
+
+## 124. Las zonas que su climatización no puede enfriar, en modo mixto (`ex_mm`)
+
+Era la pregunta para el autor del punto 120, y aceptó la opción a. En las zonas cuyos equipos solo calientan (radiadores,
+convectores, aerotermos...) o que no tienen ninguno, las ventanas se abren también por encima de la consigna de
+refrigeración, y siguen abiertas, mientras el aire exterior esté más fresco que la zona. Y solo la calefacción cuenta como
+climatización encendida, no la refrigeración que pide el termostato y que nadie da. Vale para `'default'` y `'rule'` y para
+todos los controles de ventilación. Lo demás sigue igual: ocupación, viento, temperatura exterior mínima, consigna de
+ventilación, días de diseño con las ventanas cerradas y, en `'rule'`, la condición de que la zona no se quede fría.
+
+**Resultados.** Un año del modelo de prueba con radiadores eléctricos (EN 16798-1, categoría II), antes → ahora, en sus dos
+zonas. Las horas son las ocupadas (3.120 por zona) con más de 1 K por encima de la consigna de refrigeración:
+
+| Clima | `mixed_mode_control` | Control | Horas, zona 1 | Horas, zona 2 | Máxima (°C) |
+|---|---|---|---|---|---|
+| Sevilla | `'default'` | 0 | 2.791 → 2.065 | 2.820 → 2.005 | 59,8 → 50,0 |
+| | `'default'` | 4 | 2.722 → 2.072 | 2.834 → 2.004 | 59,8 → 50,0 |
+| | `'rule'` | 0 | 3.006 → 2.260 | 3.037 → 2.268 | 59,8 → 50,0 |
+| | `'rule'` | 4 | 2.626 → 2.072 | 2.678 → 2.004 | 59,8 → 50,0 |
+| San Francisco | `'default'` | 0 | 2.260 → 1.180 | 2.589 → 606 | 46,5 → 35,4 |
+| | `'rule'` | 4 | 2.186 → 1.192 | 2.419 → 607 | 46,5 → 35,4 |
+| Chicago | `'default'` | 0 | 1.593 → 1.146 | 1.595 → 1.120 | 52,1 → 41,8 |
+| | `'rule'` | 4 | 1.500 → 1.149 | 1.452 → 1.121 | 52,1 → 41,8 |
+
+Las horas que quedan son aquellas en que las ventanas abiertas no bastan para sacar todo el calor de estas zonas. En ese año
+las ventanas apenas las enfrían de más: las horas a más de 0,5 K por debajo de la consigna de calefacción son las mismas con
+el control 4, y con el 0 suben como mucho en 2 (Chicago, con un 1,1 % más de calefacción). Con el control 1 no es así: abre
+desde la consigna de calefacción, como en todas las zonas, y en primavera las enfría. Suben en 10 en el año (Chicago, con un
+2,2 % más de calefacción), y en dos semanas de abril, de 0,3 a 6,0 horas en una zona y de 0,3 a 0,8 en la otra, de 120.
+
+**Qué zonas son.** Lo dice una función nueva, `accim.sim.hvac.existing.zones_without_cooling()`, a partir de las listas de
+equipos del modelo. Solo cuenta lo que con seguridad no puede enfriar; todo lo demás, y lo que accim no conoce, se trata
+como siempre. Una zona con el equipo de cargas ideales de apoyo (`existing_hvac_ideal_loads_backup=True`) sí puede
+enfriarse. También la que algo enfría sin estar en su lista: un objeto `HVACTemplate` (salvo el de solo radiadores,
+`BaseboardHeat`, sin aire exterior tratado), una torre de enfriamiento evaporativo, un tubo enterrado, el plénum de un
+climatizador, un grupo de losas ventiladas o un sistema radiante de otra zona que enfría alguna de sus superficies. Y la que
+tiene termostato pero no equipos: EnergyPlus se para con ella, así que sus equipos llegan después. La lista de lo que puede
+enfriar así sale de los ficheros IDD de EnergyPlus, no de memoria, y una prueba avisa si una versión nueva trae otro objeto.
+
+**Qué cambia en los modelos.** Solo los programas del EMS de esas zonas. Los modelos cuyas zonas pueden enfriarse todas, y
+los de `vrf_mm`, salen idénticos: de los 40 archivos de la referencia cambia uno, el de los radiadores
+(`b08_ex_mm_radiators`). Los modelos hechos antes conservan sus programas, también si se cambian con `modify_accis()` o con el
+módulo paramétrico, y pasan la comprobación 2 como están, con una nota en el resumen que dice qué zonas tienen programas que
+no son los de sus equipos. Para tener los nuevos hay que generar los IDF otra vez, o añadir el ACCIS de nuevo.
+
+**Las consignas basadas en el PMV** (`mixed_mode=True`) tenían el mismo problema y tienen la misma solución. En Sevilla, con
+−0,7 y 0,7 y `'default'`, las horas ocupadas con el PMV por encima de 1 bajan de 2.996 y 3.023 a 2.660 y 2.686. Estas zonas
+pueden estar a 40 o 50 °C, muy lejos de sus consignas, y eso pedía dos cosas más en sus programas. La fórmula del aPMV cambia
+de signo con un PMV por encima de −1/λ (3,4 en la temporada de calefacción, con el λ por defecto; unos 35 °C en el modelo de
+prueba): una zona muy caliente tenía el índice de una muy fría, y sus ventanas seguían cerradas. El programa lo lee ahora con
+el signo contrario; la salida `aPMV_<zona>` sigue dando lo que da la fórmula. Y con `'rule'`, la consigna de calefacción como
+temperatura operativa es la del termostato, porque la recta que usan las demás zonas no vale tan lejos de las consignas. Con
+el aPMV y sus consignas por defecto, en un año en Sevilla, las ventanas de las dos zonas pasan de estar abiertas 27 y 32
+horas ocupadas a 3.067 y 3.089 con `'default'`, y de ninguna a 2.391 y 2.387 con `'rule'`. En las zonas que sí se enfrían no
+cambia nada.
+
+**Lo que queda.** Con `'rule'` y los controles 0 a 3, las ventanas siguen cerradas algunas horas ocupadas en que estas zonas
+pasan de la consigna de refrigeración y hace frío fuera (con el 0 y el 2, de 110 a 263 al año, según el clima): es la
+condición 4 de la regla, que no mira cuánto aire necesita la zona. Y con los controles 0 y 1, `'default'` abre y cierra las
+ventanas muchas veces cuando hace frío, como en las demás zonas. Con el control 4 no pasa ninguna de las dos cosas.
+
+**La comprobación 2 con `'rule'`.** De paso se corrigió un fallo anterior a este cambio, en todas las zonas y también con las
+consignas basadas en el PMV: con los controles 0 a 3, una zona cuyas ventanas no se abrían nunca pasaba la comprobación
+aunque su regla decidiera abrirlas, porque hasta la primera apertura no se miraban los pasos que dependen de lo que la regla
+midió en los días de calentamiento. Ahora se comparan con la decisión que da el propio EMS (`Window Decision_<zona>`).
+
+**Verificación.** Un año del modelo de prueba en tres climas, con cada modo y control, antes y después: 48 simulaciones, sin
+errores graves. La comprobación 2, sin diferencias en 84 simulaciones de cuatro semanas con los programas nuevos ni en las
+mismas 84 con los de antes. Con la apertura automática (`ventilation_control=4`) y el aPMV, un año en Sevilla: las ventanas
+están abiertas en todas las horas por encima de la consigna de refrigeración con el aire exterior más fresco, y la máxima
+baja a 50,0 °C. De los archivos de la referencia solo
+cambia `b08_ex_mm_radiators`. Las pruebas nuevas son 45. Una revisión independiente encontró, antes de integrarlo, seis
+puntos, ya corregidos; el más importante, que las zonas con objetos `HVACTemplate` se tomaban por zonas sin equipos.
+
+## 125. Las revisiones en paralelo: lo que nadie había leído del paquete
+
+El registro de la revisión del 22 de diciembre dice qué partes de accim no se habían leído. Se repartieron entre varios agentes,
+cada uno en su copia y con experimentos, y todos sus cambios se leyeron antes de juntarlos. Los hallazgos están en
+`notes/code-review-2026-12-22.md` (7.30 a 7.37), y lo que cambia para quien usa accim, en `CHANGELOG.md`. Lo que más importa:
+
+**1. Figuras y números que estaban mal sin avisar.** Si se han hecho con una versión anterior, hay que repetirlos (la guía de
+migración los lista):
+
+- **Tablas horarias del módulo paramétrico** (`get_hourly_df()`, y las diarias, mensuales y del periodo, que salen de ellas): cada
+  fila del CSV se tomaba por una hora. Con salidas por timestep, cuatro días de enero llegaban hasta el 22 de febrero y la
+  electricidad del 30 de enero era de 4,2 MJ en vez de 178. Ahora se suman o se promedian los timesteps de cada hora, y si no hay
+  salidas horarias ni por timestep, es un error.
+- **Figuras e indicadores horarios**: la energía de las salidas en W, 1000 veces mayor (`compute_hourly_indicators()`); la energía
+  por m² de todos los edificios con la superficie del primero; paneles de una misma fila con escalas distintas y sin números
+  (`plot_hourly_period()`); los grados-hora multiplicados por 100 (`plot_comfort_screening()`); y las series por archivo climático,
+  colocadas por posición, de modo que un periodo de julio recibía las de enero.
+- **Figuras de los resultados**: `plot_categorical_boxplots()` dividía todo entre 3,6e6 y lo rotulaba en kWh; en varias, un mismo
+  grupo cambiaba de color de un panel a otro.
+- **`Table`**: el panel de «Seville» tenía también los puntos de «Seville_2050»; `scatter_plot()` dibujaba como ceros los valores que
+  faltaban; y las salidas sin unidades (apertura de las ventanas, ocupantes) se sumaban en el tiempo en vez de promediarse.
+
+**2. Estudios paramétricos.** `set_parameters()` comprueba los parámetros antes de simular. El ejemplo de la documentación,
+`{'comfort_standard': [1, 2]}`, paraba EnergyPlus, porque la categoría de los modelos predefinidos (1) no existe en ASHRAE 55:
+hay que dar también `category`. Otros cambios: las filas que se descartaban como repetidas sin que ninguna otra las repitiera,
+`normalize_outputs()`, que dividía temperaturas y horas entre la superficie, los conglomerados y las comparaciones entre
+estudios. **Ojo**: los argumentos que un estudio no varía tienen los valores de `add_accis_to_idf()` (tolerancia de 0,25 K, 7 K de
+temperatura exterior mínima y 6 m/s de viento), no los de `AddAccis()`; la página lo dice ahora, y unificarlos queda para el autor.
+
+**3. La interfaz gráfica.** Una zona con el modelo personalizado (99) en la tabla de zonas, si ninguna norma marcada era la 99, no
+recibía los coeficientes: sus consignas eran 0 °C. Las comas decimales (`0,5`) se leían como dos números, y ahora se rechazan con
+un mensaje. Y se comprueban antes de empezar cosas que `AddAccis` rechazaba después de preparar los modelos.
+
+**4. Errores nuevos donde antes accim callaba.** `name_suffix` con caracteres que un archivo no puede tener; valores imposibles de
+los ocupantes en `set_pmv_input_parameters()`; `setpoint_accuracy` por encima de diez millones; la categoría 0 y los límites
+negativos del aire exterior (sección 4.2 de la documentación); una versión de `run_ep()` que no es la del modelo; y el modelo de
+ropa dinámica de ASHRAE 55 en zonas con termostatos de confort (Fanger), con el que EnergyPlus se paraba: allí hay que darlo como
+función de la temperatura exterior de las 6:00. El modelo personalizado sin pendiente ni ordenada es un aviso.
+
+**5. La documentación detallada** se leyó entera por primera vez frase a frase contra el código: 56 correcciones. Las que más
+podían confundir: con ventilación natural y `ventilation_control=1`, las ventanas se abren por encima del límite superior de
+confort, sea cual sea la consigna de ventilación; la temperatura exterior mínima y la velocidad máxima del viento actúan también
+con ventilación natural; fuera de los límites de aplicabilidad, solo el modo de confort 2 usa consignas basadas en el PMV; y el
+ejemplo de una función de Python durante la simulación cambiaba una variable que ningún termostato sigue. Una prueba compara
+desde ahora las tablas y los ejemplos con el código.
+
+**6. Las normas del mismo día (sección 123)** tuvieron su revisión independiente, con diez hallazgos corregidos. El que más pesa: al
+dimensionar los sistemas, las medias móviles de EnergyPlus son 0 °C, así que las normas 4 y 5 salían con sistemas un 30-54 %
+mayores de lo necesario; ahora, la media que calcula el EMS es allí la del día de diseño. Las normas que leen las medias de
+EnergyPlus siguen como desde accim 1.0, y queda para el autor (`TODO.md`).
+
+Lo que cambiaría resultados sin ser un error claro no se ha tocado: está en `TODO.md`, para que el autor lo decida.
+
+## 126. La apertura automática de las ventanas con las consignas basadas en el PMV (`ventilation_control=4`)
+
+Estaba en `TODO.md` como decisión del autor. Es una opción: sin ella, los modelos no cambian.
+
+**Qué es.** El modo mixto de `apply_apmv_setpoints()`, `apply_epmv_setpoints()` y `apply_pmv_setpoints()`
+(`mixed_mode=True`) abría las ventanas según la diferencia entre la temperatura interior y la exterior, un 25 % como mínimo.
+El argumento nuevo `ventilation_control`, por zona como los demás, tiene dos de los códigos del ACCIS: 2, el de siempre y el
+valor por defecto, y 4, la apertura automática de la sección 118: en cada timestep, el EMS calcula la que mantiene la zona en
+su consigna de ventilación (neutral, por defecto). Funciona con `'default'` y con `'rule'`, con AirflowNetwork y con objetos de
+ventilación natural, con los VRF de accim y con los sistemas del modelo, y en las zonas que nada refrigera.
+
+**Por qué hacía falta.** Con −0,5 y 0,5, las consignas de un índice distan solo 2-3 K entre sí. Con una apertura del 25 % o
+más, `'default'` enfriaba las zonas por debajo de la consigna de calefacción, y `'rule'` casi nunca abría las ventanas.
+
+**Resultados**, un año del modelo de ejemplo con el aPMV entre −0,5 y 0,5. Electricidad del sistema (kWh) y horas ocupadas por
+debajo del límite de calefacción en cada zona, del control 2 al 4:
+
+| | `'default'` (kWh) | Horas por debajo | `'rule'` (kWh) | Horas por debajo |
+| :--- | :--- | :--- | :--- | :--- |
+| Sevilla | 9.556 → 7.656 | 55 y 84 → 0 | 9.673 → 6.762 | 0 → 0 |
+| Aberdeen | 4.378 → 2.811 | 373 y 361 → 22 y 20 | 5.132 → 2.632 | 19 y 17 → 22 y 20 |
+| Londres | 4.974 → 3.105 | 281 y 280 → 14 y 11 | 5.649 → 2.595 | 11 y 9 → 14 y 11 |
+| Chicago | 6.895 → 5.655 | 196 y 217 → 33 y 27 | 7.248 → 4.759 | 31 y 26 → 33 y 27 |
+| Golden (Colorado) | 7.614 → 5.517 | 194 y 217 → 12 y 10 | 8.137 → 4.440 | 12 y 10 → 12 y 11 |
+| Washington | 6.709 → 5.246 | 211 y 219 → 10 y 8 | 7.010 → 4.511 | 8 y 7 → 10 y 8 |
+| San Francisco | 6.292 → 2.553 | 165 y 224 → 0 | 7.130 → 1.936 | 0 → 0 |
+| Shimla | 6.800 → 4.629 | 107 y 117 → 2 y 2 | 7.314 → 3.689 | 2 y 2 → 2 y 2 |
+| Sídney | 8.313 → 6.552 | 84 y 105 → 0 | 8.196 → 4.948 | 0 → 0 |
+
+Con −0,7 y 0,7 en Sevilla, 8.802 → 7.010 kWh con `'default'` y 8.325 → 6.221 kWh con `'rule'`. Con las ventanas abiertas en
+parte, las zonas están a 0,06-0,11 K de su consigna de ventilación de media, y nunca por debajo de la de calefacción. En otros
+modelos, un año en Sevilla: con equipos autónomos (PTAC), 8.155 → 6.321 y 8.276 → 5.606 kWh; en una casa cuyas ventanas son
+objetos de ventilación natural, 13.503 → 13.156 y 14.435 → 12.931.
+
+**Límites.** El EMS lee el índice del timestep anterior, así que un cambio de actividad puede coger a la zona con las ventanas
+abiertas: en esa casa, cuyos ocupantes se acuestan a las 22:00, las horas por debajo del límite de calefacción pasan de 34 y 34 a
+47 y 47 con `'rule'`, y de 38 y 36 a 40 y 40 con `'default'`. Con EnergyPlus 9.4, el PMV que lee el EMS va un timestep por detrás
+de las temperaturas, y las ventanas enfrían de más: hasta 0,7 del aPMV por debajo de la consigna de ventilación, frente a 0,2
+con 9.6, 25.1, 26.1 y 26.2.
+
+**Cómo está hecho.** Las líneas del EMS son las del ACCIS: `opening_lines()` (`accim/sim/ems/auto_opening.py`) y
+`automatic_rule_lines()` (`accim/sim/ems/window_rule.py`) las escriben para los dos, y las del ACCIS no cambian. La consigna de
+ventilación del índice se convierte en temperatura operativa en el mismo sitio que las de la regla (`_temperature_lines()` de
+`accim/sim/pmv_mixed_mode.py`).
+
+**En qué se aparta del ACCIS.** Con `'rule'`, durante la primera media hora de cada apertura solo cuenta la temperatura que se
+espera con las ventanas abiertas, no la que tiene la zona. El primer timestep las abre un tercio de lo que hace falta, y una
+zona en su consigna de refrigeración está aquí a 1 K de la de ventilación, así que se calentaba por encima de la primera, las
+ventanas se cerraban, la batería trabajaba un timestep y volvían a abrirse. En un año de Sevilla, las aperturas de un solo
+timestep pasan de 728 de 1.192 a 45 de 571, y la electricidad de 6.910 a 6.762 kWh.
+
+**También**: la comprobación 2 de `verify_accim_simulation()` vuelve a calcular la apertura (`Check2_AutomaticOpening`); el
+módulo paramétrico tiene `pmv_ventilation_control` (2 y 4), y la interfaz, un campo; y las salidas nuevas
+(`Automatic Opening Factor_<zona>`...) son solo por timestep.
+
+## 127. Los modelos con objetos del EMS que se llaman como los de accim
+
+accim añade al modelo programas del EMS cuyas variables, sensores y actuadores tienen nombres fijos (`OutT`, `DesignDay`,
+`ComfStand`, `m`, `n`...). EnergyPlus no admite dos con el mismo nombre, así que, si el modelo ya tenía uno, accim no añadía el
+suyo y los dos lo compartían, sin avisar. Medido con EnergyPlus 25.1 en el modelo de ejemplo de dos zonas, del 1 al 3 de julio en
+Sevilla:
+
+| El modelo tiene | Qué pasaba |
+| :--- | :--- |
+| un sensor `DesignDay` que vale 1 | las ventanas del modo mixto no se abrían |
+| un programa con un contador `n` | el contador daba 18,7 de media en vez de 72,5 |
+| un programa que da un valor a `OutT` | la consigna de refrigeración, con la media `rmot_alpha`, bajaba 2,6 °C |
+| un programa `SetAST` | EnergyPlus se paraba |
+
+**1. Ahora ese modelo se rechaza antes de tocarlo**, con un mensaje que nombra los objetos y pide darles otro nombre. Lo hacen
+`add_accis_to_idf()`, `modify_accis()`, las funciones de las consignas basadas en el PMV y las de los hooks, y
+`set_parameters()` en el módulo paramétrico, con un `ValueError`; `AddAccis` deja fuera ese IDF, con un aviso, y sigue con los
+demás. Está en la sección 4.1.6 de la documentación detallada.
+
+**2. Solo se rechaza lo que puede cambiar resultados.** No se rechazan un sensor igual que el de accim, ni las variables a las que
+un programa del modelo da siempre un valor antes de leerlas (`m` y `n` en tres ejemplos de EnergyPlus: solo cambian dos salidas de
+prueba de accim, `z_test_CustAST_m` y `z_test_CustAST_n`, en uno de ellos), ni los modelos que ya ha preparado accim, a los que se
+les puede volver a aplicar. De los 52 archivos de ejemplo de EnergyPlus 25.1 con objetos del EMS, no se rechaza ninguno.
+
+**3. Los nombres no están en una lista.** accim ejecuta primero la llamada en una copia del modelo sin sus objetos del EMS y
+compara lo que ha escrito en ella (`accim/sim/ems/own_names.py`), así que valen también los nombres que tenga en el futuro. Los
+modelos sin EMS propio no se copian, y ningún IDF de salida cambia.

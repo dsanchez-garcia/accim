@@ -100,7 +100,7 @@ of pylint come from the lazy `__getattr__` of `accim.utils` and `accim.sim`, and
   only for hourly files added up; with timestep files the coil demand and the electricity of the building are N
   times too high (6 with 10-minute timesteps) while the VRF consumption in J is right, and with daily, monthly or
   run period files they are 24, about 730 or 8760 times too low (D for the factors).
-- **RES-03 (D, replayed with pandas) — Fixed for `wrangled_table` (7.3). Comparisons and figures of `Table` select the columns by substring.**
+- **RES-03 (D, replayed with pandas) — Fixed for `wrangled_table` (7.3) and, on 2026-12-29, for the figures of `Table` (7.34). Comparisons and figures of `Table` select the columns by substring.**
   `main.py:2627-2636`, `3066-3139`. With `CM_0`, `CM_0.1`, `CM_1` and `CM_1.1`, `reshaping='unstack'` leaves out
   `CM_0.1` and stores the value of `CM_1.1` under `1-(CM_1/CM_0)`.
 - **RES-04 (R for `Table`, D for the rest) — Fixed in `Table` (7.3). Neither `Table` nor the parametric module tells the environments of a
@@ -134,7 +134,7 @@ of pylint come from the lazy `__getattr__` of `accim.utils` and `accim.sim`, and
 - **RES-14 (S, then M) — Confirmed and fixed (7.15). Sizing with an outdoor metric calculated by the EMS.** `sim/ems/outdoor_metric.py:238`: the state
   is first set at `BeginNewEnvironment`, so the setpoints may be unset during the sizing periods. To confirm:
   comfort standard 9, comfort mode 3, and compare the sizing loads of the `eio` with those of standard 10.
-- **RES-15 (S) — Checked, not changed: see `comfort-standards-check-2026-12-22.md` (7.10; the papers of 2, 3, 6 and 9 to 20, read on 2026-12-29); the author decides (`TODO.md`). Comfort standards to check against their sources:** the limits of GB/T 50785
+- **RES-15 (S) — Fixed on 2026-12-29, by the decision of the author (`decisions.md`): see `comfort-standards-check-2026-12-22.md` (7.10; the papers of 2, 3, 6 and 9 to 20, read that day). Comfort standards to check against their sources:** the limits of GB/T 50785
   (`program_lines.py:316-326`) are applied to the outdoor mean; standards 3, 4, 5 and 21 read the PMOT. This
   comes from the recollection of the reader, not from the texts.
 - **RES-16 (D) — One part fixed, the other is a guard, now documented (7.5, 7.15).** `sim/pmv_index.py:1311` turns a heating setpoint of 0 or more into 0; `sim/apmv.py:622` selects
@@ -358,6 +358,8 @@ of pylint come from the lazy `__getattr__` of `accim.utils` and `accim.sim`, and
   `parameters.py`, 75 % of `plotting.py`, 65 % of `hourly_plotting.py`, half of `analysis.py`;
   `utils/ems_code.py`; the bodies of most tests (the GUI was read in full after the review, section 7.11);
   `4_detailed use.md` after its line 60, and the parametric pages, against the code.
+  *Since 2026-12-29* they are read, but for `main.py` and what 7.33 lists as not covered: the figures (7.34), the other
+  modules of the parametric one and its page (7.33), `ems_code.py` (7.36), and the user guide (7.32).
 - **Not checked**: the equations of the comfort standards against their sources (RES-15 is a doubt, not a
   finding); EnergyPlus 22.x to 24.x for RES-01; macOS and Linux; paths longer than 260 characters; the
   consequences in EnergyPlus of the findings marked D in 3.1 and 3.2.
@@ -726,7 +728,8 @@ By a delegated worker (its tests run file by file in its mirror; the whole folde
   the outdoor metrics calculated by the EMS (`InitOutdoorMetric`), so the daily means had no value and the design
   days were sized without setpoints: a zone of the sample model with comfort standard 9 got 7782 W of cooling and
   0 W of heating, where comfort standards 2 and 10 give 4444/1627 W and 4574/1471 W. During the zone sizing
-  calculations the metric is now PMOT (4478/1565 W). It affects comfort standards 9 and 23 (with a weather file)
+  calculations the metric is now PMOT (4478/1565 W; since 2026-12-29 the mean of the design day, 7.30, as PMOT is 0
+  in them). It affects comfort standards 9 and 23 (with a weather file)
   and the custom model, and its regimes, with a calculated metric; the setpoints of the run period were right.
   `tests/core/test_outdoor_metric_sizing.py` simulates it. Golden files `b01` and `b03` have the new lines only.
 - ROB-15: `modify_accis` keeps every argument that is not given, also in the models of 0.x, and checks the
@@ -1709,3 +1712,230 @@ The rest:
   suites, on a frozen copy with the fixes of 7.28 and 7.29: without EnergyPlus, 2,675 passed and 265 skipped; the same
   tests with it installed, 2,936 passed and 4 skipped; those that simulate with it, 713 passed and 3 skipped. None
   fails.
+
+### 7.30 The mean outdoor temperatures, the limits and the hours of the comfort standards: an independent review, and its fixes (2026-12-29)
+
+One reviewer, with experiments (EnergyPlus 25.1, and models written with accim 1.1.0), on the two decisions of that day on
+the comfort standards ([[decisions.md]], 2026-12-29), before any commit. Ten findings, all reproduced and fixed, with
+`tests/core/test_review_2026_12_29_comfort_standards.py`:
+
+- **GB/T 50785 (4 and 5) with a `heating_setpoint_minimum` of 20 °C (I) or 18 °C (II) always stops EnergyPlus (H)**, in
+  the zone sizing: the mean is 0 °C there, so the cooling setpoint is at its lowest (19.9 or 17.9 °C with the
+  tolerance), and the minimum crosses it. `warn_crossed_setpoint_limits()` only looked at the run period, with `epw`.
+  *Fixed*: it calculates the setpoints of the sizing calculations too (`_sizing_setpoints()`), without the weather file.
+- **The HVAC systems of 4 and 5 were 20 to 29 % larger than before, and 30 to 54 % larger than what the zones need (M)**,
+  since PMOT is 0 in the zone sizing in every comfort standard and version. *Fixed*: there, the mean that the EMS
+  calculates is that of the design day (`DesignDaySum`, `DesignDayHours`). The comfort standards that read RMOT or PMOT of
+  EnergyPlus are sized with the setpoints of 0 °C outdoors, as since accim 1.0: that is for the author ([[../TODO.md]]).
+- **A model of accim 1.0 or 1.1 in mixed mode in which a zone gets another comfort standard (M)**: `SetVST` was written
+  again, and the ventilation setpoint of the zones with static setpoints, and with 4 to 6 and 10, changed without a
+  warning. *Fixed*: `standards_with_other_setpoints()` compares it, and the warning names it.
+- **The first running mean of 13, 15 and 16 on a model that began with the weather file (M)** was that of α = 0.8.
+  *Fixed*: it is calculated again from the 30 daily means that the program keeps; also with the parameter `custom_alpha`
+  of a study.
+- **From 3 to the custom model with `modify_accis()` (M)**, the zones kept the mean of 3; **and from 13 to it (M)**, with a
+  `custom_outdoor_metric` and no `custom_alpha` or `custom_days`, those of 13. *Fixed*: `left_metric_inputs()` knows the
+  means of the weather file and those of the comfort standards of the user too, and what is not given is the default.
+- **Comfort mode 0 of 11 was taken in the models of 1.0 and 1.1 (M)**, whose code has no setpoints for it: EnergyPlus
+  stopped. *Fixed*: a subprogram without setpoints for the mode counts as a comfort standard without code.
+- **A `modify_accis()` that fails left the model without the programs of the setpoints (L)**, for instance with `epw` and
+  without a RunPeriod. *Fixed*: what can fail comes first.
+- **The parameters of the outdoor metric before `comfort_standard` in a study (L)** were lost. *Fixed*: a `ValueError`
+  (`check_order()`).
+- **The documentation (L)**: the lowest cooling setpoints of category II of 4 and 5 in a year (20.7 and 18.1 °C), the
+  limits of 18 and 20 in the comments, and the error of a zone edited by hand.
+- **Not covered**: simulations with the existing HVAC systems, the windows of the interface, run periods across the new
+  year, and daylight saving time (7.36 looked at it).
+
+### 7.31 The zones that nothing cools, an independent review (2026-12-29)
+
+By a reviewer who had not written it, before joining it with the rest: 38 changes that break the code, one at a time, the
+743 example files of EnergyPlus 25.1, the simulations of two weeks and of a year again, and the texts.
+
+- **The zones of the `HVACTemplate` objects were left without cooling with the setpoints based on the PMV (H)**: those zones
+  have no equipment until EnergyPlus expands the objects, so they counted as zones without any. With templates of ideal
+  loads, a week of May in Seville, the windows were open in the 60 occupied hours and the cooling was 0 (288.6 and 211.3
+  kWh before the change). *Fixed*: the zones and the plenums that they name can be cooled, but with
+  `HVACTemplate:Zone:BaseboardHeat` alone.
+- **The zones that something cools without being in their equipment list (M)**: those of a group of ventilated slabs. *Fixed*,
+  with the others of that kind: radiant systems and slabs in the list of another zone, cool towers, earth tubes, plenums,
+  and the leaks of the terminals of EnergyPlus 26.1. A test reads the IDDs installed, and fails with an object that names a
+  zone and is not in its table.
+- **Check 2 passed a zone with `'rule'` whose windows never opened (M)**, also before this change: it left out the timesteps
+  that depend on what the warm-up days had measured. *Fixed*: they are compared with the decision that the EMS reports.
+- **Check 2 follows the programs of each zone, whatever its equipment is (L)**. *Changed*: a note of the summary names the zones
+  whose programs are not those of their equipment, which is not a mismatch.
+- **Five holes in the tests** (loops of two branches, the regimes `hvac_off` and `hvac_on`, check 2 with the setpoints based on
+  the PMV). *Added*. Of 54 changes that break the final code, the tests that do not simulate notice 53, and the other one
+  changes nothing that can be seen.
+- **Six texts with the condition of before (L)**. *Fixed*.
+- **Found while fixing it: with the aPMV those zones kept their windows closed (H)**: PMV/(1 + λ·PMV) changes its sign with a
+  PMV above 3.4 in the heating season, and a very hot zone looked very cold. A year in Seville: open in 27 and 32 of the
+  3,120 occupied hours, and now in 3,067 and 3,089. *Fixed* in the programs of these zones; in those that can be cooled, and
+  in the output `aPMV_<zone>`, the formula is as it was.
+- **For the author** ([[../TODO.md]]): the ventilation controls 2 and 3 open the windows less the hotter the zone is; condition
+  4 of `'rule'` closes them in cold weather although the zone is hot; an ideal loads system limited to 0 W, and radiators
+  with a central ventilation, count as cooling.
+- **Not covered**: a real model with radiators and central ventilation, thermostats with one heating setpoint only, and the
+  simulations with other versions than 25.1 (of 9.4 and 26.2, which zones they are).
+
+### 7.32 The user guide, read against the code (2026-12-29)
+
+Two readers, sentence by sentence, who ran the examples and most of the statements: `4_detailed use.md` whole (section
+4.10, the interface, against its code, without opening it), the README, and the pages 1, 2, 3, 5 and 9.
+
+- **56 corrections**, 30 of them up to section 4.3 ([[../CHANGELOG.md]]). Those that could give wrong results to who
+  followed the page: ventilation control 1 in natural ventilation; in which HVAC modes the minimum outdoor temperature,
+  the maximum wind speed and the offset of the ventilation setpoint act; the setpoints of the comfort modes 1 to 3 out of
+  the applicability limits; the example of a Python function during the simulation (section 4.9), which changed a variable
+  that no thermostat follows; the PMV setpoint of cooling with an expectancy factor (0.571, not 0.714); and the tolerances
+  of the aPMV setpoints, which narrow the band.
+- **Defects of the code that they found, fixed**: category 0 of EN 16798-1 and ISO 7730 stopped EnergyPlus (M); negative
+  limits of the outdoor air (L); `run_ep(energyplus_version=...)` with the models of another version (M); the arguments of
+  the call that the prompts replaced without asking them (M); the files that `idfs` leaves out in silence (L); the table
+  of `verify_accim_simulation()` without columns when all passes (L); messages in Spanish (L); and `Table`, which added up
+  over time the outputs without units and took any value of its arguments (M, 7.34).
+- **For the author** ([[../TODO.md]]): the ventilation setpoint of comfort mode 1 of EN 16798-1 and ASHRAE 55 from 7 to
+  15 h out of the applicability limits, 35 °C.
+- `tests/core/test_detailed_use_page.py` compares the tables of the arguments and of the comfort standards, and the
+  examples, with the code.
+
+### 7.33 The parametric and optimisation module: what 7.7 and 7.18 had not read (2026-12-29)
+
+One reviewer, on `parameters.py`, `params_dicts.py`, `param_accis.py`, `param_apmv.py`, `analysis.py`, `objectives.py`,
+`idf_outputs.py`, `comparison.py`, `mn_filter.py`, `csv_filter.py`, `hourly.py`, `set_setpoints.py`, `summary.py` and the
+page of the module, with small studies and EnergyPlus 25.1. Fixed, each with tests that fail with the code of before:
+
+- **The hourly tables took each row of a CSV file for an hour (H)**, whatever it was: with the outputs of each timestep,
+  576 rows labelled until 22 February for four days, and 4.18 MJ of electricity on 30 January instead of 178.0; with daily
+  outputs, four days as four hours; with design days, their hours as those of January; and two models with other run
+  periods, with the dates of the first one. The daily, monthly and run period tables, the plots and the indicators are
+  made from them.
+- **`{'comfort_standard': [1, 2]}`, the example of the page, stopped EnergyPlus (H)**: the category of the predefined
+  models does not exist in ASHRAE 55. `hvac_mode` 3 ended with other results and no message.
+- **`normalize_outputs()` divided what is not an energy (M)**, and the analyses after it did not find their columns (M).
+- **`run_clustering()` (M)** with repeated labels in the index gave the clusters of a weather file to another one.
+- **The combinations dropped as repeated that no other row repeats (M)**, and those without a value, in silence.
+- **A parameter that sets two values, after one of them (M)**: the rows that differed in it were the same simulation.
+- **`compare_with()` and `compare_simulation_instances()` (M)**: four errors, and a tolerance that was not that asked for.
+- **The outputs of the models (M)**: `select_outputs()`, the meters by model, `mode='replace'`, the preflight.
+- **Low**: the parameters of the PMV in models without those setpoints; `min_opening_factor` out of 0 to 1; dates and
+  names in the options; a floor area of 0; `MNFilter.from_data()` in silence.
+- **Found right**: with 14 comfort standards, the models that the parameters give have the same EMS objects and inputs as
+  those of `modify_accis()`; the checks of the mixed mode in a study; the name, the modifier and the docstring of the 87
+  classes of `parameters.py`; the defaults of the custom model in the page; and a whole study with its example.
+- **For the author** ([[../TODO.md]]): the arguments that a study does not vary have the defaults of
+  `add_accis_to_idf()`, not those of `AddAccis()` (128.7 against 120.0 kWh in three days of July), which the page says now;
+  and nine smaller ones.
+- **Not covered**: `patches.py`, `worker.py`, `checkpoints.py`, `optimisation.py` (but for lines 505 to 580),
+  `file_cleanup.py`, `preflight.py`, `sampling_plans.py`, `param_hooks.py`, `param_set.py`, and the rest of `sampling.py`
+  and of `main.py`; the optimisation algorithms, run only in part.
+
+### 7.34 The figures of the parametric module and of `Table`: what nobody had read (2026-12-29)
+
+One reviewer, on `plotting.py`, `hourly_plotting.py`, `_pareto.py` and `categories.py` of
+`accim/parametric_and_optimisation`, the figures of `accim/data/postprocessing/main.py` with what prepares their data, and
+two pages. Each figure was drawn from a small table with a known answer, and the values read back from the figure. Fixed,
+with 125 tests (112 fail with the code of before; the others are controls):
+
+- **High (the figure or the number is wrong, without a message)**. In the hourly ones: the panels of a row with their own
+  scale and no numbers (`plot_hourly_period`); the floor area of the first building for all of them; the axes of the
+  weather variables swapped (`plot_hourly_scatter_matrix`); two cases with one colour (`plot_load_duration_curves`); the
+  energy of the outputs in W, 1000 times too high (`compute_hourly_indicators`); the series by weather file by position,
+  so that a run of July got January; `Seville` taken for `Seville_2050`; the months of filtered or half-hourly tables; the
+  degree hours times 100, and evaluations not drawn (`plot_comfort_screening`); the lowest edge of the bins, left out. In
+  those of the results: every output divided by 3.6e6 (`plot_categorical_boxplots`); the colours chosen in each subplot;
+  both axes with the heating (`plot_best_compromise_solutions`); the first of several rows (`plot_parametric_contour`);
+  and a setpoint in °C drawn as energy. In `Table`: what was left of RES-03, and the missing values drawn as zeros.
+- **Medium and low**: legends with the groups of the first panel only, colours repeated from the ninth case, sizes of the
+  legend of the front, `errorbar=None`, curves in the order of the rows, secondary axes without numbers, repeated labels
+  in the index, more than five weather files, and tables of one simulation.
+- **`Table` added up over time the outputs without units (M)**, and those of several groups of occupants, also their
+  temperatures; and **took any value of its arguments (M)**.
+- **Checked against EnergyPlus**: with the outputs that it says that it averages or adds up (`SetupOutputVariables.csv`,
+  8.9 to 26.2), `Table` treated otherwise 363 to 409 of each version, and now 5 to 14, declared oddly there.
+- **For the author** ([[../TODO.md]]): `People Occupant Count_<zone>` declared `Summed`, the combinations without
+  simulations as zeros in `wrangled_table(reshaping='pivot')`, and five on the look of the figures.
+- **Not covered**: `add_trend='lowess'`; the rest of `wrangled_table`; most of the images were checked from what they draw,
+  not looked at.
+
+### 7.35 The notebooks of the documentation, against the code of today (2026-12-29)
+
+The 27 pages had been executed on 2026-12-23 (7.19), before the outdoor means, the static setpoints and the ventilation
+setpoint of 2026-12-28 and 2026-12-29. One reviewer: 412 calls to accim bound to the signatures of today; the models of
+nine notebooks generated with the code of 2026-12-23 and with that of today, and compared; and what the texts say.
+
+- **42 replacements in 30 cells of 12 notebooks**, and in their pages: texts, comments, and the outdoor metric of the x
+  axis of the full example. No output was changed by hand.
+- **The dynamic clothing model with thermal comfort thermostats stops EnergyPlus (M)**, found in the notebook of the PMV
+  setpoints. *Fixed*: accim refuses it (`check_dynamic_clothing()`), tried with 9.4, 9.6, 25.2, 26.1 and 26.2.
+- **Seven pages were executed again on 2026-12-29** (`full_example_IBPSA`, `using_comfort_standard_registry`, `wf2`,
+  `using_addAccis`, `using_Table`, and those of the aPMV and the ePMV), and their texts with figures read again. The
+  results change in the first three. In the full example, the adaptive setpoints need 18 to 70 % less energy than the
+  static ones (19 to 63 % before), and its text has the new figures. In the registry, the VRF systems of JPN Aqilah 2025
+  and JPN Rijal use 10,133 and 7,314 kWh instead of 12,270 and 9,460, mostly since EnergyPlus sizes them with the mean
+  of the design day (7.30). In `wf2`, mixed mode saves 6 and 9 % on average, as its text said. The other 20 are those of
+  2026-12-23: what their models run has not changed (page `02` prints the list of the parameters without the new ones).
+
+### 7.36 The interpreter of Erl, the preview, the sizes, the discomfort indicators and the options of the EMS (2026-12-29)
+
+One reviewer, on 18 modules that had been skimmed or had grown after their sweep: `utils/ems_code.py`; `sim/preview.py`,
+`results_size.py`, `schedule_files.py` and `people.py`; `run/results_size.py`; `drift_limiter.py`,
+`long_term_discomfort.py`, `setpoint_limits.py`, `static_setpoints.py`, `thermal_comfort_zones.py`, `previous_accis.py` and
+`erl.py` of `sim/ems`; and the indicators of `data/postprocessing`. No finding gives wrong results in common use.
+
+- **The indicators of `Table` stopped with the zones that it names after their spaces (M)**, the conventions of
+  OpenStudio. *Fixed* (`_zone_column()`), without taking the columns of another zone whose name begins with the same text.
+- **`setpoint_accuracy` above 70 million (L)**: `@Round` of EnergyPlus gives integers of 32 bits, so the cooling setpoint
+  was -21.47 °C in the outputs, and in mixed mode EnergyPlus stopped. *Fixed*: 10 million at most, and the interpreter
+  rounds as EnergyPlus.
+- **The interpreter took blocks that EnergyPlus refuses (L)**. *Fixed*: `ErlSyntaxError`.
+- **Found right**: the interpreter against EnergyPlus 25.1 in 3,300 random expressions and 600 random programs;
+  `compute_setpoints()` in 7 models with 10 comfort standards, 1 to 60 timesteps per hour and six run periods; the
+  indicators of 6 of those runs, calculated apart; the estimated sizes; and the hours of the static setpoints with
+  daylight saving time, which are those of standard time (the page says it now).
+- **Left** ([[../TODO.md]]): the size that `AddAccis()` prints does not count the outputs that come after the estimate
+  (2.6 to 9.7 % less).
+
+### 7.37 The graphical user interface, against the functions of today (2026-12-29)
+
+`accim/gui` was read in full on 2026-12-22 (7.11), and the functions that it calls have changed since. One reviewer, who
+compared what the forms give with the signatures (`inspect`) and tried the values of the fields in the functions. Fixed,
+with 30 cases that fail with the files of before:
+
+- **The custom model of a zone had setpoints of 0 °C (H)**: the comfort standards of the zones did not count for what the
+  form gives and enables. The weather file was left out in the same way.
+- **`drift_mode` of a zone could not be given (M)**; **a decimal comma made two numbers (M)**; **`name_suffix` with `:` lost
+  the output IDF (M)**; **the parameters of a study that are codes had no names, and took any number (M)**.
+- **Low**: the input IDFs left out were only in the log; what *Preview* did not check; the values given twice; the relative
+  working folder; a thread that does not start; and the texts of the ventilation controls.
+- **Defects of the functions that it found, fixed by the main session**: the custom model without coefficients, the suffix
+  of the names, the repeated values, the windows of the zones checked late, and the impossible values of
+  `set_pmv_input_parameters()`.
+- **Found right**: the names, the defaults and the types of the arguments; no script is written; what happens when a task
+  fails or the window is closed.
+- **How the window looks**, which the reviewer did not cover (it was only used hidden): the main session took pictures of
+  the eight tabs. At the size with which it opens, the first one cut the names of the ventilation controls 0, 1 and 4, as
+  it did before that day, and a button. The other texts are whole, and a test measures them all on Windows. With the
+  fonts of a screen at 125 and 150 %, 11 and 21 texts were cut, since the size of the window was in pixels: it follows the
+  scaling now, and none is.
+- **Not covered**: Linux and macOS.
+
+### 7.38 The EMS objects of its own that a model has, and the names of accim (2026-12-29)
+
+What 7.25 confirmed and left. `accim/sim/ems/own_names.py` (new) refuses, before it changes, a model whose own EMS objects
+have names that it cannot share with those that the call writes; written by one agent, with 103 tests, and read whole by the
+main session before it was joined with the rest.
+
+- **What happened before**: with EnergyPlus 25.1, in 18 cases, a sensor `DesignDay` of the model kept the windows closed, a
+  counter `n` had a mean of 18.7 instead of 72.5, a program that set `OutT` lowered the cooling setpoint by 2.6 K with the
+  metric `rmot_alpha`, and a program `SetAST` stopped EnergyPlus; none of them gave a message of accim.
+- **Found while testing, and fixed**: the first version refused `AtticRoof_RadiantBarriers.idf`, whose program sets its `n`
+  before it reads it, since the compiler of `erl.py` does not read some functions of EnergyPlus (the module reads the
+  statements by itself now); the list of the programs of accim lacked `correct_activity_<people>`; and a model refused for
+  the names of an option still counted in the table of the sizes of `AddAccis`.
+- **Found right**: none of the 52 example files of EnergyPlus 25.1 with EMS objects of their own is refused, and the output
+  models of nine configurations of the golden master have the same bytes.
+- **Left**, in the docstring of the module and in [[../TODO.md]]: an actuator with another name on a component that accim sets;
+  the global variables that a Python script uses through the API; and the names of the local variables of accim in a model that
+  already has the ACCIS.

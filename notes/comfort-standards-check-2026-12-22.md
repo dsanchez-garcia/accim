@@ -7,7 +7,56 @@ created: 2026-12-22
 
 # Comfort standards checked against their sources
 
-It answers finding RES-15 of `code-review-2026-12-22.md`. No code was changed.
+It answers finding RES-15 of `code-review-2026-12-22.md`. No code was changed with it: the tables below say what accim had
+until 2026-12-29. That day the author accepted what was proposed for the differences ([[decisions.md]]), and the code has
+since what the next section says.
+
+## What accim has since 2026-12-29
+
+| CS | Item | Until then | Now | Source |
+|---|---|---|---|---|
+| 3 | Metric | PMOT, 30 days | exponential mean, α = 0.8: RMOT or, with the weather file, that of the EMS (`rmot_alpha`), as 23 | equation 6 |
+| 4, 5 | Metric | PMOT | 7 previous days, α = 0.8 (`rmot_7day`) | [GBT] 5.2.4 |
+| 4, 5 | 18 to 28 and 16 to 30 °C | limits of the outdoor temperature | limits of the setpoints, 2 K apart at least | the same |
+| 4, 5 | Applicability limits | those | 7.8 to 29 and 3.7 to 31.3 °C (4), 11.3 to 32.5 and 7.2 to 34.8 °C (5), only for the hour counters | [Yao22] table 6 |
+| 6 | Metric | PMOT | weights of EN 15251, 7 days (`rmot_7day`) | equation 3 |
+| 7, 8 | Static, 85 %, comfort mode 2 | 25.72 and 20.77; 27.89 and 24.26 °C | 24.5 and 19.5; 26.5 and 22.5 °C | the table of the documentation |
+| 11 | Comfort mode 0 | none | the line of the Indian building code | the same |
+| 13 | Metric | PMOT | α = 0.65 (`rmot_alpha`) | equation 6 |
+| 13, 14 | Static heating setpoint of the day | until noon | until midnight | [NCC22] |
+| 14 | Metric | PMOT | weights of EN 15251, 7 days (`rmot_7day`): the paper does not give its α | section 2 of the paper, and equation 1 of the case study of the author (2024) |
+| 15, 16 | Metric | PMOT | α = 0.6 (`rmot_alpha`) | equation 1 |
+| 18, 20 | Limits of the summer | from 23, and to 45 °C | from 22, and to 40 °C | the data of the paper |
+| 21 | Metric | PMOT | weights of EN 15251, 7 days (`rmot_7day`) | equation 4 |
+| 21 | Upper limit | 20 °C | 12 °C | table 5 |
+
+The equations of 13, 15 and 16 stop at the seventh day (95.1 % of the weight with α = 0.65, 97.2 % with 0.6). That of 13 is
+divided by the sum of its weights (equation 6 of its paper); those of 15 and 16 are not. accim has the recursive mean, with
+all the days before. In a year of Seville, Chicago and San Francisco:
+
+| Difference of the outdoor mean, K (average and largest) | Seville | Chicago | San Francisco |
+|---|---|---|---|
+| α = 0.65: the recursive one less the series as it is written | 0.90, 1.50 | 0.49, 1.37 | 0.68, 0.90 |
+| α = 0.6: the same | 0.52, 0.86 | 0.28, 0.79 | 0.39, 0.53 |
+| α = 0.65: the recursive one and the series divided by its weights | 0.10, 0.41 | 0.18, 0.75 | 0.07, 0.27 |
+| α = 0.6: the same | 0.06, 0.24 | 0.11, 0.44 | 0.04, 0.16 |
+
+The comfort temperature of accim for 13 is thus 0.03 K from that of its paper on average in Seville (0.11 K at most) and, if
+the authors of 15 and 16 did not divide theirs, 0.3 K (15) and 0.05 K (16) above them.
+
+The weights of 14 were looked for in the literature on 2026-12-29, and no publication that could be read has them. The model
+is already in Kim et al. (2016), 9th Windsor Conference, equations 6 to 8, with the same words. Its figure 12, the
+events of air conditioning against the outdoor mean of their day, points to α = 0.6: its two warmest days with cooling are at
+26.69 and 26.62 °C, and with the observations of Bankstown Airport, the station of the climate of Sydney of that paper, the
+means of 7 days are 26.71 and 26.62 °C with α = 0.6, 26.12 and 26.05 with 0.7, 25.58 and 25.38 with 0.8, and 25.66 and
+25.50 with the weights of EN 15251, those that accim has. 0.6 is also the α of 15 and 16 (Rupp et al., 2018), of the same
+laboratory. It is an inference: the paper does not say which stations its homes have, and with other stations of Sydney the
+best α is another one (0.5 to 0.7, and never 0.8). With α = 0.6, the comfort temperature of 14 would change by 0.10 K on
+average in Seville and in Sydney, and by 0.37 and 0.47 K at most. The author says which one it is (`TODO.md`).
+
+The other items of the summary stay as they were (the hours of the CTE, the static setpoints
+of the winter of 1, the limits of 3 and 11, the bands of 90 % of 14 to 16, the names of the bands of 13 and the winter band
+of 20), and the documentation says them (section 4.2 of the detailed use).
 
 On 2026-12-29 the papers of 2, 3, 6 and 9 to 20 were read (section "Second reading"): the summary has the verdicts of that
 day for them, and the sections 2, 3, 6 and 9 to 20 are those of the first reading, kept as they were.

@@ -15,6 +15,50 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-29 — Eleven agents in parallel: the reviews of what nobody had read, and three tasks (same branch; `50964f9f`)
+
+- **Objective**: what the author asked for that noon, to use the quota: other agents on whatever could go in parallel with the
+  three decisions of that morning.
+- **How**: a copy of the code for each one on drive C, the same rules for all, and a written report with its evidence. The
+  main session read every change, ran its tests, tried again what looked doubtful and joined them one at a time.
+- **Affected files**: with the three decisions of that morning, 63 modules of the package, 12 notebooks and 14 of their
+  pages, the user guide, and 20 new test files. The tasks: the automatic opening of the windows with the setpoints based on
+  the PMV (`auto_opening.py`, `window_rule.py`, `pmv_mixed_mode.py`), the EMS names that a model has (`own_names.py`, new), and
+  the zones whose HVAC system only heats.
+- **Finding or decision**: [[code-review-2026-12-22.md]], 7.30 to 7.38; [[decisions.md]], the entries of this day. The most
+  serious ones gave wrong numbers without a word: the hourly tables of the parametric module with outputs at timestep
+  frequency, its hourly figures, and three of the figures of the results.
+- **Validation**: in [[../DEVLOG.md]], the entries of this day.
+- **Next step**: the author says what they left open: the entries of this day in [[../TODO.md]].
+
+## 2026-12-29 — The zones that nothing cools, in mixed mode (same branch; `50964f9f`)
+
+- **Objective**: the option that the author accepted that morning: with an HVAC system that only heats, the windows open above
+  the cooling setpoint too.
+- **Affected files**: `accim/sim/hvac/existing.py`, `accim/sim/pmv_mixed_mode.py`, and `program_lines.py`, `programs.py`,
+  `window_rule.py`, `auto_opening.py`, `custom_regimes.py` and `mixed_mode_control.py` of `accim/sim/ems`;
+  `accim/utils/verification.py` and `ems_code.py`; sections 4.1, 4.2, 4.6, 4.7 and 4.8.3 of the detailed use and the migration
+  guide; the golden file `b08`; `test_zones_without_cooling.py` (new).
+- **Finding or decision**: [[decisions.md]], the entry of this day, and [[code-review-2026-12-22.md]], 7.31: the independent
+  review found that the first version left zones without cooling.
+- **Validation**: in [[../DEVLOG.md]], the first entry of this day.
+- **Next step**: what is left for the author to say, in [[../TODO.md]].
+
+## 2026-12-29 — The comfort standards, after their papers (same branch; `50964f9f`)
+
+- **Objective**: what the author accepted that morning: the outdoor means, the limits and the hours that some comfort
+  standards had and their papers do not, and the two differences between the full table of the setpoints and the code.
+- **Affected files**: `standard_lines.py`, `setpoint_lines.py`, `program_lines.py`, `outdoor_metric.py`, `programs.py` and
+  `inputs.py` of `accim/sim/ems`; `accis.py`, `preview.py` and `standards.py` of `accim/sim`; `ems_code.py` and
+  `verification.py`; the interface, `Table` and `param_accis.py`; the full table and its image; sections 4.2 and 4.3 of the
+  detailed use and the migration guide; the golden files; `test_comfort_standards_of_their_papers.py` (new).
+- **Finding or decision**: [[decisions.md#2026-12-29 — The comfort standards have the mean outdoor temperatures, the limits
+  and the hours of their papers|the decision record]]. Found on the way: `modify_accis` gave the models of accim 1.1.0 the
+  objects of a mean that their code does not read, and said that it did.
+- **Validation**: in [[../DEVLOG.md]], the entries of this day.
+- **Next step**: the author says the weights of comfort standard 14, and the ventilation setpoint of comfort mode 1 from 7 to
+  15 h ([[../TODO.md]]).
+
 ## 2026-12-29 — The five findings of the review of the decisions of 2026-12-28 (same branch; `8ea5a682`)
 
 - **Objective**: to reproduce, fix and test what the independent review of `1f483ee5` found, to look at what it left, and to
