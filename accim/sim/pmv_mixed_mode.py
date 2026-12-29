@@ -91,7 +91,7 @@ import warnings
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from accim.sim.ems.mixed_mode_control import CONTROLS, RULE, check_control
+from accim.sim.ems.mixed_mode_control import CONTROLS, RULE, check_control, check_no_changeover
 from accim.sim.ems.window_rule import STATE as _RULE_STATE
 from accim.sim.ems.window_rule import RuleNames, rule_lines, start_lines
 from accim.sim.ems.window_rule import init_program_lines as _init_rule_lines
@@ -103,8 +103,10 @@ __all__ = [
     'INITIAL_GROWTH',
     'INIT_PROGRAM',
     'INPUTS',
+    'INPUT_PROGRAM_PREFIX',
     'MixedModeInput',
     'PROGRAM_PREFIX',
+    'RULE_OUTPUTS',
     'STATE',
     'THERMOSTAT_OUTPUTS',
     'add_mixed_mode',
@@ -157,6 +159,9 @@ ARGUMENTS = tuple(item.argument for item in INPUTS[1:])
 DEFAULTS = {item.argument: item.default for item in INPUTS[1:]}
 _BY_ARGUMENT = {item.argument: item for item in INPUTS}
 
+#: The program with the inputs of each zone (those of the setpoints too) is this prefix and the name of the zone in the
+#: EMS objects
+INPUT_PROGRAM_PREFIX = 'set_zone_input_data_'
 #: The program of each zone in mixed mode is this prefix and the name of the zone in the EMS objects
 PROGRAM_PREFIX = 'apply_mixed_mode_'
 #: The program that sets the state of the zones with 'rule' at the beginning of each environment
@@ -173,7 +178,7 @@ STATE = (*_RULE_STATE, 'index_per_k', 'mm_band')
 
 #: The outputs of the zones with 'rule' (:func:`zone_outputs`), requested at timestep frequency only, as those of the
 #: ACCIS (:data:`accim.sim.ems.mixed_mode_control.OUTPUTS`): their averages say nothing
-_RULE_OUTPUTS = {
+RULE_OUTPUTS = {
     'Window Decision': ('WinReason', ''),
     'Air Temperature Read by the EMS': ('airt_read', 'C'),
     'Mean Radiant Temperature Read by the EMS': ('radt_read', 'C'),
@@ -209,7 +214,6 @@ _AIR_ACTUATORS = (('Air_H_SP_act', 'Heating Setpoint'), ('Air_C_SP_act', 'Coolin
 #: mode requests at timestep frequency (see add_mixed_mode)
 THERMOSTAT_OUTPUTS = ('Zone Thermostat Heating Setpoint Temperature', 'Zone Thermostat Cooling Setpoint Temperature')
 _AIR_ACTUATOR_TYPE = 'Zone Comfort Control'
-_INPUT_PROGRAM_PREFIX = 'set_zone_input_data_'
 _INDEX_NAMES = ('aPMV', 'ePMV', 'PMV')
 _SET_ACTUATOR = re.compile(rf'^set\s+({ACTUATOR_PREFIX}\S+)\s*=', re.IGNORECASE)
 _CALLING_POINT = 'BeginTimestepBeforePredictor'
@@ -309,20 +313,24 @@ def check_call(mixed_mode: Any, arguments: Mapping[str, Any], keys: Sequence[str
     :param mixed_mode: True or False.
     :param arguments: The arguments of the mixed mode of the call, by name: values or dictionaries {zone: value}.
     :param keys: The keys of the zones of the model.
-    :param building: The model, to stop with ``mixed_mode=True`` if it has the ACCIS in mixed mode.
+    :param building: The model, to stop with ``mixed_mode=True`` if it has the ACCIS in mixed mode, and in any case if
+        it has the changeover of a development version of accim.
     :return: The arguments, as given, without the keys of their dictionaries that are not zones of the model (which
         get their warning here, once).
     :raises ValueError: If ``mixed_mode`` is not a boolean, an argument is not valid (:func:`check_arguments`),
-        ``mixed_mode_control='rule'`` is given without ``mixed_mode=True``, or the model has the ACCIS in mixed mode.
+        ``mixed_mode_control='rule'`` is given without ``mixed_mode=True``, the model has the ACCIS in mixed mode, or it
+        has that changeover (:func:`accim.sim.ems.mixed_mode_control.check_no_changeover`).
     """
     if not isinstance(mixed_mode, bool):
         raise ValueError(f'mixed_mode must be True or False, not {mixed_mode!r}.')
-    if mixed_mode and building is not None:
-        _check_accis(building)
+    if building is not None:
+        check_no_changeover(building)
+        if mixed_mode:
+            _check_accis(building)
     by_zone = _zone_arguments(arguments, keys)
     if not mixed_mode and any(_control(values) == RULE for values in by_zone.values()):
-        raise ValueError("mixed_mode_control='rule' needs mixed_mode=True: without it, the EMS does not open the windows "
-                         "of the model.")
+        raise ValueError("mixed_mode_control='rule' needs mixed_mode=True: without it, the EMS does not open the "
+                         "windows of the model.")
     known = set(keys)
     return {name: ({key: own for key, own in value.items() if key in known}
                    if isinstance(value, Mapping) else value)
@@ -395,7 +403,7 @@ def zone_outputs(index_name: str, load: bool = False, rule: bool = False) -> Dic
         outputs['Cooling Coil Rate Read by the EMS'] = ('cool_coil_read', 'W', 'Averaged')
         outputs['Heating Coil Rate Read by the EMS'] = ('heat_coil_read', 'W', 'Averaged')
     if rule:
-        outputs.update({output: (variable, units, 'Averaged') for output, (variable, units) in _RULE_OUTPUTS.items()})
+        outputs.update({output: (variable, units, 'Averaged') for output, (variable, units) in RULE_OUTPUTS.items()})
     return outputs
 
 
@@ -581,9 +589,9 @@ def _index_zones(building: IDF) -> Dict[str, str]:
     programs = _programs(building)
     zones = {}
     for key, program in programs.items():
-        if not key.startswith(_INPUT_PROGRAM_PREFIX.upper()):
+        if not key.startswith(INPUT_PROGRAM_PREFIX.upper()):
             continue
-        zone = str(program.Name)[len(_INPUT_PROGRAM_PREFIX):]
+        zone = str(program.Name)[len(INPUT_PROGRAM_PREFIX):]
         for index_name in _INDEX_NAMES:
             if f'APPLY_{index_name}_{zone}'.upper() in programs:
                 zones[zone] = index_name
@@ -607,7 +615,7 @@ def mixed_mode_zones(building: IDF) -> Dict[str, Dict[str, Any]]:
     programs = _programs(building)
     zones = {}
     for zone in _index_zones(building):
-        inputs = _zone_inputs(programs[f'{_INPUT_PROGRAM_PREFIX}{zone}'.upper()], zone)
+        inputs = _zone_inputs(programs[f'{INPUT_PROGRAM_PREFIX}{zone}'.upper()], zone)
         if 'mixed_mode' in inputs:
             zones[zone] = inputs
     return zones
@@ -789,7 +797,7 @@ def set_mixed_mode_code(building: IDF, windows: Optional[Mapping[str, Sequence[s
                                       Update_Frequency='ZoneTimestep', Units=units)
                 for frequency in frequencies:
                     frequency = str(frequency).capitalize()
-                    if output not in _RULE_OUTPUTS or frequency == 'Timestep':
+                    if output not in RULE_OUTPUTS or frequency == 'Timestep':
                         _add_output(building, '*', f'{output}_{zone}', frequency)
     _remove_rule_sensors(building, [zone for zone in zones if zone not in with_rule])
     # The state of the rule, set at the beginning of each environment
@@ -822,10 +830,12 @@ def set_mixed_mode_inputs(building: IDF, **arguments: Any) -> List[str]:
     :param building: The eppy or besos IDF object, in mixed mode with the setpoints of an index.
     :param arguments: The arguments (those of :data:`INPUTS`), one value of each for all the zones; None keeps it.
     :return: The zones in mixed mode.
-    :raises ValueError: If an argument is not valid, or the model has no zones in mixed mode. Nothing changes then.
+    :raises ValueError: If an argument is not valid, or the model has no zones in mixed mode, or it has the changeover
+        of a development version of accim. Nothing changes then.
     """
     given = {name: value for name, value in arguments.items() if value is not None}
     check_arguments(arguments)
+    check_no_changeover(building)
     zones = mixed_mode_zones(building)
     if not zones:
         raise ValueError('The model has no zones in mixed mode with the setpoints based on the PMV: add it with '
@@ -833,7 +843,7 @@ def set_mixed_mode_inputs(building: IDF, **arguments: Any) -> List[str]:
                          'accim.sim.pmv_mixed_mode.add_mixed_mode().')
     programs = _programs(building)
     for zone, inputs in zones.items():
-        _write_inputs(programs[f'{_INPUT_PROGRAM_PREFIX}{zone}'.upper()], zone, {**inputs, **given})
+        _write_inputs(programs[f'{INPUT_PROGRAM_PREFIX}{zone}'.upper()], zone, {**inputs, **given})
     return set_mixed_mode_code(building)
 
 
@@ -925,7 +935,8 @@ def add_mixed_mode(
     :param verbose: True to print what is added.
     :return: The zones in mixed mode (their names in the EMS objects): those with windows.
     :raises ValueError: If an argument is not valid, the model has no setpoints of an index, or it has the ACCIS in
-        mixed mode, whose programs open and close its windows. Nothing changes then.
+        mixed mode, whose programs open and close its windows, or the changeover of a development version of accim.
+        Nothing changes then.
     """
     from accim.sim.ems.design_days import _design_day_sensor
     from accim.sim.model import AccimModel
@@ -947,6 +958,7 @@ def add_mixed_mode(
                          f'mode needs: apply them first (accim.sim.apmv.apply_apmv_setpoints, apply_epmv_setpoints or '
                          f'apply_pmv_setpoints), or give mixed_mode=True to them.')
     _check_accis(building)
+    check_no_changeover(building)
     programs = _programs(building)
     existing = mixed_mode_zones(building)
     if existing:
@@ -957,7 +969,7 @@ def add_mixed_mode(
             suffix = target['ems_suffix']
             if suffix not in existing:
                 continue
-            _write_inputs(programs[f'{_INPUT_PROGRAM_PREFIX}{suffix}'.upper()], suffix,
+            _write_inputs(programs[f'{INPUT_PROGRAM_PREFIX}{suffix}'.upper()], suffix,
                           dict(by_key[target['df_key']], mixed_mode=1))
             if hvac_sensors == 'load':
                 for sensor in _COIL_SENSORS:
@@ -1022,7 +1034,7 @@ def add_mixed_mode(
         suffix = target['ems_suffix']
         if suffix not in windows:
             continue
-        _write_inputs(programs[f'{_INPUT_PROGRAM_PREFIX}{suffix}'.upper()], suffix,
+        _write_inputs(programs[f'{INPUT_PROGRAM_PREFIX}{suffix}'.upper()], suffix,
                       dict(by_key[target['df_key']], mixed_mode=1))
 
     # 4. The programs, with their variables, calling managers and outputs; and the outputs of the windows

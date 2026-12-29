@@ -8,7 +8,7 @@ import math
 import numbers
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from accim.constants import SUPPORTED_ENERGYPLUS_VERSIONS
 
@@ -18,15 +18,20 @@ __all__ = [
     'LEGACY_ARGUMENT_NAMES',
     'METRIC_CONDITIONS',
     'MIXED_MODE_SCRIPT_TYPES',
+    'NUMBER_ARGUMENTS',
+    'OPENING_FACTOR_ARGUMENTS',
     'OUTPUT_FREQUENCIES',
     'OUTPUT_TYPES',
     'REGIME_CONDITIONS',
     'SCRIPT_TYPES',
     'SUPPLY_AIR_TEMP_INPUT_METHODS',
     'SETPOINT_TYPES',
+    'as_numbers',
     'check_choice',
     'check_choices',
     'check_custom_regimes',
+    'check_opening_factor',
+    'check_setpoint_accuracy',
     'is_mixed_mode',
     'normalise_energyplus_version',
     'normalise_setpoint_type',
@@ -48,6 +53,16 @@ OUTPUT_FREQUENCIES = ('timestep', 'hourly', 'daily', 'monthly', 'runperiod')
 #: The values of ``setpoint_type``: 'temperature' (or 'temp') for adaptive setpoint temperatures, 'pmv' for setpoints
 #: based on the PMV of Fanger.
 SETPOINT_TYPES = ('temperature', 'temp', 'pmv')
+#: The arguments of the opening factor of the windows with ventilation controls 2 and 3, by the difference between the
+#: temperatures of the zone and of the outdoor air (:func:`check_opening_factor`)
+OPENING_FACTOR_ARGUMENTS = ('opening_factor_max_temp_diff', 'opening_factor_min_temp_diff', 'min_opening_factor')
+#: The arguments of a zone that are one number and that accim writes in its EMS programs without another check
+#: (:func:`as_numbers`)
+NUMBER_ARGUMENTS = (
+    'category_cooling_offset', 'category_heating_offset', 'setpoint_accuracy', 'custom_cooling_upper_limit',
+    'custom_cooling_lower_limit', 'custom_heating_upper_limit', 'custom_heating_lower_limit', 'custom_slope',
+    'custom_intercept', 'custom_cooling_offset', 'custom_heating_offset', *OPENING_FACTOR_ARGUMENTS,
+    'ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed', 'setpoint_tolerance')
 
 #: New name of each argument of accim 0.x (``accis.addAccis``, ``accis_single_idf_funcs.addAccis``,
 #: ``modifyAccis``...), renamed in accim 1.0.0 to follow PEP 8 and to say what each argument is.
@@ -111,6 +126,62 @@ DEPRECATED_ARGUMENT_NAMES = {
 def is_mixed_mode(script_type: str) -> bool:
     """True for the script types with natural ventilation (mixed mode)."""
     return script_type in MIXED_MODE_SCRIPT_TYPES
+
+
+def _number_of(value: Any) -> Any:
+    """The number of a text ('0.5'), of a Decimal or of an array of numpy without dimensions; another value as it is."""
+    if isinstance(value, numbers.Real) or getattr(value, 'shape', ()):
+        return value
+    for kind in (int, float) if isinstance(value, str) else (float,):
+        try:
+            return kind(value)
+        except (TypeError, ValueError):
+            pass
+    return value
+
+
+def as_numbers(values: Mapping[str, Any], where: str = '') -> Dict[str, Any]:
+    """The numbers of some arguments that are one number (``{name: value}``): those that are given as numbers, as they
+    are, and those of a text ('0.5'), a Decimal or an array of numpy without dimensions.
+
+    :param where: The zone, for the message.
+    :raises ValueError: If one is not a number. accim would write it as it is in the model, and EnergyPlus would stop:
+        with a list of one value, for instance, as those of the arguments of :class:`accim.sim.accis.AddAccis` with an
+        output IDF for each value.
+    """
+    found = {name: _number_of(value) for name, value in values.items()}
+    for name, number in found.items():
+        if not _is_number(number):
+            raise ValueError(f'{name} must be a number{_of_zone(where)}, not {values[name]!r}.')
+    return found
+
+
+def _of_zone(where: str) -> str:
+    return f' (zone {where!r})' if where else ''
+
+
+def check_setpoint_accuracy(value: Any, where: str = '') -> None:
+    """Raise a ValueError if the accuracy of the setpoints, a number, is not above 0: the EMS divides by it, and
+    EnergyPlus stops with 0."""
+    if value <= 0:
+        raise ValueError(f'setpoint_accuracy must be a number greater than 0{_of_zone(where)}, not {value!r}.')
+
+
+def check_opening_factor(values: Mapping[str, Any], where: str = '') -> None:
+    """Raise a ValueError if the arguments of the opening factor of the windows by the difference between the
+    temperatures (:data:`OPENING_FACTOR_ARGUMENTS`) do not give one: they are numbers, the largest difference is above
+    the smallest one, and the factor is between 0 and 1, as the prompts ask for them. With the two differences equal,
+    the EMS divides by zero and EnergyPlus stops, whatever the ventilation control is.
+
+    :param values: Those arguments, by name (it may have others).
+    :param where: The zone, for the message.
+    """
+    largest, smallest, factor = as_numbers({name: values[name] for name in OPENING_FACTOR_ARGUMENTS}, where).values()
+    if largest <= smallest:
+        raise ValueError(f'opening_factor_max_temp_diff ({largest}) must be above opening_factor_min_temp_diff '
+                         f'({smallest}){_of_zone(where)}.')
+    if not 0 <= factor <= 1:
+        raise ValueError(f'min_opening_factor must be between 0 and 1{_of_zone(where)}, not {factor}.')
 
 
 def check_choice(name: str, value: Any, choices: Iterable, hint: str = '') -> None:

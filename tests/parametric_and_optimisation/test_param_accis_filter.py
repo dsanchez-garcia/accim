@@ -118,6 +118,17 @@ def test_the_filter_takes_the_options_with_the_noise_of_the_floats(capsys):
     assert drop_invalid_param_combinations(plan.assign(comfort_mode=1.25)).empty
 
 
+def test_the_filter_drops_the_numbers_that_stop_energyplus(capsys):
+    # The EMS divides by the accuracy, and by the difference between the two temperatures of the opening factor. The
+    # accuracy of 0 was kept until 2026-12-29
+    plan = pd.DataFrame({'setpoint_accuracy': [-1, 0, 0.5, 100], 'opening_factor_min_temp_diff': [1, 1, 1, 6],
+                         'opening_factor_max_temp_diff': [6, 6, 6, 6]})
+    assert drop_invalid_param_combinations(plan).index.tolist() == [2]
+    said = capsys.readouterr().out
+    assert 'setpoint_accuracy is not greater than 0 (2)' in said
+    assert 'opening_factor_min_temp_diff is not lower than opening_factor_max_temp_diff (1)' in said
+
+
 def test_the_filter_says_that_it_drops_the_rows_that_repeat_a_model(capsys):
     plan = pd.DataFrame({'comfort_standard': [0, 0], 'category': [1, 2], 'comfort_mode': [3, 3]})
     assert len(drop_invalid_param_combinations(plan)) == 1

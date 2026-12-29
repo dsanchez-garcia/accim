@@ -19,7 +19,14 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Union
 
 from accim._deprecation import warn_deprecated
-from accim.sim.arguments import DEPRECATED_ARGUMENT_NAMES, LEGACY_ARGUMENT_NAMES, to_day_of_year
+from accim.sim.arguments import (
+    DEPRECATED_ARGUMENT_NAMES,
+    LEGACY_ARGUMENT_NAMES,
+    NUMBER_ARGUMENTS,
+    as_numbers,
+    check_setpoint_accuracy,
+    to_day_of_year,
+)
 
 __all__ = [
     'INPUT_PROGRAM_PREFIX',
@@ -280,7 +287,8 @@ def check_zone_arguments(zone_arguments: Optional[Mapping]) -> Dict[Any, Dict[st
     """Check the argument ``zone_arguments``: ``{zone: {argument: value}}``, with one value of each argument.
 
     :return: The arguments of each zone, as dictionaries (empty if ``zone_arguments`` is None).
-    :raises ValueError: If it is not a dictionary of dictionaries, or an argument cannot be given for a zone.
+    :raises ValueError: If it is not a dictionary of dictionaries, an argument cannot be given for a zone, or one of
+        those that are one number is something else (:func:`accim.sim.arguments.as_numbers`).
     """
     if zone_arguments is None:
         return {}
@@ -316,9 +324,10 @@ def check_zone_arguments(zone_arguments: Optional[Mapping]) -> Dict[Any, Dict[st
             if value is None or isinstance(value, (list, tuple, set, Mapping)):
                 raise ValueError(f'The argument {name!r} of the zone {zone!r} in zone_arguments must be one value '
                                  f'(a number, or a date for the cooling season), not {value!r}.')
-            if name == 'setpoint_accuracy' and isinstance(value, (int, float)) and value < 0:
-                raise ValueError(f'The value for setpoint_accuracy cannot be less than 0 (zone {zone!r}).')
-        checked[zone] = dict(arguments)
+        given = as_numbers({name: value for name, value in arguments.items() if name in NUMBER_ARGUMENTS}, str(zone))
+        if 'setpoint_accuracy' in given:
+            check_setpoint_accuracy(given['setpoint_accuracy'], str(zone))
+        checked[zone] = {**arguments, **given}
     return checked
 
 

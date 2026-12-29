@@ -99,6 +99,12 @@ def test_modify_accis_sets_m_and_n_in_the_inputs_of_each_zone(building):
     param_accis.modify_CustAST_n(building, 17.5)
     assert {(i['m'], i['n']) for i in _zone_inputs(building).values()} == {(0.25, 17.5)}
     assert _setast_lines(building) == ['run SetAST_Master']
+    # With an accuracy of 0, EnergyPlus stops: the EMS divides by it (refused since 2026-12-29)
+    param_accis.modify_SetpointAcc(building, 2)
+    for value, message in ((0, 'greater than 0, not 0'), ('high', "not 'high'")):
+        with pytest.raises(ValueError, match=f'setpoint_accuracy must be a number.*{message}'):
+            param_accis.modify_SetpointAcc(building, value)
+    assert {i['SetpointAcc'] for i in _zone_inputs(building).values()} == {2}
 
 
 def test_modify_accis_sets_the_input_data_and_none_keeps_it(building):
@@ -195,6 +201,42 @@ def test_modify_accis_checks_the_combination_that_results(building):
     assert {values['CAT'] for values in _zone_inputs(building).values()} == {0}
 
 
+def test_modify_accis_checks_the_numbers_before_anything_changes(building):
+    """It wrote them as they were given, and EnergyPlus stopped."""
+    accis.add_accis_to_idf(building, **ADD_ACCIS_ARGS)
+    accis.modify_accis(building, comfort_standard=2, category=80, comfort_mode=3, hvac_mode=2,
+                       opening_factor_max_temp_diff=5, opening_factor_min_temp_diff=2)
+    before = _zone_inputs(building)
+    zone = next(iter(before))
+    for arguments, message in [
+        (dict(max_wind_speed=[50]), r'max_wind_speed must be a number, not \[50\]\.'),
+        (dict(custom_slope='steep'), "custom_slope must be a number, not 'steep'"),
+        (dict(category=[80]), r'category must be a number, not \[80\]'),
+        (dict(min_opening_factor=[0]), r'min_opening_factor must be a number, not \[0\]'),
+        (dict(setpoint_accuracy=0), 'setpoint_accuracy must be a number greater than 0, not 0'),
+        (dict(zone_arguments={zone: dict(min_opening_factor='wide')}),
+         rf"min_opening_factor must be a number \(zone '{zone}'\), not 'wide'"),
+        (dict(min_opening_factor=-0.1), r'min_opening_factor must be between 0 and 1 .*, not -0\.1'),
+        # With the difference that the zones have for the other one
+        (dict(opening_factor_max_temp_diff=2), r'\(2\) must be above opening_factor_min_temp_diff \(2\)'),
+        (dict(zone_arguments={zone: dict(opening_factor_min_temp_diff=7)}),
+         rf"\(5\) must be above opening_factor_min_temp_diff \(7\) \(zone '{zone}'\)"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            accis.modify_accis(building, hvac_mode=1, ventilation_control=0, **arguments)
+        assert _zone_inputs(building) == before
+    accis.modify_accis(building, opening_factor_max_temp_diff=1, opening_factor_min_temp_diff=0, min_opening_factor=0)
+    assert all((values['MaxTempDiffVOF'], values['MinTempDiffVOF'], values['MultiplierVOF']) == (1, 0, 0)
+               for values in _zone_inputs(building).values())
+    # The text of a number is the number: two of these were a TypeError
+    accis.modify_accis(building, setpoint_accuracy='100', setpoint_tolerance='0.25', max_wind_speed='30',
+                       zone_arguments={zone: dict(setpoint_tolerance='0.5')})
+    for name, values in _zone_inputs(building).items():
+        tolerance = 0.5 if name == zone else 0.25
+        assert (values['SetpointAcc'], values['MaxWindSpeed'], values['AHSTtol'], values['ACSTtol']) == (
+            100, 30, tolerance, -tolerance)
+
+
 def test_modify_accis_gives_the_ventilation_arguments_to_a_zone_without_ventilation(building):
     from accim.sim.generation import NO_VENTILATION
 
@@ -267,6 +309,10 @@ def test_modify_accis_updates_the_subprograms_of_esp_cte_and_int_iso7730_of_earl
 
     with pytest.raises(ValueError, match='The model would have arguments that are not valid: category 3'):
         accis.modify_accis(building, comfort_standard=2)
+    with pytest.raises(ValueError, match=r'min_opening_factor must be a number, not \[0\]'):
+        accis.modify_accis(building, min_opening_factor=[0])
+    with pytest.raises(ValueError, match=r'\(0\) must be above opening_factor_min_temp_diff'):
+        accis.modify_accis(building, opening_factor_max_temp_diff=0)
     # The arguments that are not given keep their values (finding ROB-15 of the review of 2026-12-22)
     accis.modify_accis(building, custom_slope=0.3, custom_intercept=18, custom_cooling_offset=3.5,
                        custom_cooling_upper_limit=33, max_wind_speed=9, setpoint_accuracy=2, min_opening_factor=0.4)

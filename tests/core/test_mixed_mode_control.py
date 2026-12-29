@@ -346,6 +346,37 @@ def test_addaccis_writes_the_modes_in_its_output_idfs(tmp_path, monkeypatch):
         AddAccis(**dict(ARGUMENTS, hvac_mode=[0], ventilation_control=[0]), **RULE)
 
 
+@needs_idd
+@pytest.mark.parametrize('ventilation_control', [0, 4])
+def test_a_second_call_requests_its_outputs_at_timestep_frequency_only(tmp_path, ventilation_control):
+    # add_accis_to_idf requests all the outputs of the EMS of the model, which has those of 'rule' and of ventilation
+    # control 4 in a second call: until 2026-12-29 it requested them at the other frequencies too, whose averages say
+    # nothing
+    from accim.sim.accis import add_accis_to_idf, load_idf, modify_accis
+
+    shutil.copy(SAMPLE_IDF, tmp_path / 'model.idf')
+    idf = load_idf(tmp_path / 'model.idf')
+    arguments = dict(script_type='vrf_mm', supply_air_temp_input_method='temperature difference',
+                     output_type='standard', output_frequencies=['timestep', 'hourly'], keep_existing_outputs=False,
+                     setpoint_type='temperature', verbose=False)
+
+    def requested(frequency):
+        return {str(output.Variable_Name) for output in idf.idfobjects['Output:Variable']
+                if str(output.Reporting_Frequency).lower() == frequency}
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        add_accis_to_idf(idf, **arguments)
+        modify_accis(idf, comfort_standard=1, category=2, comfort_mode=3, hvac_mode=2,
+                     ventilation_control=ventilation_control, **RULE)
+        own = {name for name in requested('timestep') if name.startswith(mmc.TIMESTEP_OUTPUTS)}
+        assert len(own) == len(ZONES) * {0: 3, 4: 6}[ventilation_control] and not own & requested('hourly')
+        add_accis_to_idf(idf, **arguments)
+    assert own <= requested('timestep') and not own & requested('hourly')
+    # The others are requested at both frequencies
+    assert {f'Adaptive Cooling Setpoint Temperature_{zone}' for zone in ZONES} <= requested('hourly')
+
+
 # The check of verify_accim_simulation, against the program ----------------------------------------------------------
 
 def _drift(steps, seed):

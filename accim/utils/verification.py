@@ -350,6 +350,8 @@ def verify_accim_simulation(
         Its attribute ``attrs['setpoints_not_met']`` is a DataFrame with those columns and the timesteps of
         check 1.
     :rtype: pd.DataFrame
+    :raises ValueError: If the model has the changeover from the cooling to the windows of a development version of
+        accim, which this version does not know (:func:`accim.sim.ems.mixed_mode_control.check_no_changeover`).
     """
 
     # ─────────────────────────────────────────────
@@ -371,7 +373,9 @@ def verify_accim_simulation(
 
     print(f"Reading IDF: {idf_path}")
     from accim.sim.accis import load_idf
+    from accim.sim.ems.mixed_mode_control import check_no_changeover
     building = load_idf(idf_path)
+    check_no_changeover(building)
 
     mismatch_rows: List[dict] = []
     summary: List[str] = []

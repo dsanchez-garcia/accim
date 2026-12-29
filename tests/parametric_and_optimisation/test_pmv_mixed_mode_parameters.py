@@ -5,6 +5,7 @@ windows open, 2026-12-28), ``pmv_ventilation_setpoint_offset``, ``pmv_min_outdoo
 parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``. tests/core/test_pmv_mixed_mode.py checks the mixed
 mode."""
 import copy
+import inspect
 import pickle
 import shutil
 import warnings
@@ -203,7 +204,7 @@ def test_the_outputs_of_the_rule_that_its_parameter_gives(tmp_path):
     given = [output for output in _outputs(building) if output not in outputs]
     assert {frequency for _, _, frequency in given} == {'Timestep'}
     assert sorted({variable for _, variable, _ in given}) == sorted(
-        f'{output}_{zone}' for zone in ZONES for output in mm._RULE_OUTPUTS)
+        f'{output}_{zone}' for zone in ZONES for output in mm.RULE_OUTPUTS)
     # ... and that of 'default' takes them back
     NAMES['pmv_mixed_mode_control'][0](building, 'default')
     assert _outputs(building) == outputs
@@ -369,6 +370,26 @@ def test_the_values_and_the_models_that_the_parameters_do_not_take(tmp_path):
         assert [warning for warning in caught
                 if 'The EMS cannot open the windows of the model in mixed mode' in str(warning.message)]
     assert not mm.has_mixed_mode(closed) and _objects(closed) == before
+
+
+@needs_idd
+def test_no_modifier_changes_a_model_with_the_changeover_of_a_development_version(tmp_path):
+    # From 2026-12-24 to 2026-12-28 (never in a published version) the mixed mode could have a changeover from the
+    # cooling to the windows, which this version does not know: until 2026-12-29 the modifiers of the setpoints and of
+    # the inputs of the PMV changed those models without a word (all of them are here: a new one must refuse them too)
+    building = _model(tmp_path / 'a', mixed_mode=True)
+    program = building.getobject('EnergyManagementSystem:Program', 'set_zone_input_data_Block1_Zone2')
+    program.obj[2:] = [*program.fieldvalues[2:], 'set changeover_temp_diff_Block1_Zone2 = 2']
+    before = _objects(building)
+    modifiers = {name: function for name, function in vars(param_apmv).items()
+                 if name.startswith('change_') and inspect.isfunction(function)}
+    assert len(modifiers) > 20
+    for name, modify in modifiers.items():
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            with pytest.raises(ValueError, match=r"'Block1_Zone2' has the changeover .* of a development version"):
+                modify(building, 1)
+        assert _objects(building) == before, name
 
 
 @needs_idd

@@ -1,6 +1,7 @@
 """Tests for the parameter ``hvac_off_with_windows_open`` of the parametric module (:mod:`accim.sim.ems.hvac_off`,
 2026-12-24): neither heating nor cooling while the windows of a zone are open in mixed mode, with the accim predefined
 models, the accim custom models and the setpoints of the hooks. tests/core/test_hvac_off.py checks the option."""
+import inspect
 import shutil
 import warnings
 from pathlib import Path
@@ -106,3 +107,30 @@ def test_the_modifier_of_the_option(tmp_path):
         idf.removeidfobject(program)
     with pytest.raises(ValueError, match=f'the ACCIS of an earlier version of accim, which has no {NAME}'):
         param_accis.modify_HVACoffVent(idf, 1)
+
+
+@pytest.mark.skipif(not SAMPLE_IDF.exists(), reason='needs the sample IDF of the repository')
+def test_no_modifier_changes_a_model_with_the_changeover_of_a_development_version(tmp_path):
+    # From 2026-12-23 to 2026-12-28 a zone could have a changeover from the cooling to the windows, which this version
+    # does not know. Until 2026-12-29, modify_HVACoffVent wrote its input before it stopped, modify_VentCtrl said that
+    # the model had no EMS programs of accim, and the others changed the model without a word (all of them: a new one
+    # must do so too)
+    idf = _model(tmp_path)
+    program = idf.getobject('EnergyManagementSystem:Program', 'SetInputData_Block1_Zone2')
+    program.obj[2:] = [*program.fieldvalues[2:], 'set MixedModeCtrl = 2', 'set ChangeoverTempDiff = 2']
+    before = _programs(idf)
+    modifiers = {name: function for name, function in vars(param_accis).items()
+                 if name.startswith('modify_') and inspect.isfunction(function)}
+    assert len(modifiers) > 45
+    # (the values that 1 is not valid for, and some others of the first ones)
+    values = {'modify_HVACoffVent': (1, 0), 'modify_MixedModeCtrl': (1,), 'modify_VentCtrl': (4, 2),
+              'modify_ComfStand': (2, 23, 99), 'modify_CustAST_alpha': (0.8,), 'modify_AlphaIndoor': (0.8,),
+              'modify_DriftMode': ('rate', 'none'), 'modify_StaticAHST': (20,), 'modify_StaticACST': (28,)}
+    others = {'modify_custom_regime': (1, 'slope')}
+    for name, modify in modifiers.items():
+        for value in values.get(name, (1,)):
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')   # (the names of before)
+                with pytest.raises(ValueError, match="'Block1_Zone2' has the changeover .* of a development version"):
+                    modify(idf, value, *others.get(name, ()))
+            assert _programs(idf) == before, (name, value)

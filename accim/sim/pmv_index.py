@@ -64,6 +64,7 @@ from accim.sim.hvac.thermostats import (
     zone_lists,
     zones_of,
 )
+from accim.sim.outputs import only_at_timestep
 from accim.sim.pmv_mixed_mode import DEFAULTS as _MIXED_MODE
 from accim.sim.targets import resolve_targets, sanitize_ems_name
 from accim.utils.editing import transform_ddmm_to_int
@@ -1800,6 +1801,8 @@ def _add_outputs(building: IDF, pmv_index: PmvIndex, output_frequencies: Sequenc
 
         # Add all EMS variables created above
         for outvar in [v.Name for v in building.idfobjects['EnergyManagementSystem:OutputVariable']]:
+            if freq_cap != 'Timestep' and only_at_timestep(outvar):
+                continue
             key = _var_key('*', outvar, freq_cap)
             if key not in existing_output_keys and not outvar.startswith("WIP"):
                 building.newidfobject('Output:Variable', Key_Value='*', Variable_Name=outvar,

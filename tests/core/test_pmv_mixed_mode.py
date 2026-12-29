@@ -669,6 +669,65 @@ def test_the_model_can_get_the_mixed_mode_afterwards_and_again(tmp_path):
         key: sorted(objects) for key, objects in _objects(direct).items()}
 
 
+def test_the_changeover_of_a_development_version_is_refused(tmp_path):
+    # From 2026-12-24 to 2026-12-28 (never in a published version) the zones could have a changeover from the cooling to
+    # the windows, with other inputs and variables: this version left them in the model without a word
+    import pandas as pd
+
+    from accim.sim import apmv
+    from accim.sim.accis import add_accis_to_idf
+    from accim.sim.ems.mixed_mode_control import check_parameters
+
+    building = _mixed_mode_model(tmp_path, mixed_mode=True)
+    program = building.getobject('EnergyManagementSystem:Program', 'set_zone_input_data_Block1_Zone2')
+    program.obj[2:] = [*program.fieldvalues[2:], 'set changeover_temp_diff_Block1_Zone2 = 2']
+    before = _objects(building)
+    for change in (lambda: apmv.apply_apmv_setpoints(building, mixed_mode=True, verbose=False),
+                   lambda: apmv.apply_apmv_setpoints(building, mixed_mode=True, mixed_mode_control='rule',
+                                                     verbose=False),
+                   lambda: apmv.apply_apmv_setpoints(building, verbose=False),
+                   lambda: mm.add_mixed_mode(building, verbose=False),
+                   lambda: mm.set_mixed_mode_inputs(building, min_outdoor_temp=12),
+                   lambda: apmv.change_adaptive_coeff(building, pd.DataFrame(
+                       {'adaptive_coefficient_cooling': [0.3], 'adaptive_coefficient_heating': [-0.3],
+                        'underscore_zonename': ['Block1_Zone1']})),
+                   lambda: check_parameters([building], {'pmv_min_outdoor_temp': [5, 10]}),
+                   # Without the ACCIS, those that add it, or its VRF systems, took it too
+                   lambda: apmv.add_vrf_system(building, verbose=False),
+                   *(lambda given=given: add_accis_to_idf(
+                       building, supply_air_temp_input_method='temperature difference', output_type='standard',
+                       output_frequencies=['hourly'], keep_existing_outputs=False, verbose=False, **given)
+                     for given in (dict(script_type='vrf_ac', setpoint_type='pmv'),
+                                   dict(script_type='vrf_ac', setpoint_type='temperature')))):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            with pytest.raises(ValueError, match=r"'Block1_Zone2' has the changeover .* of a development version"):
+                change()
+        assert _objects(building) == before
+
+
+def test_a_second_call_requests_the_outputs_of_the_rule_at_timestep_frequency_only(tmp_path):
+    # The functions of the setpoints request all the outputs of the EMS of the model, which has those of the rule in
+    # the second call: until 2026-12-29 they requested them at the other frequencies too, whose averages say nothing
+    from accim.sim import apmv
+
+    rule = dict(mixed_mode=True, mixed_mode_control='rule')
+    building = _mixed_mode_model(tmp_path, **rule)
+
+    def requested(frequency):
+        return {str(output.Variable_Name) for output in building.idfobjects['Output:Variable']
+                if str(output.Reporting_Frequency).lower() == frequency}
+
+    of_rule = {f'{output}_{zone}' for output in mm.RULE_OUTPUTS for zone in ZONES}
+    assert of_rule <= requested('timestep')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        apmv.apply_apmv_setpoints(building, output_frequencies=['timestep', 'hourly'], verbose=False, **rule)
+    assert of_rule <= requested('timestep') and not of_rule & requested('hourly')
+    # The others are requested at both
+    assert {f'aPMV_{zone}' for zone in ZONES} <= requested('timestep') & requested('hourly')
+
+
 def _sorted_objects(building):
     """The objects of a model by type, whatever their order among those of their type."""
     return {key: sorted(objects) for key, objects in _objects(building).items()}

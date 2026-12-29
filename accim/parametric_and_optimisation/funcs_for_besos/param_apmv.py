@@ -87,6 +87,13 @@ def _get_apmv_input_programs_by_target(idf: besos.IDF_class):
     dict[str, Any]
         Mapping from target suffix to EMS program object.
 
+    Raises
+    ------
+    ValueError
+        If the model has the changeover from the cooling to the windows of a
+        development version of accim, which this version does not know
+        (accim.sim.ems.mixed_mode_control.check_no_changeover).
+
     Usage
     -----
     Used by modifier functions to access a program directly by zone suffix.
@@ -95,6 +102,9 @@ def _get_apmv_input_programs_by_target(idf: besos.IDF_class):
     --------
     programs = _get_apmv_input_programs_by_target(idf)
     """
+    from accim.sim.ems.mixed_mode_control import check_no_changeover
+
+    check_no_changeover(idf)
     prefix = 'set_zone_input_data_'
     programs = {}
     for program in idf.idfobjects['EnergyManagementSystem:Program']:
@@ -424,11 +434,14 @@ def _set_pmv_input(idf, name: str, value, season=None) -> None:
         zone of the hook has several People objects (each would get its schedule, and the hook reads one of each
         zone), or, for a season, the model has not the ACCIS or the schedule of a People object is not one of those of
         :func:`accim.sim.apmv.set_pmv_input_parameters` with one value for the year, or with one for each season and
-        the cooling season of its zone.
+        the cooling season of its zone; or if the model has the changeover of a development version of accim
+        (:func:`accim.sim.ems.mixed_mode_control.check_no_changeover`).
     """
     from accim.sim.apmv import set_pmv_input_parameters
     from accim.sim.comfort_hooks import _kept_hook_zones, kept_people_inputs, update_people_sensors
+    from accim.sim.ems.mixed_mode_control import check_no_changeover
 
+    check_no_changeover(idf)
     parameter = name if season is None else f'{name}_{season}'
     value = _check_pmv_input(parameter, value, name)
     read = kept_people_inputs(idf)

@@ -44,6 +44,7 @@ __all__ = [
     'INPUT',
     'OUTPUTS',
     'RULE',
+    'TIMESTEP_OUTPUTS',
     'check_arguments_of_zones',
     'check_control',
     'check_control_code',
@@ -80,6 +81,8 @@ OUTPUTS = {
 }
 _OUTPUTS_OF = {**OUTPUTS, _OPENING: _OPENING_OUTPUTS, _OPENING_RULE: {
     'Window Decision': OUTPUTS[RULE]['Window Decision'], **AUTOMATIC_OUTPUTS, **_OPENING_OUTPUTS}}
+#: All of them: the outputs of the zones that are requested at timestep frequency only
+TIMESTEP_OUTPUTS = tuple(dict.fromkeys(output for outputs in _OUTPUTS_OF.values() for output in outputs))
 
 
 def check_control(value: Any, where: str = '') -> str:
@@ -140,16 +143,20 @@ def check_parameters(buildings: Iterable[Any], parameters: Mapping[str, Any]) ->
     do is found then: natural ventilation (HVAC mode 1) with a ventilation control of mixed mode (2, 3 or 4), with which
     EnergyPlus stops, because the study has one of the two parameters and a model has the other. The plans with both
     leave those combinations out
-    (:func:`accim.parametric_and_optimisation.funcs_for_besos.param_accis.drop_invalid_param_combinations`).
+    (:func:`accim.parametric_and_optimisation.funcs_for_besos.param_accis.drop_invalid_param_combinations`). And a model
+    with the changeover of a development version (:func:`check_no_changeover`).
 
     :param buildings: The models of the study (what is not a model is left out: a study can be planned without
         them).
     :param parameters: Its parameters of accim, ``{name: options or range}``.
-    :raises ValueError: In that case.
+    :raises ValueError: In those cases.
     """
     from accim.sim.ems.inputs import input_programs, read_inputs
     from accim.sim.generation import VENTILATION_CONTROLS
 
+    models = [model for model in buildings if hasattr(model, 'idfobjects')]
+    for model in models:
+        check_no_changeover(model)
     mode, opening = 'hvac_mode', 'ventilation_control'
     if (mode in parameters) == (opening in parameters):
         return
@@ -160,9 +167,9 @@ def check_parameters(buildings: Iterable[Any], parameters: Mapping[str, Any]) ->
     values = [value for value in values if _gives(parameters, given, value)]
     if not values:
         return
-    for model in buildings:
+    for model in models:
         # (in the models with full air-conditioning, neither means anything)
-        if not hasattr(model, 'idfobjects') or model.getobject('EnergyManagementSystem:Program', 'SetVST') is None:
+        if model.getobject('EnergyManagementSystem:Program', 'SetVST') is None:
             continue
         for zone, program in input_programs(model).items():
             value = read_inputs(program).get(variable)
@@ -199,19 +206,29 @@ def has_control_code(idf) -> bool:
 
 def check_no_changeover(idf) -> None:
     """Raise a ValueError if a zone has the changeover from the cooling to the windows of the development of accim 1.2.0
-    (from 2026-12-23 to 2026-12-28; ``mixed_mode_control='trial_and_lock'`` from 2026-12-27), or the inputs that its
-    parameters left in it, which this version cannot take away: its programs would stay without their inputs, and
-    EnergyPlus would stop."""
+    (from 2026-12-23 to 2026-12-28), or the inputs that its parameters left in it, which this version cannot take away:
+    that of the ACCIS (``mixed_mode_control='trial_and_lock'`` from 2026-12-27), whose programs would stay without
+    their inputs, with which EnergyPlus would stop; or that of the mixed mode of the setpoints based on the PMV
+    (:mod:`accim.sim.pmv_mixed_mode`, ``changeover_temp_diff``), whose inputs would stay without their programs."""
     from accim.sim.ems.inputs import input_programs, read_inputs
+    from accim.sim.pmv_mixed_mode import INPUT_PROGRAM_PREFIX
+
+    def error(zone: str, argument: str, again: str) -> ValueError:
+        return ValueError(f"The zone {zone!r} has the changeover from the cooling to the windows ({argument}) of a "
+                          f"development version of accim 1.2.0, which accim no longer has and cannot take away. "
+                          f"{again} with this version to the model without it.")
 
     for zone, program in input_programs(idf).items():
         inputs = read_inputs(program)
         if (any(str(name).startswith('Changeover') for name in inputs)
                 or inputs.get(INPUT, CONTROLS[DEFAULT]) not in CONTROLS.values()):
-            raise ValueError(f"The zone {zone!r} has the changeover from the cooling to the windows "
-                             f"({ARGUMENT}='trial_and_lock') of a development version of accim 1.2.0, which accim no "
-                             f"longer has and cannot take away. Add the ACCIS with this version to the model without "
-                             f"it.")
+            raise error(zone, f"{ARGUMENT}='trial_and_lock'", 'Add the ACCIS')
+    for program in idf.idfobjects['EnergyManagementSystem:Program']:
+        name = str(program.Name)
+        if (name.upper().startswith(INPUT_PROGRAM_PREFIX.upper())
+                and any(str(variable).upper().startswith('CHANGEOVER_') for variable in read_inputs(program))):
+            raise error(name[len(INPUT_PROGRAM_PREFIX):], 'changeover_temp_diff, with the setpoints based on the PMV',
+                        'Apply those setpoints')
 
 
 def _what_the_zones_have(controls: Mapping[str, str], automatic: Iterable[str]) -> Dict[str, str]:

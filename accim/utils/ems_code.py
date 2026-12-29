@@ -19,7 +19,14 @@ the setpoints of the timesteps in which neither gives them, the static setpoints
 from typing import Dict, Iterable, List, Optional, Sequence, Union
 
 from accim._deprecation import accepts_legacy_kwargs
-from accim.sim.arguments import DEPRECATED_ARGUMENT_NAMES, CustomRegime, check_custom_regimes
+from accim.sim.arguments import (
+    DEPRECATED_ARGUMENT_NAMES,
+    NUMBER_ARGUMENTS,
+    CustomRegime,
+    as_numbers,
+    check_custom_regimes,
+    check_setpoint_accuracy,
+)
 from accim.sim.ems import custom_regimes as cr
 from accim.sim.ems import drift_limiter as dl
 from accim.sim.ems import outdoor_metric as om
@@ -427,6 +434,8 @@ def _checked_arguments(comfort_standard: int, category: Optional[Number], comfor
                                      else not has_setpoints(comfort_standard, comfort_mode)):
         raise ValueError(f'comfort_standard {comfort_standard} has no setpoints with comfort_mode {comfort_mode!r} '
                          f'(valid: {valid})')
+    arguments.update(as_numbers({name: value for name, value in arguments.items() if name in NUMBER_ARGUMENTS}))
+    check_setpoint_accuracy(arguments['setpoint_accuracy'])
     return arguments
 
 
@@ -550,7 +559,8 @@ def get_setpoint_ems_code(
         :class:`accim.sim.accis.AddAccis`).
     :return: The lines of the programs, one after the other, separated by a comment with the name of each one.
     :raises ValueError: If the comfort standard does not exist, the category is not one of the comfort standard, or
-        the comfort standard has no setpoints with the comfort mode (as in :class:`accim.sim.accis.AddAccis`), or the
+        the comfort standard has no setpoints with the comfort mode (as in :class:`accim.sim.accis.AddAccis`), or an
+        argument that is one number is something else, or ``setpoint_accuracy`` is not greater than 0, or the
         arguments of the outdoor metric are not valid ('monthly_mean' needs ``epw``), or the minimum and the maximum,
         or the static setpoints of JPN Aqilah 2025, or the regimes (they need the custom model, and their conditions
         'hvac_off' and 'hvac_on' the script type).

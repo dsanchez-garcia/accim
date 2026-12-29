@@ -19,7 +19,8 @@ def verify(monkeypatch):
     frame = _frame(timestamps, {('Environment', 'Site Outdoor Air Drybulb Temperature', 'C'): np.zeros(24)})
     monkeypatch.setattr(verification, 'read_eso_using_readvarseso',
                         lambda **keywords: {'data': {'Hourly': frame}, 'metadata': {}})
-    monkeypatch.setattr('accim.sim.accis.load_idf', lambda path: SimpleNamespace())
+    monkeypatch.setattr('accim.sim.accis.load_idf',
+                        lambda path: SimpleNamespace(idfobjects={'EnergyManagementSystem:Program': []}))
 
     def run(lines=(), **arguments):
         for name in ('_setpoints_not_met', '_window_mismatches', '_hvac_off_mismatches', '_pmv_window_mismatches',

@@ -134,14 +134,27 @@ def _check_hook_standard_input(idf, parameter: str, variable: str, value) -> Non
                              f'that of its hook, which accim.sim.comfort_hooks.modify_set_setpoints changes.')
 
 
+def _zone_programs(idf) -> dict:
+    """The programs SetInputData_<zone> of a model that a parameter is about to change, by the names of the zones in
+    the EMS objects (none in the models of accim 0.x).
+
+    :raises ValueError: If the model has the changeover of a development version of accim
+        (:func:`accim.sim.ems.mixed_mode_control.check_no_changeover`).
+    """
+    from accim.sim.ems.mixed_mode_control import check_no_changeover
+
+    check_no_changeover(idf)
+    return input_programs(idf)
+
+
 def _set_inputs(idf, values: dict) -> None:
     """Set some inputs of the ACCIS ({EMS variable: value}) in all the zones of a model: in its programs
     SetInputData_<zone> or, in the models of earlier versions of accim, in the lines where they are.
 
     :raises ValueError: If the model does not have one of these inputs (those of the venting opening factor without
-        natural ventilation, for instance).
+        natural ventilation, for instance), or has the changeover of a development version of accim.
     """
-    zone_programs = input_programs(idf)
+    zone_programs = _zone_programs(idf)
     if zone_programs:
         missing = set(values)
         for program in zone_programs.values():
@@ -331,7 +344,8 @@ def drop_invalid_param_combinations(samples_df):
     with the setpoints of the ATHB (`athb_heating_setpoint` and `athb_cooling_setpoint`, 'athb setpoints') and of the
     PMV of the hook (`pmv_hook_heating_setpoint` and `pmv_hook_cooling_setpoint`, 'pmv hook setpoints'); and, since
     2026-12-28, those with which EnergyPlus stops: a `ventilation_control` other than 0 and 1 with `hvac_mode` 1
-    (natural ventilation). The columns can have the names of accim 0.x and those of the development of accim 1.2.0 (`heating_setpoint_floor` and
+    (natural ventilation), and a `setpoint_accuracy` of 0 (before, only the negative ones). The columns can have the
+    names of accim 0.x and those of the development of accim 1.2.0 (`heating_setpoint_floor` and
     `cooling_setpoint_ceiling`, finding A23 of the same self-audit), which are kept.
 
     Parameters
@@ -434,8 +448,8 @@ def drop_invalid_param_combinations(samples_df):
         # rows stayed, and their simulations failed)
         ('ventilation_control other than 0 and 1 with hvac_mode 1',
          lambda v: v('ventilation_control') not in (0, 1) and v('hvac_mode') == 1),
-        ('setpoint_accuracy is negative',
-         lambda v: v('setpoint_accuracy') < 0),
+        ('setpoint_accuracy is not greater than 0',
+         lambda v: v('setpoint_accuracy') <= 0),
         ('opening_factor_max_temp_diff is not positive',
          lambda v: v('opening_factor_max_temp_diff') <= 0),
         ('opening_factor_min_temp_diff is not positive',
@@ -520,7 +534,7 @@ def modify_ComfStand(idf: besos.IDF_class, value: int):
     from accim.sim.standards import definition_of
 
     _check_hook_standard(idf, value)
-    if not input_programs(idf) and definition_of(value) is not None:
+    if not _zone_programs(idf) and definition_of(value) is not None:
         raise ValueError(f'The model has the ACCIS of an earlier version of accim, which does not have the EMS code of '
                          f'the comfort standard {value}. Add the ACCIS with this version of accim to the model without '
                          f'it.')
@@ -583,10 +597,11 @@ def _set_static_setpoint(idf, variable: str, value: float) -> None:
     The zones of the other comfort standards ignore it, and keep it if a parameter ``comfort_standard`` applied after
     it gives them JPN Aqilah 2025.
 
-    :raises ValueError: If the model has the ACCIS of an earlier version, the value is not a number, or the static
-        heating setpoint of a zone would not be lower than its static cooling setpoint.
+    :raises ValueError: If the model has the ACCIS of an earlier version (or the changeover of a development one), the
+        value is not a number, or the static heating setpoint of a zone would not be lower than its static cooling
+        setpoint.
     """
-    zone_programs = input_programs(idf)
+    zone_programs = _zone_programs(idf)
     if not zone_programs:
         raise ValueError('The model has the ACCIS of an earlier version of accim, which does not have JPN Aqilah 2025, '
                          'whose static setpoints these are. Add the ACCIS with this version of accim to the model '
@@ -646,11 +661,11 @@ def _set_setpoint_limit(idf, variable: str, value: float) -> None:
     zones of a model of accim 1.0.0 or later, adding the lines that their programs SetInputData_<zone> do not have,
     and the programs ApplySetpointLimits_<zone> (:mod:`accim.sim.ems.setpoint_limits`).
 
-    :raises ValueError: If the model has the ACCIS of an earlier version, the value is not a number, or the minimum of a
-        zone would not be lower than its maximum (or its maximum less than twice the tolerance of its setpoints above
-        its minimum).
+    :raises ValueError: If the model has the ACCIS of an earlier version (or the changeover of a development one), the
+        value is not a number, or the minimum of a zone would not be lower than its maximum (or its maximum less than
+        twice the tolerance of its setpoints above its minimum).
     """
-    zone_programs = input_programs(idf)
+    zone_programs = _zone_programs(idf)
     if not zone_programs:
         raise ValueError('The model has the ACCIS of an earlier version of accim, whose setpoints have neither minimum '
                          'nor maximum. Add the ACCIS with this version of accim to the model without it.')
@@ -729,7 +744,8 @@ def _set_outdoor_metric_input(idf, variable: str, value) -> None:
     variables of the program, which Erl does not need to declare), so that a ``custom_alpha`` or ``custom_days`` given
     before ``custom_outdoor_metric`` is kept when the metric gets the code.
 
-    :raises ValueError: If the model has the ACCIS of an earlier version, or a value is not valid.
+    :raises ValueError: If the model has the ACCIS of an earlier version (or the changeover of a development one), or a
+        value is not valid.
     """
     _set_outdoor_metric_inputs(idf, {variable: value})
 
@@ -739,7 +755,7 @@ def _set_outdoor_metric_inputs(idf, inputs: dict) -> None:
     code of the outdoor metric where the model needs it (see :func:`_set_outdoor_metric_input`)."""
     from accim.sim.ems.outdoor_metric import check_outdoor_metric_arguments
 
-    zone_programs = input_programs(idf)
+    zone_programs = _zone_programs(idf)
     if not zone_programs:
         raise ValueError('The model has the ACCIS of an earlier version of accim, whose custom model only has the '
                          "outdoor metric 'pmot'. Add the ACCIS with this version of accim to the model without it.")
@@ -843,7 +859,8 @@ def modify_custom_regime(idf: besos.IDF_class, value: float, regime: int, field:
     :param field: The coefficient: a field of :class:`accim.sim.arguments.CustomRegime` ('slope', 'intercept',
         'cooling_offset', 'heating_offset', 'cooling_lower_limit', 'cooling_upper_limit', 'heating_lower_limit' or
         'heating_upper_limit').
-    :raises ValueError: If the field is not a coefficient, the model has no regimes, or a zone has fewer regimes.
+    :raises ValueError: If the field is not a coefficient, the model has no regimes, a zone has fewer regimes, or the
+        model has the changeover of a development version of accim.
 
     Usage
     -----
@@ -862,7 +879,7 @@ def modify_custom_regime(idf: besos.IDF_class, value: float, regime: int, field:
     if field not in REGIME_INPUTS:
         raise ValueError(f'{field!r} is not a coefficient of a regime of the custom model: {list(REGIME_INPUTS)}.')
     # The regimes of the comfort standards of the registry with regimes are those of their definitions
-    standards = {zone: read_inputs(program).get('ComfStand') for zone, program in input_programs(idf).items()}
+    standards = {zone: read_inputs(program).get('ComfStand') for zone, program in _zone_programs(idf).items()}
     regimes_by_zone = {zone: regimes for zone, regimes in custom_regimes_of(idf).items()
                        if standard_regimes(standards.get(zone)) is None}
     if not regimes_by_zone:
@@ -1325,6 +1342,7 @@ def modify_SetpointAcc(idf: besos.IDF_class, value: float):
     :param idf: The eppy or besos IDF class instance.
     :param value: The value to be applied in the argument.
     :return:
+    :raises ValueError: If the value is not a number greater than 0 (the EMS divides by it).
     
     Usage
     -----
@@ -1334,7 +1352,11 @@ def modify_SetpointAcc(idf: besos.IDF_class, value: float):
     --------
     result = modify_SetpointAcc(idf=..., value=...)
     """
-    _set_inputs(idf, {'SetpointAcc': value})
+    from accim.sim.arguments import as_numbers, check_setpoint_accuracy
+
+    [number] = as_numbers({'setpoint_accuracy': value}).values()
+    check_setpoint_accuracy(number)
+    _set_inputs(idf, {'SetpointAcc': number})
 
 
 def modify_MaxTempDiffVOF(idf: besos.IDF_class, value: float):
@@ -1419,12 +1441,12 @@ def _set_drift_input(idf, variable: str, value) -> None:
     write the EMS code of the limiter of the zones with DriftMode (the other inputs wait in the zones without it for a
     parameter ``drift_mode``, which can come later in the plan).
 
-    :raises ValueError: If the model has the ACCIS of an earlier version.
+    :raises ValueError: If the model has the ACCIS of an earlier version (or the changeover of a development one).
     """
     from accim.sim.ems.drift_limiter import set_drift_limiter_code
     from accim.sim.accis import _ems_output_frequencies
 
-    zone_programs = input_programs(idf)
+    zone_programs = _zone_programs(idf)
     if not zone_programs:
         raise ValueError('The model has the ACCIS of an earlier version of accim, which has no limiter of the drift of '
                          'the setpoints. Add the ACCIS with this version of accim to the model without it.')
@@ -1456,7 +1478,7 @@ def modify_DriftMode(idf: besos.IDF_class, value):
     from accim.sim.ems.drift_limiter import ARGUMENTS, DEFAULTS, INPUTS
 
     code = _drift_mode_code(value)
-    zone_programs = input_programs(idf)
+    zone_programs = _zone_programs(idf)
     if code == 0 and not any('DriftMode' in read_inputs(program) for program in zone_programs.values()):
         return
     _set_drift_input(idf, 'DriftMode', code)
@@ -1576,11 +1598,12 @@ def modify_InitTrmIn(idf: besos.IDF_class, value: float):
 
 def _mixed_mode_programs(idf, argument: str) -> dict:
     """The programs SetInputData_<zone> of a model of this version of accim in mixed mode, for the parameters of
-    ``mixed_mode_control`` and for ventilation control 4.
+    ``mixed_mode_control`` and of ``hvac_off_with_windows_open``, and for ventilation control 4.
 
-    :raises ValueError: If the model has the ACCIS of an earlier version, or is not in mixed mode.
+    :raises ValueError: If the model has the ACCIS of an earlier version (or the changeover of a development one), or is
+        not in mixed mode.
     """
-    zone_programs = input_programs(idf)
+    zone_programs = _zone_programs(idf)
     if not zone_programs:
         raise ValueError(f'The model has the ACCIS of an earlier version of accim, which has no {argument}. Add the '
                          f'ACCIS with this version of accim to the model without it.')
@@ -1656,12 +1679,7 @@ def modify_HVACoffVent(idf: besos.IDF_class, value: int):
     from accim.sim.ems.thermal_comfort_zones import PARAMETRIC_ADVICE, check_options, model_label
 
     hvac_off = check_hvac_off(value)
-    zone_programs = input_programs(idf)
-    if not zone_programs:
-        raise ValueError(f'The model has the ACCIS of an earlier version of accim, which has no {ARGUMENT}. Add the '
-                         f'ACCIS with this version of accim to the model without it.')
-    if idf.getobject('EnergyManagementSystem:Program', 'SetVST') is None:
-        raise ValueError(f"{ARGUMENT} needs a model in mixed mode (the script types 'vrf_mm' and 'ex_mm').")
+    zone_programs = _mixed_mode_programs(idf, ARGUMENT)
     if hvac_off:
         # Decided by the author on 2026-12-26: until then this modifier wrote it in the zones with thermal comfort
         # thermostats, where it does nothing

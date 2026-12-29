@@ -9,10 +9,13 @@
   with their defaults.
 """
 import builtins
+from decimal import Decimal
 
+import numpy as np
 import pytest
 
 from accim.sim import accis, prompts
+from accim.sim.arguments import as_numbers
 from accim.sim.generation import GenerationArguments
 
 FIRST_STAGE_ARGS_WITHOUT_SUPPLY_AIR = dict(
@@ -21,6 +24,10 @@ FIRST_STAGE_ARGS_WITHOUT_SUPPLY_AIR = dict(
     keep_existing_outputs=False,
     setpoint_type='temp',
 )
+
+
+#: Those that the output IDFs need: without one of them, AddAccis asks for all their arguments
+GENERATION_ARGS = dict(comfort_standard=[1], category=[2], comfort_mode=[3], hvac_mode=[2], ventilation_control=[2])
 
 
 class _ReachedLoadIdf(Exception):
@@ -63,6 +70,67 @@ def test_invalid_arguments_are_rejected_before_reading_the_idfs(monkeypatch, arg
 
     with pytest.raises(ValueError, match=message):
         accis.AddAccis(idfs=['model.idf'], verbose=False, **arguments, **FIRST_STAGE_ARGS_WITHOUT_SUPPLY_AIR)
+
+
+@pytest.mark.parametrize('arguments, message', [
+    (dict(min_opening_factor=[0]), r'min_opening_factor must be a number, not \[0\]\.'),
+    (dict(custom_slope=[0.3]), r'custom_slope must be a number, not \[0\.3\]\.'),
+    (dict(setpoint_accuracy='high'), "setpoint_accuracy must be a number, not 'high'"),
+    (dict(setpoint_accuracy=0), 'setpoint_accuracy must be a number greater than 0, not 0'),
+    (dict(setpoint_tolerance_start=None), 'setpoint_tolerance_start must be a number, not None'),
+    (dict(custom_intercept=np.array([17.8])), r'custom_intercept must be a number, not array\(\[17\.8\]\)'),
+    (dict(min_opening_factor=1.5), r'min_opening_factor must be between 0 and 1, not 1\.5'),
+    (dict(opening_factor_max_temp_diff=1),
+     r'opening_factor_max_temp_diff \(1\) must be above opening_factor_min_temp_diff \(1\)\.'),
+    (dict(vrf_eer=[3]), r'vrf_eer must be a number, not \[3\]'),
+    (dict(vrf_cop='good'), "vrf_cop must be a number, not 'good'"),
+    (dict(zone_arguments={'Z1': dict(custom_slope='steep')}),
+     r"custom_slope must be a number \(zone 'Z1'\), not 'steep'"),
+])
+def test_the_numbers_of_the_ems_programs_are_checked_before_reading_the_idfs(monkeypatch, arguments, message):
+    """accim wrote them as they were given, and EnergyPlus stopped: with 'set MultiplierVOF = [0]', and with a division
+    by zero if the two differences of the temperatures of the opening factor are the same, or the accuracy is 0."""
+    monkeypatch.setattr(accis, 'load_idf', _stub_load_idf)
+
+    with pytest.raises(ValueError, match=message):
+        accis.AddAccis(idfs=['model.idf'], script_type='vrf_mm', supply_air_temp_input_method='temperature difference',
+                       verbose=False, **GENERATION_ARGS, **arguments, **FIRST_STAGE_ARGS_WITHOUT_SUPPLY_AIR)
+
+
+@pytest.mark.parametrize('arguments', [
+    # The windows do not open in full air-conditioning, and the existing HVAC systems are not VRF systems: these
+    # arguments are not used
+    dict(script_type='vrf_ac', min_opening_factor=None, opening_factor_max_temp_diff=1, **GENERATION_ARGS),
+    dict(script_type='ex_mm', vrf_eer=None, vrf_cop='good', **GENERATION_ARGS),
+    # The text of a number, a Decimal and the numbers of numpy
+    dict(script_type='vrf_mm', min_opening_factor='0.25', custom_slope=np.float64(0.3), setpoint_accuracy=np.int64(2),
+         custom_intercept=Decimal('17.8'), custom_cooling_offset=np.array(3.5), vrf_eer='3', **GENERATION_ARGS),
+    dict(script_type='vrf_mm', min_opening_factor=0, opening_factor_min_temp_diff=0, opening_factor_max_temp_diff=1,
+         **GENERATION_ARGS),
+    # The prompts ask for all the arguments of the output IDFs if one of those that they need is missing
+    dict(script_type='vrf_mm', min_opening_factor=None, setpoint_accuracy=None,
+         **{**GENERATION_ARGS, 'ventilation_control': None}),
+])
+def test_the_numbers_that_the_ems_programs_can_have_are_taken(monkeypatch, arguments):
+    monkeypatch.setattr(accis, 'load_idf', _stub_load_idf)
+
+    with pytest.raises(_ReachedLoadIdf):
+        accis.AddAccis(idfs=['model.idf'], supply_air_temp_input_method='temperature difference', verbose=False,
+                       **arguments, **FIRST_STAGE_ARGS_WITHOUT_SUPPLY_AIR)
+
+
+def test_as_numbers():
+    given = dict(a=1, b=0.5, c='100', d=' 0.30 ', e=Decimal('0.3'), f=np.array(0.3), g=np.float32(0.5), h=np.int64(7))
+    numbers = as_numbers(given)
+    assert numbers == dict(a=1, b=0.5, c=100, d=0.3, e=0.3, f=0.3, g=0.5, h=7)
+    # What accim writes in the EMS programs, which EnergyPlus reads
+    assert [str(number) for number in numbers.values()] == ['1', '0.5', '100', '0.3', '0.3', '0.3', '0.5', '7']
+    for value in ([0.3], (0.3,), {0.3}, {'x': 1}, np.array([0.3]), np.array('x'), None, True, 'x', '', '1,5', 'nan',
+                  float('inf'), Decimal('NaN'), 1j):
+        with pytest.raises(ValueError, match='x must be a number'):
+            as_numbers(dict(x=value))
+        with pytest.raises(ValueError, match=r"x must be a number \(zone 'Z 1'\), not "):
+            as_numbers(dict(x=value), 'Z 1')
 
 
 @pytest.mark.parametrize('script_type', ['ex_ac', 'ex_mm'])

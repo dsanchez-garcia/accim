@@ -208,6 +208,18 @@ for idf_writer in accis.IDF_WRITERS:
 print('NOTHING CHANGES', len(written))
 """
 
+#: A model with an object that has more values than fields in the IDD (``_long_object``), read once and written
+_LONG_OBJECT = _ACCIS_MODEL + """
+long = idf.getobject('Table:IndependentVariable', 'Long')
+# eppy has given a name to all its values when it has read them, and the IDD ends before
+assert len(long.obj) == len(long.objls) == 111 > len(long.objidd)
+with units_from_table():
+    idf.saveas(str(folder / 'written.idf'))
+again = load_idf(folder / 'written.idf').getobject('Table:IndependentVariable', 'Long')
+assert [str(value) for value in again.obj] == [str(value) for value in long.obj]
+print('WRITTEN', len(again.obj))
+"""
+
 
 @needs_idd
 @needs_eppy_with_units
@@ -223,6 +235,21 @@ def test_nothing_changes_with_an_eppy_that_writes_no_units(tmp_path):
     # eppy 0.5.69, the version of the environment of the author, has no getunits: the context replaces nothing, and
     # the files are those of eppy
     assert 'NOTHING CHANGES' in _run_script(_NOTHING_CHANGES, False, tmp_path, SAMPLE_IDF)
+
+
+@needs_idd
+@pytest.mark.parametrize('writes_units', [pytest.param(True, marks=needs_eppy_with_units),
+                                          pytest.param(False, marks=needs_eppy_without_units)])
+def test_an_object_with_more_values_than_fields_in_the_idd_is_written(tmp_path, writes_units):
+    """eppy 0.6 stops with it ("list index out of range", without the name of the object): it looks for the units of
+    all the values in the IDD, which ends before. A Table:Lookup of ``LookupTables.idf``, of the examples of EnergyPlus
+    25.1, has 2,700 values. In a new process, since eppy knows those fields once it has read the model twice, as
+    AddAccis does."""
+    model = tmp_path / 'long.idf'
+    values = ', '.join(str(value / 2) for value in range(100))
+    model.write_text(SAMPLE_IDF.read_text(encoding='latin-1') + '\nTable:IndependentVariable, Long, Linear, Constant, '
+                     f', , , Dimensionless, , , , {values};\n', encoding='latin-1')
+    assert 'WRITTEN 111' in _run_script(_LONG_OBJECT, writes_units, tmp_path, model)
 
 
 # The table ----------------------------------------------------------------------------------------------------------
@@ -249,7 +276,7 @@ def test_the_units_of_the_fields_of_an_idd_object():
            {'units': []}, {'units': ['W']}, {}]
     assert accis._units_of_fields(fields, idd) == {'key': None, 'Name': None, 'Thickness': 'm', 'Field_1': None,
                                                    'Roughness': None}
-    # The fields without an IDD (an object with more fields than its IDD) are left for eppy's own function
+    # The fields without an IDD (an object with more values than fields in the IDD) are not in the table
     assert accis._units_of_fields(fields, idd[:3]) == {'key': None, 'Name': None, 'Thickness': 'm'}
     assert accis._units_of_fields([], []) == {}
 

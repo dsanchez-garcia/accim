@@ -163,8 +163,18 @@ def test_generate_df_from_args_accepts_the_names_of_accim_0x():
     assert df.loc['Zone1 People', 'underscore_zonename'] == 'Zone1_People'
 
 
+class _InputProgram:
+    """The program with the inputs of a zone for the setpoints based on the PMV, with what accim uses of it."""
+    def __init__(self, zone):
+        self.Name, self.Program_Line_1, self.Program_Line_2 = f'set_zone_input_data_{zone}', '', ''
+
+    @property
+    def fieldvalues(self):
+        return ['EnergyManagementSystem:Program', self.Name, self.Program_Line_1, self.Program_Line_2]
+
+
 def test_change_adaptive_coeff_accepts_the_columns_of_accim_0x():
-    program = SimpleNamespace(Name='set_zone_input_data_Zone1_People', Program_Line_1='', Program_Line_2='')
+    program = _InputProgram('Zone1_People')
     building = SimpleNamespace(idfobjects={'EnergyManagementSystem:Program': [program]})
     df = pd.DataFrame({'adap_coeff_cooling': [0.3], 'adap_coeff_heating': [-0.2],
                        'underscore_zonename': ['Zone1_People']}, index=['Zone1 People'])
@@ -181,8 +191,7 @@ def test_change_adaptive_coeff_changes_the_program_of_each_zone_only():
     # The name of a zone can be part of that of another one ('Block1_Zone1' in 'Block1_Zone10'): before, the program
     # was found by the names that contain that of the zone, and the first one was changed, so the coefficients of
     # 'Block1_Zone1' went to the program of 'Block1_Zone10' when it came first
-    programs = [SimpleNamespace(Name=f'set_zone_input_data_{zone}', Program_Line_1='', Program_Line_2='')
-                for zone in ('Block1_Zone10', 'Block1_Zone1')]
+    programs = [_InputProgram(zone) for zone in ('Block1_Zone10', 'Block1_Zone1')]
     building = SimpleNamespace(idfobjects={'EnergyManagementSystem:Program': programs})
     df = pd.DataFrame({'adaptive_coefficient_cooling': [0.3], 'adaptive_coefficient_heating': [-0.2],
                        'underscore_zonename': ['Block1_Zone1']}, index=['Block1:Zone1'])

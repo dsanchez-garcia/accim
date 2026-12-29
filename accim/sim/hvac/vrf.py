@@ -32,7 +32,15 @@ from accim.sim.hvac.thermostats import (
     remove_idle_thermostats,
     thermostat_names,
 )
-from accim.sim.hvac.zone_systems import node_lists_of_setpoint_managers, nodes_of, zone_systems
+from accim.sim.hvac.zone_systems import (
+    controls_of_nodes,
+    node_lists,
+    node_lists_in_use,
+    nodes_of,
+    outdoor_air_lists_in_use,
+    pointers,
+    zone_systems,
+)
 from accim.sim.model import AccimModel
 
 __all__ = [
@@ -238,12 +246,15 @@ def add_curves(model: AccimModel) -> None:
 
 def _remove_zone_systems(model: AccimModel, removed: List[Tuple[str, str, List[str]]]) -> Set[str]:
     """Remove the HVAC systems of the zones of the model (:func:`accim.sim.hvac.zone_systems.zone_systems`), and add
-    them to ``removed``; return the names of their nodes."""
+    them to ``removed``; return the names of their nodes and of those of the zones."""
+    lists = node_lists(model.idf)
     nodes: Set[str] = set()
+    for connections in model.idf.idfobjects['ZoneHVAC:EquipmentConnections']:
+        nodes |= nodes_of(connections, lists)
     for obj in zone_systems(model.idf):
         object_type, name = _object_type(obj), _object_name(obj).strip()
         removed.append((object_type, name, []))
-        nodes.update(nodes_of(obj))
+        nodes |= nodes_of(obj, lists)
         model.idf.removeidfobject(obj)
         model.log(f'{name} {object_type} Object has been removed')
     return nodes
@@ -269,11 +280,38 @@ def _remove_all(idf, object_type: str, removed: List[Tuple[str, str, List[str]]]
         idf.removeallidfobjects(object_type)
 
 
-def _warn_removed(model: AccimModel, removed: List[Tuple[str, str, List[str]]], nodes: Set[str]) -> None:
+def _remove_controls(model: AccimModel, removed: List[Tuple[str, str, List[str]]], nodes: Set[str],
+                     former_lists: Mapping[str, Set[str]]) -> Tuple[Set[str], Dict[str, str]]:
+    """Remove what controlled the nodes that went with the HVAC systems of the zones
+    (:func:`accim.sim.hvac.zone_systems.controls_of_nodes`), and return those nodes, which are those of ``nodes`` that
+    neither the VRF systems, which the model has already, nor the outdoor air have; and the types of what has been
+    removed, by its name in upper case.
+
+    :param former_lists: The node lists that the model had before the VRF systems.
+    """
+    idf = model.idf
+    lists = node_lists(idf)
+    gone = nodes - {str(node.Name).strip().upper() for node in idf.idfobjects['OutdoorAir:Node']}
+    # (a node list that stays does not give its nodes: an object that has it does)
+    for object_type in {object_type for object_type, _, _ in removed} - {'NodeList'} | {'OutdoorAir:NodeList'}:
+        for obj in idf.idfobjects[object_type]:
+            gone -= nodes_of(obj, lists)
+    controls = {}
+    for obj in controls_of_nodes(idf, gone, {**lists, **former_lists}):
+        object_type, name = _object_type(obj), _object_name(obj).strip()
+        controls[name.upper()] = object_type
+        idf.removeidfobject(obj)
+        model.log(f'{name} {object_type} Object has been removed')
+    return gone, controls
+
+
+def _warn_removed(model: AccimModel, removed: List[Tuple[str, str, List[str]]], nodes: Set[str],
+                  controls: Mapping[str, str], former_lists: Mapping[str, Set[str]]) -> None:
     """Warn of the HVAC objects that the VRF systems do not replace: those of the zones that do not get a VRF system
     (the zones without occupants), which are left without HVAC system, and those that other objects of the model still
-    name, with which EnergyPlus would stop. So it would with the EMS sensors and actuators of the nodes of the HVAC
-    systems removed (``nodes``)."""
+    name, with which EnergyPlus would stop. So it would with what names the nodes that went with them (``nodes``) or
+    what controlled these (``controls``): the objects of the EMS and of the external interface, and a setpoint manager
+    of several nodes of which some stay (those that its node list had, ``former_lists``)."""
     equipped = {zone.upper() for zone in model.zones_orig}
     without: Dict[str, List[str]] = {}
     for object_type, name, zones in removed:
@@ -294,7 +332,6 @@ def _warn_removed(model: AccimModel, removed: List[Tuple[str, str, List[str]]], 
     for object_type in {object_type for object_type, _, _ in removed}:
         for obj in idf.idfobjects[object_type]:
             types.pop(str(obj.fieldvalues[1]).strip().upper(), None)
-            nodes = nodes - set(nodes_of(obj)) if nodes else nodes
     # An object with the name of a zone (DesignBuilder names so the design specifications of the outdoor air): the other
     # objects with that name refer to the zone
     for object_type in ('Zone', 'ZoneList', 'Space', 'SpaceList'):
@@ -302,11 +339,21 @@ def _warn_removed(model: AccimModel, removed: List[Tuple[str, str, List[str]]], 
             types.pop(str(obj.Name).strip().upper(), None)
     if not types and not nodes:
         return
-    named = [f'Node {str(obj.fieldvalues[2]).strip()!r} (named by {_object_type(obj)} {str(obj.Name)!r})'
-             for key in ('EnergyManagementSystem:Sensor', 'EnergyManagementSystem:Actuator')
-             for obj in idf.idfobjects[key] if str(obj.fieldvalues[2]).strip().upper() in nodes]
-    for key in idf.idfobjects if types else ():
+    named = []
+    for obj, name in pointers(idf):
+        kinds = types.get(name.upper(), set()) if name not in obj.fieldvalues[2:] else set()   # (the others, below)
+        kinds = kinds | ({'Node'} if name.upper() in nodes else set()) | {controls.get(name.upper(), '')} - {''}
+        if kinds:
+            named.append(f'{"/".join(sorted(kinds))} {name!r} (named by {_object_type(obj)} '
+                         f'{str(obj.fieldvalues[1]).strip()!r})')
+    lists = node_lists(idf)
+    for key in idf.idfobjects:
+        # (the lists of accim have the names of those of DesignBuilder, with other nodes)
+        own_lists = {**lists, **former_lists} if key.startswith('SETPOINTMANAGER:') else lists
         for obj in idf.idfobjects[key]:
+            if key != 'NODELIST':
+                named += [f'Node {node!r} (named by {_object_type(obj)} {str(obj.fieldvalues[1]).strip()!r})'
+                          for node in sorted(nodes_of(obj, own_lists) & nodes)]
             # From the second field: the first one is the name of the object, not a reference
             for value in obj.fieldvalues[2:]:
                 kinds = types.get(str(value).strip().upper())
@@ -363,15 +410,18 @@ def add_vrf_objects(
     of its zones, with their parts (:func:`accim.sim.hvac.zone_systems.zone_systems`): the ideal loads air systems, and
     since 2026-12-28 any others. So are its staged thermostats (ZoneControl:Thermostat:StagedDualSetpoint, since
     2026-12-26), whose setpoints EnergyPlus gives to the systems of their zones instead of those of the new thermostats,
-    and the objects that modify the thermostats replaced (:func:`_remove_references`). The node lists of the setpoint
-    managers of the loops that stay (:func:`accim.sim.hvac.zone_systems.check_loops`) stay with them. The outdoor units
-    with the names of those of accim stay as they are (those of an earlier call), with a warning if their EER, COP or
-    availability schedule are not those of the call.
+    and the objects that modify the thermostats replaced (:func:`_remove_references`), and since 2026-12-29 what
+    controlled the nodes of the equipment replaced (:func:`_remove_controls`). The node lists of the setpoint managers
+    of the loops that stay (:func:`accim.sim.hvac.zone_systems.check_loops`), and the outdoor air nodes of what stays,
+    also of the objects of the EMS and of the external interface, stay with them. The outdoor units with the names of
+    those of accim stay as they are (those of an earlier call), with a warning if their EER, COP or availability
+    schedule are not those of the call.
     """
     idf = model.idf
     remove_idle_thermostats(idf)
     former_thermostats = thermostat_names(idf, objects(idf, THERMOSTAT))
     removed: List[Tuple[str, str, List[str]]] = []
+    former_lists = node_lists(idf)
     nodes = _remove_zone_systems(model, removed)
     params = dict(vrf_eer=vrf_eer, vrf_cop=vrf_cop, vrf_availability_schedule=vrf_availability_schedule,
                   supply_air_temp_input_method=SUPPLY_AIR_TEMP_INPUT_METHODS[supply_air_temp_input_method])
@@ -397,11 +447,15 @@ def add_vrf_objects(
 
     _warn_kept_outdoor_units(model, kept, params)
 
-    _remove_all(idf, 'OutdoorAir:NodeList', removed)
+    _remove_all(idf, 'OutdoorAir:NodeList', removed, kept=outdoor_air_lists_in_use(idf))
     _remove_all(idf, 'ZoneTerminalUnitList', removed)
+    outdoor_air = set().union(*(nodes_of(obj, former_lists) for obj in idf.idfobjects['OutdoorAir:NodeList']))
     for zone in model.zones_orig:
-        idf.newidfobject('OutdoorAir:NodeList', **_fields(vrf_data.OUTDOOR_AIR_NODE_LIST, zone))
-        model.log(f'VRF Outdoor Unit_{zone} Outdoor Air Node Object has been added')
+        # (the units of an earlier call have theirs already)
+        fields = _fields(vrf_data.OUTDOOR_AIR_NODE_LIST, zone)
+        if not {str(node).upper() for node in fields.values()} <= outdoor_air:
+            idf.newidfobject('OutdoorAir:NodeList', **fields)
+            model.log(f'VRF Outdoor Unit_{zone} Outdoor Air Node Object has been added')
         idf.newidfobject('ZoneTerminalUnitList', **_fields(vrf_data.ZONE_TERMINAL_UNIT_LIST, zone))
         model.log(f'VRF Outdoor Unit_{zone} Zone List Object has been added')
 
@@ -424,16 +478,20 @@ def add_vrf_objects(
          'Coil:Heating:DX:VariableRefrigerantFlow Object'),
         ('Fan:ConstantVolume', (vrf_data.SUPPLY_FAN,), 'Fan:ConstantVolume Object'),
     ]
+    # The node lists of the model with the names of those of accim go in any case: they are those of its zones
+    own_lists = {_fields(template, zone)['Name'].upper() for template in vrf_data.NODE_LISTS
+                 for zone in model.zones_orig}
     for object_type, templates, message in per_zone:
         _remove_all(idf, object_type, removed,
-                    kept=node_lists_of_setpoint_managers(idf) if object_type == 'NodeList' else frozenset())
+                    kept=node_lists_in_use(idf) - own_lists if object_type == 'NodeList' else frozenset())
         for zone in model.zones_orig:
             for template in templates:
                 idf.newidfobject(object_type, **_fields(template, zone, **params))
             if message:
                 model.log(f'{zone} {message} has been added')
     _remove_references(model, former_thermostats - thermostat_names(idf, objects(idf, THERMOSTAT)))
-    _warn_removed(model, removed, nodes)
+    gone, controls = _remove_controls(model, removed, nodes, former_lists)
+    _warn_removed(model, removed, gone, controls, former_lists)
 
 
 def add_setpoint_schedules(model: AccimModel) -> None:

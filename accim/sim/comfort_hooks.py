@@ -833,10 +833,13 @@ def _model_zones(building, what: str, prefixes: Sequence[str], running_mean: boo
     :param what: The setpoints, for the messages ('the ATHB'...).
     :param prefixes: The prefixes of the sensors of the zones of the hooks, which the model must not have.
     :param running_mean: True if the hook needs the sensor RMOT of the ACCIS.
-    :raises ValueError: If the model is not valid for the hook.
+    :raises ValueError: If the model is not valid for the hook, or it has the changeover of a development version of
+        accim (:func:`accim.sim.ems.mixed_mode_control.check_no_changeover`).
     """
     from accim.sim.ems.inputs import input_programs
+    from accim.sim.ems.mixed_mode_control import check_no_changeover
 
+    check_no_changeover(building)
     zones = list(input_programs(building))
     if not zones:
         raise ValueError(f'The setpoints of {what} need the ACCIS of accim 1.0.0 or later (the programs '
@@ -3173,8 +3176,10 @@ def modify_set_setpoints(building, check: bool = True, **arguments) -> None:
         cannot be changed, or the arguments are not valid together; nothing is changed then.
     """
     from accim.sim.ems.hook_arguments import PROGRAM, hook_arguments, program_lines, set_hook_arguments
+    from accim.sim.ems.mixed_mode_control import check_no_changeover
     from accim.sim.ems.set_feedback import DEFAULT_RELAXATION, DEFAULT_SLOPE
 
+    check_no_changeover(building)
     values = hook_arguments(building)
     kind = None if values is None else _KEPT_HOOKS.get(values.get('kind'))
     if kind is None or kind.kept_kind not in (SetSetpointHook.kept_kind, Sun2026SetpointHook.kept_kind):
@@ -3275,10 +3280,13 @@ def _modify_pmv_setpoints(building, kept_kind: int, check: bool, arguments: Mapp
     :param check: False to leave the check of the heating setpoint against the cooling one for when the hook is made.
     :param arguments: The arguments to change, with their new values.
     :raises ValueError: If the model keeps no arguments of that hook, an argument cannot be changed, or the arguments
-        are not valid together; nothing is changed then.
+        are not valid together (or the model has the changeover of a development version of accim); nothing is changed
+        then.
     """
     from accim.sim.ems.hook_arguments import PROGRAM, hook_arguments, program_lines, set_hook_arguments
+    from accim.sim.ems.mixed_mode_control import check_no_changeover
 
+    check_no_changeover(building)
     kind, function = _KEPT_HOOKS[kept_kind], _MODIFY_FUNCTIONS[kept_kind]
     values = hook_arguments(building)
     if values is None or values.get('kind') != kept_kind:

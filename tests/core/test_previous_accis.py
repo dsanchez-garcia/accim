@@ -256,8 +256,16 @@ def test_the_changeover_of_a_development_version_is_refused(tmp_path, monkeypatc
     # windows, with a trial and a lock, whose inputs and programs this version does not know: it would leave the
     # programs without their inputs, and EnergyPlus would stop. The inputs of the first days, without MixedModeCtrl, and
     # those of the last ones
-    from accim.sim.accis import load_idf, modify_accis, units_from_table
+    import pandas as pd
 
+    from accim.sim import apmv, comfort_hooks
+    from accim.sim.accis import add_accis_to_idf, load_idf, modify_accis, units_from_table
+    from accim.sim.ems.mixed_mode_control import check_parameters
+    from accim.utils import verification
+
+    # (the verification looks at the model once it has the outputs of a simulation)
+    monkeypatch.setattr(verification, 'read_eso_using_readvarseso',
+                        lambda **given: {'data': {'Timestep': pd.DataFrame({'Outdoor temperature': [20.0]})}})
     first, _ = _add(tmp_path / 'first', monkeypatch, SAMPLE_IDF)
     for name, own in (('first_days', ['set ChangeoverTempDiff = 2', 'set ChangeoverLockTime = 60']),
                       ('last_days', ['set MixedModeCtrl = 2', 'set ChangeoverTempDiff = 2'])):
@@ -269,8 +277,36 @@ def test_the_changeover_of_a_development_version_is_refused(tmp_path, monkeypatc
             with pytest.raises(ValueError, match=r"zone 'Block1_Zone1' has the changeover .* of a development version"):
                 modify_accis(idf, **given)
             assert programs_of(idf) == before
+        # ... nor what adds the ACCIS, its VRF systems or the setpoints of a hook to it, which say that it cannot be
+        # used, and not what else they would need of it (the script type of the model, or 'default')
+        for function, given in ((add_accis_to_idf, dict(script_type='vrf_mm')),
+                                (add_accis_to_idf, dict(script_type='vrf_ac')),
+                                (add_accis_to_idf, dict(script_type='vrf_ac', setpoint_type='pmv')),
+                                (apmv.add_vrf_system, dict(verbose=False)),
+                                (comfort_hooks.apply_athb_setpoints, {}),
+                                (comfort_hooks.apply_pmv_hook_setpoints, {}),
+                                (comfort_hooks.apply_set_setpoints, dict(set_cooling_setpoint=27,
+                                                                         set_heating_setpoint=22)),
+                                (comfort_hooks.apply_sun2026_setpoints, {}),
+                                (comfort_hooks.modify_athb_setpoints, dict(met=1.2)),
+                                (comfort_hooks.modify_pmv_hook_setpoints, dict(met=1.2)),
+                                (comfort_hooks.modify_set_setpoints, dict(set_cooling_setpoint=27))):
+            if function is add_accis_to_idf:
+                given = {'supply_air_temp_input_method': 'temperature difference', 'output_type': 'standard',
+                         'output_frequencies': ['hourly'], 'keep_existing_outputs': False, 'verbose': False,
+                         'setpoint_type': 'temperature', **given}
+            with pytest.raises(ValueError, match=r"zone 'Block1_Zone1' has the changeover .* of a development version"):
+                function(idf, **given)
+            assert programs_of(idf) == before
+        # ... nor a study with that model, whatever its parameters are
+        for given in ({}, {'category': [1, 2]}, {'hvac_mode': [1, 2], 'ventilation_control': [0, 1]}):
+            with pytest.raises(ValueError, match=r"has the changeover .* of a development version"):
+                check_parameters([None, idf], given)
         with units_from_table():
             idf.saveas(str(tmp_path / f'{name}.idf'))
+        # ... nor the verification of its simulation, whose checks do not know what its windows do
+        with pytest.raises(ValueError, match=r"has the changeover .* of a development version"):
+            verification.verify_accim_simulation('run.eso', str(tmp_path / f'{name}.idf'))
         outputs, messages = _add(tmp_path / f'again_{name}', monkeypatch, tmp_path / f'{name}.idf')
         assert not outputs['model']
         assert [message for message in messages if LEFT_OUT in message and 'development version' in message]

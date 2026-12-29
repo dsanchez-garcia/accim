@@ -41,14 +41,19 @@ from accim.sim import prompts
 from accim.sim.arguments import (
     DEPRECATED_ARGUMENT_NAMES,
     LEGACY_ARGUMENT_NAMES,
+    NUMBER_ARGUMENTS,
+    OPENING_FACTOR_ARGUMENTS,
     OUTPUT_FREQUENCIES,
     OUTPUT_TYPES,
     SCRIPT_TYPES,
     SUPPLY_AIR_TEMP_INPUT_METHODS,
     CustomRegime,
     as_list,
+    as_numbers,
     check_choice,
     check_custom_regimes,
+    check_opening_factor,
+    check_setpoint_accuracy,
     is_mixed_mode,
     normalise_energyplus_version,
     normalise_setpoint_type,
@@ -542,6 +547,11 @@ def units_from_table(idf_writer: str = 'eppy_units_table'):
     lacks is asked to eppy's own function. eppy still writes every model, with its own ``__repr__``, and its function
     comes back at the end of the context.
 
+    It also writes the models with which eppy 0.6 stops ("list index out of range", without the name of the object):
+    those with an object that has more values than fields in the IDD, such as a Table:Lookup of 2,700 values
+    (``LookupTables.idf`` of the examples of EnergyPlus 25.1), unless eppy has read them twice in the process. The
+    fields without an IDD have no units.
+
     accim writes its models in this context (decided by the author on 2026-12-09): the output IDFs of ``AddAccis``,
     the copies that the runners simulate (``run_ep`` with both backends, and
     :func:`accim.sim.energyplus_api.run_simulation`), the models of the parametric module (the copies that BESOS
@@ -626,6 +636,10 @@ class _UnitsTable:
         try:
             return table[1][fieldname]
         except (KeyError, TypeError):  # A field that the IDD object has not (or a name that is not text)
+            if len(bunch['objls']) > len(idd):
+                # An object with more values than its IDD object has fields: eppy has given them names when it has read
+                # them, and its function would stop ("list index out of range")
+                return None
             return self.eppy_getunits(bunch, fieldname)
 
 
@@ -760,6 +774,15 @@ def _to_confirmation(value: Any) -> bool:
 
 #: The columns of ``AddAccis.results_size``: a row for each input IDF.
 _RESULTS_SIZE_COLUMNS = ['idf', 'output_idfs'] + SIZE_COLUMNS + ['total_mb', 'total_kept_mb']
+
+
+def _asks_generation_arguments(script_type: str, arguments: Mapping[str, Any]) -> bool:
+    """True if :class:`AddAccis` asks for all the arguments of the output IDFs, since one of those that they need is
+    missing."""
+    needed = ['comfort_standard', 'category', 'comfort_mode']
+    if is_mixed_mode(script_type):
+        needed += ['hvac_mode', 'ventilation_control']
+    return any(arguments[name] is None for name in needed)
 
 
 def _plural(number: int, noun: str) -> str:
@@ -1220,8 +1243,8 @@ class AddAccis:
         Sun2026 SET (24) are others: 1 = 'SET band', the setpoints whose SET is that of the limits of the band of TSV
         (19.1 and 28.2 °C of SET with ±0.5); 2 = 'SET neutral +/- offset', those whose SET is the neutral SET (23.6 °C)
         ∓ ``set_offset``, without which comfort mode 2 gives no output IDF (a warning).
-    :param setpoint_accuracy: The accuracy of the setpoints: 2 rounds them to every half degree, 10 to the first
-        decimal...
+    :param setpoint_accuracy: The accuracy of the setpoints, greater than 0: 2 rounds them to every half degree, 10 to
+        the first decimal...
     :param custom_cooling_upper_limit: Custom model (comfort_standard 99): upper applicability limit of the cooling
         setpoint (of the running mean outdoor temperature).
     :param custom_cooling_lower_limit: Custom model: lower applicability limit of the cooling setpoint.
@@ -1243,7 +1266,7 @@ class AddAccis:
         zone, how much its windows have to open to hold it at the comfort temperature, so they do not cool it too much.
         It has no parameters, and needs ``mixed_mode_control`` 'default' or 'rule'.
     :param opening_factor_max_temp_diff: The maximum temperature difference (indoor minus outdoor) of the venting
-        opening factor (greater than 0).
+        opening factor (greater than ``opening_factor_min_temp_diff``).
     :param opening_factor_min_temp_diff: The minimum temperature difference of the venting opening factor.
     :param min_opening_factor: The venting opening factor from the maximum temperature difference up (between 0 and
         1): with the ventilation controls 2 and 3, the opening factor goes from 1, below the minimum temperature
@@ -1621,6 +1644,29 @@ class AddAccis:
         energyplus_version = normalise_energyplus_version(energyplus_version)
         output_type, output_frequencies, setpoint_type = _check_model_arguments(
             script_type, supply_air_temp_input_method, output_type, output_frequencies, setpoint_type)
+        if script_type.startswith('vrf'):
+            vrf_eer, vrf_cop = as_numbers(dict(vrf_eer=vrf_eer, vrf_cop=vrf_cop)).values()
+        # The arguments of the output IDFs that are one number (those of the prompts are, and replace them)
+        numbers = dict(
+            category_cooling_offset=category_cooling_offset, category_heating_offset=category_heating_offset,
+            setpoint_accuracy=setpoint_accuracy, custom_cooling_upper_limit=custom_cooling_upper_limit,
+            custom_cooling_lower_limit=custom_cooling_lower_limit,
+            custom_heating_upper_limit=custom_heating_upper_limit,
+            custom_heating_lower_limit=custom_heating_lower_limit, custom_slope=custom_slope,
+            custom_intercept=custom_intercept, custom_cooling_offset=custom_cooling_offset,
+            custom_heating_offset=custom_heating_offset, opening_factor_max_temp_diff=opening_factor_max_temp_diff,
+            opening_factor_min_temp_diff=opening_factor_min_temp_diff, min_opening_factor=min_opening_factor,
+            setpoint_tolerance_start=setpoint_tolerance_start, setpoint_tolerance_end=setpoint_tolerance_end,
+            setpoint_tolerance_step=setpoint_tolerance_step)
+        if not _asks_generation_arguments(script_type, dict(
+                comfort_standard=comfort_standard, category=category, comfort_mode=comfort_mode, hvac_mode=hvac_mode,
+                ventilation_control=ventilation_control)):
+            # (full air-conditioning does not use those of the opening factor)
+            numbers.update(as_numbers({name: value for name, value in numbers.items()
+                                       if is_mixed_mode(script_type) or name not in OPENING_FACTOR_ARGUMENTS}))
+            check_setpoint_accuracy(numbers['setpoint_accuracy'])
+            if is_mixed_mode(script_type):
+                check_opening_factor(numbers)
         if checked_zone_arguments and setpoint_type == 'pmv':
             raise ValueError("zone_arguments needs setpoint_type 'temperature': with 'pmv', the Fanger thermostats "
                              "control the zones and the arguments of the ACCIS are not used.")
@@ -1795,21 +1841,10 @@ class AddAccis:
         self._log(_START_OUTPUTS)
 
         generation = self._generation_arguments(
-            script_type, comfort_standard=comfort_standard, category=category,
-            category_cooling_offset=category_cooling_offset, category_heating_offset=category_heating_offset,
-            comfort_mode=comfort_mode, setpoint_accuracy=setpoint_accuracy,
-            custom_cooling_upper_limit=custom_cooling_upper_limit,
-            custom_cooling_lower_limit=custom_cooling_lower_limit,
-            custom_heating_upper_limit=custom_heating_upper_limit,
-            custom_heating_lower_limit=custom_heating_lower_limit,
-            custom_slope=custom_slope, custom_intercept=custom_intercept, custom_cooling_offset=custom_cooling_offset,
-            custom_heating_offset=custom_heating_offset, cooling_season_start=cooling_season_start,
-            cooling_season_end=cooling_season_end, hvac_mode=hvac_mode, ventilation_control=ventilation_control,
-            opening_factor_max_temp_diff=opening_factor_max_temp_diff,
-            opening_factor_min_temp_diff=opening_factor_min_temp_diff, min_opening_factor=min_opening_factor,
-            ventilation_setpoint_offset=ventilation_setpoint_offset, min_outdoor_temp_offset=min_outdoor_temp_offset,
-            max_wind_speed=max_wind_speed, setpoint_tolerance_start=setpoint_tolerance_start,
-            setpoint_tolerance_end=setpoint_tolerance_end, setpoint_tolerance_step=setpoint_tolerance_step,
+            script_type, comfort_standard=comfort_standard, category=category, comfort_mode=comfort_mode,
+            hvac_mode=hvac_mode, ventilation_control=ventilation_control, cooling_season_start=cooling_season_start,
+            cooling_season_end=cooling_season_end, ventilation_setpoint_offset=ventilation_setpoint_offset,
+            min_outdoor_temp_offset=min_outdoor_temp_offset, max_wind_speed=max_wind_speed, **numbers,
             name_suffix=name_suffix, custom_outdoor_metric=custom_outdoor_metric, custom_alpha=custom_alpha,
             custom_days=custom_days, heating_setpoint_minimum=heating_setpoint_minimum,
             cooling_setpoint_maximum=cooling_setpoint_maximum, static_heating_setpoint=static_heating_setpoint,
@@ -1866,20 +1901,20 @@ class AddAccis:
         # The prompts do not ask the outdoor metric of the custom model, nor the limits of the setpoints
         defaults = dict(_NOT_ASKED_ARGUMENTS)
         not_asked = {name: kwargs.pop(name, default) for name, default in defaults.items()}
-        needed = ['comfort_standard', 'category', 'comfort_mode']
-        if is_mixed_mode(script_type):
-            needed += ['hvac_mode', 'ventilation_control']
-        if any(kwargs[name] is None for name in needed):
+        if _asks_generation_arguments(script_type, kwargs):
             kwargs = prompts.ask_generation_arguments(script_type)
         if not is_mixed_mode(script_type):
             return GenerationArguments.air_conditioned(**kwargs, name_suffix=name_suffix, **not_asked)
         return GenerationArguments(**kwargs, name_suffix=name_suffix, **not_asked)
 
     def _check_zone_arguments(self, models, generation: GenerationArguments, combos, mixed_mode: bool) -> None:
-        """Check that the zones of zone_arguments have setpoints in all the output IDFs."""
+        """Check that the zones of zone_arguments have setpoints in all the output IDFs, and an opening factor of their
+        windows (here, where the arguments of a zone given by two of its names are together)."""
         errors = []
         for stem, _ in models:
             for zone, arguments in self.zone_arguments.get(stem, {}).items():
+                if mixed_mode:
+                    check_opening_factor({**vars(generation), **arguments}, zone)
                 for combination in combos:
                     reasons = zone_arguments_errors(zone_input_arguments(generation, combination, arguments),
                                                     mixed_mode)
@@ -2042,6 +2077,8 @@ def add_accis_to_idf(
         energyplus_version = _idf_version(idf)
     output_type, output_frequencies, setpoint_type = _check_model_arguments(
         script_type, supply_air_temp_input_method, output_type, output_frequencies, setpoint_type)
+    if script_type.startswith('vrf'):
+        vrf_eer, vrf_cop = as_numbers(dict(vrf_eer=vrf_eer, vrf_cop=vrf_cop)).values()
     report_long_term_discomfort = _check_long_term_discomfort(report_long_term_discomfort, setpoint_type)
     long_term_range = _check_long_term_range(long_term_range, report_long_term_discomfort)
     if verbose:
@@ -2303,8 +2340,10 @@ def modify_accis(
         zone.
     :param hvac_off_with_windows_open: Mixed mode: True for neither heating nor cooling in a zone while its windows are
         open, False for the programs without it, or None to keep what each zone has.
-    :raises ValueError: If the model has no ACCIS, setpoint_accuracy is negative, zone_arguments is not valid (or
-        is given for a model of an earlier version of accim), a zone would have a category or a comfort mode that
+    :raises ValueError: If the model has no ACCIS, one of the arguments that are one number is something else,
+        setpoint_accuracy is not greater than 0, a zone would have a min_opening_factor that is not between 0 and 1 or
+        an opening_factor_max_temp_diff that is not above its opening_factor_min_temp_diff, zone_arguments is not valid
+        (or is given for a model of an earlier version of accim), a zone would have a category or a comfort mode that
         its comfort standard does not have, an argument of the outdoor metric is not valid (or is
         not 'pmot' in a model of an earlier version of accim), 'monthly_mean' has no weather file, a minimum or a
         maximum is not valid (or is given for a model of an earlier version of accim), the static setpoints of a zone
@@ -2332,6 +2371,13 @@ def modify_accis(
         ventilation_setpoint_offset=ventilation_setpoint_offset, min_outdoor_temp_offset=min_outdoor_temp_offset,
         max_wind_speed=max_wind_speed, setpoint_tolerance=setpoint_tolerance,
     )
+    given_numbers = as_numbers({name: value for name, value in arguments.items() if value is not None
+                                and name not in ('cooling_season_start', 'cooling_season_end')})
+    # (the others, such as the category, are one of a list, with their own check)
+    arguments.update({name: given_numbers[name] for name in NUMBER_ARGUMENTS if name in given_numbers})
+    setpoint_tolerance = arguments['setpoint_tolerance']
+    if 'setpoint_accuracy' in given_numbers:
+        check_setpoint_accuracy(given_numbers['setpoint_accuracy'])
     programs = _programs(idf)
     zone_programs = input_programs(idf)
     outdoor_metric = {name: value for name, value in zip(_OUTDOOR_METRIC_ARGUMENTS,
@@ -2395,8 +2441,6 @@ def modify_accis(
     missing = [n for n in ('SetAST', 'ApplyCAT', 'SetComfTemp', 'SetAppLimits') if n not in programs]
     if missing:
         raise ValueError(f'The model has no EMS programs {missing}. Add the ACCIS first with add_accis_to_idf().')
-    if setpoint_accuracy is not None and setpoint_accuracy < 0:
-        raise ValueError('The value for setpoint_accuracy cannot be less than 0.')
     zones = check_zone_arguments(zone_arguments)
     resolved: Dict[str, Dict[str, Any]] = {}
     if zones:
@@ -2404,7 +2448,9 @@ def modify_accis(
     _check_hook_standard_zones(zone_programs, comfort_standard, category, comfort_mode, resolved)
     mixed_mode = 'SetVST' in programs
     for zone, program in zone_programs.items():
-        _check_resulting_arguments(read_inputs(program), {**arguments, **resolved.get(zone, {})}, mixed_mode, zone)
+        given, current = {**arguments, **resolved.get(zone, {})}, read_inputs(program)
+        _check_resulting_arguments(current, given, mixed_mode, zone)
+        _check_resulting_opening_factor(current, given, zone)
     metric_given = (bool(outdoor_metric) or epw is not None
                     or any(name in own for own in resolved.values() for name in _OUTDOOR_METRIC_ARGUMENTS))
     if metric_given:
@@ -2558,6 +2604,25 @@ def modify_accis(
     if has_setpoint_limits(idf):
         warn_crossed_setpoint_limits(idf, epw)
     indent_programs(idf)
+
+
+def _check_resulting_opening_factor(current: Mapping[str, Any], given: Mapping[str, Any], zone: str = '') -> None:
+    """Check, before :func:`modify_accis` changes anything, the opening factor of the windows that a zone would have
+    (:func:`accim.sim.arguments.check_opening_factor`), if one of its arguments is given: with the values that the zone
+    has for the others. The models in full air-conditioning do not have these inputs, and nothing is checked.
+
+    :param current: The inputs of the zone (or of the model, in those of an earlier version of accim).
+    :param given: The arguments given for the zone, by name.
+    :param zone: The zone, for the message.
+    """
+    variables = {item.argument: item.variable for item in INPUT_VARIABLES if item.argument in OPENING_FACTOR_ARGUMENTS}
+    new = {name: given[name] for name in variables if given.get(name) is not None}
+    kept = {name: current.get(variable) for name, variable in variables.items() if name not in new}
+    if not new or not any(variable in current for variable in variables.values()):
+        return
+    # (somebody may have written an expression in the program instead of a number)
+    if all(isinstance(value, (int, float)) for value in kept.values()):
+        check_opening_factor({**kept, **new}, zone)
 
 
 def _check_resulting_arguments(current: Mapping[str, Any], given: Mapping[str, Any], mixed_mode: bool,
@@ -2770,12 +2835,14 @@ def _modify_accis_of_earlier_versions(
     missing = [n for n in ('SetInputData', 'SetAST', 'ApplyCAT', 'SetComfTemp', 'SetAppLimits') if n not in programs]
     if missing:
         raise ValueError(f'The model has no EMS programs {missing}. Add the ACCIS first with add_accis_to_idf().')
-    if setpoint_accuracy is not None and setpoint_accuracy < 0:
-        raise ValueError('The value for setpoint_accuracy cannot be less than 0.')
     _check_resulting_arguments(
         read_inputs(programs['SetInputData']),
         dict(comfort_standard=comfort_standard, category=category, comfort_mode=comfort_mode, hvac_mode=hvac_mode,
              ventilation_control=ventilation_control), 'SetVST' in programs)
+    if 'SetVOFinputData' in programs:
+        _check_resulting_opening_factor(read_inputs(programs['SetVOFinputData']), dict(
+            opening_factor_max_temp_diff=opening_factor_max_temp_diff,
+            opening_factor_min_temp_diff=opening_factor_min_temp_diff, min_opening_factor=min_opening_factor))
     start = None if cooling_season_start is None else to_day_of_year(cooling_season_start, 'cooling_season_start')
     end = None if cooling_season_end is None else to_day_of_year(cooling_season_end, 'cooling_season_end')
 

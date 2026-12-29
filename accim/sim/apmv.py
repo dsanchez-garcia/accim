@@ -711,24 +711,25 @@ def add_vrf_system(
         PMV to the HVAC systems that the model has, without this function.
     :param supply_air_temp_input_method: Method for supply air temperature ('supply air temperature' or
         'temperature difference').
-    :param vrf_eer: Energy Efficiency Ratio for cooling.
-    :param vrf_cop: Coefficient of Performance for heating.
+    :param vrf_eer: Energy Efficiency Ratio for cooling: a number (a ValueError otherwise, before anything changes).
+    :param vrf_cop: Coefficient of Performance for heating: a number, too.
     :param vrf_availability_schedule: Name of the availability schedule for the VRF system.
     :param verbose: If True, prints the process.
 
     The arguments had other names before accim 1.0.0 (SupplyAirTempInputMethod, eer, cop, VRFschedule,
     verbose_mode), which keep working with a DeprecationWarning.
     """
+    from accim.sim.arguments import as_numbers
+    from accim.sim.build import check_pmv_setpoints
     from accim.sim.ems.design_days import close_windows_on_design_days
     from accim.sim.hvac import vrf
     from accim.sim.model import AccimModel
     from accim.sim.outputs import enable_sizing_calculations
     from accim.sim.people import set_comfort_models
 
+    vrf_eer, vrf_cop = as_numbers(dict(vrf_eer=vrf_eer, vrf_cop=vrf_cop)).values()
     # A model that got the setpoints without these systems has their thermal comfort thermostats, and these systems
     # would give each zone a second one, with which EnergyPlus stops: said here, before anything changes
-    from accim.sim.build import check_pmv_setpoints
-
     check_pmv_setpoints(building, 'vrf_ac', 'pmv')
     # The EMS names of the setpoints based on the PMV end with the name of the zone: it can begin with a digit
     # (its name in the messages is that of its file, where it has one, instead of the text of the object)
@@ -753,7 +754,12 @@ def change_adaptive_coeff(building: IDF, df_arguments: pd.DataFrame):
         :func:`generate_df_from_args`, with the columns adaptive_coefficient_cooling, adaptive_coefficient_heating
         and underscore_zonename; the names of the columns before accim 1.0.0, adap_coeff_cooling and
         adap_coeff_heating, keep working with a DeprecationWarning).
+    :raises ValueError: If the model has the changeover of a development version of accim
+        (:func:`accim.sim.ems.mixed_mode_control.check_no_changeover`).
     """
+    from accim.sim.ems.mixed_mode_control import check_no_changeover
+
+    check_no_changeover(building)
     legacy = {old: new for old, new in _LEGACY_SETPOINT_ARGUMENTS.items()
               if old in df_arguments.columns and new not in df_arguments.columns}
     if legacy:

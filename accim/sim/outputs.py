@@ -131,6 +131,17 @@ def add_simplified_outputs(model: AccimModel, frequencies: Iterable[str]) -> Non
         _add_ideal_loads_backup_outputs(model, frequency.capitalize())
 
 
+def only_at_timestep(output: str) -> bool:
+    """True if an output of the EMS of a zone is one of those that say what the windows do in each timestep (with
+    ``mixed_mode_control='rule'``, in the ACCIS and with the setpoints based on the PMV, and with ventilation control
+    4). accim requests them at timestep frequency only, since their averages say nothing, so what requests all the
+    outputs of the EMS of a model, which may have them already, leaves them out at the other frequencies."""
+    from accim.sim.ems.mixed_mode_control import TIMESTEP_OUTPUTS
+    from accim.sim.pmv_mixed_mode import RULE_OUTPUTS
+
+    return output.upper().startswith(tuple(f'{name}_'.upper() for name in (*TIMESTEP_OUTPUTS, *RULE_OUTPUTS)))
+
+
 def add_standard_outputs(model: AccimModel, frequencies: Iterable[str]) -> None:
     """Add the EMS output variables of ACCIS and the main outputs of the zones, HVAC systems, site and meters."""
     idf = model.idf
@@ -141,7 +152,8 @@ def add_standard_outputs(model: AccimModel, frequencies: Iterable[str]) -> None:
         existing = _variables_of_frequency(model, frequency)
         for variable in ems_outputs:
             if variable in existing or variable.startswith('WIP') \
-                    or variable.startswith('Adaptive Thermal Comfort Cost Index'):
+                    or variable.startswith('Adaptive Thermal Comfort Cost Index') \
+                    or (frequency != 'Timestep' and only_at_timestep(variable)):
                 continue
             _new_output(model, '*', variable, frequency)
         for variable in outputs:

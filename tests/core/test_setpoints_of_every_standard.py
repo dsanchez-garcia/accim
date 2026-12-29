@@ -28,6 +28,13 @@ HOURS = (3.0, 6.5, 9.0, 18.0, 23.5)
 #: the means of the categories 80 and 90, and accim has had these since its version 0.7.6 at least: a question for the
 #: author (TODO.md)
 NOT_THE_TABLE = {(number, 85, 2): {'ACST': {0: 25.72, 2: 27.89}, 'AHST': {0: 20.77, 2: 24.26}} for number in (7, 8)}
+#: The outdoor metric of the adaptive model of each comfort standard (that of the others is PMOT), the names of the
+#: metrics in the table, and how far from the metric of the comfort standard the comparison with the table takes the
+#: other ones. Until 2026-12-29 the three had the same value, so the test could not see that the table had the running
+#: means of 9 and 10 swapped, as accim until its version 1.1.0, and RMOT in 11 and 13
+METRIC = {1: 'RMOT', 9: 'Tout_metric', 23: 'RMOT'}
+NAMES_IN_THE_TABLE = {'PMOT': 'PMOT', 'RMOT': 'RMOT', '7DRM': 'Tout_metric'}
+APART = {'PMOT': 1.7, 'RMOT': -2.3, 'Tout_metric': 3.1}
 
 
 def _combinations():
@@ -55,8 +62,9 @@ def setpoints():
                  CoolSeasonEnd=274, StaticACST=28, StaticAHST=20, VSToffset=0, MinOToffset=7, VentCtrl=0)
 
     def calculate(standard, category, mode, metric, day=180, hour=12.0, **others):
-        for name, value in dict(given, ComfStand=standard, CAT=category, ComfMod=mode, RMOT=metric, PMOT=metric,
-                                Tout_metric=metric, DayOfYear=day, CurrentTime=hour, **others).items():
+        values = dict(given, ComfStand=standard, CAT=category, ComfMod=mode, RMOT=metric, PMOT=metric,
+                      Tout_metric=metric, DayOfYear=day, CurrentTime=hour)
+        for name, value in {**values, **others}.items():
             erl.set(name, float(value))
         for name in ('SetAppLimits', 'ApplyCAT', 'SetComfTemp', 'SetAST_Master', 'SetVST'):
             erl.run(name)
@@ -83,8 +91,8 @@ def _table_rows():
     return [[cells.get((number, column), '') for column in range(12)] for number in range(len(rows))]
 
 
-def _expected(text, metric):
-    """The setpoints that a cell of the table allows with a running mean."""
+def _expected(text, metrics):
+    """The setpoints that a cell of the table allows with the values of the outdoor metrics."""
     text = text.rstrip('*')
     if re.fullmatch(r'\d+-\d+', text):
         # The Spanish building code: a setpoint in the night and another one in the day; from 7:00 to 15:00, no cooling
@@ -92,7 +100,8 @@ def _expected(text, metric):
     if ';' in text or '/' in text:
         # Those that depend on the hour
         return {float(part) for part in re.findall(r':\s(\d+)(?!\d*:)', text)}
-    return {round(eval(re.sub(r'[RP]MOT', repr(metric), text)), 6)}  # noqa: S307 (the arithmetic of the table)
+    text = re.sub('|'.join(NAMES_IN_THE_TABLE), lambda name: repr(metrics[NAMES_IN_THE_TABLE[name.group()]]), text)
+    return {round(eval(text), 6)}  # noqa: S307 (the arithmetic of the table)
 
 
 def test_the_setpoints_are_those_of_the_table_of_the_documentation(setpoints):
@@ -118,16 +127,18 @@ def test_the_setpoints_are_those_of_the_table_of_the_documentation(setpoints):
                     number, not 121 <= day < 274 if number in (1, 2, 22) else day <= 121 or day > 295)
                 if winter != (season == 'WS'):
                     continue
-            get = setpoints(number, category, mode, metric, day, hour)
+            # Each outdoor metric with a value of its own: the cells say which one they read
+            metrics = {name: metric + (0 if name == METRIC.get(number, 'PMOT') else apart)
+                       for name, apart in APART.items()}
+            get = setpoints(number, category, mode, metric, day, hour, **metrics)
             for name, columns in (('ACST', texts[:3]), ('AHST', texts[3:])):
                 column = (metric >= get(f'{name}all')) + (metric > get(f'{name}aul'))
                 expected = NOT_THE_TABLE.get((number, category, mode), {}).get(name, {}).get(column)
-                expected = _expected(columns[column], metric) if expected is None else {expected}
+                expected = _expected(columns[column], metrics) if expected is None else {expected}
                 assert round(get(name), 6) in expected, (row[:6], name, metric, day, hour)
                 compared += 1
-    # The table has every combination but the comfort mode 3 of IND Dhaka, whose limits it does not know ('?'); and that
-    # of the static setpoints of IND Dhaka, which the code does not have
-    assert generated - combinations == {(11, 80, 3), (11, 90, 3)}
+    # The table has every combination, and that of the static setpoints of IND Dhaka, which the code does not have
+    assert generated - combinations == set()
     assert combinations - generated == {(11, 80, 0), (11, 90, 0)}
     assert compared > 100000
 
