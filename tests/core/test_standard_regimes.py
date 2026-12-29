@@ -330,10 +330,10 @@ def test_modify_accis_with_a_comfort_standard_with_regimes(tmp_path):
         warnings.simplefilter('ignore')
         modify_accis(idf, comfort_standard=1, category=1, comfort_mode=3)
     assert not cr.custom_regimes_of(idf) and not om.zone_regime_metrics(idf)
-    # The zones keep the outdoor metric of the comfort standard that they had (CustAST_metric 3, 'rmot_7day'), whose
-    # programs no longer calculate those of the regimes
-    assert all(read_inputs(program)['CustAST_metric'] == 3 for program in input_programs(idf).values())
-    assert om.has_outdoor_metric_code(idf)
+    # Nor does any of them need the EMS code of the outdoor metric: they left that comfort standard for the custom
+    # model, which does not inherit its outdoor metric ('rmot_7day') since 2026-12-29
+    assert not any('CustAST_metric' in read_inputs(program) for program in input_programs(idf).values())
+    assert not om.has_outdoor_metric_code(idf)
     assert not any(line.startswith('set ToutRegime_') for lines in _programs(idf).values() for line in lines)
 
 

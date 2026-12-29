@@ -150,8 +150,9 @@ def input_values(arguments: Mapping) -> Dict[str, Any]:
 
     The arguments that are None or missing are left out. The tolerance of the cooling setpoint is the negative of
     ``setpoint_tolerance``, and the dates of the cooling season can be 'dd/mm' dates. With a comfort standard defined by
-    its data (:mod:`accim.sim.standards`), or with IND IMAC R 7DRM (9), the inputs of the outdoor metric are those of
-    the comfort standard (:func:`accim.sim.ems.standard_lines.own_metric_inputs`). The inputs of the limiter of the
+    its data (:mod:`accim.sim.standards`), or with a built-in one whose outdoor metric the EMS calculates (IND IMAC R
+    7DRM, 9, for instance), the inputs of the outdoor metric are those of the comfort standard
+    (:func:`accim.sim.ems.standard_lines.own_metric_inputs`). The inputs of the limiter of the
     drift of the setpoints are only those of a ``drift_mode`` given, with the defaults of the arguments not given
     (:func:`accim.sim.ems.drift_limiter.drift_inputs`). A zone with ``mixed_mode_control='default'`` does not have its
     input (:func:`accim.sim.ems.mixed_mode_control.control_inputs`), and that of ``hvac_off_with_windows_open`` is 1 if
@@ -184,7 +185,8 @@ def input_values(arguments: Mapping) -> Dict[str, Any]:
     values.update(drift_inputs(arguments))
     values.update(control_inputs(arguments))
     # The zones of a comfort standard with its own outdoor metric have it: those defined by their data
-    # (accim.sim.standards), and IND IMAC R 7DRM (9), whose 7-day running mean the EMS calculates
+    # (accim.sim.standards), and the built-in ones whose outdoor metric the EMS calculates (IND IMAC R 7DRM, 9, for
+    # instance: accim.sim.ems.standard_lines.BUILT_IN_METRICS)
     from accim.sim.ems.standard_lines import own_metric_inputs
 
     own = own_metric_inputs(arguments.get('comfort_standard'))

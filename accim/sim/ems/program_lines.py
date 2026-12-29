@@ -31,12 +31,15 @@ __all__ = [
     'SET_VST',
     'APPLY_AST_MIXED_MODE',
     'APPLY_AST_MIXED_MODE_EXISTING_HVAC',
+    'APPLY_AST_MIXED_MODE_WITHOUT_COOLING',
     'SET_MY_VOF',
     'SET_WINDOW_OPERATION',
     'SET_WINDOW_OPERATION_EXISTING_HVAC',
+    'SET_WINDOW_OPERATION_WITHOUT_COOLING',
     'APPLY_AST_AIR_CONDITIONED',
     'BUILT_IN_BRANCHES',
     'COUNT_HOURS_OUTDOOR_METRIC',
+    'HEATING_OFF_FROM_LOAD',
     'HVAC_OFF_FROM_COILS',
     'HVAC_OFF_FROM_LOAD',
     'OUTDOOR_METRIC_VARIABLE',
@@ -51,6 +54,7 @@ __all__ = [
     'for_comfort_standards',
     'format_lines',
     'registered_standards_in',
+    'ventilation_setpoint_lines',
     'set_app_limits_lines',
     'set_comf_temp_lines',
     'set_vst_lines',
@@ -58,6 +62,7 @@ __all__ = [
 ]
 
 _COMFORT_STANDARD = re.compile(r'\(?\s*ComfStand\s*==\s*(\d+)\s*\)?', re.IGNORECASE)
+_COMFORT_MODE = re.compile(r'\(?\s*ComfMod\s*==\s*([\d.]+)\s*\)?', re.IGNORECASE)
 
 
 def _lines(text: str) -> Tuple[str, ...]:
@@ -149,6 +154,34 @@ def for_comfort_standards(lines: Iterable[str], comfort_standards: Iterable[int]
     return result
 
 
+def for_comfort_mode(lines: Iterable[str], comfort_mode: float) -> List[str]:
+    """The lines of a subprogram ``SetAST_CS<n>_<chunk>`` for a comfort mode, without its comments: those of the branch
+    of this comfort mode in its chain ``if ComfMod == ... elseif ... endif`` (none if it has no such branch), or all of
+    them if it is not such a chain (the setpoints that do not depend on the comfort mode)."""
+    lines = [line for line in (str(line).strip() for line in lines) if not line.startswith('!')]
+    try:
+        branches = _branches(lines)
+    except ValueError:
+        return lines
+    modes = [_COMFORT_MODE.fullmatch((condition or '').strip()) for condition, _ in branches]
+    if not all(modes):
+        return lines
+    return [line for mode, (_, body) in zip(modes, branches) if float(mode.group(1)) == float(comfort_mode)
+            for line in body]
+
+
+def ventilation_setpoint_lines(lines: Iterable[str], comfort_standard: int, comfort_mode: float) -> List[str]:
+    """The lines of SetVST that give the ventilation setpoint of a comfort standard in a comfort mode, with the
+    ventilation controls of its first condition (0 and 2)."""
+    lines = [str(line).strip() for line in lines]
+    start = next(number for number, line in enumerate(lines) if line.upper().startswith('IF '))
+    for condition, body in _branches(_branches(lines[start:])[0][1]):
+        if condition is None or (float(comfort_mode) < 1 if condition.strip() == 'ComfMod < 1'
+                                 else int(comfort_standard) in _comfort_standards_of(condition)):
+            return list(body)
+    return []
+
+
 def chain_comfort_standards(lines: Iterable[str]) -> Optional[Set[int]]:
     """The comfort standards that the conditions of a chain ``if ComfStand == ... endif`` name, or None if it has a
     branch ``else`` (the chain of all the comfort standards; those of :func:`for_comfort_standards` have none).
@@ -167,7 +200,10 @@ def chain_comfort_standards(lines: Iterable[str]) -> Optional[Set[int]]:
 #: of the daily means of the 7 previous days, which the EMS code of the outdoor metric calculates (Tout_metric,
 #: :data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`), and that of IND IMAC R 30DRM (10), of the running mean of 30
 #: days of EnergyPlus (PMOT): models A and B of Rawal et al. (2022), Building and Environment 219, 109187. Until accim
-#: 1.2.0, 9 read PMOT and the setpoints of 10 read RMOT (the decisions of 2026-11-12, ``notes/decisions.md``).
+#: 1.2.0, 9 read PMOT and the setpoints of 10 read RMOT (the decisions of 2026-11-12, ``notes/decisions.md``). Those of
+#: JPN Rijal (3), AUS Williamson and DeDear (13 and 14), BRA Rupp NV and AC (15 and 16) and CHL Perez-Fargallo (21) read
+#: PMOT too until 2026-12-29: 3 reads RMOT, the exponential running mean with α = 0.8 of its paper, and the others the
+#: means of their papers that the EMS calculates (Tout_metric).
 SET_COMF_TEMP = _lines("""
 if ComfStand == 99
 set ComfTemp = PMOT*m+n
@@ -176,7 +212,7 @@ set ComfTemp = RMOT*0.33+18.8
 elseif ComfStand == 2
 set ComfTemp = PMOT*0.31+17.8
 elseif ComfStand == 3
-set ComfTemp = PMOT*0.48+14.4
+set ComfTemp = RMOT*0.48+14.4
 elseif ComfStand == 4
 set ComfTemp = 0
 elseif ComfStand == 5
@@ -196,13 +232,13 @@ set ComfTemp = PMOT*0.75+5.37
 elseif ComfStand == 12
 set ComfTemp = PMOT*0.25+19.7
 elseif ComfStand == 13
-set ComfTemp = PMOT*0.26+15.9
+set ComfTemp = Tout_metric*0.26+15.9
 elseif ComfStand == 14
-set ComfTemp = PMOT*0.26+16.75
+set ComfTemp = Tout_metric*0.26+16.75
 elseif ComfStand == 15
-set ComfTemp = PMOT*0.56+12.74
+set ComfTemp = Tout_metric*0.56+12.74
 elseif ComfStand == 16
-set ComfTemp = PMOT*0.09+22.32
+set ComfTemp = Tout_metric*0.09+22.32
 elseif ComfStand == 17
 if (DayOfYear <= 121) || (DayOfYear > 295)
 set ComfTemp = PMOT*0.48+13.9
@@ -228,7 +264,7 @@ else
 set ComfTemp = PMOT*0.47+9.07
 endif
 elseif ComfStand == 21
-set ComfTemp = PMOT*0.678+13.51
+set ComfTemp = Tout_metric*0.678+13.51
 endif
 """)
 
@@ -278,8 +314,8 @@ def _count_hours_body(metric: str) -> str:
 #: counters is the length of the timestep and the others are 0. The operative temperature is compared with the
 #: setpoints without tolerance of the timestep (RunACCIS_<zone> runs it after SetASTnoTol). The running mean compared
 #: with the applicability limits is RMOT for INT EN16798 (1) and PMOT for the others (also for IND IMAC R 30DRM, 10,
-#: which read RMOT until accim 1.2.0); the comfort standards with another one have their own branch
-#: (:data:`BUILT_IN_BRANCHES` and :data:`REGISTERED_BRANCHES`, :func:`count_hours_lines`).
+#: which read RMOT until accim 1.2.0), but for the comfort standards with their own branch, whose running mean is
+#: another one (:data:`BUILT_IN_BRANCHES` and :data:`REGISTERED_BRANCHES`, :func:`count_hours_lines`).
 COUNT_HOURS = _join('if ComfStand == 1', _count_hours_body('RMOT'), 'else', _count_hours_body('PMOT'), 'endif')
 
 #: The variable with the outdoor metric of the custom model (ComfStand 99) in the models with the EMS code of its
@@ -294,7 +330,13 @@ COUNT_HOURS_OUTDOOR_METRIC = _join('if ComfStand == 1', _count_hours_body('RMOT'
                                    'elseif ComfStand == 99', _count_hours_body(OUTDOOR_METRIC_VARIABLE), 'else',
                                    _count_hours_body('PMOT'), 'endif')
 
-#: Applicability limits of each comfort standard (those of the custom model are inputs of the zone).
+#: Applicability limits of each comfort standard (those of the custom model are inputs of the zone). Since 2026-12-29,
+#: those of CHN GBT50785 Cold and HotMild (4 and 5) are the outdoor ranges of the standard in Table 6 of Yao et al.
+#: (2022), Building and Environment 217, 109020, between which its lines are within its limits of the indoor temperature
+#: (18 to 28 °C in category I, and 16 to 30 °C in category II, which were the applicability limits before); that of CHL
+#: Perez-Fargallo (21) ends at 12 °C (Pérez-Fargallo et al., 2018, Table 5; before, at 20 °C); and the summer of MEX
+#: Oropeza DryTropic (18) begins at 22 °C, and that of HumTropic (20) ends at 40 °C (Oropeza-Perez et al., 2017; before,
+#: at 23 and at 45 °C).
 SET_APP_LIMITS = _lines("""
 if ComfStand == 99
 set ACSTaul = CustAST_ACSTaul
@@ -316,17 +358,34 @@ set ACSTaul = 30
 set ACSTall = 5
 set AHSTaul = 30
 set AHSTall = 5
-elseif (ComfStand == 4) || (ComfStand == 5)
+elseif ComfStand == 4
 if CAT == 1
-set ACSTaul = 28
-set ACSTall = 18
-set AHSTaul = 28
-set AHSTall = 18
+set ACSTaul = 29
+set ACSTall = 7.8
+set AHSTaul = 29
+set AHSTall = 7.8
 elseif CAT == 2
-set ACSTaul = 30
-set ACSTall = 18
-set AHSTaul = 28
-set AHSTall = 16
+set ACSTaul = 31.3
+set ACSTall = 3.7
+set AHSTaul = 31.3
+set AHSTall = 3.7
+else
+set ACSTaul = 50
+set ACSTall = 50
+set AHSTaul = 50
+set AHSTall = 50
+endif
+elseif ComfStand == 5
+if CAT == 1
+set ACSTaul = 32.5
+set ACSTall = 11.3
+set AHSTaul = 32.5
+set AHSTall = 11.3
+elseif CAT == 2
+set ACSTaul = 34.8
+set ACSTall = 7.2
+set AHSTaul = 34.8
+set AHSTall = 7.2
 else
 set ACSTaul = 50
 set ACSTall = 50
@@ -393,9 +452,9 @@ set AHSTaul = 27.5
 set AHSTall = 15.5
 else
 set ACSTaul = 34
-set ACSTall = 23
+set ACSTall = 22
 set AHSTaul = 34
-set AHSTall = 23
+set AHSTall = 22
 endif
 elseif ComfStand == 19
 if (DayOfYear <= 121) || (DayOfYear > 295)
@@ -416,15 +475,15 @@ set ACSTall = 13
 set AHSTaul = 29.75
 set AHSTall = 13
 else
-set ACSTaul = 45
+set ACSTaul = 40
 set ACSTall = 23
-set AHSTaul = 45
+set AHSTaul = 40
 set AHSTall = 23
 endif
 elseif ComfStand == 21
-set ACSTaul = 20
+set ACSTaul = 12
 set ACSTall = 6.5
-set AHSTaul = 20
+set AHSTaul = 12
 set AHSTall = 6.5
 else
 set ACSTaul = 50
@@ -673,11 +732,7 @@ else
 set VST = (roundedACST+roundedAHST)/2+VSToffset
 endif
 elseif ComfStand == 4 || ComfStand == 5 || ComfStand == 6
-if (PMOT >= AHSTall) && (PMOT <= ACSTaul)
 set VST = (roundedACST+roundedAHST)/2+VSToffset
-else
-set VST = (roundedACST+roundedAHST)/2+VSToffset
-endif
 else
 if (PMOT >= AHSTall) && (PMOT <= ACSTaul)
 set VST = ComfTemp+VSToffset
@@ -689,6 +744,25 @@ elseif (VentCtrl == 1) || (VentCtrl==3)
 set VST = roundedAHST+VSToffset
 endif
 """)
+
+
+def _set_vst_of_earlier_versions() -> Tuple[str, ...]:
+    """SetVST of accim 1.0 and 1.1: the static setpoints have no branch, IND IMAC R 30DRM (10) is with INT EN16798 (it
+    read RMOT), and the comfort standards without a comfort temperature (4 to 6) have a ventilation setpoint of 0 °C out
+    of their limits."""
+    middle = 'set VST = (roundedACST+roundedAHST)/2+VSToffset'
+    lines = list(SET_VST)
+    static = lines.index('elseif ComfMod < 1')
+    del lines[static:static + 2]
+    lines[lines.index('elseif ComfStand == 1')] = 'elseif ComfStand == 1 || ComfStand == 10'
+    limits = lines.index('elseif ComfStand == 4 || ComfStand == 5 || ComfStand == 6') + 1
+    lines[limits:limits + 1] = ['if (PMOT >= AHSTall) && (PMOT <= ACSTaul)', middle, 'else', 'set VST = 0', 'endif']
+    return tuple(lines)
+
+
+#: SetVST as accim 1.0 and 1.1 write it: that of this version replaces it when the EMS code of the comfort standards of
+#: the model is written (:func:`accim.sim.ems.programs.set_comfort_standard_code`).
+SET_VST_OF_EARLIER_VERSIONS = _set_vst_of_earlier_versions()
 
 
 #: The condition of SetVST of the ventilation controls whose ventilation setpoint is the centre (0 and 2), and what it
@@ -746,16 +820,34 @@ else
 set NoH_NoC_reqs = 0
 endif
 """
+#: The same in the zones that their existing HVAC systems cannot cool
+#: (:func:`accim.sim.hvac.existing.zones_without_cooling`): only the heating counts. Above the cooling setpoint the
+#: thermostat asks for cooling (a negative load), and nothing gives it.
+_HEATING_OFF_FROM_LOAD = """
+if {name}_LoadToSetpoint <= 0
+set NoH_NoC_reqs = 1
+else
+set NoH_NoC_reqs = 0
+endif
+"""
 #: The lines that set NoH_NoC_reqs (1 if the HVAC system of the zone neither heated nor cooled in the previous
-#: timestep) in the programs of mixed mode of a zone: with the VRF systems of accim ('vrf_mm') and with the existing
-#: HVAC systems ('ex_mm'). The regimes of the custom model with the conditions 'hvac_off' and 'hvac_on' use them too
-#: (:mod:`accim.sim.ems.custom_regimes`).
+#: timestep) in the programs of mixed mode of a zone: with the VRF systems of accim ('vrf_mm'), with the existing HVAC
+#: systems ('ex_mm') and, with these, in the zones that they cannot cool. The regimes of the custom model with the
+#: conditions 'hvac_off' and 'hvac_on' use them too (:mod:`accim.sim.ems.custom_regimes`).
 HVAC_OFF_FROM_COILS = _lines(_HVAC_OFF_FROM_COILS.replace('{name}', '{zone}'))
 HVAC_OFF_FROM_LOAD = _lines(_HVAC_OFF_FROM_LOAD.replace('{name}', '{zone}'))
+HEATING_OFF_FROM_LOAD = _lines(_HEATING_OFF_FROM_LOAD.replace('{name}', '{zone}'))
 
-#: Setpoints and ventilation of a zone in mixed mode (after the lines that set NoH_NoC_reqs).
-_APPLY_AST_MIXED_MODE_BODY = """
-if {zone}_OpT<roundedACST
+
+def _below_cooling_setpoint(name: str, requirements: str) -> str:
+    """The lines that set meets_base_reqs (:data:`_ZONE_REQUIREMENTS` and :data:`_WINDOW_REQUIREMENTS`) of a zone that
+    its HVAC system cools: only below its cooling setpoint, above which the windows leave it to that system."""
+    return '\n'.join([f'if {name}_OpT<roundedACST', requirements.strip('\n'), 'else', 'set meets_base_reqs = 0',
+                      'endif'])
+
+
+#: What the outdoor air has to be for the windows of a zone to open in mixed mode (meets_base_reqs).
+_ZONE_REQUIREMENTS = """
 if {zone}_WindSpeed <= MaxWindSpeed
 if {zone}_OutT>MinOutTemp
 if {zone}_OutT < {zone}_OpT
@@ -769,9 +861,9 @@ endif
 else
 set meets_base_reqs = 0
 endif
-else
-set meets_base_reqs = 0
-endif
+"""
+#: Setpoints and ventilation of a zone in mixed mode (after the lines that set NoH_NoC_reqs and meets_base_reqs).
+_APPLY_AST_MIXED_MODE_BODY = """
 if (NoH_NoC_reqs == 1) && (meets_base_reqs == 1)
 if {zone}_OpT>VST
 set Ventilates_HVACmode2_{zone} = 1
@@ -873,11 +965,17 @@ endif
 
 #: Setpoints and ventilation of a zone in mixed mode, with the VRF systems of accim, air-conditioned on the design
 #: days.
-APPLY_AST_MIXED_MODE = _join(_HVAC_OFF_FROM_COILS.replace('{name}', '{zone}'), _APPLY_AST_MIXED_MODE_BODY,
+APPLY_AST_MIXED_MODE = _join(_HVAC_OFF_FROM_COILS.replace('{name}', '{zone}'),
+                             _below_cooling_setpoint('{zone}', _ZONE_REQUIREMENTS), _APPLY_AST_MIXED_MODE_BODY,
                              _DESIGN_DAY_ZONE)
 #: The same with the existing HVAC systems (ScriptType 'ex_mm').
-APPLY_AST_MIXED_MODE_EXISTING_HVAC = _join(_HVAC_OFF_FROM_LOAD.replace('{name}', '{zone}'), _APPLY_AST_MIXED_MODE_BODY,
-                                           _DESIGN_DAY_ZONE)
+APPLY_AST_MIXED_MODE_EXISTING_HVAC = _join(_HVAC_OFF_FROM_LOAD.replace('{name}', '{zone}'),
+                                           _below_cooling_setpoint('{zone}', _ZONE_REQUIREMENTS),
+                                           _APPLY_AST_MIXED_MODE_BODY, _DESIGN_DAY_ZONE)
+#: And with those that cannot cool the zone (:func:`accim.sim.hvac.existing.zones_without_cooling`): it ventilates above
+#: its cooling setpoint too, since nothing else cools it.
+APPLY_AST_MIXED_MODE_WITHOUT_COOLING = _join(_HEATING_OFF_FROM_LOAD.replace('{name}', '{zone}'), _ZONE_REQUIREMENTS,
+                                             _APPLY_AST_MIXED_MODE_BODY, _DESIGN_DAY_ZONE)
 
 #: Venting opening factor of a window or door.
 SET_MY_VOF = _lines("""
@@ -896,9 +994,9 @@ endif
 endif
 """)
 
-#: Opening of a window or door in mixed mode (after the lines that set NoH_NoC_reqs).
-_SET_WINDOW_OPERATION_BODY = """
-if {window}_OpT<roundedACST
+#: What the outdoor air has to be for a window or door to open in mixed mode, with occupants in its zone
+#: (meets_base_reqs).
+_WINDOW_REQUIREMENTS = """
 if {window}_WindSpeed <= MaxWindSpeed
 if {window}_OutT>MinOutTemp
 if {window}_OutT < {window}_OpT
@@ -916,9 +1014,9 @@ endif
 else
 set meets_base_reqs = 0
 endif
-else
-set meets_base_reqs = 0
-endif
+"""
+#: Opening of a window or door in mixed mode (after the lines that set NoH_NoC_reqs and meets_base_reqs).
+_SET_WINDOW_OPERATION_BODY = """
 if (NoH_NoC_reqs == 1) && (meets_base_reqs == 1)
 if {window}_OpT>VST
 set Ventilates_HVACmode2_{window} = 1
@@ -986,11 +1084,16 @@ endif
 endif
 """
 #: Opening of a window or door in mixed mode, with the VRF systems of accim, closed on the design days.
-SET_WINDOW_OPERATION = _join(_HVAC_OFF_FROM_COILS.replace('{name}', '{window}'), _SET_WINDOW_OPERATION_BODY,
+SET_WINDOW_OPERATION = _join(_HVAC_OFF_FROM_COILS.replace('{name}', '{window}'),
+                             _below_cooling_setpoint('{window}', _WINDOW_REQUIREMENTS), _SET_WINDOW_OPERATION_BODY,
                              _DESIGN_DAY_WINDOW)
 #: The same with the existing HVAC systems (ScriptType 'ex_mm').
 SET_WINDOW_OPERATION_EXISTING_HVAC = _join(_HVAC_OFF_FROM_LOAD.replace('{name}', '{window}'),
+                                           _below_cooling_setpoint('{window}', _WINDOW_REQUIREMENTS),
                                            _SET_WINDOW_OPERATION_BODY, _DESIGN_DAY_WINDOW)
+#: And with those that cannot cool its zone: it opens above the cooling setpoint too.
+SET_WINDOW_OPERATION_WITHOUT_COOLING = _join(_HEATING_OFF_FROM_LOAD.replace('{name}', '{window}'),
+                                             _WINDOW_REQUIREMENTS, _SET_WINDOW_OPERATION_BODY, _DESIGN_DAY_WINDOW)
 
 #: Setpoints of a zone with full air-conditioning.
 APPLY_AST_AIR_CONDITIONED = _lines("""
@@ -1001,23 +1104,36 @@ set AHST_Act_{zone} = AHST
 
 # The comfort standards defined by their data -------------------------------------------------------------------------
 
+def _metric_branches(number: int, metric: str) -> Dict[str, Tuple[str, ...]]:
+    """The branches of CountHours and SetVST of a comfort standard that compares a running mean other than PMOT
+    (``metric``) with its applicability limits."""
+    return {
+        'CountHours': (f'elseif ComfStand == {number}', *_count_hours_body(metric).split('\n')),
+        'SetVST': (f'elseif ComfStand == {number}', f'if ({metric} >= AHSTall) && ({metric} <= ACSTaul)',
+                   'set VST = ComfTemp+VSToffset', 'else', 'set VST = (roundedACST+roundedAHST)/2+VSToffset', 'endif'),
+    }
+
+
+#: The built-in comfort standards that compare the outdoor metric that the EMS calculates (Tout_metric) with their
+#: applicability limits, those of :data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`: CHN GBT50785 Cold and HotMild,
+#: CHN Yang, IND IMAC R 7DRM, AUS Williamson and DeDear, BRA Rupp NV and AC and CHL Perez-Fargallo.
+_WITH_OUTDOOR_METRIC = (4, 5, 6, 9, 13, 14, 15, 16, 21)
 #: The Erl branches of the built-in comfort standards defined by their data
 #: (:func:`accim.sim.standards.built_in_definitions`), by comfort standard and program, as those of
 #: :data:`REGISTERED_BRANCHES`: JPN Aqilah 2025 (23), whose comfort temperature is ``0.38·RMOT + 16.9``, applicable
 #: from 5 to 30 °C, with the offsets ±2.0 K (category 80) and ±1.5 K (category 90) (Aqilah, Rijal, Yoshida & Nicol,
 #: 2025, equation 8 and conclusions 5 and 6). They are added at the end of the chains above, which do not change, so
 #: the output IDFs of the other comfort standards do not change either; :mod:`accim.sim.ems.standard_lines` writes the
-#: same lines from the definition (tested). And the branches of CountHours and SetVST of IND IMAC R 7DRM (9), which
-#: compares the outdoor metric that the EMS calculates for it (Tout_metric, the arithmetic mean of the 7 previous days,
-#: :data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`) with its applicability limits; its other branches are in the
-#: chains above.
+#: same lines from the definition (tested). And the branches of CountHours and SetVST of the other comfort standards
+#: that compare a running mean other than PMOT with their applicability limits: JPN Rijal (3), RMOT, as 23; and those
+#: whose outdoor metric the EMS calculates (:data:`_WITH_OUTDOOR_METRIC`), whose branch of CountHours is one for all of
+#: them (:func:`count_hours_lines`). Their other branches are in the chains above. The ventilation setpoint of CHN
+#: GBT50785 and CHN Yang (4 to 6), which have no comfort temperature, is always the middle of the setpoints (SetVST,
+#: above).
 BUILT_IN_BRANCHES: Dict[int, Dict[str, Tuple[str, ...]]] = {
-    9: {
-        'CountHours': ('elseif ComfStand == 9', *_count_hours_body(OUTDOOR_METRIC_VARIABLE).split('\n')),
-        'SetVST': ('elseif ComfStand == 9',
-                   f'if ({OUTDOOR_METRIC_VARIABLE} >= AHSTall) && ({OUTDOOR_METRIC_VARIABLE} <= ACSTaul)',
-                   'set VST = ComfTemp+VSToffset', 'else', 'set VST = (roundedACST+roundedAHST)/2+VSToffset', 'endif'),
-    },
+    3: _metric_branches(3, 'RMOT'),
+    **{number: {'SetVST': _metric_branches(number, OUTDOOR_METRIC_VARIABLE)['SetVST']}
+       for number in _WITH_OUTDOOR_METRIC if number not in (4, 5, 6)},
     23: {
         'SetComfTemp': ('elseif ComfStand == 23', 'set ComfTemp = RMOT*0.38+16.9'),
         'SetAppLimits': ('elseif ComfStand == 23', 'set ACSTaul = 30', 'set ACSTall = 5', 'set AHSTaul = 30',
@@ -1099,10 +1215,14 @@ def apply_cat_lines() -> Tuple[str, ...]:
 
 
 def count_hours_lines(outdoor_metric: bool = False) -> Tuple[str, ...]:
-    """COUNT_HOURS (COUNT_HOURS_OUTDOOR_METRIC with ``outdoor_metric``) with the branches of the comfort standards
-    defined by their data that do not compare PMOT with their limits, before its branch ``else`` (that of PMOT)."""
+    """COUNT_HOURS (COUNT_HOURS_OUTDOOR_METRIC with ``outdoor_metric``) with the branches of the comfort standards that
+    do not compare PMOT with their limits, before its branch ``else`` (that of PMOT): one for all the built-in ones
+    whose outdoor metric the EMS calculates (:data:`_WITH_OUTDOOR_METRIC`), since its lines are the same and every zone
+    has this program; and that of each one of the others."""
     base = COUNT_HOURS_OUTDOOR_METRIC if outdoor_metric else COUNT_HOURS
-    return _insert_in_chain(base, _registered('CountHours'), before_else=True)
+    condition = ' || '.join(f'ComfStand == {number}' for number in _WITH_OUTDOOR_METRIC)
+    calculated = [f'elseif {condition}', *_count_hours_body(OUTDOOR_METRIC_VARIABLE).split('\n')]
+    return _insert_in_chain(base, calculated + _registered('CountHours'), before_else=True)
 
 
 def set_vst_lines(outdoor_metric: bool = False, comfort_standards: Optional[Iterable[int]] = None) -> Tuple[str, ...]:

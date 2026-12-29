@@ -623,7 +623,7 @@ class IdfOutputsMixin:
             if len(variable_rows) > 0:
                 outputs_df = pd.concat([outputs_df, pd.DataFrame(variable_rows)], ignore_index=True)
 
-        if len(outputs_df) == 0:
+        if len(outputs_df) == 0 and mode != 'replace':
             return report
 
         required_cols = {'key_value', 'variable_name', 'frequency'}
@@ -645,8 +645,12 @@ class IdfOutputsMixin:
                 expanded_row['frequency'] = row_freq
                 expanded_rows.append(expanded_row)
         if len(expanded_rows) == 0:
-            return report
-        outputs_df = pd.DataFrame(expanded_rows).reset_index(drop=True)
+            if mode != 'replace':
+                return report
+            # Nothing to add, but the outputs of the IDFs are removed, as the arguments say
+            validate = False
+        else:
+            outputs_df = pd.DataFrame(expanded_rows).reset_index(drop=True)
 
         available_pairs_by_idx: dict[int, set[tuple[str, str]]] = {}
         available_names_by_idx: dict[int, set[str]] = {}
@@ -733,7 +737,9 @@ class IdfOutputsMixin:
 
             outputs_for_building = outputs_df
             if 'idf' in outputs_df.columns:
-                outputs_for_building = outputs_df[outputs_df['idf'].astype(str) == idf_id].drop(columns=['idf'])
+                # The rows without IDF (those of the list, beside a table with that column) are of all of them
+                of_building = outputs_df['idf'].astype(str).isin(['', idf_id])
+                outputs_for_building = outputs_df[of_building].drop(columns=['idf'])
 
             outputs_for_building = outputs_for_building.copy()
             outputs_for_building['frequency'] = outputs_for_building['frequency'].astype(str)
@@ -1149,7 +1155,7 @@ class IdfOutputsMixin:
             if len(meter_rows) > 0:
                 meter_input_df = pd.concat([meter_input_df, pd.DataFrame(meter_rows)], ignore_index=True)
 
-        if len(meter_input_df) == 0:
+        if len(meter_input_df) == 0 and mode != 'replace':
             return report
 
         if 'key_name' not in meter_input_df.columns:
@@ -1164,18 +1170,20 @@ class IdfOutputsMixin:
         meter_input_df['key_name'] = meter_input_df['key_name'].map(self._norm_output_token)
         meter_input_df['frequency'] = meter_input_df['frequency'].map(_norm_freq)
         meter_input_df = meter_input_df[meter_input_df['key_name'] != '']
-        meter_input_df = meter_input_df.drop_duplicates(subset=['key_name', 'frequency'], keep='first').reset_index(drop=True)
-        if len(meter_input_df) == 0:
+        if 'idf' not in meter_input_df.columns:
+            meter_input_df['idf'] = ''
+        meter_input_df['idf'] = meter_input_df['idf'].astype(str)
+        meter_input_df = meter_input_df.drop_duplicates(
+            subset=['key_name', 'frequency', 'idf'], keep='first').reset_index(drop=True)
+        if len(meter_input_df) == 0 and mode != 'replace':
             return report
 
         scoped_buildings = self._resolve_idf_scope(idf_scope)
         validation_scope = idf_scope if validation_idf_scope is None else validation_idf_scope
         validation_buildings = self._resolve_idf_scope(validation_scope)
-        requested = sorted(set(meter_input_df['key_name'].tolist()))
-        requested_set = set(requested)
 
         available_by_idx: dict[int, set[str]] = {}
-        if validate and len(requested_set) > 0:
+        if validate and len(meter_input_df) > 0:
             discovered = self._get_available_outputs_for_validation(
                 validation_scope,
                 reduce_sim_time=reduce_sim_time,
@@ -1228,6 +1236,12 @@ class IdfOutputsMixin:
             }
             report['buildings'][idf_id] = building_report
 
+            # The rows of a table with the column 'idf' (that of select_outputs) are those of each IDF, as for the
+            # variables; those without IDF, of all of them
+            meters_for_building = meter_input_df[meter_input_df['idf'].isin(['', idf_id])]
+            requested = sorted(set(meters_for_building['key_name'].tolist()))
+            requested_set = set(requested)
+
             available_set = available_by_idx.get(idx, fallback_available_set)
             has_validation_result = validate and len(requested_set) > 0 and len(available_by_idx) > 0
             if has_validation_result:
@@ -1249,7 +1263,7 @@ class IdfOutputsMixin:
             if has_validation_result and auto_filter:
                 meters_to_add = [m for m in requested if m in available_set]
 
-            meter_rows_for_building = meter_input_df[meter_input_df['key_name'].isin(meters_to_add)]
+            meter_rows_for_building = meters_for_building[meters_for_building['key_name'].isin(meters_to_add)]
 
             def _freqs_for_meter(meter_name: str) -> list[str]:
                 subset = meter_rows_for_building[meter_rows_for_building['key_name'] == meter_name]
@@ -1745,7 +1759,8 @@ class IdfOutputsMixin:
         :param prefer: 'testsimeplus' (default) uses a lightweight EnergyPlus run via
             a lightweight EnergyPlus test simulation; 'rdd_mdd' reads `available_outputs/eplusout.rdd`
             and `available_outputs/eplusout.mdd` when available, otherwise generates
-            them with a reduced test simulation and parses them directly. Since accim 1.2.0, the copy of
+            them with a reduced test simulation of the first IDF of ``idf_scope`` (with a warning if there
+            are several) and parses them directly. Since accim 1.2.0, the copy of
             the model of the test simulation has the ``Output:Variable`` objects without their schedule
             (their field Schedule Name), whose lines of the ESO file besos does not read: the model keeps
             its schedules.
@@ -1822,6 +1837,11 @@ class IdfOutputsMixin:
                         "Cannot generate RDD/MDD outputs because 'self.epws' is empty; provide at least one EPW file."
                     )
 
+                if len(scoped_buildings) > 1:
+                    warnings.warn(
+                        f"prefer='rdd_mdd' simulates only the first of the {len(scoped_buildings)} IDFs, so the "
+                        "outputs that only the others have are not in the list. The default prefer='testsimeplus' "
+                        "simulates all of them; idf_scope chooses the IDF.", UserWarning)
                 selected_idx, selected_building = scoped_buildings[0]
                 building_for_testsim, temp_path = self._prepare_reduced_testsim_building(
                     selected_idx=selected_idx,
@@ -1950,7 +1970,7 @@ class IdfOutputsMixin:
         meters : Any
             Names of the meters to select, matched as match says.
         variables : Any
-            Names of the output variables to select, or pairs (key value, variable name).
+            Names of the output variables to select, or pairs (key value, variable name), whose key value '*' is any.
         from_df_vars : Any
             Table with a column 'variable_name' and, optionally, 'key_value', whose variables are selected too.
         from_df_meters : Any
@@ -1976,10 +1996,8 @@ class IdfOutputsMixin:
         --------
         result = self.select_outputs(meters=..., variables=..., from_df_vars=..., ...)
         """
-        if meters is None:
-            meters = []
-        if variables is None:
-            variables = []
+        meters = [] if meters is None else [meters] if isinstance(meters, str) else list(meters)
+        variables = [] if variables is None else [variables] if isinstance(variables, str) else list(variables)
 
         available_outputs = self.discover_available_outputs(
             reduce_sim_time=reduce_sim_time,
@@ -2076,17 +2094,22 @@ class IdfOutputsMixin:
         # ---------------------------
         # Select variables
         # ---------------------------
-        # Variables can be:
-        # - list[tuple[key_value, variable_name]] (exact-ish)
-        # - list[str] meaning variable_name wishlist/patterns
+        # Each variable can be:
+        # - tuple[key_value, variable_name] (exact-ish)
+        # - str meaning variable_name wishlist/patterns
         vars_requested_pairs: list[tuple[str, str]] = []
         vars_requested_names: list[str] = []
 
-        if isinstance(variables, list) and len(variables) > 0:
-            if all(isinstance(v, (tuple, list)) and len(v) == 2 for v in variables):
-                vars_requested_pairs = [(_norm(v[0]), _norm(v[1])) for v in variables if _norm(v[1])]
+        for v in variables:
+            if isinstance(v, (tuple, list)) and len(v) == 2:
+                if _norm(v[1]):
+                    vars_requested_pairs.append((_norm(v[0]), _norm(v[1])))
+            elif isinstance(v, str):
+                if _norm(v):
+                    vars_requested_names.append(_norm(v))
             else:
-                vars_requested_names = [_norm(v) for v in variables if _norm(v)]
+                raise ValueError(f'Each of the variables must be a name or a pair (key value, variable name), not '
+                                 f'{v!r}.')
 
         if from_df_vars is not None and not from_df_vars.empty:
             if 'variable_name' not in from_df_vars.columns:
@@ -2121,9 +2144,9 @@ class IdfOutputsMixin:
 
             # Pair selection
             for (kv_req, vn_req) in vars_requested_pairs:
-                kv_mask = _match_series(kv_req, av_kv)
                 vn_mask = _match_series(vn_req, av_vn)
-                mask = kv_mask & vn_mask
+                # The key '*' (or none) of an Output:Variable object is that of all of them
+                mask = vn_mask if kv_req in ('', '*') else _match_series(kv_req, av_kv) & vn_mask
                 if mask.any():
                     selected_rows_v.append(df_vars_av.loc[mask].copy())
                 else:
@@ -2307,6 +2330,8 @@ class IdfOutputsMixin:
         --------
         result = self.apply_outputs_preflight(df_vars_sel=..., df_meters_sel=..., clean_mode=..., ...)
         """
+        if clean_mode not in {'none', 'meters_vars', 'all'}:
+            raise ValueError(f"clean_mode must be 'none', 'meters_vars' or 'all', not {clean_mode!r}.")
         validation_scope = idf_scope if validation_idf_scope is None else validation_idf_scope
         report: dict = {
             'clean_mode': clean_mode,
@@ -2430,12 +2455,17 @@ class IdfOutputsMixin:
             vars_actual = _keyify_vars(df_vars_idf)
             meters_actual = _keyify_meters(df_meters_idf)
 
-            def _by_idf(df: pd.DataFrame, expected: set, keyify_func) -> dict:
+            def _by_idf(df: pd.DataFrame, expected_in_all: set, keyify_func, selection: Optional[pd.DataFrame]) -> dict:
                 if 'idf' not in df.columns:
                     return {}
                 out = {}
                 for idf_id, subset in df.groupby('idf', sort=False):
                     actual = keyify_func(subset)
+                    expected = expected_in_all
+                    if selection is not None and 'idf' in selection.columns:
+                        # Each IDF gets its rows of the selection, and those without IDF
+                        rows = selection['idf'].astype(object).where(selection['idf'].notna(), '').astype(str)
+                        expected = expected_in_all & keyify_func(selection[rows.isin(['', str(idf_id)])])
                     out[str(idf_id)] = {
                         'actual': len(actual),
                         'missing_in_idf': sorted(list(expected - actual))[:50],
@@ -2449,14 +2479,14 @@ class IdfOutputsMixin:
                     'actual': len(vars_actual),
                     'missing_in_idf': sorted(list(vars_expected - vars_actual))[:50],
                     'extra_in_idf': sorted(list(vars_actual - vars_expected))[:50],
-                    'by_idf': _by_idf(df_vars_idf, vars_expected, _keyify_vars),
+                    'by_idf': _by_idf(df_vars_idf, vars_expected, _keyify_vars, df_vars_sel),
                 },
                 'meters': {
                     'expected': len(meters_expected),
                     'actual': len(meters_actual),
                     'missing_in_idf': sorted(list(meters_expected - meters_actual))[:50],
                     'extra_in_idf': sorted(list(meters_actual - meters_expected))[:50],
-                    'by_idf': _by_idf(df_meters_idf, meters_expected, _keyify_meters),
+                    'by_idf': _by_idf(df_meters_idf, meters_expected, _keyify_meters, df_meters_sel),
                 },
             }
 
@@ -2499,11 +2529,12 @@ class IdfOutputsMixin:
         elif not isinstance(readers, (list, tuple)) or not all(isinstance(reader, Objective) for reader in readers):
             raise TypeError('readers must be a list of readers of besos (MeterReader, VariableReader, or the readers '
                             'of accim.parametric_and_optimisation.objectives), given as objects.')
-        # Work on copies so the caller's DataFrames are never mutated.
+        # Work on copies so the caller's DataFrames are never mutated, with an index of their own: that of two tables
+        # put together can have repeated labels, and the rows are read by them.
         if df_output_variable is not None:
-            df_output_variable = df_output_variable.copy()
+            df_output_variable = df_output_variable.reset_index(drop=True)
         if df_output_meter is not None:
-            df_output_meter = df_output_meter.copy()
+            df_output_meter = df_output_meter.reset_index(drop=True)
         if df_output_variable is not None:
             df_output_variable['output_name'] = 'temp'
             if 'name' in df_output_variable.columns:

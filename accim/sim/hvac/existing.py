@@ -40,12 +40,16 @@ Mixed mode. The windows of a zone open only when its HVAC system is off. With th
 their equipment (zone equipment, air loops, baseboards, radiant systems, beams...), accim reads it from the
 thermostat of the zone: the load to the setpoints that it asks the HVAC system for (the EnergyPlus output 'Zone
 Predicted Sensible Load to Setpoint Heat Transfer Rate', in W), which is 0 when the temperature of the zone is between
-its heating and cooling setpoints.
+its heating and cooling setpoints. In the zones that their equipment cannot cool (radiators, unit heaters... or none
+at all: :func:`zones_without_cooling`), only the load to the heating setpoint says that it is on, and the windows open
+above the cooling setpoint too, while the outdoor air is cooler than the zone (since 2026-12-29, accepted by the
+author): the thermostat asks there for a cooling that nothing gives, and until then the windows were closed for it, so
+those zones overheated with cooler air outdoors (the sample model with electric radiators, up to 59.8 °C in Seville).
 """
 
 import re
 import warnings
-from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from accim.sim.ems.objects import add_sensor
 from accim.sim.hvac.schedules import (
@@ -56,9 +60,15 @@ from accim.sim.hvac.schedules import (
     add_radiative_fraction_schedule,
     is_always_on,
 )
-from accim.sim.hvac.thermostats import give_idle_thermostats, is_idle_thermostat, remove_idle_thermostats
+from accim.sim.hvac.thermostats import (
+    give_idle_thermostats,
+    is_idle_thermostat,
+    remove_idle_thermostats,
+    zones_with_thermostats,
+)
 from accim.sim.model import AccimModel
 from accim.sim.outputs import _model_label
+from accim.utils.people import SURFACE_OBJECTS_WITH_SPACE_NAME, get_energyplus_spaces
 
 __all__ = [
     'AVAILABILITY_MANAGER',
@@ -82,6 +92,7 @@ __all__ = [
     'warn_outdoor_temperature_limits',
     'warn_own_setpoints',
     'widen_outdoor_temperature_limits',
+    'zones_without_cooling',
 ]
 
 #: The EnergyPlus output that the sensors of the zones and windows read (in mixed mode).
@@ -139,6 +150,53 @@ _RADIANT_FIELDS = {
 }
 _LOAD_CONTROL_TYPES = ('ZONETOTALLOAD', 'ZONECONVECTIVELOAD')
 _COOLING_PANEL = 'ZONEHVAC:COOLINGPANEL:RADIANTCONVECTIVE:WATER'
+#: The equipment that certainly cannot cool its zone: its type in the zone equipment lists -> the fields that have to be
+#: empty for it, those of what would cool (with the names of eppy): the cooling water of the radiant systems, the
+#: controller of the economizer of the energy recovery ventilators, the cooling coil of the unitary systems. Any other
+#: type may cool (:func:`zones_without_cooling`).
+_WITHOUT_COOLING: Dict[str, Tuple[str, ...]] = {
+    'ZONEHVAC:BASEBOARD:CONVECTIVE:ELECTRIC': (),
+    'ZONEHVAC:BASEBOARD:CONVECTIVE:WATER': (),
+    'ZONEHVAC:BASEBOARD:RADIANTCONVECTIVE:ELECTRIC': (),
+    'ZONEHVAC:BASEBOARD:RADIANTCONVECTIVE:STEAM': (),
+    'ZONEHVAC:BASEBOARD:RADIANTCONVECTIVE:WATER': (),
+    'ZONEHVAC:HIGHTEMPERATURERADIANT': (),
+    'ZONEHVAC:LOWTEMPERATURERADIANT:ELECTRIC': (),
+    'ZONEHVAC:LOWTEMPERATURERADIANT:CONSTANTFLOW': ('Cooling_Water_Inlet_Node_Name',),
+    'ZONEHVAC:LOWTEMPERATURERADIANT:VARIABLEFLOW': ('Cooling_Water_Inlet_Node_Name',),
+    'ZONEHVAC:UNITHEATER': (),
+    'ZONEHVAC:DEHUMIDIFIER:DX': (),
+    'ZONEHVAC:ENERGYRECOVERYVENTILATOR': ('Controller_Name',),
+    'AIRLOOPHVAC:UNITARYSYSTEM': ('Cooling_Coil_Object_Type', 'Cooling_Coil_Name'),
+    'FAN:ZONEEXHAUST': (),
+}
+#: The central air of a zone, and what the types of the air terminals and of the components of the air loops that do not
+#: cool it begin with. An outdoor air system is not among them: its air can cool the zone.
+_CENTRAL_AIR = 'ZONEHVAC:AIRDISTRIBUTIONUNIT'
+_TERMINALS_WITHOUT_COOLING = ('AIRTERMINAL:SINGLEDUCT:CONSTANTVOLUME:NOREHEAT',
+                              'AIRTERMINAL:SINGLEDUCT:CONSTANTVOLUME:REHEAT', 'AIRTERMINAL:SINGLEDUCT:VAV:')
+_LOOP_COMPONENTS_WITHOUT_COOLING = ('FAN:', 'COIL:HEATING:', 'COILSYSTEM:HEATING:', 'AIRLOOPHVAC:UNITARYHEATONLY',
+                                    'AIRLOOPHVAC:UNITARY:FURNACE:HEATONLY')
+#: What cools a zone without being in its zone equipment list. The objects that take cooled air to it (cooled with
+#: water, in the ground or by the air loop whose plenum it is, or by that of an air terminal which leaks into it), and
+#: their fields for the zone, or for a space of it, in the versions of EnergyPlus. What the types of those that it
+#: expands into the equipment and the plenums of the zones when it runs begin with (in a model with the setpoints based
+#: on the PMV: the ACCIS needs them expanded), and the one whose equipment only heats, unless it has the air of an
+#: outdoor air system. And the radiant systems, which may cool the surfaces of other zones than that whose list has
+#: them, with the objects that group these surfaces (the slabs of a group, with the zone of each one) and the fields
+#: that name them there. The other HVAC objects of the IDD that name a zone need its list, control or measure it, bring
+#: it the air of outdoors or of another zone, or leave it the heat or the cold of something that is there for another
+#: purpose, which EnergyPlus takes as an internal gain (refrigerated cases, pipes, tanks...): all of them are in
+#: tests/core/test_zones_without_cooling.py, by what they do.
+_COOLED_AIR = ('ZoneCoolTower:Shower', 'ZoneEarthtube', 'AirLoopHVAC:SupplyPlenum', 'AirLoopHVAC:ReturnPlenum',
+               'AirTerminal:SingleDuct:ParallelPIU:Reheat')
+_COOLED_ZONES = ('Zone_Name', 'Zone_or_Space_Name', 'Backdraft_Damper_Leakage_Zone_Name')
+_TEMPLATES = 'HVACTEMPLATE:'
+_BASEBOARD_TEMPLATE = 'HVACTEMPLATE:ZONE:BASEBOARDHEAT'
+_RADIANT_SYSTEMS = ('ZoneHVAC:LowTemperatureRadiant:VariableFlow', 'ZoneHVAC:LowTemperatureRadiant:ConstantFlow',
+                    'ZoneHVAC:VentilatedSlab')
+_SURFACE_GROUPS = ('ZoneHVAC:LowTemperatureRadiant:SurfaceGroup', 'ZoneHVAC:VentilatedSlab:SlabGroup')
+_GROUPED = re.compile(r'(Zone|Surface)_\d+_Name$')
 #: The availability managers that can switch a loop off: those that follow a schedule (with the field of the
 #: schedule) and those that switch it off with some temperatures (None).
 _SWITCHING_OFF_MANAGERS = {
@@ -826,20 +884,152 @@ def warn_own_setpoints(model: AccimModel) -> None:
             warnings.warn(message, stacklevel=3)
 
 
+def _listed_equipment(idf, connections) -> Optional[List[Tuple[str, str]]]:
+    """The equipment of the list of a zone (that of its ZoneHVAC:EquipmentConnections object): the type and the name of
+    each one, in capitals; None if the model does not have the list."""
+    equipment = idf.getobject('ZoneHVAC:EquipmentList', connections.Zone_Conditioning_Equipment_List_Name)
+    if equipment is None:
+        return None
+    listed: List[Tuple[str, str]] = []
+    number = 1
+    while f'Zone_Equipment_{number}_Object_Type' in equipment.fieldnames:
+        object_type = str(getattr(equipment, f'Zone_Equipment_{number}_Object_Type') or '').strip()
+        if not object_type:
+            break
+        name = str(getattr(equipment, f'Zone_Equipment_{number}_Name') or '').strip()
+        listed.append((object_type.upper(), name.upper()))
+        number += 1
+    return listed
+
+
 def _equipment_zones(idf) -> Dict[Tuple[str, str], str]:
     """The zone of each zone HVAC equipment of the zone equipment lists: {(type, name) in capitals: zone}."""
-    zones: Dict[Tuple[str, str], str] = {}
-    for connections in idf.idfobjects['ZoneHVAC:EquipmentConnections']:
-        equipment = idf.getobject('ZoneHVAC:EquipmentList', connections.Zone_Conditioning_Equipment_List_Name)
-        number = 1
-        while equipment is not None and f'Zone_Equipment_{number}_Object_Type' in equipment.fieldnames:
-            object_type = str(getattr(equipment, f'Zone_Equipment_{number}_Object_Type') or '').strip()
-            if not object_type:
-                break
-            name = str(getattr(equipment, f'Zone_Equipment_{number}_Name') or '').strip()
-            zones[(object_type.upper(), name.upper())] = connections.Zone_Name
-            number += 1
-    return zones
+    return {equipment: connections.Zone_Name for connections in idf.idfobjects['ZoneHVAC:EquipmentConnections']
+            for equipment in _listed_equipment(idf, connections) or ()}
+
+
+def _only_heats(idf, loop) -> bool:
+    """True if nothing of an air loop (AirLoopHVAC) cools its air: the components of its branches are fans and heating
+    coils (:data:`_LOOP_COMPONENTS_WITHOUT_COOLING`)."""
+    branch_list = idf.getobject('BranchList', loop.Branch_List_Name)
+    names = [] if branch_list is None else [name for name in branch_list.fieldvalues[2:] if str(name).strip()]
+    branches = [idf.getobject('Branch', name) for name in names]
+    if not branches or any(branch is None for branch in branches):
+        return False
+    # The values of a Branch: [type, name, pressure drop curve, component 1 type, name, inlet node, outlet node, ...]
+    components = [str(value).strip().upper() for branch in branches for value in branch.fieldvalues[3::4]]
+    return all(component.startswith(_LOOP_COMPONENTS_WITHOUT_COOLING) for component in components if component)
+
+
+def _cannot_cool(idf, object_type: str, name: str) -> bool:
+    """True if an equipment of a zone certainly cannot cool it (see :func:`zones_without_cooling`).
+
+    :param object_type: Its type, in capitals.
+    """
+    if object_type != _CENTRAL_AIR and object_type not in _WITHOUT_COOLING:
+        return False
+    equipment = idf.getobject(object_type, name)
+    if equipment is None:
+        return False
+    if object_type == _CENTRAL_AIR:
+        loops = idf.idfobjects['AirLoopHVAC']
+        return (str(equipment.Air_Terminal_Object_Type).strip().upper().startswith(_TERMINALS_WITHOUT_COOLING)
+                and len(loops) > 0 and all(_only_heats(idf, loop) for loop in loops))
+    return all(field in equipment.fieldnames and not str(getattr(equipment, field) or '').strip()
+               for field in _WITHOUT_COOLING[object_type])
+
+
+def _zones_of_templates(idf) -> Tuple[Set[str], Set[str]]:
+    """The zones (in capitals) that the HVACTemplate objects name, which EnergyPlus expands into their equipment, their
+    lists and their plenums when it runs: those that they may cool, and those to which they only give a baseboard."""
+    cooled: Set[str] = set()
+    heated: Set[str] = set()
+    for object_type in idf.idfobjects:
+        if not str(object_type).upper().startswith(_TEMPLATES):
+            continue
+        for template in idf.idfobjects[object_type]:
+            only_heats = (str(object_type).upper() == _BASEBOARD_TEMPLATE
+                          and not str(template.Dedicated_Outdoor_Air_System_Name or '').strip())
+            (heated if only_heats else cooled).update(
+                str(getattr(template, field) or '').strip().upper() for field in template.fieldnames
+                if field == 'Zone_Name' or field.endswith('Plenum_Name'))
+    return cooled, heated
+
+
+def _cooled_without_a_list(idf) -> Set[str]:
+    """The zones, or spaces of them (in capitals), that something of the model may cool without being in their zone
+    equipment lists: those of the objects of :data:`_COOLED_AIR`; the zones of the slabs of a group, which the list of
+    one of them has; and those with a surface that a radiant system or a ventilated slab may cool
+    (:data:`_RADIANT_SYSTEMS`), of its own or, since the source is within the construction, shared with the zone next to
+    it: the list of one zone may have the system of several."""
+    cooled = {str(getattr(obj, field, '') or '').strip().upper() for object_type in _COOLED_AIR
+              for obj in idf.idfobjects[object_type] for field in _COOLED_ZONES}
+    groups = {str(group.Name).strip().upper(): group for object_type in _SURFACE_GROUPS
+              for group in idf.idfobjects[object_type]}
+    surfaces: Set[str] = set()
+    for object_type in _RADIANT_SYSTEMS:
+        for system in idf.idfobjects[object_type]:
+            if _cannot_cool(idf, object_type.upper(), system.Name):
+                continue
+            name = str(system.Surface_Name_or_Radiant_Surface_Group_Name).strip().upper()
+            if name not in groups:
+                surfaces.add(name)
+                continue
+            for field, value in zip(groups[name].fieldnames, groups[name].fieldvalues):
+                named = _GROUPED.match(field)
+                if named:
+                    (cooled if named.group(1) == 'Zone' else surfaces).add(str(value).strip().upper())
+    surfaces.discard('')
+    for object_type in SURFACE_OBJECTS_WITH_SPACE_NAME if surfaces else ():
+        for surface in idf.idfobjects[object_type]:
+            # (on the other side, a surface of the zone next to it, or that zone)
+            other_side = str(getattr(surface, 'Outside_Boundary_Condition_Object', '') or '').strip().upper()
+            if not surfaces.isdisjoint((str(surface.Name).strip().upper(), other_side)):
+                cooled.update((str(surface.Zone_Name).strip().upper(), other_side))
+    return cooled
+
+
+def zones_without_cooling(idf, zones: Iterable[str]) -> List[str]:
+    """Those of some zones that their HVAC equipment cannot cool, from their zone equipment lists
+    (ZoneHVAC:EquipmentList): the zones whose equipment is only of the types that certainly cannot do it (baseboards,
+    high temperature and electric radiant systems, unit heaters, dehumidifiers and exhaust fans; the other radiant
+    systems without cooling water, the energy recovery ventilators without a controller and the unitary systems without
+    a cooling coil; and the central air, if all the air loops of the model only have fans and heating coils), and those
+    without any equipment.
+
+    Whatever is not among them may cool: the ideal loads air systems, whatever their limits (and so the backup ones,
+    ``existing_hvac_ideal_loads_backup``), the equipment with a cooling coil, however small, the units that bring as
+    much outdoor air as the zone asks for, the evaporative coolers, the types that accim does not know, and what is in a
+    list and not in the model. Also what cools a zone from outside of its list: the cool towers and the earth tubes, the
+    HVACTemplate objects that EnergyPlus expands into its equipment (but a baseboard without a dedicated outdoor air
+    system, which only heats), the plenums of the air loops, and the radiant systems and ventilated slabs that the list
+    of another zone has and which cool some surface of it. And a zone with a thermostat and without a
+    ZoneHVAC:EquipmentConnections object may be cooled too: EnergyPlus stops with it ("has specified a Thermostatic
+    control but is not a controlled zone"), so its equipment comes after this, and nothing is known of it. So the
+    windows of a zone that can be cooled do not open because of a mistake here: at worst, those of a zone that nothing
+    cools stay closed above its cooling setpoint.
+
+    :param idf: The model.
+    :param zones: The names of the zones.
+    """
+    connections = {str(obj.Zone_Name).strip().upper(): obj for obj in idf.idfobjects['ZoneHVAC:EquipmentConnections']}
+    cooled, heated = _zones_of_templates(idf)
+    cooled |= _cooled_without_a_list(idf)
+    # The zones whose equipment, if they do not have it yet, is not known
+    controlled = {zone.upper() for zone in zones_with_thermostats(idf)} - heated
+    spaces = get_energyplus_spaces(idf) if cooled else {}
+    without = []
+    for zone in zones:
+        key = zone.strip().upper()
+        if key in connections:
+            equipment = _listed_equipment(idf, connections[key])
+        else:
+            equipment = None if key in controlled else []
+        names = {key, *(space.upper() for space in spaces.get(key, {}).get('spaces', ()))}
+        if (equipment is not None and cooled.isdisjoint(names)
+                and all(_cannot_cool(idf, *listed) for listed in equipment)):
+            without.append(zone)
+    return without
 
 
 def _radiant_zone(obj, equipment_zones: Mapping[Tuple[str, str], str]) -> Optional[str]:

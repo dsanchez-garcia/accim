@@ -19,7 +19,8 @@ b25 nor b26: they were those of the trial and lock of mixed mode, which was in t
 (``ventilation_control=4``, 2026-12-28, ``accim.sim.ems.auto_opening``), which accim 0.x does not have
 (``NOT_IN_LEGACY``). s10 and s11 came with the mixed mode of the setpoints based on the PMV (2026-12-24,
 ``accim.sim.pmv_mixed_mode``), whose arguments ``runner.py write --legacy`` leaves out too: with accim 0.x they are the
-models of the aPMV setpoints without it.
+models of the aPMV setpoints without it. s12 came with the automatic opening in that mixed mode (2026-12-29,
+``NOT_IN_LEGACY`` too).
 """
 
 ALL_CS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 99]
@@ -227,6 +228,13 @@ SINGLE = {
         ('apmv_vrf', dict()),
         ('apmv', dict(output_frequencies=['hourly', 'timestep'], verbose=False, mixed_mode=True)),
     ]),
+    # The automatic opening of the windows in that mixed mode (2026-12-29), at timestep frequency for its outputs: with
+    # the rule in the first zone, and with 'default' in the other
+    's12_apmv_auto_opening': dict(model='vrf2zones', calls=[
+        ('apmv_vrf', dict()),
+        ('apmv', dict(output_frequencies=['timestep'], verbose=False, mixed_mode=True, ventilation_control=4,
+                      mixed_mode_control={'*first*': 'rule'})),
+    ]),
 }
 
 NAMES = list(BATCH) + list(SINGLE)
@@ -234,7 +242,7 @@ NAMES = list(BATCH) + list(SINGLE)
 # The configurations that accim 0.x cannot run, which runner.py write --legacy skips: those of comfort standard 24
 # (INT Sun2026 SET) and of ventilation control 4 (the automatic opening of the windows), of accim 1.2.0
 NOT_IN_LEGACY = ('b23_vrf_ac_sun2026', 'b24_vrf_mm_sun2026_arguments', 'b30_vrf_mm_auto_opening',
-                 'b31_ex_mm_ptac_auto_opening')
+                 'b31_ex_mm_ptac_auto_opening', 's12_apmv_auto_opening')
 
 # The arguments that accim 0.x does not have, which runner.py write --legacy leaves out (their values in the
 # configurations b21 and b22; accim 0.x controlled the air temperature, as b21)

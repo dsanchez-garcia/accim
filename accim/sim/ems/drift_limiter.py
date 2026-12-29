@@ -141,8 +141,11 @@ def _number(name: str, value: Any, low: Optional[float] = None, high: Optional[f
     below = low is not None and (value <= low if low_open else value < low)
     above = high is not None and (value >= high if high_open else value > high)
     if below or above:
-        interval = f'{"(" if low_open else "["}{low}, {high}{")" if high_open else "]"}'
-        raise ValueError(f'{name} must be in {interval}{suffix}, not {value!r}.')
+        if high is None:
+            interval = f'above {low}' if low_open else f'{low} or more'
+        else:
+            interval = f'in {"(" if low_open else "["}{low}, {high}{")" if high_open else "]"}'
+        raise ValueError(f'{name} must be {interval}{suffix}, not {value!r}.')
     return float(value)
 
 

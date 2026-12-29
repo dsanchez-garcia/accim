@@ -62,6 +62,8 @@ The Jupyter notebooks mentioned in section 2.2 are part of the sample files, in 
 | `full_example_IBPSA` | Full example, from the input files to the figures (section 2.2.5) |
 | `example_apmv_setpoints_paper` | aPMV setpoints (section 2.2.6) |
 | `example_epmv_setpoints` | ePMV setpoints (section 2.2.6) |
+| `comfort_standards_registry` | Comfort standards defined by their data, in YAML files (since accim 1.2.0) |
+| `future_weather_files` | Future weather files with the Future Weather Generator, and their long-term discomfort (since accim 1.2.0; it needs the jar file of the tool and Java) |
 | `research_paper_case_study_v0-7-3` | Case study of a research paper |
 | `parametric_and_optimisation_examples` | Parametric simulation and optimisation: tutorials `00`-`11` and complete workflows `wf1`-`wf5` |
 
@@ -119,7 +121,7 @@ Once you run this code, you will be asked to enter some information at the termi
         setpoint_type=str, # 'temperature' or 'temp', or 'pmv' (with 'vrf_ac' and 'vrf_mm' only). For instance: setpoint_type='temp',
         comfort_standard=list, # it is the Comfort Standard. Can be any integer from 0 to 24, or 99, or 100 or more for those registered (accim.sim.load_comfort_standards). For instance: comfort_standard=[0, 1, 2, 3],
         category=list, # it is the Category. Can be 1, 2, 3, 80, 85 or 90. For instance: category=[3, 80],
-        comfort_mode=list, # it is Comfort Mode. Can be 0, 1, 2 or 3. For instance: comfort_mode=[0, 3],
+        comfort_mode=list, # it is Comfort Mode. Can be 0, 1, 2 or 3 (0.1 to 0.5 and 1.1 to 1.5 instead of 0 and 1 with the comfort standards 13 and 14). For instance: comfort_mode=[0, 3],
         setpoint_accuracy=float, # it is the accuracy of the setpoint temperatures
         cooling_season_start=dd/mm date in string format or integer to represent the day of the year, # it is the start date for the cooling season
         cooling_season_end=dd/mm date in string format or integer to represent the day of the year, # it is the end date for the cooling season
@@ -250,10 +252,10 @@ You can apply aPMV setpoints to a building using the following function:
         adaptive_coefficient_heating=float or dict, # adaptive_coefficient_heating: Adaptive coefficient (lambda) for heating. Float or Dict {TargetName: Value}. Default is -0.293.
         pmv_cooling_setpoint=float or dict, # pmv_cooling_setpoint: Target aPMV setpoint for cooling. Float or Dict. Default is 0.5.
         pmv_heating_setpoint=float or dict, # pmv_heating_setpoint: Target aPMV setpoint for heating. Float or Dict. Default is -0.5.
-        cooling_setpoint_tolerance_cooling_season=float or dict, # cooling_setpoint_tolerance_cooling_season: Tolerance to widen the cooling setpoint band during cooling season. Float or Dict. Default is -0.1.
-        cooling_setpoint_tolerance_heating_season=float or dict, # cooling_setpoint_tolerance_heating_season: Tolerance to widen the cooling setpoint band during heating season. Float or Dict. Default is -0.1.
-        heating_setpoint_tolerance_cooling_season=float or dict, # heating_setpoint_tolerance_cooling_season: Tolerance to widen the heating setpoint band during cooling season. Float or Dict. Default is 0.1.
-        heating_setpoint_tolerance_heating_season=float or dict, # heating_setpoint_tolerance_heating_season: Tolerance to widen the heating setpoint band during heating season. Float or Dict. Default is 0.1.
+        cooling_setpoint_tolerance_cooling_season=float or dict, # cooling_setpoint_tolerance_cooling_season: Tolerance added to the cooling setpoint during cooling season (a negative one narrows the band). Float or Dict. Default is -0.1.
+        cooling_setpoint_tolerance_heating_season=float or dict, # cooling_setpoint_tolerance_heating_season: Tolerance added to the cooling setpoint during heating season (a negative one narrows the band). Float or Dict. Default is -0.1.
+        heating_setpoint_tolerance_cooling_season=float or dict, # heating_setpoint_tolerance_cooling_season: Tolerance added to the heating setpoint during cooling season (a positive one narrows the band). Float or Dict. Default is 0.1.
+        heating_setpoint_tolerance_heating_season=float or dict, # heating_setpoint_tolerance_heating_season: Tolerance added to the heating setpoint during heating season (a positive one narrows the band). Float or Dict. Default is 0.1.
         cooling_season_start=int or str, # cooling_season_start: Start day of the cooling season. Can be an integer (Day of Year) or string ('dd/mm'). Default is 121 (May 1st).
         cooling_season_end=int or str, # cooling_season_end: End day of the cooling season, not included in it. Can be an integer (Day of Year) or string ('dd/mm'). Default is 274 (October 1st).
         default_adaptive_coefficient_cooling=float, # default_adaptive_coefficient_cooling: Default value for cooling adaptive coefficient if key is missing in dict input. Default is 0.4.
@@ -267,11 +269,13 @@ You can apply aPMV setpoints to a building using the following function:
         verbose=bool # verbose: True to print detailed progress messages (added objects) and warnings to the console. Default is True.
     )
 
+Since accim 1.2.0, `apmv.apply_apmv_setpoints()` also has the arguments `adaptive_coefficient_by` and `adaptive_coefficients` (the adaptive coefficients by the sign of the PMV, and those of the literature), `report_ppd_weighted_hours`, and `mixed_mode` with those of its windows (section 4.8 of the documentation).
+
 Since accim 1.2.0, `apmv.apply_epmv_setpoints()` applies setpoints based on the PMV with the expectancy factor of Fanger and Toftum (2002), ePMV = e·PMV, for buildings without air-conditioning in warm climates: the expectancy factor `expectancy_factor` (between 0.5 and 1) applies in the cooling season to the cooling setpoint, and `metabolic_correction=True` also reduces the activity level of the occupants by 6.7 % for each unit of PMV above neutral. `apmv.apply_pmv_setpoints()` applies setpoints based on the PMV itself. Section 4.8 of the documentation explains their arguments, and the folder `jupyter_notebooks/example_epmv_setpoints` of the sample files has a notebook of the ePMV setpoints.
 
 ### 2.2.7 Graphical user interface
 
-Since accim 1.0.0, a graphical user interface, in English, adds the ACCIS (with different arguments for some zones if needed) or the PMV-based setpoints (aPMV, ePMV or PMV, also different for some zones) to the IDF files of a folder, shows the EMS code of the setpoints, renames the EPW files, estimates the size of the results and runs the simulations, measures the occupied hours within the setpoints, makes tables and figures of the results and runs a basic parametric study, without writing Python; its sessions can be saved and opened again. Open it with the command:
+Since accim 1.0.0, a graphical user interface, in English, adds the ACCIS (with different arguments for some zones if needed) or the PMV-based setpoints (aPMV, ePMV or PMV, also different for some zones) to the IDF files of a folder, prepares the output IDFs for the setpoints of the hooks of the Python API (since accim 1.2.0), shows the EMS code of the setpoints, renames the EPW files, estimates the size of the results and runs the simulations, measures the occupied hours within the setpoints, makes tables and figures of the results and runs a basic parametric study, without writing Python; its sessions can be saved and opened again. Open it with the command:
 
     accim-gui
 

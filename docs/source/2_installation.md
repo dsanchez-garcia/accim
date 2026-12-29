@@ -32,10 +32,12 @@ Future Weather Generator itself (a jar file) and Java are installed apart: the
 version 5.3.0 of the global tool needs Java 17 or later, which `morph_epws()`
 checks before it runs the tool.
 
-**ATHB setpoints** (optional, since accim 1.2.0): `pip install "accim[comfort]"`
+**ATHB, SET and PMV setpoints** (optional, since accim 1.2.0): `pip install "accim[comfort]"`
 installs pythermalcomfort (4.8 or later, which needs Python 3.11 or later), with
 which `accim.sim.comfort_hooks` sets the setpoints of the adaptive thermal heat
-balance (section {ref}`athb-setpoints`).
+balance (section {ref}`athb-setpoints`), those of the SET (section
+{ref}`set-setpoints`), those of comfort standard 24 (section {ref}`sun2026-set`) and
+those of the PMV of Fanger as temperatures (section {ref}`pmv-hook-setpoints`).
 
 To install some specific version, execute the same code followed by
 "==version number". For instance, to install version 0.6.11:

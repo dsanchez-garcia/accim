@@ -132,6 +132,7 @@ def test_the_arguments_that_give_no_setpoints_are_rejected(arguments, message):
 @pytest.mark.parametrize('arguments, message', [
     (dict(setpoint_accuracy='high'), "setpoint_accuracy must be a number, not 'high'"),
     (dict(setpoint_accuracy=0), 'setpoint_accuracy must be a number greater than 0, not 0'),
+    (dict(setpoint_accuracy=1e8), 'setpoint_accuracy must be 10000000 at most'),
     (dict(setpoint_tolerance=[0.1]), r'setpoint_tolerance must be a number, not \[0\.1\]'),
 ])
 def test_the_numbers_are_checked_as_those_of_the_output_idfs(arguments, message):

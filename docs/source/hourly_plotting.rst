@@ -114,10 +114,13 @@ Methods
    * - ``compute_hourly_indicators``
      - Hourly-based indicators of every evaluation (results table or hourly dataframe).
    * - ``get_hourly_series_by_epw`` / ``attach_hourly_series_by_epw``
-     - Reuse weather-dependent hourly series (running mean, outdoor temperature) across simulations.
+     - Reuse weather-dependent hourly series (running mean, outdoor temperature) across simulations: a
+       series with as many values as hours the simulation has goes hour by hour, and one of a whole
+       year (8760 or 8784 values) by the date of each hour.
    * - ``plot_comfort_screening``
      - Energy against the share of hours outside a band, with a tolerance line, the lowest-energy
-       evaluation within it, non-dominated evaluations and selected solutions.
+       evaluation within it, non-dominated evaluations and selected solutions. The shares are drawn as
+       percentages, and the other indicators, such as the hours and the degree hours, as they are.
    * - ``plot_results_scatter_matrix``
      - Scatter matrix of parameters, annual results and indicators, with correlations, coloured
        scatter or density contours in the upper panels.

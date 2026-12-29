@@ -16,6 +16,7 @@ __all__ = [
     'CustomRegime',
     'DEPRECATED_ARGUMENT_NAMES',
     'LEGACY_ARGUMENT_NAMES',
+    'MAX_SETPOINT_ACCURACY',
     'METRIC_CONDITIONS',
     'MIXED_MODE_SCRIPT_TYPES',
     'NUMBER_ARGUMENTS',
@@ -31,6 +32,7 @@ __all__ = [
     'check_choices',
     'check_custom_regimes',
     'check_opening_factor',
+    'check_outdoor_limits',
     'check_setpoint_accuracy',
     'is_mixed_mode',
     'normalise_energyplus_version',
@@ -160,11 +162,22 @@ def _of_zone(where: str) -> str:
     return f' (zone {where!r})' if where else ''
 
 
+#: The largest accuracy of the setpoints (steps of 1e-7 K), with which the EMS rounds setpoints up to 214 °C
+MAX_SETPOINT_ACCURACY = 10000000
+
+
 def check_setpoint_accuracy(value: Any, where: str = '') -> None:
-    """Raise a ValueError if the accuracy of the setpoints, a number, is not above 0: the EMS divides by it, and
-    EnergyPlus stops with 0."""
+    """Raise a ValueError if the accuracy of the setpoints, a number, is not above 0 (the EMS divides by it, and
+    EnergyPlus stops with 0), or if it is above 10000000: the EMS rounds the setpoints multiplied by it, and ``@Round``
+    gives integers of 32 bits. With 1e8, the cooling setpoint of two days of July was -21.47 °C in the outputs of
+    EnergyPlus, without a message, and in mixed mode, whose thermostats get the rounded setpoints, EnergyPlus stopped
+    (measured on 2026-12-29)."""
     if value <= 0:
         raise ValueError(f'setpoint_accuracy must be a number greater than 0{_of_zone(where)}, not {value!r}.')
+    if value > MAX_SETPOINT_ACCURACY:
+        raise ValueError(f'setpoint_accuracy must be {MAX_SETPOINT_ACCURACY} at most{_of_zone(where)}, not {value!r}: '
+                         f'the EMS rounds the setpoints multiplied by it to integers of 32 bits, which would not hold '
+                         f'them.')
 
 
 def check_opening_factor(values: Mapping[str, Any], where: str = '') -> None:
@@ -182,6 +195,22 @@ def check_opening_factor(values: Mapping[str, Any], where: str = '') -> None:
                          f'({smallest}){_of_zone(where)}.')
     if not 0 <= factor <= 1:
         raise ValueError(f'min_opening_factor must be between 0 and 1{_of_zone(where)}, not {factor}.')
+
+
+def check_outdoor_limits(values: Mapping[str, Any], where: str = '') -> None:
+    """Raise a ValueError if the limits of the outdoor air with which the windows open, ``min_outdoor_temp_offset`` and
+    ``max_wind_speed``, are negative (since accim 1.2.0): with a negative wind speed no window opens, and the offset is
+    how much the outdoor temperature may be below the heating setpoint, so that -5 would only open them 5 K above it.
+
+    :param values: Those arguments, by name: a number or a list of them each (it may have others, or not have them).
+    :param where: The zone, for the message.
+    """
+    for name in ('min_outdoor_temp_offset', 'max_wind_speed'):
+        value = values.get(name)
+        numbers_given = value if isinstance(value, (list, tuple)) else [value]
+        negative = [v for v in numbers_given if isinstance(v, numbers.Real) and v < 0]
+        if negative:
+            raise ValueError(f'{name} must be 0 or more{_of_zone(where)}, not {", ".join(str(v) for v in negative)}.')
 
 
 def check_choice(name: str, value: Any, choices: Iterable, hint: str = '') -> None:
@@ -261,7 +290,8 @@ def as_list(value: Any) -> List:
 #: ``cooling_season_start`` to the day before ``cooling_season_end``, as CoolingSeason of the setpoints) and the other
 #: days; 'hvac_off' and 'hvac_on', in mixed mode only, whether the HVAC system of the zone neither heated nor cooled in
 #: the previous timestep (the condition with which the program ApplyAST_<zone> of mixed mode opens the windows) or it
-#: did.
+#: did; in the zones that the existing HVAC systems cannot cool (:func:`accim.sim.hvac.existing.zones_without_cooling`),
+#: whether it did not heat, or it did.
 REGIME_CONDITIONS = ('always', 'cooling_season', 'heating_season', 'hvac_off', 'hvac_on')
 #: The conditions with a value, which compare the outdoor metric of the custom model of the zone (PMOT, or that of
 #: ``custom_outdoor_metric``): ``('metric_below', x)``, lower than x; ``('metric_above', x)``, higher than x;

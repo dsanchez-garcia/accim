@@ -46,6 +46,10 @@ write what they are given.
 The setpoints based on the PMV have a mixed mode of their own, with neither heating nor cooling while the windows
 are open and with the same ``mixed_mode_control`` (:mod:`accim.sim.pmv_mixed_mode`), for the models without the ACCIS in
 mixed mode.
+
+The occupants of the zones with those thermostats cannot have the dynamic clothing model of ASHRAE 55 either, since
+2026-12-29 (:func:`check_dynamic_clothing`): EnergyPlus stops before it simulates (tried with 9.4, 9.6, 25.2, 26.1 and
+26.2).
 """
 
 import numbers
@@ -56,6 +60,7 @@ __all__ = [
     'OPTIONS',
     'PARAMETRIC_ADVICE',
     'THERMAL_COMFORT_THERMOSTAT',
+    'check_dynamic_clothing',
     'check_options',
     'check_parameters',
     'check_thermostats',
@@ -63,6 +68,7 @@ __all__ = [
     'energyplus_zones',
     'model_label',
     'thermal_comfort_thermostats',
+    'zones_with_dynamic_clothing',
     'zones_with_options',
     'zones_with_thermostats',
 ]
@@ -282,6 +288,50 @@ def check_thermostats(idf, what: str, zones: Optional[Iterable[str]] = None, whe
         f"systems would go on {_STILL} with the windows open. Take {' and '.join(found)} away first "
         f"(accim.sim.accis.modify_accis with {' and '.join(_WITHOUT[argument] for argument in found)}). "
         f"{_OWN_MIXED_MODE}")
+
+
+def zones_with_dynamic_clothing(idf) -> List[str]:
+    """The EnergyPlus zones with occupants whose clothing insulation is always that of the dynamic clothing model of
+    ASHRAE 55: the Clothing Insulation Calculation Method of their People (or People:Instance) object is
+    DynamicClothingModelASHRAE55, or CalculationMethodSchedule with a schedule that is always 2."""
+    from accim.sim.people import get_people_objects, schedule_values
+    from accim.sim.targets import resolve_targets
+
+    def is_dynamic(people) -> bool:
+        method = str(getattr(people, 'Clothing_Insulation_Calculation_Method', '') or '').strip().upper()
+        if method != 'CALCULATIONMETHODSCHEDULE':
+            return method == 'DYNAMICCLOTHINGMODELASHRAE55'
+        name = str(people.Clothing_Insulation_Calculation_Method_Schedule_Name or '').strip()
+        return bool(name) and schedule_values(idf, name) == {2.0}
+
+    dynamic = {str(people.Name).strip().upper() for people in get_people_objects(idf) if is_dynamic(people)}
+    if not dynamic:
+        return []
+    return list(dict.fromkeys(target.zone_name for target in resolve_targets(idf)
+                              if dynamic & {str(name).strip().upper() for name in target.people_names}))
+
+
+def check_dynamic_clothing(what: str, zones: Iterable[str], thermostats: Optional[Iterable[str]] = None) -> None:
+    """Stop if the clothing insulation of the occupants of a zone with a thermal comfort thermostat would be that of
+    the dynamic clothing model of ASHRAE 55 at all times. EnergyPlus stops then before it simulates ("Clothing
+    Insulation schedule is not found"), although the People object has its schedule; with the method
+    CalculationMethodSchedule and a schedule that is 1 in some period, it does not.
+
+    :param what: What the thermostats are those of, for the message ('the setpoints based on the PMV', for instance).
+    :param zones: The EnergyPlus zones whose occupants have, or would get, that clothing insulation
+        (:func:`zones_with_dynamic_clothing`).
+    :param thermostats: The zones that have, or would get, such a thermostat (in any case); None for all of them.
+    :raises ValueError: If a zone is in both. The model is not changed.
+    """
+    wanted = None if thermostats is None else {str(zone).strip().upper() for zone in thermostats}
+    found = [zone for zone in zones if wanted is None or str(zone).strip().upper() in wanted]
+    if found:
+        raise ValueError(
+            f'EnergyPlus stops with the dynamic clothing model of ASHRAE 55 (the method DynamicClothingModelASHRAE55 '
+            f'of the People objects) in the zones with thermal comfort (Fanger) thermostats, as those of {what}: the '
+            f'zones {_shown(found)}. Give their occupants a clothing insulation schedule: a number, a value for each '
+            f'season or a function of an outdoor temperature (clothing_insulation of '
+            f'accim.sim.apmv.set_pmv_input_parameters).')
 
 
 def check_parameters(buildings: Iterable[Any], parameters: Mapping[str, Any]) -> None:

@@ -1099,8 +1099,8 @@ def test_check_2_of_a_simulation_with_existing_hvac_systems_in_mixed_mode(tmp_pa
     for window, surface in surfaces.items():
         factor = outputs[f'{surface.upper()}:AFN Surface Venting Window or Door Opening Factor [](TimeStep)']
         assert (factor > 0).any() and (factor == 0).any()
-        assert (f"  '{window}' Check2_OpeningFactor (its opening factor against that of its EMS programs): 0 "
-                f"mismatch(es) in 1007 timesteps; open in {(factor > 0).sum()}") in output
+        assert (f"  '{window}' Check2_OpeningFactor (its opening factor against that of its EMS programs, those of a "
+                f"zone that nothing cools): 0 mismatch(es) in 1007 timesteps; open in {(factor > 0).sum()}") in output
     # The thermostats ask for a load in some timesteps and for none in others
     for zone in ('BLOCK1:ZONE1', 'BLOCK1:ZONE2'):
         load = outputs[f'{zone}:{LOAD_TO_SETPOINT_OUTPUT} [W](TimeStep)']

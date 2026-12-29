@@ -134,11 +134,14 @@ accim_custom_model_params = {
 #: The mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`, 2026-12-24): its arguments, with
 #: the prefix ``pmv_``, since ``mixed_mode_control``, ``max_wind_speed``... are the parameters of the ACCIS above, with
 #: other modifiers (and ``ventilation_setpoint_offset`` is K there, and on the scale of the index here).
-#: ``pmv_mixed_mode`` takes 1 and 0, which keeps the windows closed, and ``pmv_mixed_mode_control`` 0 ('default') and 1
-#: ('rule'); a model without the mixed mode gets it from the modifier of any of them, with the defaults of its arguments
+#: ``pmv_mixed_mode`` takes 1 and 0, which keeps the windows closed, ``pmv_mixed_mode_control`` 0 ('default') and 1
+#: ('rule'), and ``pmv_ventilation_control`` 2 (the opening factor by the difference between the temperatures) and 4
+#: (the automatic opening); a model without the mixed mode gets it from the modifier of any of them, with the defaults
+#: of its arguments
 pmv_mixed_mode_params = {
     'pmv_mixed_mode': param_apmv.change_pmv_mixed_mode_all_zones,
     'pmv_mixed_mode_control': param_apmv.change_pmv_mixed_mode_control_all_zones,
+    'pmv_ventilation_control': param_apmv.change_pmv_ventilation_control_all_zones,
     'pmv_ventilation_setpoint_offset': param_apmv.change_pmv_ventilation_setpoint_offset_all_zones,
     'pmv_min_outdoor_temp': param_apmv.change_pmv_min_outdoor_temp_all_zones,
     'pmv_max_wind_speed': param_apmv.change_pmv_max_wind_speed_all_zones,
@@ -281,6 +284,45 @@ pmv_hook_setpoints_params = {
     **people_inputs_params,
     **hook_accis_params,
 }
+
+#: The parameters that set the values of other two ones: ``{parameter: (the others)}``. Not those of the People objects
+#: for the whole year and for a season (``activity_level`` and ``activity_level_heating_season``...), which a study
+#: cannot have together, in any order (:func:`accim.parametric_and_optimisation.set_setpoints.check_parameters`)
+COMBINED_PARAMETERS = {
+    'custom_offset': ('custom_cooling_offset', 'custom_heating_offset'),
+    'custom_upper_limit': ('custom_cooling_upper_limit', 'custom_heating_upper_limit'),
+    'custom_lower_limit': ('custom_cooling_lower_limit', 'custom_heating_lower_limit'),
+    'adaptive_coefficient': ('adaptive_coefficient_cooling', 'adaptive_coefficient_heating'),
+    'pmv_setpoint': ('pmv_cooling_setpoint', 'pmv_heating_setpoint'),
+}
+
+
+def check_order(names) -> None:
+    """Look at the order of the parameters of a study, which the simulations apply one after the other: a parameter
+    that sets the values of other two ones (:data:`COMBINED_PARAMETERS`) after one of them would replace its options,
+    and the rows of the plan that only differ in them would be the same simulation. So it would be with
+    ``comfort_standard`` after the parameters of the outdoor metric of the custom model, in a model whose zones have a
+    comfort standard with its own mean outdoor temperature (4, 5, 6, 9, 13 to 16 and 21), which they do not change.
+
+    :param names: The names of the parameters, in the order of the study.
+    :raises ValueError: In that case.
+    """
+    names = list(names)
+    for combined, others in COMBINED_PARAMETERS.items():
+        replaced = [name for name in others if name in names and combined in names
+                    and names.index(name) < names.index(combined)]
+        if replaced:
+            raise ValueError(f'The parameter {combined!r} sets the values of {replaced[0]!r} too, and it comes after '
+                             f'it in the study, so the options of {replaced[0]!r} would have no effect: give '
+                             f'{combined!r} before it, or only one of them.')
+    if 'comfort_standard' in names:
+        lost = [name for name in ('custom_outdoor_metric', 'custom_alpha', 'custom_days')
+                if name in names[:names.index('comfort_standard')]]
+        if lost:
+            raise ValueError(f'The parameter {lost[0]!r} is that of the custom model, and it comes before '
+                             f"'comfort_standard' in the study: a model with a comfort standard whose mean outdoor "
+                             f"temperature is its own would lose its options. Give 'comfort_standard' before it.")
+
 
 all_params = {}
 all_params.update(accim_predef_model_params)

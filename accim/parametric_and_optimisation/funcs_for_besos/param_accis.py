@@ -32,11 +32,14 @@ result = <module>()
 """
 
 import numbers
+import warnings
 import besos.IDF_class
 import pandas as pd
 
 from accim._deprecation import deprecated_alias
-from accim.sim.ems.inputs import input_programs, read_inputs, remove_inputs, set_inputs
+from accim.sim.arguments import MAX_SETPOINT_ACCURACY
+from accim.sim.ems.inputs import (input_programs, read_inputs, remove_inputs, set_inputs,
+                                  zone_comfort_standards)
 from accim.sim.ems.programs import add_comfort_standard_code, set_program_lines
 from accim.sim.ems.setpoint_limits import check_setpoint_limits, set_setpoint_limits_code
 from accim.sim.ems.static_setpoints import (
@@ -91,8 +94,8 @@ CUSTOM_MODEL_VARIABLES = {
     'custom_heating_lower_limit': ('CustAST_AHSTall', 'AHSTall'),
 }
 #: The comfort standards whose setpoints do not depend on some parameters (ESP CTE: the category and the comfort mode;
-#: INT ISO7730: the comfort mode), so that drop_invalid_param_combinations keeps their rows only with the first value
-#: of these parameters in the plan
+#: INT ISO7730: the comfort mode), so that drop_invalid_param_combinations keeps one of the rows that only differ in
+#: them
 _INDEPENDENT_OF = {0: ('category', 'comfort_mode'), 22: ('comfort_mode',)}
 
 
@@ -293,7 +296,7 @@ def get_valid_param_combinations():
         23: [[80, 90], [0, 1, 2, 3]],
     }
     # Only the comfort modes for which the comfort standard has setpoints: CHN Yang (6) has none for the comfort
-    # modes 0 and 1, nor IND Dhaka (11) for 0, and EnergyPlus stops in the first timestep of a model with them
+    # modes 0 and 1, and EnergyPlus stops in the first timestep of a model with them
     from accim.sim.ems.setast import has_setpoints
 
     for comfort_standard, (_, comfort_modes) in CS_CA_CM_list_dict.items():
@@ -330,8 +333,9 @@ def drop_invalid_param_combinations(samples_df):
 
     The setpoints of ESP CTE (`comfort_standard` 0) depend neither on the category nor on the comfort mode, and those
     of INT ISO7730 (22) not on the comfort mode, so a full set would simulate the same model once for each of their
-    values: their rows keep only the first value of these columns in the plan (one row for each combination of the
-    other parameters). Before accim 1.0.0, the rows of ESP CTE were dropped when the plan had `category` or
+    values: of the rows that only differ in these columns, the one with the first values of the plan is kept (or the
+    first of them, if none has those values: until 2026-12-29, a plan made by the user could lose all of them). Before
+    accim 1.0.0, the rows of ESP CTE were dropped when the plan had `category` or
     `comfort_mode`, and those of INT ISO7730 kept only `comfort_mode` 0. Since accim 1.2.0, the rows whose minimum
     heating setpoint is not lower than the maximum cooling setpoint (`heating_setpoint_minimum` and
     `cooling_setpoint_maximum`, which the modifiers reject) are dropped too, and so are those whose static heating
@@ -344,9 +348,14 @@ def drop_invalid_param_combinations(samples_df):
     with the setpoints of the ATHB (`athb_heating_setpoint` and `athb_cooling_setpoint`, 'athb setpoints') and of the
     PMV of the hook (`pmv_hook_heating_setpoint` and `pmv_hook_cooling_setpoint`, 'pmv hook setpoints'); and, since
     2026-12-28, those with which EnergyPlus stops: a `ventilation_control` other than 0 and 1 with `hvac_mode` 1
-    (natural ventilation), and a `setpoint_accuracy` of 0 (before, only the negative ones). The columns can have the
+    (natural ventilation), and a `setpoint_accuracy` of 0 (before, only the negative ones), or above 10000000, which
+    the modifiers reject. The columns can have the
     names of accim 0.x and those of the development of accim 1.2.0 (`heating_setpoint_floor` and
     `cooling_setpoint_ceiling`, finding A23 of the same self-audit), which are kept.
+
+    The rows without some value (NaN) are dropped too, since no model can be made from them. A message says how many
+    rows are dropped, and why. The rows that are kept have their labels of the index, which can be repeated (as after
+    joining two tables).
 
     Parameters
     ----------
@@ -368,7 +377,10 @@ def drop_invalid_param_combinations(samples_df):
     --------
     samples_clean = drop_invalid_param_combinations(samples_df)
     """
-    samples_df = samples_df.dropna()
+    index = samples_df.index
+    with_values = samples_df.notna().all(axis=1).to_numpy()
+    # The labels of the rows can be repeated: here, the rows are named by their position
+    samples_df = samples_df.reset_index(drop=True)[with_values]
 
     # The same table as get_valid_param_combinations, with only the comfort modes that have setpoints
     valid_params = get_valid_param_combinations()
@@ -406,10 +418,33 @@ def drop_invalid_param_combinations(samples_df):
             if cleaned != values.tolist():
                 samples_df[columns[name]] = cleaned
 
-    # The first value of the columns of the category and the comfort mode in the plan, which the rows of the comfort
-    # standards whose setpoints do not depend on them keep
-    first = {name: pd.unique(samples_df[columns[name]])[0] for name in ('category', 'comfort_mode')
-             if columns[name] in samples_df.columns and len(samples_df) > 0}
+    def repeated_rows():
+        """The rows that repeat the model of another one, ``{reason: rows}``: those of the comfort standards whose
+        setpoints do not depend on the category or the comfort mode that only differ in them. Of each group, the row
+        kept is the one with most of the first values of the plan (one row of each group, in a full set)."""
+        standard = columns['comfort_standard']
+        if standard not in samples_df.columns or len(samples_df) == 0:
+            return {}
+        first = {name: samples_df[columns[name]].iloc[0] for name in ('category', 'comfort_mode')
+                 if columns[name] in samples_df.columns}
+        rows_of = {}
+        for number, names in _INDEPENDENT_OF.items():
+            ignored = [columns[name] for name in names if name in first]
+            rows = samples_df[samples_df[standard] == number]
+            if not ignored or len(rows) < 2:
+                continue
+            others = [column for column in samples_df.columns if column not in ignored]
+            firsts = sum((rows[columns[name]] == first[name]).astype(int) for name in names if name in first)
+            for _, group in rows.groupby(others, sort=False, dropna=False):
+                kept = firsts[group.index].idxmax()
+                for name in names:
+                    if name in first:
+                        differ = group.index[group[columns[name]] != group.at[kept, columns[name]]]
+                        if len(differ):
+                            what = name.replace('_', ' ')
+                            reason = f'the comfort standard does not depend on the {what}, so they repeat a model'
+                            rows_of.setdefault(reason, set()).update(differ)
+        return rows_of
 
     def not_valid(name, position):
         def rule(v):
@@ -418,9 +453,6 @@ def drop_invalid_param_combinations(samples_df):
                 return False
             return _option_of(v(name), valid_params[standard][position]) is None
         return rule
-
-    def repeated(name):
-        return lambda v: name in _INDEPENDENT_OF.get(v('comfort_standard'), ()) and v(name) != first[name]
 
     def narrow_window(v):
         try:
@@ -434,8 +466,6 @@ def drop_invalid_param_combinations(samples_df):
     rules = (
         ('the category is not of the comfort standard', not_valid('category', 0)),
         ('the comfort standard has no setpoints for the comfort mode', not_valid('comfort_mode', 1)),
-        ('the comfort standard does not depend on the category, so they repeat a model', repeated('category')),
-        ('the comfort standard does not depend on the comfort mode, so they repeat a model', repeated('comfort_mode')),
         ('ventilation_control with hvac_mode 0',
          lambda v: v('ventilation_control') != 0 and v('hvac_mode') == 0),
         ('ventilation_setpoint_offset with hvac_mode 0',
@@ -450,6 +480,8 @@ def drop_invalid_param_combinations(samples_df):
          lambda v: v('ventilation_control') not in (0, 1) and v('hvac_mode') == 1),
         ('setpoint_accuracy is not greater than 0',
          lambda v: v('setpoint_accuracy') <= 0),
+        (f'setpoint_accuracy is above {MAX_SETPOINT_ACCURACY}',
+         lambda v: v('setpoint_accuracy') > MAX_SETPOINT_ACCURACY),
         ('opening_factor_max_temp_diff is not positive',
          lambda v: v('opening_factor_max_temp_diff') <= 0),
         ('opening_factor_min_temp_diff is not positive',
@@ -474,27 +506,124 @@ def drop_invalid_param_combinations(samples_df):
         # self-audit of 2026-11-11, accim.sim.ems.drift_limiter.check_window_width)
         ('the window of the drift limiter is narrower than twice setpoint_tolerance', narrow_window),
     )
-    samples_df['valid'] = True
     dropped = {}
     for i in samples_df.index:
         def value(name, i=i):
-            return samples_df.loc[i, columns[name]]
+            return samples_df.at[i, columns[name]]
 
         for reason, rule in rules:
             try:
                 if rule(value):
-                    samples_df.loc[i, 'valid'] = False
                     dropped.setdefault(reason, set()).add(i)
             except KeyError:
                 pass
-
-    samples_cleaned = samples_df[samples_df['valid'] == True].drop(columns=['valid'])
+    # Among the valid rows, so that the row kept of those that repeat a model is one of them
+    samples_df = samples_df[~samples_df.index.isin(set().union(*dropped.values()))]
+    repeated = repeated_rows()
+    dropped.update(repeated)
+    samples_df = samples_df[~samples_df.index.isin(set().union(*repeated.values()))]
+    if not with_values.all():
+        dropped['they have no value for some parameter'] = set((~with_values).nonzero()[0])
     if dropped:
         reasons = '; '.join(f'{reason} ({len(rows)})' for reason, rows in dropped.items())
-        print(f'[drop_invalid_param_combinations] {len(samples_df) - len(samples_cleaned)} of the {len(samples_df)} rows '
+        print(f'[drop_invalid_param_combinations] {len(index) - len(samples_df)} of the {len(index)} rows '
               f'of the plan are not valid and are not simulated: {reasons}.')
 
-    return samples_cleaned
+    samples_df.index = index[samples_df.index]
+    return samples_df
+
+
+def option_numbers(name: str, values) -> list:
+    """The options of a parameter of a study as numbers, which are what the plan has and the EMS compares: the dates
+    of the cooling season ('dd/mm') as days of the year, and the names of the modes of ``mixed_mode_control`` and
+    ``drift_mode`` and of the metrics of ``custom_outdoor_metric`` as their codes.
+
+    :param name: The name of the parameter.
+    :param values: Its options.
+    :return: The options, as floats.
+    :raises ValueError: If an option is neither a number nor one of those.
+    """
+    from accim.sim.arguments import to_day_of_year
+    from accim.sim.ems.mixed_mode_control import CONTROLS, check_control
+    from accim.sim.ems.outdoor_metric import metric_code
+
+    numbers_of = {
+        'cooling_season_start': lambda value: to_day_of_year(value, 'cooling_season_start'),
+        'cooling_season_end': lambda value: to_day_of_year(value, 'cooling_season_end'),
+        'mixed_mode_control': lambda value: CONTROLS[check_control(value)],
+        'drift_mode': _drift_mode_code,
+        'custom_outdoor_metric': metric_code,
+    }
+    options = []
+    for value in values:
+        try:
+            options.append(float(value))
+        except (TypeError, ValueError):
+            if name not in numbers_of:
+                raise ValueError(f'The options of the parameter {name!r} must be numbers, not {value!r}.') from None
+            options.append(float(numbers_of[name](value)))
+    return options
+
+
+def check_parameters(buildings, parameters) -> None:
+    """Look at the options of the comfort standard, the category, the comfort mode, the HVAC mode and the ventilation
+    control of a study when its parameters are set, so that what no simulation could do is found then (since
+    2026-12-29): EnergyPlus stops with a category or a comfort mode that the comfort standard does not have, with an
+    error of the EMS that does not say it, or simulates another thing with an HVAC mode that does not exist.
+
+    The full set of a plan leaves those combinations out (:func:`drop_invalid_param_combinations`) when it has the
+    columns of the parameters that must agree. If the study has the comfort standard without the category or the comfort
+    mode (or the other way round), the other value is that of the zones of the models: comfort standard 1, category 1
+    and comfort mode 2 in the predefined models, with which the options ``'comfort_standard': [1, 2]`` alone stopped
+    the simulations of ASHRAE 55 (2), whose categories are 80 and 90.
+
+    :param buildings: The models of the study (what is not a model is left out).
+    :param parameters: Its parameters, ``{name: options}`` (those that are not lists of options are left out).
+    :raises ValueError: In those cases.
+    """
+    from accim.sim.generation import VENTILATION_CONTROLS
+    from accim.sim.standards import COMFORT_STANDARDS
+
+    def text(value):
+        return f'{value:g}' if isinstance(value, numbers.Real) else repr(value)
+
+    options = {name: values for name, values in parameters.items() if isinstance(values, (list, tuple))}
+    valid = get_valid_param_combinations()
+    for name, choices in (('comfort_standard', sorted({*COMFORT_STANDARDS, *valid})), ('hvac_mode', [0, 1, 2]),
+                          ('ventilation_control', list(VENTILATION_CONTROLS))):
+        unknown = [value for value in options.get(name, ()) if _option_of(value, choices) is None]
+        if unknown:
+            raise ValueError(f"The parameter {name!r} has options that do not exist: "
+                             f"{', '.join(text(value) for value in unknown)}. Valid values: {choices}.")
+    if not any(name in options for name in ('comfort_standard', 'category', 'comfort_mode')):
+        return
+    for model in buildings:
+        if not hasattr(model, 'idfobjects'):
+            continue
+        for standard in options.get('comfort_standard', ()):
+            _check_hook_standard(model, standard)
+        for zone, program in input_programs(model).items():
+            inputs = read_inputs(program)
+            for position, (name, variable) in enumerate((('category', 'CAT'), ('comfort_mode', 'ComfMod'))):
+                if (name in options) == ('comfort_standard' in options):
+                    continue
+                given, missing = (name, 'comfort_standard') if name in options else ('comfort_standard', name)
+                pairs = [(standard, value) for standard in options.get('comfort_standard', [inputs.get('ComfStand')])
+                         for value in options.get(name, [inputs.get(variable)])]
+                wrong = [(standard, value) for standard, value in pairs
+                         if standard in valid and value is not None
+                         and name not in _INDEPENDENT_OF.get(standard, ())
+                         and _option_of(value, valid[standard][position]) is None]
+                if not wrong:
+                    continue
+                what = name.replace('_', ' ')
+                (standard, value) = wrong[0]
+                raise ValueError(
+                    f"EnergyPlus would stop with some options of the parameter {given!r}: the comfort standard "
+                    f"{text(standard)} has no {what} {text(value)} (it has {valid[standard][position]}), and "
+                    f"{missing!r} is not a parameter of the study, so it is that of the zone {zone!r} of a model of "
+                    f"the study. Add the parameter {missing!r} with the values that the options of {given!r} need "
+                    f"(sampling_full_set leaves out the combinations that are not valid), or change it in the model.")
 
 
 def modify_ComfStand(idf: besos.IDF_class, value: int):
@@ -505,13 +634,15 @@ def modify_ComfStand(idf: besos.IDF_class, value: int):
     (:mod:`accim.sim.standards`), the zones also get its outdoor metric (and its EMS code, if the EMS calculates it),
     and its regimes if it has several (:func:`accim.sim.ems.custom_regimes.set_standard_regimes`, which removes them
     from the zones when they get another comfort standard).
-    With IND IMAC R 7DRM (9), the zones get its outdoor metric, the arithmetic mean of the 7 previous days, and the EMS
-    code that calculates it (it begins with the running mean of ASHRAE 55 of EnergyPlus, with a warning, unless the
-    programs of the outdoor metric of the model begin with the values of a weather file).
-    With JPN Aqilah 2025 (23), the zones get its static setpoints (20 and 28 °C, unless a parameter
-    ``static_heating_setpoint`` or ``static_cooling_setpoint`` gave them before), and the running mean of EN 16798-1
-    with α = 0.8 if the programs of the outdoor metric of the model begin with the values of a weather file (AddAccis
-    or ``modify_accis`` with ``epw``), or the RMOT of EnergyPlus otherwise.
+    With the built-in ones whose outdoor metric EnergyPlus does not calculate (4, 5, 6, 9, 13 to 16 and 21,
+    :data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`), the zones get their outdoor metric (the arithmetic mean of
+    the 7 previous days with IND IMAC R 7DRM, 9, for instance), and the EMS code that calculates it (it begins with the
+    running mean of ASHRAE 55 of EnergyPlus, with a warning, unless the programs of the outdoor metric of the model
+    begin with the values of a weather file).
+    With JPN Rijal and JPN Aqilah 2025 (3 and 23), the zones get the running mean of EN 16798-1 with α = 0.8 if the
+    programs of the outdoor metric of the model begin with the values of a weather file (AddAccis or ``modify_accis``
+    with ``epw``), or the RMOT of EnergyPlus otherwise; and with the latter, its static setpoints (20 and 28 °C, unless
+    a parameter ``static_heating_setpoint`` or ``static_cooling_setpoint`` gave them before).
     The models of earlier versions of accim do not have the comfort standards defined by their data (JPN Aqilah 2025,
     23, and those of the registry): a ``ValueError`` says so.
     INT Sun2026 SET (24) cannot be given to a model whose zones do not have it (a ``ValueError``): its setpoints are
@@ -543,20 +674,25 @@ def modify_ComfStand(idf: besos.IDF_class, value: int):
     previous = {zone: read_inputs(program).get('ComfStand') for zone, program in input_programs(idf).items()}
     _set_inputs(idf, {'ComfStand': value})
     if input_programs(idf):
+        from accim.sim.ems.outdoor_metric import initial_running_means, set_initial_running_means
+
+        began = initial_running_means(idf)
         # The regimes of the comfort standards of the registry with regimes, before their outdoor metric
         regimes_changed = set_standard_regimes(idf, previous)
+        _write_code_of_earlier_versions_again(idf, value)
         add_comfort_standard_code(idf, [value])
-        # The outdoor metric of the comfort standards with their own: those of the registry, and IND IMAC R 7DRM (9),
-        # the mean of the 7 previous days that the EMS calculates
-        from accim.sim.ems.standard_lines import left_metric_inputs, own_metric_inputs
+        # The outdoor metric of the comfort standards with their own: those of the registry, and the built-in ones whose
+        # outdoor metric the EMS calculates (accim.sim.ems.standard_lines.BUILT_IN_METRICS)
+        from accim.sim.ems.outdoor_metric import standards_of_earlier_versions
+        from accim.sim.ems.standard_lines import left_metric_inputs, own_metric_inputs, weather_file_metric
 
-        own_metric = own_metric_inputs(value)
+        # (not in the models of accim 1.0 and 1.1 with their code, which stays and reads PMOT)
+        own_metric = None if int(value) in standards_of_earlier_versions(idf) else own_metric_inputs(value)
         if own_metric is not None:
             _set_outdoor_metric_inputs(idf, own_metric)
         else:
-            # The zones that leave IND IMAC R 7DRM (9) with its outdoor metric do not keep it (the custom model would
-            # inherit the mean of the 7 previous days): 'pmot', unless a parameter of the outdoor metric gave them
-            # another one before
+            # The zones that leave one of the latter with its outdoor metric do not keep it (the custom model would
+            # inherit it): 'pmot', unless a parameter of the outdoor metric gave them another one before
             left = False
             for zone, program in input_programs(idf).items():
                 inputs = left_metric_inputs(previous.get(zone), value, read_inputs(program))
@@ -567,21 +703,44 @@ def modify_ComfStand(idf: besos.IDF_class, value: int):
                 _refresh_outdoor_metric_code(idf)
         if has_static_setpoints(value):
             # The static setpoints of JPN Aqilah 2025 that the zones do not have yet (a parameter of the static
-            # setpoints applied before keeps its value), and the outdoor metric of the weather file of the model
+            # setpoints applied before keeps its value)
             for program in input_programs(idf).values():
                 current = read_inputs(program)
                 missing = [f'set {name} = {default}' for name, default in zip(STATIC_INPUTS, STATIC_DEFAULTS)
                            if name not in current]
                 if missing:
                     set_program_lines(program, [str(line).strip() for line in program.fieldvalues[2:]] + missing)
+        if weather_file_metric(value) is not None:
+            # JPN Rijal and JPN Aqilah 2025: the outdoor metric of the weather file of the model
             _refresh_outdoor_metric_code(idf)
+        set_initial_running_means(idf, began)
+
+
+def _write_code_of_earlier_versions_again(idf, value: int) -> None:
+    """Write the EMS code of the comfort standards of a model of accim 1.0 or 1.1 again with this version, with a
+    warning, if it is another one: a study with the parameter ``comfort_standard`` would have the runs of the comfort
+    standards of the model with the code of that version, and those of the others with this one.
+
+    :param value: The comfort standard that the zones have just got.
+    """
+    from accim.sim.ems.programs import changes_of_the_code, set_comfort_standard_code
+    from accim.sim.ems.setast import MODULAR_COMFORT_MODES, subprogram_comfort_standards
+
+    numbers = subprogram_comfort_standards(idf)
+    modes = {number: MODULAR_COMFORT_MODES[number] for number in numbers if number in MODULAR_COMFORT_MODES}
+    changes = changes_of_the_code(idf, modes, modes)
+    if changes:
+        set_comfort_standard_code(idf, numbers | {int(value)})
+        warnings.warn(f'The model has the ACCIS of an earlier version of accim: in the runs of the parameter '
+                      f'comfort_standard, the EMS code of its comfort standards is written again with this version, so '
+                      f'that all of them have the same.{changes}', stacklevel=3)
 
 
 def _refresh_outdoor_metric_code(idf) -> None:
     """Write the EMS code of the outdoor metric where the model needs it, keeping its programs if they can be kept
-    (:func:`accim.sim.ems.outdoor_metric.outdoor_metric_needed`): JPN Aqilah 2025 uses the outdoor metric of the weather
-    file if the programs of the model begin with its values (:func:`accim.sim.accis.modify_accis` or AddAccis with
-    ``epw``)."""
+    (:func:`accim.sim.ems.outdoor_metric.outdoor_metric_needed`): JPN Rijal and JPN Aqilah 2025 use the outdoor metric
+    of the weather file if the programs of the model begin with its values (:func:`accim.sim.accis.modify_accis` or
+    AddAccis with ``epw``)."""
     from accim.sim.ems.outdoor_metric import has_outdoor_metric_code, outdoor_metric_needed, set_outdoor_metric_code
     from accim.sim.ems.programs import code_comfort_standards
 
@@ -753,7 +912,8 @@ def _set_outdoor_metric_input(idf, variable: str, value) -> None:
 def _set_outdoor_metric_inputs(idf, inputs: dict) -> None:
     """Set some inputs of the outdoor metric (``{EMS variable: value}``) in all the zones of a model, and write the EMS
     code of the outdoor metric where the model needs it (see :func:`_set_outdoor_metric_input`)."""
-    from accim.sim.ems.outdoor_metric import check_outdoor_metric_arguments
+    from accim.sim.ems.outdoor_metric import (check_outdoor_metric_arguments, initial_running_means,
+                                              set_initial_running_means)
 
     zone_programs = _zone_programs(idf)
     if not zone_programs:
@@ -765,12 +925,15 @@ def _set_outdoor_metric_inputs(idf, inputs: dict) -> None:
         values.update(inputs)
         check_outdoor_metric_arguments(values['CustAST_metric'], values['CustAST_alpha'], values['CustAST_days'],
                                        where=zone)
+    began = initial_running_means(idf)
     for program in zone_programs.values():
         missing = set_inputs(program, inputs)
         if missing:
             set_program_lines(program, [str(line).strip() for line in program.fieldvalues[2:]]
                               + [f'set {variable} = {inputs[variable]}' for variable in inputs if variable in missing])
     _refresh_outdoor_metric_code(idf)
+    # The running mean of the zones with another alpha begins with the value of the weather file for it
+    set_initial_running_means(idf, began)
 
 
 def modify_CustAST_metric(idf: besos.IDF_class, value):
@@ -1111,6 +1274,7 @@ def modify_CAT(idf: besos.IDF_class, value: int):
     # That of the zones of comfort standard 24 (INT Sun2026 SET) is that of its hook
     _check_hook_standard_input(idf, 'category', 'CAT', value)
     _set_inputs(idf, {'CAT': value})
+    _add_missing_setpoints(idf)
 
 
 def modify_CATcoolOffset(idf: besos.IDF_class, value: float):
@@ -1169,6 +1333,16 @@ def modify_ComfMod(idf: besos.IDF_class, value: float):
     # Without the noise of the floats: the EMS compares it with 1.2, and 1.2000000000000002 would have no setpoints
     without_noise = float(f'{value:.12g}') if isinstance(value, float) else value
     _set_inputs(idf, {'ComfMod': value if without_noise == value else without_noise})
+    _add_missing_setpoints(idf)
+
+
+def _add_missing_setpoints(idf) -> None:
+    """Write the EMS code of the comfort standards of the zones again if it does not set the setpoints of their category
+    and comfort mode: those of the models of accim 1.0 and 1.1 do not have the ones that accim 1.2.0 added
+    (:func:`accim.sim.ems.programs.standards_without_setpoints`)."""
+    standards = zone_comfort_standards(idf)
+    if standards and None not in standards:
+        add_comfort_standard_code(idf, standards)
 
 
 def modify_HVACmode(idf: besos.IDF_class, value: int):
@@ -1292,6 +1466,13 @@ def modify_ASTtol(idf: besos.IDF_class, value: float):
     _set_inputs(idf, {'ACSTtol': -value, 'AHSTtol': value})
 
 
+def _day_of_the_season(name: str, value):
+    """The value of a parameter of the cooling season: the day of the year of a date ('dd/mm'), or the number given."""
+    from accim.sim.arguments import to_day_of_year
+
+    return to_day_of_year(str(value), name) if isinstance(value, str) else value
+
+
 def modify_CoolSeasonStart(idf: besos.IDF_class, value: any):
     """Modifies the CoolSeasonStart argument to match the entered value.
     
@@ -1308,10 +1489,7 @@ def modify_CoolSeasonStart(idf: besos.IDF_class, value: any):
     --------
     result = modify_CoolSeasonStart(idf=..., value=...)
     """
-    if type(value) is str:
-        from accim.utils import transform_ddmm_to_int
-        value = transform_ddmm_to_int(value)
-    _set_inputs(idf, {'CoolSeasonStart': value})
+    _set_inputs(idf, {'CoolSeasonStart': _day_of_the_season('cooling_season_start', value)})
 
 
 def modify_CoolSeasonEnd(idf: besos.IDF_class, value: any):
@@ -1330,10 +1508,7 @@ def modify_CoolSeasonEnd(idf: besos.IDF_class, value: any):
     --------
     result = modify_CoolSeasonEnd(idf=..., value=...)
     """
-    if type(value) is str:
-        from accim.utils import transform_ddmm_to_int
-        value = transform_ddmm_to_int(value)
-    _set_inputs(idf, {'CoolSeasonEnd': value})
+    _set_inputs(idf, {'CoolSeasonEnd': _day_of_the_season('cooling_season_end', value)})
 
 
 def modify_SetpointAcc(idf: besos.IDF_class, value: float):
@@ -1395,12 +1570,14 @@ def modify_MinTempDiffVOF(idf: besos.IDF_class, value: float):
     _set_inputs(idf, {'MinTempDiffVOF': value})
 
 
-def modify_MultiplierVOF(idf: besos.IDF_class, value: int):
+def modify_MultiplierVOF(idf: besos.IDF_class, value: float):
     """Modifies the MultiplierVOF argument to match the entered value.
     
     :param idf: The eppy or besos IDF class instance.
     :param value: The value to be applied in the argument.
     :return:
+    :raises ValueError: If the value is not a number between 0 and 1, as in the other functions of accim that set it
+        (:func:`accim.sim.arguments.check_opening_factor`).
     
     Usage
     -----
@@ -1410,7 +1587,12 @@ def modify_MultiplierVOF(idf: besos.IDF_class, value: int):
     --------
     result = modify_MultiplierVOF(idf=..., value=...)
     """
-    _set_inputs(idf, {'MultiplierVOF': value})
+    from accim.sim.arguments import as_numbers
+
+    [number] = as_numbers({'min_opening_factor': value}).values()
+    if not 0 <= number <= 1:
+        raise ValueError(f'min_opening_factor must be between 0 and 1, not {value!r}.')
+    _set_inputs(idf, {'MultiplierVOF': number})
 
 
 # The limiter of the drift of the setpoints (task F2 of block F, accim.sim.ems.drift_limiter) ----------------------

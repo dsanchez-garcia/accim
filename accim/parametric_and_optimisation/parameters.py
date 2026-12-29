@@ -122,6 +122,41 @@ def accis_parameter(parameter_name, values):
 
     return parameter[0]
 
+
+def check_own_ems_names(buildings, parameters):
+    """Look at the parameters of a study when they are set, so that a model with EMS objects of its own whose names it
+    cannot share with their EMS code (:mod:`accim.sim.ems.own_names`) is found then: their modifiers write it in the
+    copy of the model of each simulation without looking. Each parameter is tried in a copy of the models that have EMS
+    objects of their own, with its options or with both ends of its range.
+
+    Parameters
+    ----------
+    buildings : iterable
+        The models of the study (what is not a model is left out).
+    parameters : dict
+        Its parameters of accim, ``{name: options or range}``.
+
+    Raises
+    ------
+    ValueError
+        If a model has such objects, with their names. No model changes.
+    """
+    from accim.sim.ems.own_names import OwnEmsObjects
+
+    for building in buildings:
+        own = OwnEmsObjects(building) if hasattr(building, 'idfobjects') else None
+        if not own:
+            continue
+        for name, values in parameters.items():
+            regime = params_dicts.custom_regime_parameter(name)
+            modifier = params_dicts.all_params.get(name) if regime is None else params_dicts.custom_regime_modifier(
+                f'custom_regime_{regime[0]}_{regime[1]}')
+            if modifier is None:
+                continue
+            for value in values if isinstance(values, (list, tuple)) else [values]:
+                own.check(lambda model: modifier(model, value))
+
+
 def get_available_params_accim_predef_models():
     """List available ACCIM predefined-model parameter names.
 
@@ -3289,9 +3324,9 @@ class PmvMixedModeControl:
     """OO wrapper for the parameter ``pmv_mixed_mode_control``: what decides when the windows of a zone take over from
     its HVAC system in the mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`; the inputs
     ``mixed_mode_control_<zone>``) of all the zones in mixed mode: 0, that the HVAC system neither heated nor cooled in
-    the previous timestep ('default'); 1, the rule that compares temperatures ('rule'). A parameter of the parameters
-    types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets it first, with the defaults
-    of its arguments.
+    the previous timestep ('default'; in a zone that nothing cools, that it did not heat); 1, the rule that compares
+    temperatures ('rule'). A parameter of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model
+    without the mixed mode gets it first, with the defaults of its arguments.
 
     Usage
     -----
@@ -3341,6 +3376,64 @@ class PmvMixedModeControl:
         PmvMixedModeControl().modify(idf, 1)
         """
         param_apmv.change_pmv_mixed_mode_control_all_zones(idf, value)
+
+
+class PmvVentilationControl:
+    """OO wrapper for the parameter ``pmv_ventilation_control``: how much the windows of a zone open in the mixed mode
+    of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`; the inputs ``ventilation_control_<zone>``) of
+    all the zones in mixed mode, with the codes of the ACCIS: 2, by the difference between the indoor and outdoor
+    temperatures; 4, the automatic opening, what holds the zone at its ventilation setpoint. A parameter of the
+    parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets it first, with
+    the defaults of its arguments.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvVentilationControl()
+    p.modify(idf, 4)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvVentilationControl().name
+        'pmv_ventilation_control'
+        """
+        self.name = 'pmv_ventilation_control'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_ventilation_control`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of an index derived from the PMV.
+        value : int
+            2 or 4, written by ``param_apmv.change_pmv_ventilation_control_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvVentilationControl().modify(idf, 4)
+        """
+        param_apmv.change_pmv_ventilation_control_all_zones(idf, value)
 
 
 class PmvVentilationSetpointOffset:
@@ -3916,9 +4009,10 @@ class CustomRegimeParameter:
                 or params_dicts.custom_regime_parameter(name) is None):
             raise ValueError(f'The regime must be a number from 1, and the field one of '
                              f'{list(params_dicts.CUSTOM_REGIME_FIELDS)}, not {regime!r} and {field!r}.')
+        # (the names are matched without regard to case; those of the parameter and of the field are in lower case)
         self.regime = regime
-        self.field = field
-        self.name = name
+        self.field = field.lower()
+        self.name = name.lower()
 
     def modify(self, idf, value):
         """Apply parameter ``custom_regime_<regime>_<field>`` to an IDF in place.

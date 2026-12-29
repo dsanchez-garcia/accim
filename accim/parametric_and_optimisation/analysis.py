@@ -26,7 +26,12 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from typing import Any, Dict, Literal, Optional, Union
 from accim.parametric_and_optimisation import params_dicts, sampling_plans
+from accim.parametric_and_optimisation.hourly import _AVERAGED_WORDS, _HOURS_WORDS
 from accim.parametric_and_optimisation.utils import apply_data_filter, resolve_subplot_orders
+
+#: The words of energy proper, and those of the rates (in W), in the names of the outputs without a unit
+_ENERGY_WORDS = re.compile(r'energy|electricity|gas(?![a-z])|consumption')
+_RATE_WORDS = re.compile(r'(?<![a-z])(?:flow)?rate(?![a-z])')
 
 
 def _floor_areas_of_rows(idf_labels: Optional[pd.Series], area_attr: Any, table_name: str):
@@ -49,16 +54,24 @@ def _floor_areas_of_rows(idf_labels: Optional[pd.Series], area_attr: Any, table_
     Raises
     ------
     ValueError
-        If an IDF of the table has no floor area, or if the table has no 'idf' column and
-        the IDFs have different floor areas.
+        If an IDF of the table has no floor area, or one that is not greater than 0, or if the
+        table has no 'idf' column and the IDFs have different floor areas.
     """
+    def check(area, whose):
+        # (the area is 0 in the modes that find no floor: 'air-conditioned' without HVAC systems, for instance)
+        if not float(area) > 0:
+            raise ValueError(f'The floor area of {whose} is {float(area):g} m2, so the energy of {table_name} cannot '
+                             'be divided by it. Choose another mode of set_building_floor_area(), or give the area '
+                             "with mode='custom'.")
+        return float(area)
+
     if not isinstance(area_attr, dict):
-        return float(area_attr)
+        return check(area_attr, 'the building')
     available = sorted(str(key) for key in area_attr)
     if idf_labels is None:
         distinct_areas = set(area_attr.values())
         if len(distinct_areas) == 1:
-            return float(distinct_areas.pop())
+            return check(distinct_areas.pop(), 'each IDF')
         raise ValueError(
             f"{table_name} has no 'idf' column, so the floor areas of the {len(area_attr)} IDFs of "
             f"building_floor_area {available} cannot be applied to its rows. Build the table with its "
@@ -85,6 +98,8 @@ def _floor_areas_of_rows(idf_labels: Optional[pd.Series], area_attr: Any, table_
             "of these results loaded in the session (or available in idf_backup_path), or give the "
             "area of each IDF: set_building_floor_area(mode='custom', custom_area={idf: area in m2})."
         )
+    for label in pd.unique(idf_labels):
+        check(lookup[label], f'the IDF {label!r}')
     return areas.astype(float)
 
 
@@ -1080,6 +1095,12 @@ class AnalysisMixin:
         self._set_and_return_building_floor_area(areas=...)
         """
 
+        without_area = [idf_name for (idf_name, area) in areas.items() if not area > 0]
+        if without_area:
+            warnings.warn(
+                f'The floor area of the IDF(s) {without_area} is 0: the mode of set_building_floor_area() found no '
+                'floor of their zones (BuildingSurface:Detailed objects with the Surface Type Floor), so their energy '
+                "cannot be divided by it. Choose another mode, or give the area with mode='custom'.", UserWarning)
         if len(areas) == 1:
             self.building_floor_area = list(areas.values())[0]
             print(f'  [info] Building floor area: {self.building_floor_area:.2f} m² (single IDF)')
@@ -1727,8 +1748,13 @@ class AnalysisMixin:
         A column with a unit in square brackets (an EnergyPlus output such as
         'Heating:Electricity [J](Hourly)') is energy only when its unit is J, never [C], [W],
         [%], etc. A column without unit (a meter or an objective such as 'Heating:Electricity',
-        in J) is energy when its name contains one of ``energy_keywords``. Columns already in
-        kWh/m2 are never converted again.
+        in J) is energy when its name contains one of ``energy_keywords``, unless its words say
+        that it is another magnitude: a rate ('Cooling Coil Total Cooling Rate', in W), and, if the
+        name has none of the words of energy proper (energy, electricity, gas, consumption), a
+        temperature, a setpoint, a humidity, a number of hours... ('Zone Thermostat Cooling
+        Setpoint Temperature', 'Hours outside the heating season'), which until 2026-12-29 were
+        divided by the floor area and renamed to kWh/m2. Columns already in kWh/m2 are never
+        converted again.
         """
         name = str(column)
         if name.endswith('_kWh/m2'):
@@ -1736,7 +1762,23 @@ class AnalysisMixin:
         unit = re.search(r'\[([^\]]*)\]', name)
         if unit is not None:
             return unit.group(1) == 'J'
-        return any(keyword in name for keyword in energy_keywords)
+        if not any(keyword in name for keyword in energy_keywords):
+            return False
+        text = name.lower()
+        if _RATE_WORDS.search(text):
+            return False
+        return bool(_ENERGY_WORDS.search(text)) or not (_HOURS_WORDS.search(text) or _AVERAGED_WORDS.search(text))
+
+    @staticmethod
+    def _normalised_name(column: Any) -> str:
+        """The name of an energy column once normalize_outputs() has converted it to kWh/m2."""
+        name = str(column)
+        return name.replace('[J]', '[kWh/m2]') if '[J]' in name else name + '_kWh/m2'
+
+    def _column_of_output(self, name: str, columns) -> Optional[str]:
+        """The column of a table of results that has an output of the problem: that with its name, or with the one that
+        normalize_outputs() gave it; None without them."""
+        return next((column for column in (name, self._normalised_name(name)) if column in columns), None)
 
     def _floor_area_divisors(self, idf_labels: Optional[pd.Series], area_attr: Any, table_name: str):
         """Divisor(s) that convert the energy of each row from J to kWh/m2.
@@ -1797,16 +1839,7 @@ class AnalysisMixin:
                     return val / div
                 df[col] = [safe_divide(val, div) for val, div in zip(df[col], divisors)]
 
-        new_columns = {}
-        for col in energy_cols:
-            new_col = col
-            if '[J]' in new_col:
-                new_col = new_col.replace('[J]', '[kWh/m2]')
-            elif ' [J]' in new_col:
-                new_col = new_col.replace(' [J]', ' [kWh/m2]')
-            else:
-                new_col = new_col + '_kWh/m2'
-            new_columns[col] = new_col
+        new_columns = {col: AnalysisMixin._normalised_name(col) for col in energy_cols}
         # In place, as the division above (the caller keeps the table)
         df.columns = [new_columns.get(col, col) for col in df.columns]
 
@@ -1849,7 +1882,7 @@ class AnalysisMixin:
             sim.normalize_outputs(df_types=['parametric', 'optimisation'])
         """
         area_attr = getattr(self, 'building_floor_area', None)
-        if not area_attr:
+        if area_attr is None or area_attr == {}:
             raise ValueError('building_floor_area is not set. Please call set_building_floor_area() first.')
             
         df_mapping = self._normalizable_output_df_mapping()
@@ -1947,7 +1980,8 @@ class AnalysisMixin:
         :param scaled: Morris only. Scale elementary effects by X/Y standard deviation.
         :param num_levels: Morris only. Number of grid levels used by sampling_morris. By default (None), that of
             the plan; 4 if the results do not say it.
-        :return: a dictionary mapping each output name to its SALib analysis results.
+        :return: a dictionary mapping each output name (that of the problem, also if ``normalize_outputs`` converted
+            its column to kWh/m2) to its SALib analysis results.
 
         Usage::
 
@@ -1990,12 +2024,17 @@ class AnalysisMixin:
         # ... and the results must be those of all the rows of that plan
         sampling_plans.check_rows_of_results(df, problem['num_vars'])
         output_names = self.problem.names('outputs')
+        # normalize_outputs renames the outputs in J that it converts
+        columns = {output_name: self._column_of_output(output_name, df.columns) for output_name in output_names}
+        if not any(columns.values()):
+            raise ValueError(f'The results have none of the outputs of the problem ({list(output_names)}), so there is '
+                             f'nothing to analyse. Their columns are {list(df.columns)}.')
         results = {}
         for output_name in output_names:
-            if output_name not in df.columns:
+            if columns[output_name] is None:
                 print(f'Warning: Output {output_name} not found in results DataFrame. Skipping.')
                 continue
-            Y = df[output_name].values.astype(float)
+            Y = df[columns[output_name]].values.astype(float)
             if 'simulation_error' in df.columns and np.isnan(Y).any():
                 raise ValueError(
                     f'{int(np.isnan(Y).sum())} of the {len(Y)} simulations failed (see the column simulation_error '
@@ -2573,8 +2612,13 @@ class AnalysisMixin:
         from sklearn.cluster import KMeans
         from sklearn.preprocessing import StandardScaler
         import matplotlib.pyplot as plt
+        # The results of the last run: with pareto_only=False, those of a parametric run too
+        table = 'outputs_param_simulation' if self.last_run_type == 'parametric' else 'outputs_optimisation'
+        df = getattr(self, table, None)
+        if df is None or df.empty:
+            raise ValueError(f'There are no results to cluster in {table}.')
         os.makedirs(out_dir, exist_ok=True)
-        df = self.outputs_optimisation.copy()
+        df = df.copy()
         if 'simulation_error' in df.columns:
             # The simulations that failed have no objectives
             df = df[df['simulation_error'].isna()].copy()
@@ -2585,7 +2629,8 @@ class AnalysisMixin:
         if cluster_by == 'parameters':
             features = self.problem.names('inputs')
         elif cluster_by == 'objectives':
-            features = self.problem.names('outputs')
+            # (normalize_outputs renames those in J that it converts)
+            features = [self._column_of_output(name, df.columns) or name for name in self.problem.names('outputs')]
         else:
             raise ValueError("cluster_by must be 'parameters' or 'objectives'.")
         missing_cols = [f for f in features if f not in df.columns]
@@ -2594,17 +2639,17 @@ class AnalysisMixin:
         epw_labels = df['epw'].unique()
         df['Cluster_ID'] = -1
         for epw_label in epw_labels:
-            df_epw = df[df['epw'] == epw_label].copy()
-            X = df_epw[features].values
+            of_epw = df['epw'] == epw_label
+            X = df.loc[of_epw, features].values
             if len(X) < n_clusters:
                 print(f'[!] Warning: Not enough points in {epw_label} to form {n_clusters} clusters.')
-                df.loc[df['epw'] == epw_label, 'Cluster_ID'] = 0
+                df.loc[of_epw, 'Cluster_ID'] = 0
                 continue
             scaler = StandardScaler()
             X_scaled = scaler.fit_transform(X)
             kmeans = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
-            df_epw['Cluster_ID'] = kmeans.fit_predict(X_scaled)
-            df.update(df_epw['Cluster_ID'])
+            # By its rows, since the results of two sessions put together can have repeated labels in their index
+            df.loc[of_epw, 'Cluster_ID'] = kmeans.fit_predict(X_scaled)
         df['Cluster_ID'] = df['Cluster_ID'].astype(int)
         csv_path = os.path.join(out_dir, 'results_clustering.csv')
         df.to_csv(csv_path, index=False)

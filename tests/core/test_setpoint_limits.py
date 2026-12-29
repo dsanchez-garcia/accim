@@ -643,6 +643,20 @@ def _expected_crossings(setpoints, minimum=None, maximum=None, last_day=None):
     return result
 
 
+#: The end of the warnings: EnergyPlus stops ("Effective heating set-point higher than effective cooling set-point")
+CROSSED = ('its heating setpoint is then at or above its cooling setpoint, and EnergyPlus stops with a heating '
+           'setpoint above the cooling one.')
+
+
+def _sizing_warning(zone, limit, thermostat, setpoint, minimum=True):
+    """The warning of a minimum (or a maximum) that crosses the setpoints of the comfort model in the zone sizing."""
+    text = ('its minimum heating setpoint ({}) is at or above the cooling setpoint' if minimum else
+            'its maximum cooling setpoint ({}) is at or below the heating setpoint')
+    return (f'In the zone {zone}, when EnergyPlus sizes the HVAC systems, '
+            + text.format(f'{limit} °C, {thermostat} °C in its thermostat with the tolerance')
+            + f' of its comfort model ({setpoint} °C) on the design day ')
+
+
 def _crossing_warning(zone, minimum, maximum, crossings):
     parts = []
     for limit, thermostat, crossing, text in (
@@ -657,8 +671,7 @@ def _crossing_warning(zone, minimum, maximum, crossings):
             plural = '' if days == 1 else 's'
             parts.append(f'{text.format(sl._number(limit), sl._number(round(thermostat, 10)), sl._number(extreme))} '
                          f'on {days} day{plural}, the first {first}')
-    return (f'In the zone {zone}, with the weather file {EPW.name}, {"; and ".join(parts)}: its heating setpoint is '
-            f'then at or above its cooling setpoint, with which EnergyPlus gives warnings and meaningless results.')
+    return f'In the zone {zone}, with the weather file {EPW.name}, {"; and ".join(parts)}: {CROSSED}'
 
 
 def _caught_crossings(caught):
@@ -666,7 +679,7 @@ def _caught_crossings(caught):
 
 
 @needs_idd
-def test_no_warning_without_crossed_setpoints_or_without_the_weather_file(tmp_path):
+def test_no_warning_without_crossed_setpoints_and_that_of_the_sizing_without_the_weather_file(tmp_path):
     # Decision 19 of the review of 1.2.0 (task S1): the minimum and the maximum are compared with the setpoints of the
     # comfort model of each zone with the weather file, not with ACSTaul/AHSTall (applicability limits of the outdoor
     # metric). INT EN16798, category I, comfort mode 3 in Seville: cooling setpoints of 24 to 30.6 degC, heating
@@ -680,12 +693,20 @@ def test_no_warning_without_crossed_setpoints_or_without_the_weather_file(tmp_pa
                      cooling_setpoint_maximum=26, epw=str(EPW))
     assert _caught_crossings(caught) == []
     assert sl.warn_crossed_setpoint_limits(idf, EPW) == []
-    # The limits that cross, without the weather file: no warning
+    assert sl.warn_crossed_setpoint_limits(idf) == []
+    # The limits that cross, without the weather file: the running mean of EnergyPlus is 0 when it sizes the HVAC
+    # systems, whatever the climate is, so the cooling setpoint of the comfort model is its lowest one (24 degC)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         modify_accis(idf, heating_setpoint_minimum=24.5, cooling_setpoint_maximum=25.5)
-        assert sl.warn_crossed_setpoint_limits(idf) == []
-    assert _caught_crossings(caught) == []
+    messages = sorted(_caught_crossings(caught))
+    assert len(messages) == 2 and all(
+        message.startswith(_sizing_warning(zone, 24.5, 24.6, 23.9999)) and message.endswith(f': {CROSSED}')
+        and 'maximum' not in message for zone, message in zip(ZONES, messages))
+    # (not in a model without the zone sizing calculations)
+    [control] = idf.idfobjects['SimulationControl']
+    control.Do_Zone_Sizing_Calculation = 'No'
+    assert sl.warn_crossed_setpoint_limits(idf) == []
     # The comparison does not change the model
     before = idf.idfstr()
     with warnings.catch_warnings(record=True):
@@ -789,9 +810,9 @@ def test_the_zones_that_compute_setpoints_does_not_cover_are_left_out(tmp_path, 
     for run_period in list(idf.idfobjects['RunPeriod']):
         idf.removeidfobject(run_period)
     assert sl.warn_crossed_setpoint_limits(idf, EPW) == []
-    assert [record.getMessage() for record in caplog.records if record.name == sl.__name__] == [
+    assert [record.getMessage() for record in caplog.records if record.name == sl.__name__][0] == (
         'The minimum and maximum of the setpoints are not compared with the setpoints of the comfort models: the model '
-        'has no RunPeriod or no Timestep object.']
+        'has no RunPeriod or no Timestep object.')
 
 
 @needs_idd
@@ -814,9 +835,12 @@ def test_add_accis_warns_of_the_crossed_setpoints_with_the_weather_file(tmp_path
     warned, outputs = add_accis(tmp_path / 'epw', epw=str(EPW))
     crossings = _expected_crossings(compute_setpoints(EPW, 1, 1, 3, frequency='timestep'), 24.5, 25.5)
     assert sorted(warned) == [_crossing_warning(zone, 24.5, 25.5, crossings) for zone in ZONES]
-    # Without the weather file, no warning, and the same output IDFs
-    not_warned, same = add_accis(tmp_path / 'no_epw')
-    assert not_warned == [] and len(outputs) == 1 and same == outputs
+    # Without the weather file, the warning of the minimum, which crosses when EnergyPlus sizes the HVAC systems, and
+    # the same output IDFs
+    warned, same = add_accis(tmp_path / 'no_epw')
+    assert len(outputs) == 1 and same == outputs and len(warned) == 2
+    assert all(message.startswith(_sizing_warning(zone, 24.5, 24.6, 23.9999))
+               for zone, message in zip(ZONES, sorted(warned)))
 
 
 @needs_idd

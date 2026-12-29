@@ -66,6 +66,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 from accim.sim.ems.objects import _add_actuator, add_sensor
+from accim.sim.ems.own_names import taken_names
 from accim.sim.ems.programs import add_program, set_program_lines
 from accim.sim.hvac.schedules import DESIGN_DAY_SCHEDULE, add_design_day_schedule
 from accim.sim.hvac.thermostats import zones_with_thermostats
@@ -139,7 +140,7 @@ def _external_controls(idf) -> List[str]:
 
 def _erl_names(idf) -> Set[str]:
     """The names of the EMS sensors, actuators, internal variables and global variables of a model, in upper case."""
-    names = set()
+    names = taken_names(idf)
     for object_type in ('EnergyManagementSystem:Sensor', 'EnergyManagementSystem:Actuator',
                         'EnergyManagementSystem:InternalVariable'):
         names.update(str(obj.Name).strip().upper() for obj in idf.idfobjects[object_type])

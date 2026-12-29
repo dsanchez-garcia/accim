@@ -27,6 +27,40 @@ from accim.data.postprocessing.table_stages import (  # noqa: F401
 
 _NAME_PARTS = simulation_csv.NAME_PARTS
 _name_fields = simulation_csv.name_fields
+# The values of the arguments of Table and of its methods that are words
+_TABLE_TYPES = ('all', 'energy demand', 'comfort hours', 'temperature', 'custom')
+_RESHAPINGS = ('pivot', 'unstack', 'stack', 'multiindex')
+_COMPARISON_MODES = ('others compared to baseline', 'baseline compared to others')
+
+
+def _flag(name: str, value):
+    """The value of an argument that is True or False, which can also be 1 or 0, 'true' or 'false', or None (which is
+    left as it is, and counts as False).
+
+    :raises ValueError: If it is something else.
+    """
+    import numbers
+
+    import numpy as np
+
+    from accim.sim.arguments import to_bool
+
+    if value is None:
+        return None
+    return bool(value) if isinstance(value, (numbers.Real, np.bool_)) and value in (0, 1) else to_bool(value, name)
+
+
+def _words(name: str, values, valid: tuple) -> list:
+    """The value of an argument that is a list of some of the words of ``valid``; a text is a list of one. A text that
+    has one of them in it is taken for it, as always ('blocks' for 'block').
+
+    :raises ValueError: If a value has none of them in it.
+    """
+    values = [values] if isinstance(values, str) else list(values or [])
+    wrong = [value for value in values if not any(word in str(value) for word in valid)]
+    if wrong:
+        raise ValueError(f'{wrong} are not valid {name}. Valid values: {list(valid)}.')
+    return values
 
 
 def _share_y_axis(reference_ax, ax):
@@ -58,6 +92,62 @@ def _joined(df, columns: list):
     for column in others:
         joined = joined + '[' + df[column].astype(str)
     return joined.rename(None)
+
+
+def _columns_named(columns, name: str) -> list:
+    """The columns that have a name or, if there is none, those whose names contain it, in any case."""
+    exact = [column for column in columns if str(column).lower() == name.lower()]
+    return exact or [column for column in columns if name.lower() in str(column).lower()]
+
+
+def _subplot_columns(df, output: str, col, row) -> list:
+    """The columns of an output in the subplot of a column and a row of a figure, in the table that generate_fig_data
+    makes, whose columns are '<output>[<column of subplots>[<row of subplots>'. The column and the row are those, not
+    others whose names contain theirs ('Seville_2050' and 'Seville')."""
+    subplot = f'[{col}[{row}'
+    of_subplot = {column[:-len(subplot)]: column for column in df.columns if column.endswith(subplot)}
+    return [of_subplot[name] for name in _columns_named(of_subplot, output)]
+
+
+def _draw_best_fit(ax, x, y, degree: int, color, linestyle, linewidth: float, background_linewidth: float,
+                   zorder: int) -> None:
+    """Draw the polynomial of a degree that best fits the points that have a value on both axes."""
+    import matplotlib.patheffects as pe
+    import numpy as np
+    from sklearn.linear_model import LinearRegression
+    from sklearn.preprocessing import PolynomialFeatures
+
+    x, y = x.to_numpy(dtype=float), y.to_numpy(dtype=float)
+    complete = ~(np.isnan(x).any(axis=1) | np.isnan(y).any(axis=1))
+    if not complete.any():
+        return
+    x, y = x[complete], y[complete]
+    if degree > 1:
+        # A curve needs its points from left to right
+        order = np.argsort(x[:, 0], kind='stable')
+        x, y = x[order], y[order]
+    powers = PolynomialFeatures(degree=degree, include_bias=False).fit_transform(x)
+    ax.plot(x, LinearRegression().fit(powers, y).predict(powers), color=color, linestyle=linestyle,
+            linewidth=linewidth, zorder=zorder,
+            path_effects=[pe.Stroke(linewidth=background_linewidth, foreground='0'), pe.Normal()])
+
+
+def _set_date_ticks(ax, dates, frequency: str) -> None:
+    """Write the dates of a time axis (day/month): the first day of each month or, if the period has less than two of
+    them, the days or the hours that matplotlib chooses."""
+    import matplotlib.dates as mdates
+    import pandas as pd
+
+    first, last = dates.min(), dates.max()
+    if frequency == 'monthly' or first == last or len(pd.date_range(first.normalize(), last, freq='MS')) > 1:
+        locator, date_format = mdates.MonthLocator(), '%d/%m'
+    else:
+        # From three days on, no ticks within a day
+        locator = mdates.AutoDateLocator(minticks=3)
+        date_format = '%d/%m' if last - first >= pd.Timedelta(days=3) else '%d/%m %H:%M'
+    ax.xaxis.set_major_locator(locator)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter(date_format))
+    ax.tick_params(axis='x', labelrotation=90)
 
 
 def _row_dates(df, frequency: str):
@@ -97,10 +187,12 @@ def _running_mean_outputs(comfort_standards, comfort_modes) -> list:
     The running mean outdoor temperatures that the adaptive setpoints of some simulations use, as in the names of the
     columns of Table: 'EN16798-1' (that of CEN 15251 in EnergyPlus, RMOT in the EMS programs of accim) and 'ASHRAE 55'
     (the prevailing mean outdoor temperature, PMOT), from their comfort standards and comfort modes as in the
-    columns ComfStand and ComfMod ('CS_INT EN16798', 'CM_3'...). The static setpoints use neither, but for those whose
-    season is that of PMOT (the IND IMAC and BRA Rupp comfort standards). The adaptive setpoints of IND IMAC R 7DRM
-    use the outdoor metric that the EMS calculates, the mean of the 7 previous days: 'Tout_metric', the beginning of the
-    name of its column (``Tout_metric (°C)``, :mod:`accim.data.postprocessing.optional_output_columns`).
+    columns ComfStand and ComfMod ('CS_INT EN16798', 'CM_3'...). The static setpoints use neither, but for those of the
+    IND IMAC comfort standards and IND Dhaka (a line of PMOT) and of BRA Rupp (whose season is that of PMOT). The
+    adaptive setpoints of the comfort standards whose mean EnergyPlus does not calculate (IND IMAC R 7DRM, for instance:
+    :data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`) use the outdoor metric that the EMS calculates:
+    'Tout_metric', the beginning of the name of its column (``Tout_metric (°C)``,
+    :mod:`accim.data.postprocessing.optional_output_columns`).
     """
     from accim.sim.ems.setpoint_lines import SETPOINT_LINES
     from accim.sim.standards import COMFORT_STANDARDS
@@ -158,8 +250,12 @@ class Table:
     :param frequency_agg_func: Aggregates the rows based on the defined
         frequency by sum or mean. Can be 'sum' (the default) or 'mean'. Whatever it is, the outputs that are not
         amounts are averaged: the temperatures, the PMV and the other outputs that Table has always averaged, and,
-        since accim 1.2.0, any output with intensive units (C, %, ach, m/s...) and the values of the schedules;
-        before, 'sum' added up the air changes per hour of the hours of each period.
+        since accim 1.2.0, any output with intensive units (C, %, ach, m/s, W/W...), the values of the schedules and
+        the outputs of EnergyPlus and of accim without units (the opening factors of the windows, the number of
+        occupants, the part load ratios...) but the numbers of iterations; before, 'sum' added them up. The hour
+        counters of accim have units (H), and are added up. An output without units of an EMS program that is not of
+        accim gets ``frequency_agg_func``, since the CSV file does not say what it is
+        (:func:`accim.data.postprocessing.simulation_csv.is_averaged`).
     :type frequency_agg_func: str
     :param standard_outputs: Used to consider only standard outputs from accim.
         It can be True or False. The outputs of the setpoints based on the PMV (the aPMV, the ePMV...) are standard
@@ -200,7 +296,7 @@ class Table:
         such as those of several spaces, after the zone; the zones whose names already have the pattern
         'block:zone' keep them. The outputs of the occupants of a zone with several occupant instances are
         merged into one column: their mean for the outputs that Table averages (such as the running mean outdoor
-        temperature, PMV and PPD), and their sum for the others.
+        temperature, PMV and PPD), and their sum for the others and for the number of occupants.
     :type block_zone_hierarchy: dict
     :param split_epw_names: It splits the EPW name into Country_City_RCPscenario-Year format.
         To be used if EPWs do have been previously renamed with rename_epw_files(). Names with other parts are
@@ -380,8 +476,14 @@ class Table:
 
         self.arguments = copy.deepcopy(arguments)
         datasets = list(datasets or [])
-        level = list(level or [])
-        level_agg_func = list(level_agg_func or [])
+        level = _words('level', level, ('block', 'building'))
+        level_agg_func = _words('level_agg_func', level_agg_func, ('sum', 'mean'))
+        (standard_outputs, split_epw_names, normalised_energy_units, rename_cols, energy_units_in_kwh, drop_nan,
+         long_term_indicators, indoor_adaptation_indicators, halved_floor_areas, sizing_periods, verbose) = (
+            _flag(name, arguments[name]) for name in (
+                'standard_outputs', 'split_epw_names', 'normalised_energy_units', 'rename_cols', 'energy_units_in_kwh',
+                'drop_nan', 'long_term_indicators', 'indoor_adaptation_indicators', 'halved_floor_areas',
+                'sizing_periods', 'verbose'))
 
         if source_concatenated_csv_filepath is not None:
             # The name of a file of concatenated_csv_name says how it was made
@@ -732,12 +834,17 @@ class Table:
         """
         It filters the columns.
 
-        :param type_of_table: To get previously set out tables. Can be 'energy demand' or 'comfort hours' (the hour
-            counters of the ACCIS, also the optional ones of ``report_hours_below`` and ``report_long_term_discomfort``,
-            and those of the setpoints based on the PMV).
+        :param type_of_table: To get previously set out tables. Can be 'all' (every column), 'energy demand', 'comfort
+            hours' (the hour counters of the ACCIS, also the optional ones of ``report_hours_below`` and
+            ``report_long_term_discomfort``, and those of the setpoints based on the PMV), 'temperature' or 'custom'
+            (the columns of ``custom_cols``).
         :param custom_cols: A list of strings.
         The strings will be used as a filter, and the columns that match will be selected.
+        :raises ValueError: If ``type_of_table`` is not one of them, or if ``custom_cols`` selects no column.
         """
+        from accim.sim.arguments import check_choice
+
+        check_choice('type_of_table', type_of_table, _TABLE_TYPES)
         if custom_cols is None:
             custom_cols = []
         # Once, since a generator or a map can only be read once
@@ -843,8 +950,9 @@ class Table:
                 if 'Running mean outdoor temperature' in col
             ]
             # The running mean outdoor temperature that the setpoints of the simulations use (before, the first
-            # column, that of ASHRAE 55 for EN 16798-1), or the first one if they use none (static setpoints); with
-            # IND IMAC R 7DRM, the outdoor metric that the EMS calculates ('Tout_metric (°C)'), if the table has it
+            # column, that of ASHRAE 55 for EN 16798-1), or the first one if they use none (static setpoints); with the
+            # comfort standards whose outdoor metric the EMS calculates (IND IMAC R 7DRM, for instance), that one
+            # ('Tout_metric (°C)'), if the table has it
             used = _running_mean_outputs(self.df['ComfStand'], self.df['ComfMod'])
             chosen = [next(col for col in RMOT_cols if name in col) for name in used
                       if any(name in col for col in RMOT_cols)]
@@ -964,11 +1072,18 @@ class Table:
         :param rename_dict: Renames all data in the dataframe based on the format
             {'old_string': 'new_string'}
         :type rename_dict: dict
+        :raises ValueError: If ``reshaping``, ``comparison_mode`` or ``comparison_cols`` are not valid (since accim
+            1.2.0; before, they did nothing).
         """
+        from accim.sim.arguments import check_choice
+
+        check_choice('reshaping', reshaping, _RESHAPINGS)
+        comparison_mode = _words('comparison_mode',
+                                 _COMPARISON_MODES[:1] if comparison_mode is None else comparison_mode,
+                                 _COMPARISON_MODES)
+        comparison_cols = _words('comparison_cols', comparison_cols, ('absolute', 'relative'))
         if vars_to_gather is None:
             vars_to_gather = []
-        if comparison_cols is None:
-            comparison_cols = []
         if vars_to_keep is None:
             vars_to_keep = []
 
@@ -1398,7 +1513,8 @@ class Table:
             cols_renaming_dict: dict = None,
             ):
         """
-        Generates list of data to be plotted.
+        Generates list of data to be plotted. The outputs are the columns of the table with the names given or, if
+        there is none, those whose names contain them.
 
         :param vars_to_gather_cols: A list of strings. The list should be the variables you want to show in subplot columns.
         :param vars_to_gather_rows: A list of strings. The list should be the variables you want to show in subplot rows.
@@ -1459,6 +1575,7 @@ class Table:
                         for k in range(len(best_fit_deg_y_main_axis[i][j])):
                             best_fit_deg_y_main_axis[i][j][k] = 0
         else:
+            best_fit_deg_y_main_axis = copy.deepcopy(best_fit_deg_y_main_axis)
             for i in range(len(best_fit_deg_y_main_axis)):
                 for j in range(len(best_fit_deg_y_main_axis[i])):
                     if j == 1:
@@ -1476,6 +1593,7 @@ class Table:
                         for k in range(len(best_fit_deg_y_sec_axis[i][j])):
                             best_fit_deg_y_sec_axis[i][j][k] = 0
         else:
+            best_fit_deg_y_sec_axis = copy.deepcopy(best_fit_deg_y_sec_axis)
             for i in range(len(best_fit_deg_y_sec_axis)):
                 for j in range(len(best_fit_deg_y_sec_axis[i])):
                     if j == 1:
@@ -1490,6 +1608,7 @@ class Table:
             for i in range(len(best_fit_deg)):
                 best_fit_deg[i] = 0
         else:
+            best_fit_deg = list(best_fit_deg)
             for i in range(len(best_fit_deg)):
                 if best_fit_deg[i] is True:
                     best_fit_deg[i] = 1
@@ -1604,8 +1723,17 @@ class Table:
             multi_index.append('Date/time')
 
         df_for_graph = df_for_graph.set_index(multi_index)
+        outputs = list(data_on_y_axis_baseline_plot) or (
+            ([] if data_on_x_axis is None else [data_on_x_axis])
+            + [output for axis in (*data_on_y_main_axis, *data_on_y_sec_axis) for output in axis[1]])
+        missing = [output for output in outputs if not _columns_named(df_for_graph.columns, output)]
+        if missing:
+            raise ValueError(f'The table has no columns with these names, or with names that contain them: {missing}. '
+                             'Its columns are those of its attribute df.')
         if len(data_on_y_axis_baseline_plot) > 0:
-            self.max_value = max([df_for_graph[dataset].max() for dataset in data_on_y_axis_baseline_plot])
+            values = df_for_graph[[column for output in data_on_y_axis_baseline_plot
+                                   for column in _columns_named(df_for_graph.columns, output)]]
+            self.min_value, self.max_value = values.min().min(), values.max().max()
 
         standard_units = ['(°C)', '(h)', '(m3)', '(m2)', '(ach)', '(Wh)', '(kWh)', '(Wh/m2)', '(kWh/m2)']
 
@@ -1647,7 +1775,7 @@ class Table:
                         [i, j],
                         f'{rows[i]}_{cols[j]}',
                         [
-                            df_for_graph[[x for x in df_for_graph.columns if rows[i].lower() in x.lower() and baseline.lower() in x.lower() and dataset.lower() in x.lower()]]
+                            df_for_graph[_subplot_columns(df_for_graph, dataset, baseline, rows[i])]
                             for dataset in data_on_y_axis_baseline_plot
                         ]
                     ]
@@ -1655,7 +1783,8 @@ class Table:
                     temp = [
                         [i, j],
                         f'{rows[i]}_{cols[j]}',
-                        df_for_graph[[x for x in df_for_graph.columns if rows[i].lower() in x.lower() and cols[j].lower() in x.lower() and data_on_x_axis.lower() in x.lower()]]
+                        df_for_graph[[] if data_on_x_axis is None else
+                                     _subplot_columns(df_for_graph, data_on_x_axis, cols[j], rows[i])]
                     ]
                 temp_row.append(temp)
             self.x_list.append(temp_row)
@@ -1669,7 +1798,7 @@ class Table:
                         [i, j],
                         f'{rows[i]}_{cols[j]}',
                         [
-                            df_for_graph[[x for x in df_for_graph.columns if rows[i].lower() in x.lower() and cols[j].lower() in x.lower() and dataset.lower() in x.lower()]]
+                            df_for_graph[_subplot_columns(df_for_graph, dataset, cols[j], rows[i])]
                             for dataset in data_on_y_axis_baseline_plot
                         ],
                         [dataset for dataset in data_on_y_axis_baseline_plot],
@@ -1686,8 +1815,7 @@ class Table:
                             'axis': [i, j],
                             'title': f'{rows[i]}_{cols[j]}',
                             'dataframe': [
-                                df_for_graph[[x for x in df_for_graph.columns if
-                                              rows[i].lower() in x.lower() and cols[j].lower() in x.lower() and dataset.lower() in x.lower()]]
+                                df_for_graph[_subplot_columns(df_for_graph, dataset, cols[j], rows[i])]
                                 for dataset in self.data_on_y_main_axis[k][1]
                             ],
                             'label': [dataset for dataset in self.data_on_y_main_axis[k][1]],
@@ -1720,7 +1848,7 @@ class Table:
                         'axis': [i, j],
                         'title': f'{rows[i]}_{cols[j]}',
                         'dataframe': [
-                            df_for_graph[[x for x in df_for_graph.columns if rows[i].lower() in x.lower() and cols[j].lower() in x.lower() and dataset.lower() in x.lower()]]
+                            df_for_graph[_subplot_columns(df_for_graph, dataset, cols[j], rows[i])]
                             for dataset in data_on_y_sec_axis[k][1]
                         ],
                         'label': [dataset for dataset in data_on_y_sec_axis[k][1]],
@@ -1785,7 +1913,8 @@ class Table:
             best_fit_linewidth: float = 0.5,
             best_fit_linestyle: any = (0, (5, 10)),
     ):
-        """Used to plot a scatter plot.
+        """Used to plot a scatter plot. The rows without a value on one of the axes are not drawn, nor used for the
+        best fit lines.
 
         :param vars_to_gather_cols: A list of strings.
             The list should be the variables you want to show in subplot columns.
@@ -1841,9 +1970,9 @@ class Table:
         :param cols_renaming_dict: A dictionary. Should follow the pattern
             {'old col name 1': 'new col name 1', 'old col name 2': 'new col name 2'}
         :type cols_renaming_dict: dict
-        :param sharey: True to share the x-axis across all subplots
+        :param sharey: True to share the y-axis across all subplots
         :type sharey: bool
-        :param sharex: True to share the y-axis across all subplots
+        :param sharex: True to share the x-axis across all subplots
         :type sharex: bool
         :param supxlabel: A string. The label shown in the x-axis.
         :type supxlabel: str
@@ -1872,13 +2001,11 @@ class Table:
         :type best_fit_background_linewidth: float
         """
         import matplotlib.pyplot as plt
-        import matplotlib.patheffects as pe
-        from sklearn.linear_model import LinearRegression
-        from sklearn.preprocessing import PolynomialFeatures
+
+        if data_on_x_axis is None:
+            raise ValueError('data_on_x_axis is None: give the name of the column of the x axis.')
 
         # todo testing from here
-
-        self.df = self.df.fillna(0)
 
         self.generate_fig_data(
             vars_to_gather_cols=vars_to_gather_cols,
@@ -2018,8 +2145,10 @@ class Table:
                         if len(self.data_on_y_sec_axis) > 1:
                             if len(self.y_list_sec[i][j]) >= 1:
                                 if j < (len(cols) - 1):
-                                    sec_y_axis[i][j][k].set_yticklabels([])
-                                    sec_y_axis[i][j][k].set_yticks([])
+                                    # Without the ticks of these subplots only: the axes that share their
+                                    # limits also share their ticks
+                                    sec_y_axis[i][j][k].tick_params(axis='y', which='both', right=False,
+                                                                    labelright=False)
                                 if j == (len(cols) - 1):
                                     sec_y_axis[i][j][k].set_ylabel(self.data_on_y_sec_axis[k][0])
                                     sec_y_axis[i][j][k].spines["right"].set_position(("axes", 1 + k * 0.15))
@@ -2053,40 +2182,23 @@ class Table:
                     for k in range(len(self.y_list_main[i][j])):
                         for x in range(len(self.y_list_main[i][j][k]['dataframe'])):
                             if self.y_list_main[i][j][k]['best fit line deg'][x] > 0:
-                                poly_features = PolynomialFeatures(degree=self.y_list_main[i][j][k]['best fit line deg'][x], include_bias=False)
-                                # todo: not sure, but I think when some csv has rows,
-                                #  it must be removed for all datasets to have the same size,
-                                #  otherwise it is filled with a NaN
-                                X_poly = poly_features.fit_transform(self.x_list[i][j][2].to_numpy())
-                                lin_reg = LinearRegression()
-                                lin_reg.fit(X_poly, self.y_list_main[i][j][k]['dataframe'][x].to_numpy())
-                                main_y_axis[i][j][k].plot(
-                                    self.x_list[i][j][2].to_numpy(),
-                                    lin_reg.predict(X_poly),
-                                    color=self.y_list_main[i][j][k]['color'][x],
-                                    # linestyle='--',
-                                    linestyle=best_fit_linestyle,
+                                _draw_best_fit(
+                                    main_y_axis[i][j][k], self.x_list[i][j][2],
+                                    self.y_list_main[i][j][k]['dataframe'][x],
+                                    self.y_list_main[i][j][k]['best fit line deg'][x],
+                                    color=self.y_list_main[i][j][k]['color'][x], linestyle=best_fit_linestyle,
                                     linewidth=best_fit_linewidth,
-                                    path_effects=[pe.Stroke(linewidth=best_fit_background_linewidth, foreground='0'), pe.Normal()],
-                                    zorder=2
-                                )
+                                    background_linewidth=best_fit_background_linewidth, zorder=2)
                     for k in range(len(self.y_list_sec[i][j])):
                         for x in range(len(self.y_list_sec[i][j][k]['dataframe'])):
                             if self.y_list_sec[i][j][k]['best fit line deg'][x] > 0:
-                                poly_features = PolynomialFeatures(degree=self.y_list_sec[i][j][k]['best fit line deg'][x], include_bias=False)
-                                X_poly = poly_features.fit_transform(self.x_list[i][j][2].to_numpy())
-                                lin_reg = LinearRegression()
-                                lin_reg.fit(X_poly, self.y_list_sec[i][j][k]['dataframe'][x].to_numpy())
-                                sec_y_axis[i][j][k].plot(
-                                    self.x_list[i][j][2].to_numpy(),
-                                    lin_reg.predict(X_poly),
-                                    color=self.y_list_sec[i][j][k]['color'][x],
-                                    # linestyle='--',
-                                    linestyle=best_fit_linestyle,
+                                _draw_best_fit(
+                                    sec_y_axis[i][j][k], self.x_list[i][j][2],
+                                    self.y_list_sec[i][j][k]['dataframe'][x],
+                                    self.y_list_sec[i][j][k]['best fit line deg'][x],
+                                    color=self.y_list_sec[i][j][k]['color'][x], linestyle=best_fit_linestyle,
                                     linewidth=best_fit_linewidth,
-                                    path_effects=[pe.Stroke(linewidth=best_fit_background_linewidth, foreground='0'), pe.Normal()],
-                                    zorder=2
-                                )
+                                    background_linewidth=best_fit_background_linewidth, zorder=2)
 
             # Before, the figures of one row and several columns had no titles or row labels
             self._label_subplots(ax, rows, cols)
@@ -2155,7 +2267,9 @@ class Table:
             best_fit_linestyle: any = (0, (5, 10)),
     ):
         """
-        Used to plot a scatter plot with baseline.
+        Used to plot a scatter plot with baseline. The dashed lines are those of the values that are the same as the
+        baseline, two and four times as high, a half and a quarter. The rows without a value in the baseline or in the
+        other category are not drawn, nor used for the best fit lines.
 
         :param vars_to_gather_cols: A list of strings.
             The list should be the variables you want to show in subplot columns.
@@ -2226,12 +2340,9 @@ class Table:
             background best fit lines. Must be greater than best_fit_linewidth.
         :type best_fit_background_linewidth: float
         """
-        import matplotlib.pyplot as plt
         import matplotlib.lines as lines
-        import matplotlib.patheffects as pe
-        from sklearn.linear_model import LinearRegression
-        from sklearn.preprocessing import PolynomialFeatures
-
+        import matplotlib.pyplot as plt
+        import numpy as np
 
         # todo testing from here
 
@@ -2273,403 +2384,34 @@ class Table:
                                    constrained_layout=True,
                                    figsize=(figsize * len(self.cols), figsize * len(self.rows)))
 
-            # y_list_main_scatter
+            axes = np.array(ax, dtype=object).reshape(len(self.rows), len(self.cols))
+            # The values below 0 need their room, too
+            low, high = min(self.min_value, 0), max(self.max_value, 0)
+
             for i in range(len(self.rows)):
                 for j in range(len(self.cols)):
-                    if len(self.rows) == 1 and len(self.cols) == 1:
-                        # ax.set_title(f'{self.rows[i]} / {self.cols[j]}')
-                        ax.grid(True, linestyle='-.')
-                        ax.tick_params(axis='both',
-                                       grid_color='black',
-                                       grid_alpha=0.5)
-                        ax.set_facecolor(set_facecolor)
-                        ax.add_artist((lines.Line2D(
-                            [0, self.max_value], [0, self.max_value],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax.add_artist((lines.Line2D(
-                            [0, self.max_value / 2], [0, self.max_value],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax.add_artist((lines.Line2D(
-                            [0, self.max_value / 4], [0, self.max_value],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax.add_artist((lines.Line2D(
-                            [0, self.max_value], [0, self.max_value / 2],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax.add_artist((lines.Line2D(
-                            [0, self.max_value], [0, self.max_value / 4],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
+                    subplot = axes[i, j]
+                    subplot.grid(True, linestyle='-.')
+                    subplot.tick_params(axis='both', grid_color='black', grid_alpha=0.5)
+                    subplot.set_facecolor(set_facecolor)
+                    # The lines of the values that are the same, the double, four times, a half and a quarter
+                    for x_factor, y_factor in ((1, 1), (1 / 2, 1), (1 / 4, 1), (1, 1 / 2), (1, 1 / 4)):
+                        subplot.add_artist(lines.Line2D(
+                            [low * x_factor, high * x_factor], [low * y_factor, high * y_factor],
+                            dashes=(2, 2, 2, 2), linewidth=1, color='gray'))
 
-                        for k in range(len(self.x_list[i][j][2])):
-                            if i == 0 and j == 0:
-                                ax.scatter(
-                                    self.x_list[i][j][2][k],
-                                    self.y_list_main[i][j][2][k],
-                                    c=self.y_list_main[i][j][4][k],
-                                    s=markersize,
-                                    marker='o',
-                                    alpha=0.5,
-                                    label=self.y_list_main[i][j][3][k]
-                                )
-                                # if len(self.adap_vs_stat_data_y_sec) > 0:
-                                #     ax.twinx().scatter(
-                                #         self.x_list[i][j][2][k],
-                                #         self.y_list_sec[i][j][2][k],
-                                #         c=self.y_list_sec[i][j][4][k],
-                                #         s=markersize,
-                                #         marker='o',
-                                #         alpha=0.5,
-                                #         label=self.y_list_main[i][j][3][k]
-                                #     )
-                            else:
-                                ax.scatter(
-                                    self.x_list[i][j][2][k],
-                                    self.y_list_main[i][j][2][k],
-                                    c=self.y_list_main[i][j][4][k],
-                                    s=markersize,
-                                    marker='o',
-                                    alpha=0.5,
-                                )
-                                # if len(self.adap_vs_stat_data_y_sec) > 0:
-                                #     ax.twinx().scatter(
-                                #         self.x_list[i][j][2][k],
-                                #         self.y_list_sec[i][j][2][k],
-                                #         c=self.y_list_sec[i][j][4][k],
-                                #         s=markersize,
-                                #         marker='o',
-                                #         alpha=0.5,
-                                #         label=self.y_list_main[i][j][3][k]
-                                #     )
-                            if self.y_list_main[i][j][5][k] > 0:
-                                poly_features = PolynomialFeatures(degree=self.y_list_main[i][j][5][k], include_bias=False)
-                                X_poly = poly_features.fit_transform(self.x_list[i][j][2][k].to_numpy())
-                                lin_reg = LinearRegression()
-                                lin_reg.fit(X_poly, self.y_list_main[i][j][2][k].to_numpy())
-                                ax.plot(
-                                    self.x_list[i][j][2][k].to_numpy(),
-                                    lin_reg.predict(X_poly),
-                                    color=self.y_list_main[i][j][4][k],
-                                    # linestyle='--',
-                                    linestyle=best_fit_linestyle,
-                                    linewidth=best_fit_linewidth,
-                                    path_effects=[pe.Stroke(linewidth=best_fit_background_linewidth, foreground='0'), pe.Normal()],
-                                    zorder=1
-                                )
-                        ax.set_ylim((0, self.max_value))
-                        ax.set_xlim((0, self.max_value))
+                    _, _, y_data, labels, colors, degrees = self.y_list_main[i][j]
+                    for k, x_data in enumerate(self.x_list[i][j][2]):
+                        subplot.scatter(x_data, y_data[k], c=colors[k], s=markersize, marker='o', alpha=0.5,
+                                        label=labels[k] if i == 0 and j == 0 else None)
+                        if degrees[k] > 0:
+                            _draw_best_fit(subplot, x_data, y_data[k], degrees[k], color=colors[k],
+                                           linestyle=best_fit_linestyle, linewidth=best_fit_linewidth,
+                                           background_linewidth=best_fit_background_linewidth, zorder=1)
+                    subplot.set_ylim((low, high))
+                    subplot.set_xlim((low, high))
 
-                    elif len(self.cols) == 1 and len(self.rows) > 1:
-                        # ax[i].set_title(f'{self.rows[i]} / {self.cols[j]}')
-                        ax[i].grid(True, linestyle='-.')
-                        ax[i].tick_params(axis='both',
-                                          grid_color='black',
-                                          grid_alpha=0.5)
-                        ax[i].set_facecolor(set_facecolor)
-                        ax[i].add_artist((lines.Line2D(
-                            [0, self.max_value], [0, self.max_value],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax[i].add_artist((lines.Line2D(
-                            [0, self.max_value / 2], [0, self.max_value],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax[i].add_artist((lines.Line2D(
-                            [0, self.max_value / 4], [0, self.max_value],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax[i].add_artist((lines.Line2D(
-                            [0, self.max_value], [0, self.max_value / 2],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax[i].add_artist((lines.Line2D(
-                            [0, self.max_value], [0, self.max_value / 4],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-
-                        for k in range(len(self.x_list[i][j][2])):
-                            if i == 0 and j == 0:
-                                ax[i].scatter(
-                                    self.x_list[i][j][2][k],
-                                    self.y_list_main[i][j][2][k],
-                                    c=self.y_list_main[i][j][4][k],
-                                    s=markersize,
-                                    marker='o',
-                                    alpha=0.5,
-                                    label=self.y_list_main[i][j][3][k]
-                                )
-                                # if len(self.adap_vs_stat_data_y_sec) > 0:
-                                #     ax[i].twinx().scatter(
-                                #         self.x_list[i][j][2][k],
-                                #         self.y_list_sec[i][j][2][k],
-                                #         c=self.y_list_sec[i][j][4][k],
-                                #         s=markersize,
-                                #         marker='o',
-                                #         alpha=0.5,
-                                #         label=self.y_list_main[i][j][3][k]
-                                #     )
-                            else:
-                                ax[i].scatter(
-                                    self.x_list[i][j][2][k],
-                                    self.y_list_main[i][j][2][k],
-                                    c=self.y_list_main[i][j][4][k],
-                                    s=markersize,
-                                    marker='o',
-                                    alpha=0.5,
-                                )
-                                # if len(self.adap_vs_stat_data_y_sec) > 0:
-                                #     ax[i].twinx().scatter(
-                                #         self.x_list[i][j][2][k],
-                                #         self.y_list_sec[i][j][2][k],
-                                #         c=self.y_list_sec[i][j][4][k],
-                                #         s=markersize,
-                                #         marker='o',
-                                #         alpha=0.5,
-                                #         label=self.y_list_main[i][j][3][k]
-                                #     )
-                            if self.y_list_main[i][j][5][k] > 0:
-                                poly_features = PolynomialFeatures(degree=self.y_list_main[i][j][5][k], include_bias=False)
-                                X_poly = poly_features.fit_transform(self.x_list[i][j][2][k].to_numpy())
-                                lin_reg = LinearRegression()
-                                lin_reg.fit(X_poly, self.y_list_main[i][j][2][k].to_numpy())
-                                ax[i].plot(
-                                    self.x_list[i][j][2][k].to_numpy(),
-                                    lin_reg.predict(X_poly),
-                                    color=self.y_list_main[i][j][4][k],
-                                    # linestyle='--',
-                                    linestyle=best_fit_linestyle,
-                                    linewidth=best_fit_linewidth,
-                                    path_effects=[pe.Stroke(linewidth=best_fit_background_linewidth, foreground='0'), pe.Normal()],
-                                    zorder=1
-                                )
-
-                        ax[i].set_ylim((0, self.max_value))
-                        ax[i].set_xlim((0, self.max_value))
-
-                    elif len(self.rows) == 1 and len(self.cols) > 1:
-                        # ax[j].set_title(f'{self.rows[i]} / {self.cols[j]}')
-                        ax[j].grid(True, linestyle='-.')
-                        ax[j].tick_params(axis='both',
-                                          grid_color='black',
-                                          grid_alpha=0.5)
-                        ax[j].set_facecolor(set_facecolor)
-                        ax[j].add_artist((lines.Line2D(
-                            [0, self.max_value], [0, self.max_value],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax[j].add_artist((lines.Line2D(
-                            [0, self.max_value / 2], [0, self.max_value],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax[j].add_artist((lines.Line2D(
-                            [0, self.max_value / 4], [0, self.max_value],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax[j].add_artist((lines.Line2D(
-                            [0, self.max_value], [0, self.max_value / 2],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax[j].add_artist((lines.Line2D(
-                            [0, self.max_value], [0, self.max_value / 4],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-
-                        for k in range(len(self.x_list[i][j][2])):
-                            if i == 0 and j == 0:
-                                ax[j].scatter(
-                                    self.x_list[i][j][2][k],
-                                    self.y_list_main[i][j][2][k],
-                                    c=self.y_list_main[i][j][4][k],
-                                    s=markersize,
-                                    marker='o',
-                                    alpha=0.5,
-                                    label=self.y_list_main[i][j][3][k]
-                                )
-                                # if len(self.adap_vs_stat_data_y_sec) > 0:
-                                #     ax[j].twinx().scatter(
-                                #         self.x_list[i][j][2][k],
-                                #         self.y_list_sec[i][j][2][k],
-                                #         c=self.y_list_sec[i][j][4][k],
-                                #         s=markersize,
-                                #         marker='o',
-                                #         alpha=0.5,
-                                #         label=self.y_list_main[i][j][3][k]
-                                #     )
-                            else:
-                                ax[j].scatter(
-                                    self.x_list[i][j][2][k],
-                                    self.y_list_main[i][j][2][k],
-                                    c=self.y_list_main[i][j][4][k],
-                                    s=markersize,
-                                    marker='o',
-                                    alpha=0.5,
-                                )
-                                # if len(self.adap_vs_stat_data_y_sec) > 0:
-                                #     ax[j].twinx().scatter(
-                                #         self.x_list[i][j][2][k],
-                                #         self.y_list_sec[i][j][2][k],
-                                #         c=self.y_list_sec[i][j][4][k],
-                                #         s=markersize,
-                                #         marker='o',
-                                #         alpha=0.5,
-                                #         label=self.y_list_main[i][j][3][k]
-                                #     )
-                            if self.y_list_main[i][j][5][k] > 0:
-                                poly_features = PolynomialFeatures(degree=self.y_list_main[i][j][5][k], include_bias=False)
-                                X_poly = poly_features.fit_transform(self.x_list[i][j][2][k].to_numpy())
-                                lin_reg = LinearRegression()
-                                lin_reg.fit(X_poly, self.y_list_main[i][j][2][k].to_numpy())
-                                ax[j].plot(
-                                    self.x_list[i][j][2][k].to_numpy(),
-                                    lin_reg.predict(X_poly),
-                                    color=self.y_list_main[i][j][4][k],
-                                    # linestyle='--',
-                                    linestyle=best_fit_linestyle,
-                                    linewidth=best_fit_linewidth,
-                                    path_effects=[pe.Stroke(linewidth=best_fit_background_linewidth, foreground='0'), pe.Normal()],
-                                    zorder=1
-                                )
-
-                        ax[j].set_ylim((0, self.max_value))
-                        ax[j].set_xlim((0, self.max_value))
-
-                    else:
-                        # ax[i, j].set_title(f'{self.rows[i]} / {self.cols[j]}')
-                        ax[i, j].grid(True, linestyle='-.')
-                        ax[i, j].tick_params(axis='both',
-                                             grid_color='black',
-                                             grid_alpha=0.5)
-                        ax[i, j].set_facecolor(set_facecolor)
-                        ax[i, j].add_artist((lines.Line2D(
-                            [0, self.max_value], [0, self.max_value],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax[i, j].add_artist((lines.Line2D(
-                            [0, self.max_value / 2], [0, self.max_value],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax[i, j].add_artist((lines.Line2D(
-                            [0, self.max_value / 4], [0, self.max_value],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax[i, j].add_artist((lines.Line2D(
-                            [0, self.max_value], [0, self.max_value / 2],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-                        ax[i, j].add_artist((lines.Line2D(
-                            [0, self.max_value], [0, self.max_value / 4],
-                            dashes=(2, 2, 2, 2),
-                            linewidth=1,
-                            color='gray'
-                        )))
-
-                        for k in range(len(self.x_list[i][j][2])):
-                            if i == 0 and j == 0:
-                                ax[i, j].scatter(
-                                    self.x_list[i][j][2][k],
-                                    self.y_list_main[i][j][2][k],
-                                    c=self.y_list_main[i][j][4][k],
-                                    s=markersize,
-                                    marker='o',
-                                    alpha=0.5,
-                                    label=self.y_list_main[i][j][3][k]
-                                )
-                                # if len(self.adap_vs_stat_data_y_sec) > 0:
-                                #     ax[i, j].twinx().scatter(
-                                #         self.x_list[i][j][2][k],
-                                #         self.y_list_sec[i][j][2][k],
-                                #         c=self.y_list_sec[i][j][4][k],
-                                #         s=markersize,
-                                #         marker='o',
-                                #         alpha=0.5,
-                                #         label=self.y_list_main[i][j][3][k]
-                                #     )
-                            else:
-                                ax[i, j].scatter(
-                                    self.x_list[i][j][2][k],
-                                    self.y_list_main[i][j][2][k],
-                                    c=self.y_list_main[i][j][4][k],
-                                    s=markersize,
-                                    marker='o',
-                                    alpha=0.5,
-                                )
-                                # if len(self.adap_vs_stat_data_y_sec) > 0:
-                                #     ax[i, j].twinx().scatter(
-                                #         self.x_list[i][j][2][k],
-                                #         self.y_list_sec[i][j][2][k],
-                                #         c=self.y_list_sec[i][j][4][k],
-                                #         s=markersize,
-                                #         marker='o',
-                                #         alpha=0.5,
-                                #         label=self.y_list_main[i][j][3][k]
-                                #     )
-                            if self.y_list_main[i][j][5][k] > 0:
-                                poly_features = PolynomialFeatures(degree=self.y_list_main[i][j][5][k], include_bias=False)
-                                X_poly = poly_features.fit_transform(self.x_list[i][j][2][k].to_numpy())
-                                lin_reg = LinearRegression()
-                                lin_reg.fit(X_poly, self.y_list_main[i][j][2][k].to_numpy())
-                                ax[i, j].plot(
-                                    self.x_list[i][j][2][k].to_numpy(),
-                                    lin_reg.predict(X_poly),
-                                    color=self.y_list_main[i][j][4][k],
-                                    # linestyle='--',
-                                    linestyle=best_fit_linestyle,
-                                    linewidth=best_fit_linewidth,
-                                    path_effects=[pe.Stroke(linewidth=best_fit_background_linewidth, foreground='0'), pe.Normal()],
-                                    zorder=1
-                                )
-                        ax[i, j].set_ylim((0, self.max_value))
-                        ax[i, j].set_xlim((0, self.max_value))
-
-            if len(self.rows) == 1 and len(self.cols) == 1:
-                ax.set_aspect('equal', 'box', share=True)
-            elif len(self.cols) == 1:
-                ax[0].set_aspect('equal', 'box', share=True)
-            elif len(self.rows) == 1:
-                ax[0].set_aspect('equal', share=True)
-            else:
-                ax[0, 0].set_aspect('equal', share=True)
+            axes[0, 0].set_aspect('equal', 'box', share=True)
             self._label_subplots(ax, self.rows, self.cols)
 
             supx = fig.supxlabel(supxlabel)
@@ -2733,7 +2475,8 @@ class Table:
         Used to plot a timeplot. Each row is drawn at its date in a year of its own: the hours and the timesteps
         where they end, the days at their beginning and the months on their first day, whatever the order of the rows
         of the table; the periods that it does not have leave their room. A run period that goes from December to
-        January has January first.
+        January has January first. The ticks are the first day of each month or, in a period with less than two of
+        them, some days or hours.
 
         :param vars_to_gather_cols: A list of strings.
             The list should be the variables you want to show in subplot columns.
@@ -2779,9 +2522,9 @@ class Table:
         :param cols_renaming_dict: A dictionary. Should follow the pattern
             {'old col name 1': 'new col name 1', 'old col name 2': 'new col name 2'}
         :type cols_renaming_dict: dict
-        :param sharey: True to share the x-axis across all subplots
+        :param sharey: True to share the y-axis across all subplots
         :type sharey: bool
-        :param sharex: True to share the y-axis across all subplots
+        :param sharex: True to share the x-axis across all subplots
         :type sharex: bool
         :param figname: A string. The name of the saved figure without extension.
         :type figname: str
@@ -2800,8 +2543,8 @@ class Table:
         :type set_facecolor: any
         """
         import matplotlib.pyplot as plt
+        import numpy as np
         import pandas as pd
-        import matplotlib.dates as mdates
 
         self.generate_fig_data(
             vars_to_gather_cols=vars_to_gather_cols,
@@ -2812,7 +2555,6 @@ class Table:
             custom_rows_order=custom_rows_order,
             data_on_y_main_axis=data_on_y_main_axis,
             data_on_y_sec_axis=data_on_y_sec_axis,
-            data_on_x_axis='anything',
             colorlist_y_main_axis=colorlist_y_main_axis,
             colorlist_y_sec_axis=colorlist_y_sec_axis,
             rows_renaming_dict=rows_renaming_dict,
@@ -2841,8 +2583,6 @@ class Table:
                 raise ValueError('time_plot cannot read the dates of the table: some of its rows have no month, day '
                                  "or hour in the columns 'Month', 'Day', 'Hour' and 'Minute'.")
             self.df_for_graph['Date/time'] = self.df_for_graph.index
-            # How the dates are written on the axis (day/month)
-            date_format = '%d/%m %H:%M' if self.frequency == 'timestep' else ' %d/%m %H:%M:%S'
 
             fig, ax = plt.subplots(nrows=len(self.rows),
                                    ncols=len(self.cols),
@@ -2858,10 +2598,6 @@ class Table:
                 main_y_axis_temp_rows = []
                 sec_y_axis_temp_rows = []
                 for j in range(len(self.cols)):
-
-                    current_axis = plt.gca()
-                    current_axis.xaxis.set_major_formatter(mdates.DateFormatter(date_format))
-                    current_axis.xaxis.set_major_locator(mdates.MonthLocator())
 
                     main_y_axis_temp_cols = []
                     sec_y_axis_temp_cols = []
@@ -2906,10 +2642,6 @@ class Table:
 
                     for k in range(len(self.y_list_main[i][j])):
 
-                        main_y_axis[i][j][k].xaxis.set_major_formatter(
-                            mdates.DateFormatter(date_format))
-                        main_y_axis[i][j][k].xaxis.set_major_locator(mdates.MonthLocator())
-
                         main_y_axis[i][j][k].grid(True, linestyle='-.')
                         main_y_axis[i][j][k].tick_params(axis='both',
                                                          grid_color='black',
@@ -2949,8 +2681,10 @@ class Table:
                         if len(self.data_on_y_sec_axis) > 1:
                             if len(self.y_list_sec[i][j]) >= 1:
                                 if j < (len(self.cols) - 1):
-                                    # sec_y_axis[i][j][k].set_yticklabels([])
-                                    sec_y_axis[i][j][k].set_yticks([], [])
+                                    # Without the ticks of these subplots only: the axes that share their
+                                    # limits also share their ticks
+                                    sec_y_axis[i][j][k].tick_params(axis='y', which='both', right=False,
+                                                                    labelright=False)
                                 if j == (len(self.cols) - 1):
                                     sec_y_axis[i][j][k].set_ylabel(self.data_on_y_sec_axis[k][0])
                                     sec_y_axis[i][j][k].spines["right"].set_position(("axes", 1 + k * 0.15))
@@ -2983,32 +2717,8 @@ class Table:
 
             self._label_subplots(ax, self.rows, self.cols)
 
-            if len(self.rows) == 1:
-                if len(self.cols) == 1:
-                    ax.xaxis.set_major_formatter(mdates.DateFormatter('%d/%m'))
-                    for label in ax.get_xticklabels():
-                        label.set(rotation=90, horizontalalignment='center')
-
-            if len(self.rows) == 1 and len(self.cols) > 1:
-                for j in range(len(self.cols)):
-                    ax[j].xaxis.set_major_formatter(mdates.DateFormatter('%d/%m'))
-                    for label in ax[j].get_xticklabels():
-                        label.set(rotation=90, horizontalalignment='center')
-
-            if len(self.rows) > 1:
-                if len(self.cols) == 1:
-                    ax[len(self.rows) - 1].xaxis.set_major_formatter(mdates.DateFormatter('%d/%m'))
-                    for label in ax[len(self.rows) - 1].get_xticklabels():
-                        label.set(rotation=90, horizontalalignment='center')
-                else:
-                    for j in range(len(self.cols)):
-                        # ax[len(self.rows) - 1, j].xaxis.set_major_formatter(mdates.DateFormatter('%d/%m'))
-                        # for label in ax[len(self.rows) - 1, j].get_xticklabels():
-                        #     label.set(rotation=90, horizontalalignment='center')
-                        for i in range(len(self.rows)):
-                            ax[i, j].xaxis.set_major_formatter(mdates.DateFormatter('%d/%m'))
-                            for label in ax[i, j].get_xticklabels():
-                                label.set(rotation=90, horizontalalignment='center')
+            for subplot in np.array(ax, dtype=object).reshape(-1):
+                _set_date_ticks(subplot, self.df_for_graph.index, self.frequency)
 
             # plt.xticks(rotation=70)
 

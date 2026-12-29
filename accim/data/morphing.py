@@ -365,8 +365,9 @@ def morph_epws(
             advice += " With the versions 3 and 4 of the tool, whose command lines are others, use engine='pyfwg'."
 
     written: List[str] = []
-    # The EPWs whose morphing failed, with the reason
+    # The EPWs whose morphing failed, with the reason, and those of which the tool said nothing and wrote nothing
     failed = []
+    without_files = []
     workspace = os.path.realpath(tempfile.mkdtemp(prefix='accim_morph_epws_'))
     try:
         for job in _jobs(epw_paths, workspace, output_dir, delete_morphing_files):
@@ -378,10 +379,13 @@ def morph_epws(
                 os.makedirs(job.output_folder, exist_ok=True)
                 shutil.copy(job.epw_path, job.copy_path)
                 error = run(job)
+                future = _move_scenario_epws(job.name, os.path.join(job.work_folder, weather_folder),
+                                             job.output_folder, verbose)
                 if error:
                     failed.append(f'{job.file_name} ({error})')
-                written += _move_scenario_epws(job.name, os.path.join(job.work_folder, weather_folder),
-                                               job.output_folder, verbose)
+                elif not future:
+                    without_files.append(job.file_name)
+                written += future
             finally:
                 if not delete_morphing_files and os.path.isdir(job.work_folder):
                     shutil.move(job.work_folder, job.kept_folder)
@@ -390,6 +394,9 @@ def morph_epws(
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
 
+    if without_files:
+        warnings.warn(f'FutureWeatherGenerator ended without an error, but it wrote no EPW file of a scenario for '
+                      f'{", ".join(without_files)}: look at what it printed.', UserWarning, stacklevel=2)
     if failed:
         raise RuntimeError('FutureWeatherGenerator could not morph ' + '; '.join(failed) + advice)
     return written

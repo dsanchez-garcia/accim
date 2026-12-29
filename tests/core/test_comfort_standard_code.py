@@ -266,7 +266,8 @@ def test_the_zones_get_the_code_of_their_comfort_standards():
     _check_same_results(full, _Erl(idf, zones), zone_arguments)
     assert subprogram_comfort_standards(idf) == {1, 13}
     assert _lines(idf, 'SetComfTemp') == ['if ComfStand == 1', '    set ComfTemp = RMOT*0.33+18.8',
-                                          'elseif ComfStand == 13', '    set ComfTemp = PMOT*0.26+15.9', 'endif']
+                                          'elseif ComfStand == 13', '    set ComfTemp = Tout_metric*0.26+15.9',
+                                          'endif']
     # With None, the programs have the code of all the comfort standards again (with the built-in comfort standards
     # defined by their data, JPN Aqilah 2025, at the end of the chains)
     set_comfort_standard_code(idf)

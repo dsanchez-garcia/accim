@@ -12,9 +12,9 @@ from ._mixed_mode import ACST, AHST, STEP, VST, erl_of
 OPENED, CLOSED = (100.0, -100.0, STEP, 1.0), (ACST, AHST, 0.0, 0.0)
 
 
-def _rule(existing_hvac=False, windows=('Z_Win',), **state):
+def _rule(existing_hvac=False, windows=('Z_Win',), cooling=True, **state):
     """The interpreter of the programs of a zone 'Z' with the rule, with the state of InitWindowRule, or ``state``."""
-    programs = {'Rule': wr.rule_program_lines('Z', windows, existing_hvac),
+    programs = {'Rule': wr.rule_program_lines('Z', windows, existing_hvac, cooling),
                 wr.INIT_PROGRAM: wr.init_program_lines(['Z'])}
     programs.update({f'MyVOF_{window}': pl.format_lines(pl.SET_MY_VOF, window=window) for window in windows})
     erl = erl_of(programs)
@@ -25,11 +25,11 @@ def _rule(existing_hvac=False, windows=('Z_Win',), **state):
 
 
 def _timestep(erl, operative, outdoor, radiant, air, cooling=0.0, heating=0.0, before=None, occupants=2.0, wind=3.0,
-              control=0.0, mode=2.0, design_day=0.0, minimum_factor=0.25, windows=('Z_Win',)):
+              control=0.0, mode=2.0, design_day=0.0, minimum_factor=0.25, windows=('Z_Win',), high=ACST):
     """Run the rule for a timestep, after programs of accim that decided something else (55, -55, 9 and 9); with
     ``before``, the operative temperature of the previous timestep (for the trend)."""
     values = dict(Z_OpT=operative, Z_OutT=outdoor, Z_RadT=radiant, Z_AirT=air, Z_WindSpeed=wind, Z_CoolCoil=cooling,
-                  Z_HeatCoil=heating, Z_LoadToSetpoint=heating - cooling, Occ_count_Z=occupants, roundedACST=ACST,
+                  Z_HeatCoil=heating, Z_LoadToSetpoint=heating - cooling, Occ_count_Z=occupants, roundedACST=high,
                   roundedAHST=AHST, VST=VST, MinOutTemp=10.0, MaxWindSpeed=10.0, VentCtrl=control, HVACmode=mode,
                   DesignDay=design_day, ZoneTimeStep=STEP, MultiplierVOF=minimum_factor, MinTempDiffVOF=1.0,
                   MaxTempDiffVOF=6.0, ACST_Act_Z=55.0, AHST_Act_Z=-55.0, VentHours_Z=9.0)

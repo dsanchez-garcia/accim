@@ -488,7 +488,7 @@ def read_eso_using_readvarseso(
 
     eso_path = os.path.abspath(eso_file_path)
     if not os.path.exists(eso_path):
-        raise FileNotFoundError(f"No se encuentra el archivo .eso: {eso_path}")
+        raise FileNotFoundError(f"The ESO file does not exist: {eso_path}")
     readvars_path = _find_readvarseso(eso_path, eplus_install_dir)
     with tempfile.TemporaryDirectory(prefix='accim_readvars_') as work_dir:
         # ReadVarsESO reads the paths of its RVI file in the encoding of the system, up to 255 characters
@@ -503,9 +503,9 @@ def read_eso_using_readvarseso(
                                  errors='replace')
         csv_path = os.path.join(work_dir, 'outputs.csv')
         if process.returncode != 0:
-            raise RuntimeError(f"ReadVarsESO falló.\nError: {process.stderr or process.stdout}")
+            raise RuntimeError(f"ReadVarsESO failed.\nError: {process.stderr or process.stdout}")
         if not os.path.exists(csv_path):
-            raise FileNotFoundError(f"No se generó el archivo CSV: {process.stdout.strip()}")
+            raise FileNotFoundError(f"ReadVarsESO wrote no CSV file: {process.stdout.strip()}")
         # The first date and time of the run period, from the ESO file (see read_csv_outputs)
         run_period_start = _eso_run_period_start(eso_path) if only_run_period else None
         result = read_csv_outputs(csv_path, only_run_period=only_run_period, run_period_start=run_period_start)
@@ -539,7 +539,7 @@ def _find_readvarseso(eso_path: str, eplus_install_dir: Optional[str]) -> str:
                 return str(path)
     found = shutil.which(name)
     if found is None:
-        raise FileNotFoundError(f"No se pudo encontrar '{name}'. Por favor, especifica 'eplus_install_dir'.")
+        raise FileNotFoundError(f"{name} was not found. Give the folder of EnergyPlus in eplus_install_dir.")
     return found
 
 

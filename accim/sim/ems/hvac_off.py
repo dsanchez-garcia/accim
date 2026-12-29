@@ -6,7 +6,8 @@
 ``notes/decisions.md`` and ``DEVLOG.md``, the entries of that day).
 
 In HVAC mode 2, the windows of an occupied zone open only if its HVAC system neither heated nor cooled in the previous
-timestep. In the timesteps with the windows open, the program ApplyAST_<zone> writes no setpoints
+timestep (if it did not heat, in a zone that it cannot cool: :func:`accim.sim.hvac.existing.zones_without_cooling`). In
+the timesteps with the windows open, the program ApplyAST_<zone> writes no setpoints
 (:data:`accim.sim.ems.program_lines.APPLY_AST_MIXED_MODE`): the thermostat of the zone keeps those of the last timestep
 with the windows closed, which can be hours old. So the coil heats or cools with the windows open when the zone reaches
 one of them, and the windows close in the next timestep, because the coil had load, even if the zone is well within the

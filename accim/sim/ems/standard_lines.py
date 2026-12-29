@@ -34,12 +34,14 @@ inputs of the custom model (``Tout_metric*m+n``; the limits ``CustAST_ACSTaul``,
 Tout_metric (also with 'pmot' or 'rmot', whose values the EMS code of the outdoor metric gives it), so that a regime can
 have its own (:func:`standard_metric_variable`).
 
-The built-in comfort standards of :data:`WEATHER_FILE_METRICS` (JPN Aqilah 2025, 23) have another outdoor metric in
-the models with the values of the weather file of the simulation (the argument ``epw`` of AddAccis or modify_accis):
-their code then reads Tout_metric instead of RMOT (:func:`weather_file_lines`, finding B4-1 of the review of 1.2.0).
+The built-in comfort standards of :data:`WEATHER_FILE_METRICS` (JPN Rijal, 3, and JPN Aqilah 2025, 23) have another
+outdoor metric in the models with the values of the weather file of the simulation (the argument ``epw`` of AddAccis or
+modify_accis): their code then reads Tout_metric instead of RMOT (:func:`weather_file_lines`, finding B4-1 of the review
+of 1.2.0).
 
-The built-in comfort standards of :data:`BUILT_IN_METRICS` (IND IMAC R 7DRM, 9) have an outdoor metric that EnergyPlus
-does not calculate: their code always reads Tout_metric, and their zones have the inputs of their outdoor metric
+The built-in comfort standards of :data:`BUILT_IN_METRICS` (CHN GBT50785 Cold and HotMild, CHN Yang, IND IMAC R 7DRM,
+AUS Williamson and DeDear, BRA Rupp NV and AC, and CHL Perez-Fargallo) have an outdoor metric that EnergyPlus does not
+calculate: their code always reads Tout_metric, and their zones have the inputs of their outdoor metric
 (:func:`own_metric_inputs`), with or without the weather file.
 """
 
@@ -67,8 +69,9 @@ __all__ = [
     'standard_inputs',
     'standard_metric_variable',
     'uses_regimes',
-    'weather_file_definition',
+    'weather_file_inputs',
     'weather_file_lines',
+    'weather_file_metric',
 ]
 
 #: The static setpoints of ISO 7730 of comfort mode 2 of the built-in comfort standards with the categories 80 and 90
@@ -79,26 +82,46 @@ ISO7730_STATIC_SETPOINTS = {
     80: {'cooling': (25, 27), 'heating': (19, 22)},
     90: {'cooling': (24, 26), 'heating': (20, 23)},
 }
-#: The built-in comfort standards defined by their data whose outdoor metric is another one in the models with the
+#: The built-in comfort standards that read the RMOT of EnergyPlus, and another outdoor metric in the models with the
 #: values of the weather file of the simulation (the programs of the outdoor metric begin with them, argument ``epw`` of
-#: AddAccis or modify_accis): JPN Aqilah 2025 (23), whose running mean outdoor temperature (α = 0.8, equation 7 of
-#: Aqilah et al., 2025) is then the running mean of EN 16798-1:2019 (B.1) with α = 0.8 that the EMS calculates
-#: ('rmot_alpha'), which begins with the values of the weather file, instead of the RMOT of EnergyPlus, whose first
-#: value in a run period is the sum (1 − α)·{Tod−1 + α·Tod−2 + … + α⁶·Tod−7} of equation 19.82 of the Engineering
-#: Reference, not divided by 1 − α⁷ (finding B4-1 of the review of 1.2.0, section 3.1 of
-#: ``notes/PROPUESTAS_MEJORAS_post_1.1.0_v04.md``)
-WEATHER_FILE_METRICS: Dict[int, str] = {23: 'rmot_alpha'}
+#: AddAccis or modify_accis), with its name of :data:`accim.sim.ems.outdoor_metric.OUTDOOR_METRICS`, its alpha and its
+#: days: JPN Rijal (3) and JPN Aqilah 2025 (23), whose running mean outdoor temperature (α = 0.8, equation 6 of Rijal et
+#: al., 2019, and equation 7 of Aqilah et al., 2025) is then the running mean of EN 16798-1:2019 (B.1) with α = 0.8 that
+#: the EMS calculates ('rmot_alpha'), which begins with the values of the weather file, instead of the RMOT of
+#: EnergyPlus, whose first value in a run period is the sum (1 − α)·{Tod−1 + α·Tod−2 + … + α⁶·Tod−7} of equation 19.82
+#: of the Engineering Reference, not divided by 1 − α⁷ (finding B4-1 of the review of 1.2.0, section 3.1 of
+#: ``notes/PROPUESTAS_MEJORAS_post_1.1.0_v04.md``). Until 2026-12-29, 3 read PMOT, the mean of 30 days. The days are
+#: those of the inputs of the zones, which 'rmot_alpha' does not use.
+WEATHER_FILE_METRICS: Dict[int, Tuple[str, float, int]] = {3: ('rmot_alpha', 0.8, 30), 23: ('rmot_alpha', 0.8, 30)}
 #: The built-in comfort standards whose outdoor metric EnergyPlus does not calculate, with its name of
 #: :data:`accim.sim.ems.outdoor_metric.OUTDOOR_METRICS`, its alpha and its days: the EMS code of the outdoor metric of
 #: the custom model calculates it in every model with a zone of them, as that of the comfort standards defined by their
-#: data, and their code reads Tout_metric (:func:`own_metric_inputs`). IND IMAC R 7DRM (9) is model A of Rawal et al.
-#: (2022), Building and Environment 219, 109187 (section 4.4 and Fig. 15), Tneut = 0.39·Tout-7DRM + 18.42, whose metric
-#: is the 7-day running mean of the outdoor temperature, which the paper tells apart from its weighted version
-#: (Tout-7DRM-W): the arithmetic mean of the daily means of the 7 previous days, 'ndrm' with 7 days. EnergyPlus has no
-#: such mean (PMOT is that of 30 days, and RMOT is exponential), and until accim 1.2.0 comfort standard 9 read PMOT
-#: (the decisions of 2026-11-12, ``notes/decisions.md``). The alpha is that of the inputs of the zones, which 'ndrm'
-#: does not use.
-BUILT_IN_METRICS: Dict[int, Tuple[str, float, int]] = {9: ('ndrm', 0.8, 7)}
+#: data, and their code reads Tout_metric (:func:`own_metric_inputs`). EnergyPlus has none of these means (PMOT is that
+#: of 30 days, and RMOT the exponential one with α = 0.8). The alpha of the metrics other than 'rmot_alpha' and the days
+#: of those other than 'ndrm' are those of the inputs of the zones, which do not use them.
+#:
+#: - IND IMAC R 7DRM (9) is model A of Rawal et al. (2022), Building and Environment 219, 109187 (section 4.4 and Fig.
+#:   15), Tneut = 0.39·Tout-7DRM + 18.42, whose metric is the 7-day running mean of the outdoor temperature, which the
+#:   paper tells apart from its weighted version (Tout-7DRM-W): the arithmetic mean of the daily means of the 7 previous
+#:   days, 'ndrm' with 7 days. Until accim 1.2.0 it read PMOT (the decisions of 2026-11-12, ``notes/decisions.md``).
+#: - The others read PMOT until 2026-12-29 (the decisions of that day; ``notes/comfort-standards-check-2026-12-22.md``
+#:   has the equations of each paper). CHN GBT50785 Cold and HotMild (4 and 5), CHN Yang (6), AUS DeDear (14) and CHL
+#:   Perez-Fargallo (21) have the weighted mean of the 7 previous days with the weights 1, 0.8, 0.6, 0.5, 0.4, 0.3 and
+#:   0.2 of EN 15251 ('rmot_7day'), the approximation of the exponential mean with α = 0.8, which is the one of GB/T
+#:   50785-2012, 5.2.4 (4 and 5). AUS Williamson (13) has the exponential mean of 7 days with α = 0.65, and BRA Rupp NV
+#:   and AC (15 and 16) that of ASHRAE 55 with α = 0.6: 'rmot_alpha' is its recursive form, which also has the days
+#:   before those 7, whose weights add α⁷, 4.9 % with α = 0.65 and 2.8 % with 0.6.
+BUILT_IN_METRICS: Dict[int, Tuple[str, float, int]] = {
+    4: ('rmot_7day', 0.8, 7),
+    5: ('rmot_7day', 0.8, 7),
+    6: ('rmot_7day', 0.8, 7),
+    9: ('ndrm', 0.8, 7),
+    13: ('rmot_alpha', 0.65, 7),
+    14: ('rmot_7day', 0.8, 7),
+    15: ('rmot_alpha', 0.6, 7),
+    16: ('rmot_alpha', 0.6, 7),
+    21: ('rmot_7day', 0.8, 7),
+}
 #: The inputs of the outdoor metric of the zones without an outdoor metric of their own: 'pmot', the defaults of
 #: :data:`accim.sim.ems.inputs.INPUT_VARIABLES` (:func:`left_metric_inputs`)
 DEFAULT_METRIC_INPUTS: Dict[str, Any] = {'CustAST_metric': 0, 'CustAST_alpha': 0.8, 'CustAST_days': 30}
@@ -159,57 +182,83 @@ def standard_metric_variable(definition) -> str:
 def outdoor_metric_standards() -> set:
     """The comfort standards whose outdoor metric needs the EMS code of the outdoor metric: the registered ones whose
     outdoor metric EnergyPlus does not calculate (or with regimes), and the built-in ones of :data:`BUILT_IN_METRICS`
-    (IND IMAC R 7DRM, 9)."""
+    (IND IMAC R 7DRM, 9, for instance)."""
     from accim.sim.standards import registered_comfort_standards
 
     return {number for number, definition in registered_comfort_standards().items()
             if needs_outdoor_metric_code(definition)} | set(BUILT_IN_METRICS)
 
 
+def _metric_of(metrics: Mapping[int, Tuple[str, float, int]], number: Any) -> Optional[Tuple[str, float, int]]:
+    try:
+        return metrics.get(int(number))
+    except (TypeError, ValueError):
+        return None
+
+
+def _metric_inputs(metric: Tuple[str, float, int]) -> Dict[str, Any]:
+    """The inputs of the outdoor metric of a zone, of its name, alpha and days."""
+    from accim.sim.ems.outdoor_metric import metric_code
+
+    name, alpha, days = metric
+    return {'CustAST_metric': metric_code(name), 'CustAST_alpha': alpha, 'CustAST_days': days}
+
+
 def built_in_metric(number: Any) -> Optional[Tuple[str, float, int]]:
     """The outdoor metric of a built-in comfort standard of :data:`BUILT_IN_METRICS` (its name, alpha and days), or
     None for the other comfort standards."""
-    try:
-        return BUILT_IN_METRICS.get(int(number))
-    except (TypeError, ValueError):
-        return None
+    return _metric_of(BUILT_IN_METRICS, number)
+
+
+def weather_file_metric(number: Any) -> Optional[Tuple[str, float, int]]:
+    """The outdoor metric of a comfort standard of :data:`WEATHER_FILE_METRICS` in the models with the values of the
+    weather file of the simulation (its name, alpha and days: 'rmot_alpha' with α = 0.8 for JPN Rijal and JPN Aqilah
+    2025), or None for the other comfort standards."""
+    return _metric_of(WEATHER_FILE_METRICS, number)
+
+
+def weather_file_inputs(number: Any) -> Optional[Dict[str, Any]]:
+    """The inputs of the outdoor metric (``CustAST_metric``, ``CustAST_alpha`` and ``CustAST_days``) of the zones of a
+    comfort standard of :data:`WEATHER_FILE_METRICS` in the models with the values of the weather file of the
+    simulation, or None for the other comfort standards."""
+    metric = weather_file_metric(number)
+    return None if metric is None else _metric_inputs(metric)
 
 
 def own_metric_inputs(number: Any) -> Optional[Dict[str, Any]]:
     """The inputs of the outdoor metric (``CustAST_metric``, ``CustAST_alpha`` and ``CustAST_days``) of the zones of a
     comfort standard with its own outdoor metric: one defined by its data and registered (:func:`standard_inputs`), or
-    a built-in one of :data:`BUILT_IN_METRICS` (IND IMAC R 7DRM, 9: 'ndrm' with 7 days). None for the other comfort
-    standards, whose zones keep the inputs of the outdoor metric of the custom model."""
-    from accim.sim.ems.outdoor_metric import metric_code
+    a built-in one of :data:`BUILT_IN_METRICS` (IND IMAC R 7DRM, 9: 'ndrm' with 7 days, for instance). None for the
+    other comfort standards, whose zones keep the inputs of the outdoor metric of the custom model."""
     from accim.sim.standards import comfort_standard_definition
 
     definition = comfort_standard_definition(number)
     if definition is not None:
         return standard_inputs(definition)
     metric = built_in_metric(number)
-    if metric is None:
-        return None
-    name, alpha, days = metric
-    return {'CustAST_metric': metric_code(name), 'CustAST_alpha': alpha, 'CustAST_days': days}
+    return None if metric is None else _metric_inputs(metric)
 
 
 def left_metric_inputs(previous: Any, new: Any, current: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """The inputs of the outdoor metric that a zone gets when it leaves a built-in comfort standard whose outdoor
-    metric the EMS calculates (:data:`BUILT_IN_METRICS`: IND IMAC R 7DRM, 9) for a comfort standard without an outdoor
-    metric of its own, while its inputs are still those of the comfort standard that it leaves: those of 'pmot'
-    (:data:`DEFAULT_METRIC_INPUTS`), the default of the custom model, which would otherwise inherit the mean of the 7
-    previous days. None otherwise: the zone keeps its inputs, or gets those of its new comfort standard.
+    """The inputs of the outdoor metric that a zone gets when it leaves a comfort standard with an outdoor metric of its
+    own for another one without it, while its inputs are still those of the comfort standard that it leaves: those of
+    'pmot' (:data:`DEFAULT_METRIC_INPUTS`), the default of the custom model, which would otherwise inherit the mean of
+    the 7 previous days of IND IMAC R 7DRM (9), for instance. So it is with the built-in comfort standards whose
+    outdoor metric the EMS calculates (:data:`BUILT_IN_METRICS`), with JPN Rijal and JPN Aqilah 2025 in the models with
+    the values of the weather file (:data:`WEATHER_FILE_METRICS`) and with the registered ones
+    (:func:`standard_inputs`). None otherwise: the zone keeps its inputs, or gets those of its new comfort standard.
 
     :param previous: The comfort standard that the zone leaves.
     :param new: The comfort standard that it gets.
     :param current: The inputs of the zone (:func:`accim.sim.ems.inputs.read_inputs`).
     """
-    if built_in_metric(previous) is None or own_metric_inputs(new) is not None:
+    left = own_metric_inputs(previous) or weather_file_inputs(previous)
+    if left is None or own_metric_inputs(new) is not None:
         return None
     try:
         if int(previous) == int(new):
             return None
-        same = all(float(current.get(name)) == float(value) for name, value in own_metric_inputs(previous).items())
+        same = all(float(current.get(name)) == float(value) for name, value in left.items())
     except (TypeError, ValueError):
         return None
     return dict(DEFAULT_METRIC_INPUTS) if same else None
@@ -223,23 +272,6 @@ def standard_inputs(definition) -> Dict[str, Any]:
 
     code = metric_code(definition.outdoor_metric) if needs_outdoor_metric_code(definition) else 0
     return {'CustAST_metric': code, 'CustAST_alpha': definition.alpha, 'CustAST_days': definition.days}
-
-
-def weather_file_definition(number: Any):
-    """The definition of a comfort standard of :data:`WEATHER_FILE_METRICS` with the outdoor metric that it has in the
-    models with the values of the weather file of the simulation (JPN Aqilah 2025: 'rmot_alpha', α = 0.8), or None for
-    the other comfort standards."""
-    import dataclasses
-
-    from accim.sim.standards import definition_of
-
-    try:
-        number = int(number)
-    except (TypeError, ValueError):
-        return None
-    if number not in WEATHER_FILE_METRICS:
-        return None
-    return dataclasses.replace(definition_of(number), outdoor_metric=WEATHER_FILE_METRICS[number])
 
 
 def _branch_header(number: int) -> 're.Pattern':
@@ -275,24 +307,22 @@ def weather_file_lines(name: str, lines: Iterable[str], enabled: bool,
                        comfort_standards: Optional[Iterable[int]] = None) -> List[str]:
     """The lines of an EMS program of the ACCIS with the code of the comfort standards of :data:`WEATHER_FILE_METRICS`
     (of some of them only) with the outdoor metric of the models with the values of the weather file, Tout_metric
-    (``enabled``), or with that of their definition (RMOT): their branches in the chains of SetComfTemp,
+    (``enabled``), or with that of the models without them (RMOT): their branches in the chains of SetComfTemp,
     CountHours_<zone> and SetVST, and their subprograms SetAST_CS<n>_<chunk> (all their lines). The lines of the other
     programs, and of the other comfort standards, do not change.
 
     :param name: The name of the program (or of the subprogram whose lines they are).
     :param lines: Its lines.
-    :param enabled: True for the outdoor metric of the weather file, False for that of the definition.
+    :param enabled: True for the outdoor metric of the weather file, False for RMOT.
     :param comfort_standards: Some comfort standards of :data:`WEATHER_FILE_METRICS`, or None for all of them.
     """
-    from accim.sim.standards import definition_of
-
     lines = list(lines)
     upper_name = str(name).upper()
+    native = metric_variable('rmot')
     numbers = WEATHER_FILE_METRICS if comfort_standards is None else [
         number for number in comfort_standards if number in WEATHER_FILE_METRICS]
     for number in numbers:
-        native = metric_variable(definition_of(number).outdoor_metric)
-        weather = metric_variable(WEATHER_FILE_METRICS[number])
+        weather = metric_variable(WEATHER_FILE_METRICS[number][0])
         old, new = (native, weather) if enabled else (weather, native)
         word = re.compile(rf'\b{old}\b')
         if upper_name.startswith(f'{_SUBPROGRAM_PREFIX}{number}_'):

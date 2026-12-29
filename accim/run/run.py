@@ -117,6 +117,24 @@ def _check_version(energyplus_version: Optional[str]) -> str:
     return version
 
 
+def _check_version_of_idfs(idfnames: Sequence[str], energyplus_version: str) -> None:
+    """Check that the IDFs are of the EnergyPlus version given: each one is simulated with the version of its
+    ``Version`` object, and with the IDD of another one eppy would take the fields of its objects for others.
+
+    :raises ValueError: If some are of another version.
+    """
+    others = {}
+    for name in idfnames:
+        version = read_idf_version(name)
+        if version != energyplus_version:
+            others.setdefault(version, []).append(name)
+    if others:
+        listed = '; '.join(f'EnergyPlus {version}: {names}' for version, names in sorted(others.items()))
+        raise ValueError(f"energyplus_version={energyplus_version!r}, but the Version objects of these IDFs are of "
+                         f"other versions ({listed}). Give energyplus_version='auto', with which each IDF is simulated "
+                         f"with its own version, or update them with the IDFVersionUpdater of EnergyPlus.")
+
+
 def _idf_names(only_accim_idfs: Optional[bool]) -> List[str]:
     if only_accim_idfs is None:
         only_accim_idfs = True
@@ -162,7 +180,9 @@ def run_ep(
         ``if __name__ == '__main__':``, unless ``processes`` is 0 (see
         :func:`accim.sim.energyplus_api.run_simulations`).
     :param energyplus_version: The EnergyPlus version of the IDFs, from '9.1' to '26.2', or 'auto' to read it
-        from the IDFs; None is 'auto'. With ``backend='api'``, the version of each IDF is used.
+        from the IDFs; None is 'auto'. With ``backend='ems'``, an IDF of another version than the one given is an error
+        (since accim 1.2.0; before, it was read with the IDD of the version given and simulated with its own). With
+        ``backend='api'``, the version of each IDF is used.
     :param backend: 'ems' to run the EMS programs with the EMS of EnergyPlus, or 'api' to run them in Python through
         the API of EnergyPlus (EnergyPlus 24.2 or later), with the same results.
     :param hooks: With ``backend='api'`` (since accim 1.2.0), functions called at each calling point of each simulation,
@@ -193,9 +213,9 @@ def run_ep(
     :raises RuntimeError: With ``backend='ems'``, if a simulation fails: when all the others have ended, with the
         names of those that failed and the end of their .err files. With both backends, if ``confirm`` is None and
         there is no console to answer, or if the call is made while a process of a simulation imports the script.
-    :raises ValueError: If ``energyplus_version`` is not one of those above; or with ``backend='ems'``, if a model of
-        the folder is prepared for the setpoints of a hook of the backend of the API
-        (:func:`accim.sim.comfort_hooks.apply_athb_setpoints`, ``apply_pmv_hook_setpoints``,
+    :raises ValueError: If ``energyplus_version`` is not one of those above; or with ``backend='ems'``, if an IDF is
+        of another version than the one given, or if a model of the folder is prepared for the setpoints of a hook of
+        the backend of the API (:func:`accim.sim.comfort_hooks.apply_athb_setpoints`, ``apply_pmv_hook_setpoints``,
         ``apply_set_setpoints`` or ``apply_sun2026_setpoints``: it has the programs ``ApplyHookSetpoints_<zone>``):
         the EMS backend would run it without the hook, with the setpoints of the comfort standard of its zones and the
         outputs of the hook at 0 (since accim 1.2.0; finding A4 of the self-audit of 2026-11-11). With
@@ -269,6 +289,7 @@ def run_ep(
     if energyplus_version == 'auto':
         iddfile = get_iddfile_from_idfs(idfnames) if idfnames else None
     else:
+        _check_version_of_idfs(idfnames, energyplus_version)
         iddfile = idd_path(energyplus_version)
     if not _confirm(confirm, len(pairs)):
         return None

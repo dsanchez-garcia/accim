@@ -14,11 +14,12 @@ import math
 import os
 import re
 import warnings
-from typing import Any, Dict, Iterable, List, Mapping, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 from accim.constants import APMV_ADAPTIVE_COEFFICIENTS, EN16798_TABLE_B2, SUPPORTED_ENERGYPLUS_VERSIONS
-from accim.sim.arguments import (DEPRECATED_ARGUMENT_NAMES, MIXED_MODE_SCRIPT_TYPES, OUTPUT_FREQUENCIES,
-                                 REGIME_CONDITIONS, SUPPLY_AIR_TEMP_INPUT_METHODS)
+from accim.sim.arguments import (DEPRECATED_ARGUMENT_NAMES, MIXED_MODE_SCRIPT_TYPES, OPENING_FACTOR_ARGUMENTS,
+                                 OUTPUT_FREQUENCIES, REGIME_CONDITIONS, SUPPLY_AIR_TEMP_INPUT_METHODS,
+                                 check_opening_factor, check_outdoor_limits)
 from accim.sim.ems.inputs import ZONE_ARGUMENTS, check_zone_arguments
 from accim.sim.standards import COMFORT_STANDARDS, HOOK_COMFORT_STANDARDS
 
@@ -70,6 +71,7 @@ __all__ = [
     'PMV_INDEX_PARAMETERS',
     'PMV_INPUT_FIELDS',
     'PMV_MIXED_MODE_FIELDS',
+    'PMV_VENTILATION_CONTROLS',
     'PREDEFINED_MODEL_PARAMETERS',
     'RENAME_EPWS_DEFAULTS',
     'RUN_DEFAULTS',
@@ -89,6 +91,7 @@ __all__ = [
     'TABLE_FREQUENCIES',
     'TABLE_TYPES',
     'VENTILATION_CONTROLS',
+    'VENTILATION_NOTE',
     'VRF_AVAILABILITY',
     'ZONE_ARGUMENTS',
     'ZONE_FIELDS',
@@ -145,6 +148,7 @@ __all__ = [
     'weather_file_standards',
     'zone_arguments',
     'zone_arguments_problems',
+    'zone_standards',
     'zone_field_choices',
     'zone_row_text',
 ]
@@ -164,7 +168,7 @@ OUTPUT_TYPES = ('standard', 'simplified', 'detailed')
 SETPOINT_TYPES = {'temperature': 'Adaptive setpoint temperatures', 'pmv': 'PMV-based setpoints (Fanger)'}
 ENERGYPLUS_VERSIONS = ('auto',) + tuple(SUPPORTED_ENERGYPLUS_VERSIONS)
 HVAC_MODES = {0: 'Full air-conditioning', 1: 'Natural ventilation only', 2: 'Mixed mode'}
-#: The values of ventilation_control, with their descriptions.
+#: The values of ventilation_control, with their descriptions, which are those of HVAC mode 2.
 VENTILATION_CONTROLS = {
     0: 'Above the comfort temperature; windows fully open',
     1: 'Above the lower comfort limit; windows fully open',
@@ -172,6 +176,11 @@ VENTILATION_CONTROLS = {
     3: 'Above the lower comfort limit; opening factor',
     4: 'Above the comfort temperature; automatic opening',
 }
+#: What they do with natural ventilation (HVAC mode 1), and the comfort temperature of the static setpoints.
+VENTILATION_NOTE = ('With natural ventilation only (HVAC mode 1): 0, above the comfort temperature, and 1, above the '
+                    'upper comfort limit, both with the opening factor. With static setpoints, and out of the limits '
+                    'of the adaptive ones, the comfort temperature is the middle of the heating and cooling '
+                    'setpoints.')
 BACKENDS = {'ems': 'Energy Management System of EnergyPlus', 'api': 'Python API of EnergyPlus (24.2 or later)'}
 #: The arguments of the custom comfort model (comfort_standard 99): argument -> (label, default). The defaults are
 #: those of ASHRAE 55 with 80 % acceptability, as in the parametric module.
@@ -400,6 +409,9 @@ PMV_MIXED_MODE_FIELDS = {
     'opening_factor_min_temp_diff': ('Opening factor: minimum temperature difference (K)', '1'),
     'min_opening_factor': ('Opening factor above the maximum difference (0 to 1)', '0.25'),
 }
+#: How much the windows of that mixed mode open (accim.sim.pmv_mixed_mode.VENTILATION_CONTROLS): ventilation_control ->
+#: its label, that of the ACCIS
+PMV_VENTILATION_CONTROLS = {control: VENTILATION_CONTROLS[control] for control in (2, 4)}
 #: The initial values of the form of the PMV-based setpoints (the defaults of apply_apmv_setpoints and
 #: apply_epmv_setpoints; the inputs of the PMV, empty, keep those of the model).
 APMV_DEFAULTS = {
@@ -432,6 +444,7 @@ APMV_DEFAULTS = {
     # Mixed mode, whose box is not checked, with the defaults of its fields
     'mixed_mode': False,
     'mixed_mode_control': 'default',
+    'ventilation_control': '2',
     **{name: default for name, (_, default) in PMV_MIXED_MODE_FIELDS.items()},
 }
 #: The setpoints that a hook of the backend of the Python API of EnergyPlus calculates in each timestep
@@ -627,6 +640,11 @@ PARAMETRIC_HOOK_SETPOINTS = {'set setpoints': 'set', 'sun2026 setpoints': 'sun20
 #: The parameters of those types that take some values only, which are options and never a range: parameter -> the
 #: attributes of accim.sim.comfort_hooks with its values (the half-width of the band of TSV of comfort standard 24)
 _OPTIONS_ONLY_PARAMETERS = {'tsv_limit': ('SUN2026_TSV_LIMIT', 'SUN2026_EXTRAPOLATED_TSV_LIMITS')}
+#: The parameters whose values are whole numbers, which a comma without a blank separates ('80,90'), besides those that
+#: are codes (:func:`_options`)
+_WHOLE_NUMBER_PARAMETERS = ('comfort_standard', 'category', 'comfort_mode', 'setpoint_accuracy',
+                            'cooling_season_start', 'cooling_season_end', 'custom_days', 'activity_level',
+                            'activity_level_heating_season', 'activity_level_cooling_season')
 #: The pairs of setpoints of those types, (heating, cooling): the heating one must be lower than the cooling one in
 #: each simulation of a study
 _SETPOINT_PAIR_PARAMETERS = (('set_heating_setpoint', 'set_cooling_setpoint'),
@@ -659,6 +677,8 @@ _SEPARATORS = re.compile(r'[\s,;]+')
 _DAY_ARGUMENTS = ('cooling_season_start', 'cooling_season_end')
 #: The arguments of a zone that are True or False
 _BOOLEAN_ARGUMENTS = ('hvac_off_with_windows_open',)
+#: The arguments of a zone whose values are names, besides custom_outdoor_metric (:func:`_codes`)
+_NAMED_ARGUMENTS = ('drift_mode', 'mixed_mode_control')
 
 
 class FormError(ValueError):
@@ -700,6 +720,41 @@ def parse_numbers(text: Any, name: str, integers: bool = False) -> List[Number]:
     if integers and not all(isinstance(number, int) for number in numbers):
         raise FormError(f'{name}: enter whole numbers.')
     return numbers
+
+
+def _check_decimal_comma(text: Any, name: str, decimals: Optional[Iterable[Number]] = None) -> None:
+    """Refuse two whole numbers joined by a comma without a blank that can be one number with a decimal comma: a list
+    of numbers would read '0,5' as 0 and 5.
+
+    :param decimals: The numbers with decimals that the field takes; None if it takes any.
+    :raises FormError: If the text has them.
+    """
+    for token in re.split(r'[\s;]+', str(text)):
+        match = re.fullmatch(r'([+-]?\d+),(\d+)', token.strip(','))
+        if match and (decimals is None or float('.'.join(match.groups())) in decimals):
+            first, second = match.groups()
+            raise FormError(f'{name}: {match.group()} can be one number or two: write {first}.{second}, with a point, '
+                            f'or {first} {second}, with a blank.')
+
+
+def _list_of(form: Mapping[str, Any], name: str, decimals: Optional[Iterable[Number]] = None) -> List[Number]:
+    """The numbers of a field of the form of AddAccis with a list of them, once each: a number given twice would count
+    the same output IDFs twice.
+
+    :param decimals: That of :func:`_check_decimal_comma`.
+    """
+    text = form.get(name, '')
+    _check_decimal_comma(text, name, decimals)
+    return list(dict.fromkeys(parse_numbers(text, name)))
+
+
+def _comfort_values(form: Mapping[str, Any], name: str, comfort_standard: Iterable[int]) -> List[Number]:
+    """The categories or the comfort modes of the form (``name`` is 'category' or 'comfort_mode'). '1,3' is 1 and 3,
+    unless 1.3 is one of those of the comfort standards selected."""
+    attribute = 'categories' if name == 'category' else 'comfort_modes'
+    decimals = [value for number in comfort_standard if number in COMFORT_STANDARDS
+                for value in getattr(COMFORT_STANDARDS[number], attribute) if value != int(value)]
+    return _list_of(form, name, decimals)
 
 
 def comfort_standard_choices(hook_standards: bool = True) -> List[Tuple[int, str]]:
@@ -799,8 +854,8 @@ def _folder(form: Mapping[str, Any], what: str) -> str:
 
 def _pairs(text: Any, label: str, allowed: Iterable[str], what: str) -> Dict[str, Any]:
     """The arguments of a text of pairs ``name=value`` separated by commas, semicolons or new lines, one value each
-    (the dates of the cooling season can be 'dd/mm', and the arguments of :data:`_BOOLEAN_ARGUMENTS` are True or
-    False).
+    (the dates of the cooling season can be 'dd/mm', the arguments of :data:`_BOOLEAN_ARGUMENTS` are True or False, and
+    those of :data:`_NAMED_ARGUMENTS`, names).
 
     :param label: The name of the field, for the messages.
     :param allowed: The names of the arguments that the text can have.
@@ -829,6 +884,8 @@ def _pairs(text: Any, label: str, allowed: Iterable[str], what: str) -> Dict[str
             arguments[name] = _boolean_value(value, f'{label}: {name}')
         elif name == 'custom_outdoor_metric':
             arguments[name] = _metric_value(value, f'{label}: {name}')
+        elif name in _NAMED_ARGUMENTS:
+            arguments[name] = _named_value(value, name, f'{label}: {name}')
         else:
             arguments[name] = _number(value, f'{label}: {name}')
     if not arguments:
@@ -854,6 +911,30 @@ def _metric_value(text: Any, label: str) -> str:
     if text.isdigit() and int(text) < len(names):
         return names[int(text)]
     raise FormError(f'{label}: {text!r} is not an outdoor metric of the custom model ({", ".join(names)}).')
+
+
+def _codes(name: str) -> Dict[str, int]:
+    """The values of an argument that are names, with their codes in the EMS, which the parametric module takes (none
+    if its values are numbers)."""
+    from accim.sim.ems.drift_limiter import DRIFT_MODES
+    from accim.sim.ems.mixed_mode_control import CONTROLS
+    from accim.sim.ems.outdoor_metric import OUTDOOR_METRICS
+
+    return dict({'custom_outdoor_metric': OUTDOOR_METRICS, 'drift_mode': DRIFT_MODES,
+                 'mixed_mode_control': CONTROLS}.get(name, {}))
+
+
+def _named_value(text: Any, name: str, label: str) -> str:
+    """The name of a value of an argument of :data:`_NAMED_ARGUMENTS` ('rate', 'rule'...), from its name (in any case)
+    or its code in the EMS."""
+    codes = _codes(name)
+    text = str(text).strip()
+    if text.lower() in codes:
+        return text.lower()
+    names = [value for value, code in codes.items() if str(code) == text]
+    if not names:
+        raise FormError(f'{label}: {text!r} is not one of its values ({", ".join(codes)}).')
+    return names[0]
 
 
 def current_names(values: Mapping[str, Any]) -> Dict[str, Any]:
@@ -883,8 +964,9 @@ def _field_value(text: Any) -> str:
 def parse_zone_arguments(text: Any, zone: str = '') -> Dict[str, Any]:
     """The arguments of a zone, from a text such as ``'comfort_standard=2, category=80, hvac_mode=0'``: pairs
     ``name=value`` separated by commas, semicolons or new lines, with the arguments of
-    :func:`accim.sim.accis.modify_accis` (one value each; the dates of the cooling season can be 'dd/mm', and
-    ``hvac_off_with_windows_open`` is True or False).
+    :func:`accim.sim.accis.modify_accis` (one value each; the dates of the cooling season can be 'dd/mm',
+    ``hvac_off_with_windows_open`` is True or False, and ``custom_outdoor_metric``, ``drift_mode`` and
+    ``mixed_mode_control`` are names, such as 'rmot', 'rate' and 'rule').
 
     :raises FormError: If an argument is not one of a zone, is repeated, or its value is not valid.
     """
@@ -1062,7 +1144,7 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         setpoint_type=setpoint_type,
         add_building_averages=bool(form.get('add_building_averages')),
         debug_ems=bool(form.get('debug_ems')),
-        name_suffix=str(form.get('name_suffix', '')).strip(),
+        name_suffix=_name_suffix(form),
         confirm=True,
         verbose=True,
     )
@@ -1078,21 +1160,24 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         raise FormError('comfort_standard: select at least one comfort standard.')
     arguments.update(
         comfort_standard=comfort_standard,
-        category=parse_numbers(form.get('category', ''), 'category'),
-        comfort_mode=parse_numbers(form.get('comfort_mode', ''), 'comfort_mode'),
+        **{name: _comfort_values(form, name, comfort_standard) for name in ('category', 'comfort_mode')},
         **{name: parse_number(form.get(name, ADD_ACCIS_DEFAULTS[name]), name)
            for name in ('category_cooling_offset', 'category_heating_offset')},
         setpoint_accuracy=_positive(form, 'setpoint_accuracy'),
         cooling_season_start=_day(form, 'cooling_season_start'),
         cooling_season_end=_day(form, 'cooling_season_end'),
     )
-    if 99 in comfort_standard:
+    zones = zone_arguments(form.get('zone_arguments') or [])
+    # The zones with a comfort standard of their own take from the arguments of the call those that they do not give:
+    # without them, AddAccis would write 0 in all the coefficients of the custom model of a zone
+    standards = [*comfort_standard, *zone_standards(zones)]
+    if 99 in standards:
         arguments.update({name: parse_number(form.get(name, ''), name) for name in CUSTOM_MODEL_FIELDS})
         arguments.update(custom_outdoor_metric_arguments(form))
         arguments.update(custom_regime_arguments(form, script_type))
-    elif weather_file_standards(comfort_standard):
-        # The outdoor metric of the comfort standards defined by their data that the EMS calculates begins with it,
-        # and JPN Aqilah 2025 uses the running mean of EN 16798-1 with it
+    elif weather_file_standards(standards):
+        # The outdoor metric of the comfort standards that the EMS calculates begins with it, and JPN Rijal and JPN
+        # Aqilah 2025 use the running mean of EN 16798-1 with it
         arguments.update(weather_file_arguments(form))
     if script_type in MIXED_MODE_SCRIPT_TYPES:
         hvac_mode = sorted(int(mode) for mode in form.get('hvac_mode') or [])
@@ -1104,11 +1189,11 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         arguments.update(
             hvac_mode=hvac_mode,
             ventilation_control=ventilation_control,
-            **{name: parse_numbers(form.get(name, ''), name)
+            **{name: _list_of(form, name)
                for name in ('ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed')},
-            **{name: parse_number(form.get(name, ''), name)
-               for name in ('opening_factor_max_temp_diff', 'opening_factor_min_temp_diff', 'min_opening_factor')},
+            **{name: parse_number(form.get(name, ''), name) for name in OPENING_FACTOR_ARGUMENTS},
         )
+        _check_windows(arguments, zones)
         arguments.update(mixed_mode_control_arguments(form))
         if form.get('hvac_off_with_windows_open') and 'mixed_mode_control' not in arguments:
             # ('rule' has it always)
@@ -1123,7 +1208,7 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     if arguments['setpoint_tolerance_step'] <= 0:
         raise FormError('setpoint_tolerance_step: enter a number greater than 0.')
     arguments.update(setpoint_limit_arguments(form))
-    arguments.update(drift_arguments(form))
+    arguments.update(drift_arguments(form, zones))
     if form.get('report_long_term_discomfort'):
         if setpoint_type != 'temperature':
             raise FormError('report_long_term_discomfort: the long-term discomfort needs the adaptive setpoint '
@@ -1142,7 +1227,6 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     # (before the zones are checked: the offset decides whether its comfort mode 2 gives output IDFs)
     if setpoint_type == 'temperature' and set(comfort_standard) & set(SUN2026_STANDARDS):
         arguments.update(sun2026_arguments(form))
-    zones = zone_arguments(form.get('zone_arguments') or [])
     if zones:
         if setpoint_type != 'temperature':
             raise FormError('zone_arguments: the arguments of each zone need the adaptive setpoint temperatures '
@@ -1155,13 +1239,45 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
                             'mode and ventilation control of mixed mode only with vrf_mm and ex_mm):\n'
                             + '\n'.join(problems))
     # The static setpoints of JPN Aqilah 2025 and of INT Sun2026 SET, if an output IDF or a zone has one of them
-    if setpoint_type == 'temperature' and (
-            set(comfort_standard) & set(STATIC_SETPOINT_STANDARDS)
-            or any(values.get('comfort_standard') in STATIC_SETPOINT_STANDARDS for values in zones.values())):
+    if setpoint_type == 'temperature' and set(standards) & set(STATIC_SETPOINT_STANDARDS):
         arguments.update(static_setpoint_arguments(form))
     if script_type.startswith('ex'):
         arguments.update(existing_hvac_arguments(form))
     return arguments
+
+
+def zone_standards(zones: Mapping[str, Mapping[str, Any]]) -> List[int]:
+    """The comfort standards that some zones have of their own (those of :func:`zone_arguments`)."""
+    return [values['comfort_standard'] for values in zones.values() if 'comfort_standard' in values]
+
+
+def _name_suffix(form: Mapping[str, Any]) -> str:
+    """The suffix of the names of the output IDFs.
+
+    :raises FormError: If the names cannot have it (:func:`accim.sim.generation.check_name_suffix`).
+    """
+    from accim.sim.generation import check_name_suffix
+
+    try:
+        return check_name_suffix(str(form.get('name_suffix', '')).strip())
+    except ValueError as error:
+        raise FormError(str(error)) from None
+
+
+def _check_windows(arguments: Mapping[str, Any], zones: Mapping[str, Mapping[str, Any]]) -> None:
+    """Check the opening factor of the windows and the limits of the outdoor air of mixed mode of the output IDFs and of
+    the zones with their own arguments, which AddAccis checks once it has prepared the models.
+
+    :raises FormError: If they are not valid (:func:`accim.sim.arguments.check_opening_factor` and
+        :func:`accim.sim.arguments.check_outdoor_limits`).
+    """
+    try:
+        check_opening_factor(arguments)
+        for zone, values in zones.items():
+            check_opening_factor({**arguments, **values}, zone)
+            check_outdoor_limits(values, zone)
+    except ValueError as error:
+        raise FormError(str(error)) from None
 
 
 def _positive(form: Mapping[str, Any], name: str) -> Number:
@@ -1208,8 +1324,8 @@ def weather_file_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     epw = str(form.get('epw') or '').strip()
     if not epw:
         return {}
-    if not os.path.isabs(epw) and form.get('folder'):
-        epw = os.path.join(str(form['folder']), epw)
+    # Absolute, since AddAccis runs in the folder of the form, which can be relative too
+    epw = os.path.abspath(os.path.join(str(form.get('folder') or ''), epw))
     if not os.path.isfile(epw):
         raise FormError(f'epw: {epw} is not a file (the weather file of the simulations).')
     return {'epw': epw}
@@ -1217,8 +1333,9 @@ def weather_file_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
 
 def registered_metric_standards(standards: Iterable[Any]) -> List[int]:
     """The comfort standards among some whose outdoor metric the EMS calculates (as that of the custom model): those
-    defined by their data (:mod:`accim.sim.standards`) with such a metric, and IND IMAC R 7DRM (9), with the mean of
-    the 7 previous days. The weather file of the simulations (``epw``) begins it."""
+    defined by their data (:mod:`accim.sim.standards`) with such a metric, and the built-in ones of
+    :data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS` (IND IMAC R 7DRM, 9, for instance, with the mean of the 7
+    previous days). The weather file of the simulations (``epw``) begins it."""
     from accim.sim.ems.standard_lines import outdoor_metric_standards
 
     found = outdoor_metric_standards()
@@ -1227,8 +1344,9 @@ def registered_metric_standards(standards: Iterable[Any]) -> List[int]:
 
 def weather_file_standards(standards: Iterable[Any]) -> List[int]:
     """The comfort standards among some whose outdoor metric the weather file of the simulations (``epw``) begins:
-    those of :func:`registered_metric_standards`, and JPN Aqilah 2025 (23), whose running mean is then that of EN
-    16798-1 with α = 0.8 that the EMS calculates (:data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`)."""
+    those of :func:`registered_metric_standards`, and JPN Rijal and JPN Aqilah 2025 (3 and 23), whose running mean is
+    then that of EN 16798-1 with α = 0.8 that the EMS calculates
+    (:data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`)."""
     from accim.sim.ems.standard_lines import WEATHER_FILE_METRICS
 
     standards = list(standards)
@@ -1394,6 +1512,7 @@ def setpoint_limit_arguments(form: Mapping[str, Any], hours_below: bool = True) 
         raise FormError(str(error)) from None
     text = _field_text(form, 'report_hours_below')
     if hours_below and text:
+        _check_decimal_comma(text, 'report_hours_below')
         temperatures = parse_numbers(text, 'report_hours_below')
         try:
             arguments['report_hours_below'] = check_hours_below(temperatures)
@@ -1402,22 +1521,26 @@ def setpoint_limit_arguments(form: Mapping[str, Any], hours_below: bool = True) 
     return arguments
 
 
-def drift_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
+def drift_arguments(form: Mapping[str, Any],
+                    zones: Optional[Mapping[str, Mapping[str, Any]]] = None) -> Dict[str, Any]:
     """The arguments of the limiter of the drift of the setpoints of :class:`accim.sim.accis.AddAccis`
     (:mod:`accim.sim.ems.drift_limiter`) from the values of its form: none if ``drift_mode`` is empty; otherwise
     ``drift_mode`` and the numbers of the other fields (``initial_T_rm_in`` only if it is not empty).
 
+    :param zones: The zones with their own arguments: if one has ``drift_mode``, the numbers of the form are given
+        without it too, since the zone takes from them those that it does not give.
     :raises FormError: If a value is not valid, or the limiter is given with the PMV-based setpoints (setpoint_type
         'pmv'), whose setpoints are not temperatures.
     """
     from accim.sim.ems.drift_limiter import check_drift_arguments
 
     mode = str(form.get('drift_mode', ADD_ACCIS_DEFAULTS['drift_mode']) or '').strip().lower()
-    if not mode:
+    temperature = form.get('setpoint_type', ADD_ACCIS_DEFAULTS['setpoint_type']) == 'temperature'
+    if not mode and not (temperature and any('drift_mode' in values for values in (zones or {}).values())):
         return {}
-    if form.get('setpoint_type', ADD_ACCIS_DEFAULTS['setpoint_type']) != 'temperature':
+    if not temperature:
         raise FormError('drift_mode: the PMV-based setpoints have no limiter of the drift (leave this field empty).')
-    arguments: Dict[str, Any] = {'drift_mode': mode}
+    arguments: Dict[str, Any] = {'drift_mode': mode} if mode else {}
     for name in ('max_drift_rate', 'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in'):
         text = _field_text(form, name)
         if text:
@@ -1493,6 +1616,7 @@ def check_output_idfs(arguments: Mapping[str, Any]) -> int:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             check_combinations(generation, combinations, arguments['setpoint_type'])
+            _check_tolerances(arguments, generation)
     except ValueError as error:
         reason = str(error)
         if combinations:
@@ -1502,6 +1626,27 @@ def check_output_idfs(arguments: Mapping[str, Any]) -> int:
     if set(arguments['comfort_standard']) & set(SUN2026_STANDARDS) and arguments.get('set_offset') is None:
         reason += ' Comfort mode 2 of INT Sun2026 SET also needs its offset from the neutral SET (set_offset).'
     raise FormError(reason)
+
+
+def _check_tolerances(arguments: Mapping[str, Any], generation) -> None:
+    """Check the width of the window of the limiter of the drift, and the minimum and the maximum of the setpoints,
+    with the largest tolerance of the output IDFs, and those of the zones with their own arguments, as AddAccis does
+    once it has prepared the models.
+
+    :raises ValueError: If the setpoints of the thermostats would cross.
+    """
+    from accim.sim.ems.drift_limiter import DEFAULTS, check_window_width
+    from accim.sim.ems.setpoint_limits import check_setpoint_limits
+
+    largest = max((abs(value) for value in generation.tolerances()), default=0.0)
+    for zone, own in {'': {}, **(arguments.get('zone_arguments') or {})}.items():
+        # (an empty field of the limiter is its default)
+        values = {'setpoint_tolerance': largest, **DEFAULTS, **arguments, **own}
+        tolerance = values['setpoint_tolerance']
+        if values.get('drift_mode') == 'window':
+            check_window_width(values.get('delta_heat'), values.get('delta_cool'), tolerance, where=zone)
+        check_setpoint_limits(values.get('heating_setpoint_minimum'), values.get('cooling_setpoint_maximum'),
+                              where=zone, setpoint_tolerance=tolerance)
 
 
 def zone_arguments_problems(arguments: Mapping[str, Any]) -> List[str]:
@@ -1573,9 +1718,10 @@ def setpoint_ems_code_calls(form: Mapping[str, Any]) -> List[Tuple[str, Dict[str
     standards = [int(number) for number in form.get('comfort_standard') or []]
     if not standards:
         raise FormError('comfort_standard: select at least one comfort standard.')
-    categories = parse_numbers(form.get('category', ''), 'category')
-    comfort_modes = parse_numbers(form.get('comfort_mode', ''), 'comfort_mode')
+    categories = _comfort_values(form, 'category', standards)
+    comfort_modes = _comfort_values(form, 'comfort_mode', standards)
     zones = zone_arguments(form.get('zone_arguments') or [])
+    all_standards = [*standards, *zone_standards(zones)]
     common: Dict[str, Any] = dict(
         setpoint_tolerance=parse_number(form.get('setpoint_tolerance_start', ''), 'setpoint_tolerance_start'),
         setpoint_accuracy=_positive(form, 'setpoint_accuracy'),
@@ -1586,8 +1732,8 @@ def setpoint_ems_code_calls(form: Mapping[str, Any]) -> List[Tuple[str, Dict[str
     )
     # The minimum and maximum of the setpoints, and the limiter of their drift, if they are given
     common.update(setpoint_limit_arguments(form, hours_below=False))
-    common.update(drift_arguments(form))
-    if 99 in standards or any(values.get('comfort_standard') == 99 for values in zones.values()):
+    common.update(drift_arguments(form, zones))
+    if 99 in all_standards:
         common.update({name: parse_number(form.get(name, ''), name) for name in CUSTOM_MODEL_FIELDS})
         # With the weather file, the code of the outdoor metric begins with its values on 1 January
         common.update(custom_outdoor_metric_arguments(form))
@@ -1596,12 +1742,12 @@ def setpoint_ems_code_calls(form: Mapping[str, Any]) -> List[Tuple[str, Dict[str
         regimes = custom_regime_arguments(form, script_type)
         if regimes:
             common.update(regimes, script_type=script_type)
-    elif weather_file_standards(standards + [values.get('comfort_standard') for values in zones.values()]):
-        # The outdoor metric of the comfort standards defined by their data that the EMS calculates, and that of JPN
-        # Aqilah 2025 with the weather file
+    elif weather_file_standards(all_standards):
+        # The outdoor metric of the comfort standards that the EMS calculates, and that of JPN Rijal and JPN Aqilah
+        # 2025 with the weather file
         common.update(weather_file_arguments(form))
     # The static setpoints of JPN Aqilah 2025 and of INT Sun2026 SET
-    if set(standards + [values.get('comfort_standard') for values in zones.values()]) & set(STATIC_SETPOINT_STANDARDS):
+    if set(all_standards) & set(STATIC_SETPOINT_STANDARDS):
         common.update(static_setpoint_arguments(form))
 
     def call(title: str, number: int, category, comfort_mode, extra: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
@@ -1610,12 +1756,14 @@ def setpoint_ems_code_calls(form: Mapping[str, Any]) -> List[Tuple[str, Dict[str
             category = comfort_mode = None
         kwargs = dict(common, comfort_standard=number, category=category, comfort_mode=comfort_mode, **extra)
         if number != 99:
-            # The weather file also begins the outdoor metric of the comfort standards defined by their data, and
-            # that of JPN Aqilah 2025
+            # The weather file also begins the outdoor metric of the comfort standards that have one
             kept = ('epw',) if weather_file_standards([number]) else ()
             for name in _CUSTOM_EMS_CODE_ARGUMENTS:
                 if name not in kept:
                     kwargs.pop(name, None)
+        if 'drift_mode' not in kwargs:
+            for name in DRIFT_FIELDS:
+                kwargs.pop(name, None)
         described = ', '.join(f'{name.replace("_", " ")} {"(all)" if kwargs[name] is None else kwargs[name]}'
                               for name in ('category', 'comfort_mode'))
         return f'{title}: {described}', kwargs
@@ -1799,9 +1947,9 @@ def pmv_mixed_mode_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     """The arguments of the mixed mode of the PMV-based setpoints (:mod:`accim.sim.pmv_mixed_mode`), which the
     functions of the three indices take (:data:`PMV_INDEX_FUNCTIONS`), from the values of their form: none if the box
     ``mixed_mode`` is not checked, whatever its other fields say, so that the function is called as before it had
-    mixed mode; otherwise ``mixed_mode=True``, ``mixed_mode_control`` if it is not 'default', and the numbers of the
-    fields of the windows (:data:`PMV_MIXED_MODE_FIELDS`). A field that the form does not have takes its default of
-    :data:`APMV_DEFAULTS`.
+    mixed mode; otherwise ``mixed_mode=True``, ``mixed_mode_control`` if it is not 'default', ``ventilation_control`` if
+    it is not 2, and the numbers of the fields of the windows (:data:`PMV_MIXED_MODE_FIELDS`). A field that the form
+    does not have takes its default of :data:`APMV_DEFAULTS`.
 
     :raises FormError: If a value is not valid (:func:`accim.sim.pmv_mixed_mode.check_arguments`).
     """
@@ -1817,6 +1965,8 @@ def pmv_mixed_mode_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     arguments: Dict[str, Any] = {'mixed_mode': True}
     if text('mixed_mode_control') not in ('', 'default'):
         arguments['mixed_mode_control'] = text('mixed_mode_control')
+    if text('ventilation_control') not in ('', '2'):
+        arguments['ventilation_control'] = parse_number(text('ventilation_control'), 'ventilation_control')
     arguments.update({name: parse_number(text(name), name) for name in PMV_MIXED_MODE_FIELDS})
     try:
         check_arguments(arguments)
@@ -2205,21 +2355,37 @@ def figure_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
 
 def parse_parameter_values(text: Any, name: str) -> Union[List[Number], Tuple[Number, Number]]:
     """The values of a parameter of the parametric study: options separated by commas or spaces ('1, 2, 3' gives
-    the list [1, 2, 3]), or a range 'minimum to maximum' ('0.2 to 0.6' gives the tuple (0.2, 0.6)).
+    the list [1, 2, 3]), or a range 'minimum to maximum' ('0.2 to 0.6' gives the tuple (0.2, 0.6)). The values that are
+    names in AddAccis ('rule', 'rate', 'rmot', 'True'...) can be given by them or by their codes, which are what the
+    parametric module takes: 'default, rule' of mixed_mode_control gives [0, 1].
 
     :raises FormError: If the values are not numbers, or the range is not increasing.
     """
     text = str(text).strip()
+    for value, code in _parameter_codes(name).items():
+        text = re.sub(rf'(?<!\w){value}(?!\w)', str(code), text, flags=re.IGNORECASE)
     match = re.fullmatch(r'(\S+)\s+to\s+(\S+)', text, flags=re.IGNORECASE)
     if match:
         low, high = _number(match.group(1), name), _number(match.group(2), name)
         if low >= high:
             raise FormError(f'{name}: the range {text!r} must go from a lower to a higher value.')
         return low, high
+    if name not in _WHOLE_NUMBER_PARAMETERS:
+        _check_decimal_comma(text, name, [value for value in _options(name) if value != int(value)]
+                             if _options(name) else None)
     values = parse_numbers(text, name)
     if len(set(values)) != len(values):
         raise FormError(f'{name}: an option is repeated.')
     return values
+
+
+def _parameter_codes(name: str) -> Dict[str, int]:
+    """The values of a parameter of the parametric study that are names in AddAccis, with the codes that the parametric
+    module takes (none if its values are numbers)."""
+    if name in _BOOLEAN_ARGUMENTS:
+        return {'False': 0, 'True': 1}
+    # (a study can also take the limiter of the drift away, which AddAccis has not without drift_mode)
+    return {'none': 0, **_codes(name)} if name == 'drift_mode' else _codes(name)
 
 
 def _options_only_values(name: str) -> List[Number]:
@@ -2233,9 +2399,22 @@ def _options_only_values(name: str) -> List[Number]:
     return values
 
 
+def _options(name: str) -> Dict[Number, str]:
+    """The values of a parameter that takes some only, which are options and never a range, with their names, if they
+    have one: those of :data:`_OPTIONS_ONLY_PARAMETERS`, the HVAC modes, the ventilation controls and the codes of
+    :func:`_parameter_codes`. Empty for the other parameters."""
+    if name in _OPTIONS_ONLY_PARAMETERS:
+        return dict.fromkeys(_options_only_values(name), '')
+    if name == 'hvac_mode':
+        return dict(HVAC_MODES)
+    if name == 'ventilation_control':
+        return dict.fromkeys(VENTILATION_CONTROLS, '')
+    return {code: value for value, code in _parameter_codes(name).items()}
+
+
 def _options_text(name: str) -> str:
-    """Those values, as the messages of the form say them ('0.5, 0.7 and 1.0')."""
-    values = [str(value) for value in _options_only_values(name)]
+    """Those values, as the messages of the form say them ('0.5, 0.7 and 1.0', '0 (default) and 1 (rule)')."""
+    values = [f'{value} ({label})' if label else str(value) for value, label in _options(name).items()]
     return f'{", ".join(values[:-1])} and {values[-1]}'
 
 
@@ -2279,6 +2458,13 @@ def parametric_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         accis_params_dict[name] = parse_parameter_values(text, name)
     if not accis_params_dict:
         raise FormError('parameters: add at least one parameter, with its values.')
+    for name, values in accis_params_dict.items():
+        # (their ranges are refused below)
+        options = _options(name)
+        wrong = [value for value in values if value not in options] if options and isinstance(values, list) else []
+        if wrong:
+            raise FormError(f'parameters: {name} takes the values {_options_text(name)} only, not '
+                            f'{", ".join(f"{value:g}" for value in wrong)}.')
     ranges = [name for name, values in accis_params_dict.items() if isinstance(values, tuple)]
     sampling = _choice(form, 'sampling', SAMPLINGS)
     samples = 0
@@ -2292,7 +2478,7 @@ def parametric_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
                             f'{options}.')
         if parameters_type == 'accim predefined model':
             raise FormError('sampling: the predefined models need options (the full set).')
-        only_options = [name for name in ranges if name in _OPTIONS_ONLY_PARAMETERS]
+        only_options = [name for name in ranges if _options(name)]
         if only_options:
             raise FormError(f'parameters: {only_options[0]} takes some values only '
                             f'({_options_text(only_options[0])}), so it needs options (the full set), not a range.')
@@ -2324,12 +2510,6 @@ def parametric_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
                      processes=_processes(form), out_dir=out_dir,
                      existing_hvac=existing_hvac_arguments(form) if script_type.startswith('ex') else {})
     if parameters_type in PARAMETRIC_HOOK_SETPOINTS:
-        for name, values in accis_params_dict.items():
-            if name in _OPTIONS_ONLY_PARAMETERS and isinstance(values, list):
-                wrong = [value for value in values if value not in _options_only_values(name)]
-                if wrong:
-                    raise FormError(f'parameters: {name} takes the values {_options_text(name)} only, not '
-                                    f'{", ".join(f"{value:g}" for value in wrong)}.')
         arguments['setpoints_arguments'] = _hook_function_arguments(form, PARAMETRIC_HOOK_SETPOINTS[parameters_type])
     return arguments
 

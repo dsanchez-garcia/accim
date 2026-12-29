@@ -20,13 +20,62 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import matplotlib.cm as cm
-from matplotlib.colors import Normalize
+from matplotlib.colors import Normalize, to_hex
 from matplotlib.lines import Line2D
 import seaborn as sns
 from accim.parametric_and_optimisation import params_dicts
 from accim.parametric_and_optimisation.utils import apply_data_filter, resolve_subplot_orders
 from accim.parametric_and_optimisation.analysis import _floor_areas_of_rows
-from accim.parametric_and_optimisation.hourly_plotting import HourlyPlottingMixin
+from accim.parametric_and_optimisation.hourly_plotting import HourlyPlottingMixin, _distinct_colours
+
+
+def _levels(values: pd.Series) -> list:
+    """Values of a categorical variable in the order of seaborn: its categories, or sorted if they are numbers."""
+    if isinstance(values.dtype, pd.CategoricalDtype):
+        return list(values.cat.categories)
+    levels = [v for v in pd.unique(values) if pd.notna(v)]
+    return sorted(levels) if pd.api.types.is_numeric_dtype(values) else levels
+
+
+def _level_colours(levels: list, palette=None) -> dict:
+    """``{level: colour}`` for seaborn: those of ``palette`` (its default colours if None), without repeating any."""
+    if isinstance(palette, dict):
+        return palette
+    n = len(levels)
+    if palette is None and n > len(sns.color_palette()):
+        colours = sns.color_palette('husl', n)  # as seaborn does when it has more levels than colours
+    else:
+        colours = sns.color_palette(palette, n)
+    if (palette is None or isinstance(palette, str)) and len({to_hex(c) for c in colours}) < n:
+        colours = _distinct_colours(n, base=colours)
+    return dict(zip(levels, colours))
+
+
+def _same_in_all_facets(df: pd.DataFrame, kws: dict) -> dict:
+    """Arguments that give each value of hue, style and size the same aspect in all the facets of a figure.
+
+    A function of seaborn that draws a facet only has the data of that facet: without these arguments, the first
+    group that each facet has takes the first colour, and the legend is that of the last facet that has the group.
+    """
+    out = {}
+    (hue, style, size) = (kws.get(name) if np.ndim(kws.get(name)) == 0 else None for name in ('hue', 'style', 'size'))
+    palette = kws.get('palette')
+    if hue in df.columns and 'hue_order' not in kws and 'hue_norm' not in kws:
+        if pd.api.types.is_numeric_dtype(df[hue]) and not pd.api.types.is_bool_dtype(df[hue]) and (
+                palette is None or isinstance(palette, str) and palette not in sns.palettes.QUAL_PALETTES):
+            out['hue_norm'] = (df[hue].min(), df[hue].max())
+        else:
+            out['hue_order'] = _levels(df[hue])
+            out['palette'] = _level_colours(out['hue_order'], palette)
+    if style in df.columns and 'style_order' not in kws:
+        out['style_order'] = _levels(df[style])
+    if size in df.columns and 'size_order' not in kws and 'size_norm' not in kws:
+        if pd.api.types.is_numeric_dtype(df[size]):
+            out['size_norm'] = (df[size].min(), df[size].max())
+        else:
+            out['size_order'] = _levels(df[size])
+    return out
+
 
 class PlottingMixin(HourlyPlottingMixin):
     """Shared plotting helpers used by simulation classes.
@@ -597,6 +646,34 @@ class PlottingMixin(HourlyPlottingMixin):
 
         return (df, unit_map)
 
+    def _heating_and_cooling_columns(self, df: pd.DataFrame) -> list:
+        """The first column of heating and the first one of cooling, for the methods whose ``y_vars`` is None.
+
+        Parameters
+        ----------
+        df : pd.DataFrame
+            Results to plot.
+
+        Returns
+        -------
+        list
+            Up to two columns: those of energy first; if there is none, another output with 'Heating' or 'Cooling' in
+            its name. The parameters of the study are not outputs.
+
+        Usage
+        -----
+        Internal helper. The first column with 'Heating' in its name may be a setpoint temperature.
+
+        Examples
+        --------
+        y_vars = self._heating_and_cooling_columns(df)
+        """
+        parameters = params_dicts.study_parameter_names(self, df)
+        outputs = [c for c in df.columns if c not in parameters and pd.api.types.is_numeric_dtype(df[c])]
+        outputs.sort(key=lambda c: not self._is_energy_like_column(c))
+        found = [next((c for c in outputs if name in str(c)), None) for name in ('Heating', 'Cooling')]
+        return list(dict.fromkeys(c for c in found if c is not None))
+
     def _resolve_plot_axis_column(self, requested_name: Optional[str], available_columns: list) -> Optional[str]:
         """Resolve a requested axis/column name against available columns.
 
@@ -912,7 +989,8 @@ class PlottingMixin(HourlyPlottingMixin):
         datetime_col : Any
             Name of the column with the date and hour ('datetime' by default).
         categorical_orders : Any
-            Dict {column: values in order}, for the columns whose values must keep an order.
+            Dict {column: values in order}, for the columns whose values must keep an order; the values that it leaves
+            out go last.
         variable_col : Any
             Name of the column of the long table with the names of the hourly columns ('variable' by default).
         value_col : Any
@@ -988,7 +1066,9 @@ class PlottingMixin(HourlyPlottingMixin):
         if categorical_orders is not None:
             for (cat_col, cat_order) in categorical_orders.items():
                 if cat_col in df.columns:
-                    df[cat_col] = pd.Categorical(df[cat_col], categories=list(cat_order), ordered=True)
+                    cat_order = list(cat_order)
+                    cat_order += [v for v in pd.unique(df[cat_col].dropna()) if v not in cat_order]
+                    df[cat_col] = pd.Categorical(df[cat_col], categories=cat_order, ordered=True)
 
         if value_vars is None:
             if value_tokens is None:
@@ -1226,6 +1306,7 @@ class PlottingMixin(HourlyPlottingMixin):
             plot_kwargs['s'] = marker_size
         if marker_alpha is not None and 'alpha' not in plot_kwargs:
             plot_kwargs['alpha'] = marker_alpha
+        plot_kwargs.update(_same_in_all_facets(df_plot, plot_kwargs))
 
         g.map_dataframe(sns.scatterplot, **plot_kwargs)
         g.set_axis_labels(x_label or x, y_label or y)
@@ -1468,6 +1549,7 @@ class PlottingMixin(HourlyPlottingMixin):
             plot_kwargs['errorbar'] = errorbar
         if line_kws is not None:
             plot_kwargs.update(dict(line_kws))
+        plot_kwargs.update(_same_in_all_facets(df_plot, plot_kwargs))
 
         try:
             g.map_dataframe(sns.lineplot, **plot_kwargs)
@@ -1697,6 +1779,7 @@ class PlottingMixin(HourlyPlottingMixin):
             output_names = self.problem.names('outputs')
             n_obj = len(output_names)
             mcdm_configs = [{'method': 'knee_point'}, {'method': 'topsis'}, {'method': 'topsis', 'weights': [0.7] + [0.3 / max(n_obj - 1, 1)] * (n_obj - 1), 'label': 'topsis_w70_30'}]
+        mcdm_configs = [dict(cfg) for cfg in mcdm_configs]  # those of the user stay without the labels added here
         label_counts: dict = {}
         for cfg in mcdm_configs:
             if 'label' not in cfg:
@@ -1717,10 +1800,8 @@ class PlottingMixin(HourlyPlottingMixin):
         if len(resolved_outputs) == 0:
             raise ValueError('Could not resolve objective columns for MCDM plotting.')
         heating_col = next((c for c in resolved_outputs if 'Heating' in str(c)), resolved_outputs[0])
-        if len(resolved_outputs) > 1:
-            cooling_col = next((c for c in resolved_outputs if 'Cooling' in str(c) and c != heating_col), resolved_outputs[1])
-        else:
-            cooling_col = heating_col
+        others = [c for c in resolved_outputs if c != heating_col]
+        cooling_col = next((c for c in others if 'Cooling' in str(c)), others[0] if others else heating_col)
 
         # Only energy objectives are converted to kWh (or kWh/m2) and labelled with that unit;
         # the others, such as temperatures, keep their values and their name.
@@ -1853,9 +1934,10 @@ class PlottingMixin(HourlyPlottingMixin):
         Parameters
         ----------
         color_by : str, optional
-            Numeric column used to color Pareto-optimal points.
+            Numeric column used to color Pareto-optimal points. Energy is given in the unit of the axes.
         size_by : str, optional
-            Numeric column used to scale Pareto-optimal marker size.
+            Numeric column used to scale Pareto-optimal marker size: the area of the points is proportional to it, or
+            goes from its lowest to its highest value if it has negative ones. Energy is given in the unit of the axes.
         out_dir : str
             Directory where output figures are written.
         normalize_per_m2 : bool
@@ -1930,6 +2012,32 @@ class PlottingMixin(HourlyPlottingMixin):
             print('[!] Heating or Cooling electricity columns not found.')
             return
 
+        def _scale(argument, column):
+            """(name, name with its unit, values) of a column that gives the colour or the size, or Nones."""
+            if not column:
+                return None, None, None
+            if column not in df.columns or not pd.api.types.is_numeric_dtype(df[column]) or df[column].isna().all():
+                print(f'[!] plot_pareto_front: {argument}={column!r} ignored, it is not a numeric column of the '
+                      'results.')
+                return None, None, None
+            (converted, units) = self._normalise_plot_columns(
+                df=df.copy(), columns=[column], normalize_per_m2=normalize_per_m2, df_source='optimisation')
+            return column, f'{column} ({units[column]})' if units.get(column) else column, converted[column]
+
+        (color_by, color_label, color_values) = _scale('color_by', color_by)
+        (size_by, size_label, size_values) = _scale('size_by', size_by)
+
+        def _areas(values):
+            """Areas of the points, in points squared: 300 for a value of 1, or for the highest one if it is above 1."""
+            (lowest, highest) = (size_values.min(), size_values.max())
+            if lowest < 0:
+                return 30 + 270 * (values - lowest) / ((highest - lowest) or 1)
+            return 300 * values / max(highest, 1)
+
+        # With a front for each IDF, a line for each one
+        one_front_per_idf = 'idf' in df.columns and getattr(self.outputs_optimisation, 'attrs', {}).get(
+            'pareto_separate_by_idf', False)
+
         seen_output_paths = set()
         for epw_label in epw_labels:
             epw_tag = epw_label.replace('\\', '/').split('/')[-1].replace('.epw', '').replace(' ', '_')
@@ -1937,49 +2045,52 @@ class PlottingMixin(HourlyPlottingMixin):
             pareto_epw = df_epw[df_epw['pareto-optimal']].copy()
             dominated_epw = df_epw[~df_epw['pareto-optimal']].copy()
             if normalize_per_m2:
-                divs = self._per_m2_divisors(df_epw, area_attr, base_divisor, 'the optimisation results')
                 dom_divs = self._per_m2_divisors(dominated_epw, area_attr, base_divisor, 'the optimisation results')
                 par_divs = self._per_m2_divisors(pareto_epw, area_attr, base_divisor, 'the optimisation results')
             else:
-                divs = base_divisor
                 dom_divs = base_divisor
                 par_divs = base_divisor
                 
             (fig, ax) = plt.subplots(figsize=(8, 6))
             ax.scatter(dominated_epw[heating_col] / dom_divs, dominated_epw[cooling_col] / dom_divs, c='#cccccc', alpha=0.3, s=15, zorder=1)
-            if size_by and size_by in pareto_epw.columns:
-                sizes = pareto_epw[size_by] * 300
+            of_epw = (df['epw'] == epw_label).to_numpy()
+            of_front = of_epw & df['pareto-optimal'].to_numpy(bool)
+            if size_by:
+                size_col = size_values[of_front]
+                sizes = _areas(size_col).fillna(30)  # a point without value is drawn too
             else:
                 sizes = 80
-            use_colormap = color_by and color_by in pareto_epw.columns and pd.api.types.is_numeric_dtype(pareto_epw[color_by])
+            use_colormap = bool(color_by)
             if use_colormap:
-                vmin = df_epw[color_by].min()
-                vmax = df_epw[color_by].max()
-                norm = Normalize(vmin=vmin, vmax=vmax)
-                sc = ax.scatter(pareto_epw[heating_col] / par_divs, pareto_epw[cooling_col] / par_divs, c=pareto_epw[color_by], cmap='RdYlGn', norm=norm, s=sizes, alpha=0.85, edgecolors='k', linewidths=0.4, zorder=3)
+                norm = Normalize(vmin=color_values[of_epw].min(), vmax=color_values[of_epw].max())
+                sc = ax.scatter(pareto_epw[heating_col] / par_divs, pareto_epw[cooling_col] / par_divs,
+                                c=color_values[of_front], cmap=plt.get_cmap('RdYlGn').with_extremes(bad='0.75'),
+                                norm=norm, s=sizes, alpha=0.85, edgecolors='k', linewidths=0.4, zorder=3,
+                                plotnonfinite=True)
                 cbar = fig.colorbar(sc, ax=ax, pad=0.02, shrink=0.85)
-                cbar.set_label(color_by, fontsize=10)
+                cbar.set_label(color_label, fontsize=10)
             else:
                 sc = ax.scatter(pareto_epw[heating_col] / par_divs, pareto_epw[cooling_col] / par_divs, c='#e63946', s=sizes, alpha=0.85, edgecolors='k', linewidths=0.4, zorder=3)
-            pf_epw = pareto_epw.sort_values(heating_col)
-            
-            if normalize_per_m2:
-                pf_divs = self._per_m2_divisors(pf_epw, area_attr, base_divisor, 'the optimisation results')
-            else:
-                pf_divs = divs
-                
-            ax.plot(pf_epw[heating_col] / pf_divs, pf_epw[cooling_col] / pf_divs, '--', color='grey', lw=0.8, zorder=2)
+            # The line goes through the points in the order of the axis, that of the values per m2 if they are drawn
+            front = pd.DataFrame({'x': (pareto_epw[heating_col] / par_divs).to_numpy(),
+                                  'y': (pareto_epw[cooling_col] / par_divs).to_numpy(),
+                                  'front': pareto_epw['idf'].astype(str).to_numpy() if one_front_per_idf else ''})
+            for (_, points) in front.sort_values('x').groupby('front', sort=False):
+                ax.plot(points['x'], points['y'], '--', color='grey', lw=0.8, zorder=2)
             legend_handles = [Line2D([0], [0], marker='o', color='w', markerfacecolor='#cccccc', markersize=7, alpha=0.6, label='Dominated')]
             if use_colormap:
-                if size_by and size_by in pareto_epw.columns:
-                    size_col = pareto_epw[size_by]
+                if size_by:
                     for sv in [size_col.min(), size_col.median(), size_col.max()]:
-                        ms = max(4, min(18, (sv * 300) ** 0.5 / 1.5))
-                        legend_handles.append(Line2D([0], [0], marker='o', color='w', markerfacecolor='#888888', markeredgecolor='k', markersize=ms, label=f'{size_by} = {sv:.2f}'))
+                        # The size of a marker of a line is its diameter, in points
+                        legend_handles.append(Line2D([0], [0], marker='o', color='w', markerfacecolor='#888888',
+                                                     markeredgecolor='k', markersize=_areas(sv) ** 0.5,
+                                                     label=f'{size_label} = {sv:.2f}'))
                 legend_handles.append(Line2D([0], [0], marker='o', color='w', markerfacecolor='#888888', markeredgecolor='k', markersize=9, label='Pareto-optimal'))
             else:
                 legend_handles.append(Line2D([0], [0], marker='o', color='w', markerfacecolor='#e63946', markeredgecolor='k', markersize=9, label='Pareto-optimal'))
-            ax.legend(handles=legend_handles, fontsize=8, loc='upper right')
+            # The room that the largest dot needs between two texts, in units of the size of the text
+            largest = max(handle.get_markersize() for handle in legend_handles)
+            ax.legend(handles=legend_handles, fontsize=8, loc='upper right', labelspacing=max(0.5, largest / 8 - 0.7))
             ax.set_xlabel(f'Annual Heating Electricity ({unit_str})', fontsize=12)
             ax.set_ylabel(f'Annual Cooling Electricity ({unit_str})', fontsize=12)
             title_base = 'Pareto Front'
@@ -1988,7 +2099,8 @@ class PlottingMixin(HourlyPlottingMixin):
             title_lines = [title_base + ' [' + epw_tag + ']']
             subtitle_parts = []
             if size_by:
-                subtitle_parts.append('Dot size proportional to ' + size_by)
+                relation = 'proportional to' if size_values.min() >= 0 else 'grows with'
+                subtitle_parts.append(f'Dot size {relation} {size_by}')
             if color_by:
                 subtitle_parts.append('Colour = ' + color_by)
             if subtitle_parts:
@@ -2075,6 +2187,9 @@ class PlottingMixin(HourlyPlottingMixin):
         import os
         import matplotlib.pyplot as plt
         from matplotlib.lines import Line2D
+        if getattr(self, 'outputs_optimisation', None) is None or self.outputs_optimisation.empty:
+            raise ValueError('plot_parallel_coordinates needs the results of an optimisation (outputs_optimisation): '
+                             'run run_optimisation() first.')
         os.makedirs(out_dir, exist_ok=True)
         df = self.outputs_optimisation.copy()
         (df, _) = self._apply_plot_data_filter(
@@ -2095,7 +2210,12 @@ class PlottingMixin(HourlyPlottingMixin):
             epw_tag = epw_label.replace('\\', '/').split('/')[-1].replace('.epw', '').replace(' ', '_')
             df_epw = df[df['epw'] == epw_label].copy()
             df_pc_norm = df_epw[param_cols + ['pareto_str']].copy()
-            for c in param_cols:
+            tick_labels = [c.replace('_', '\n') for c in param_cols]
+            for (i, c) in enumerate(param_cols):
+                if not pd.api.types.is_numeric_dtype(df_pc_norm[c]):  # texts: one height for each, named in the axis
+                    texts = pd.Categorical(df_pc_norm[c].astype(str))
+                    df_pc_norm[c] = texts.codes.astype(float)
+                    tick_labels[i] += '\n(from 0 to 1: ' + ', '.join(texts.categories) + ')'
                 (lo, hi) = (df_pc_norm[c].min(), df_pc_norm[c].max())
                 if hi > lo:
                     df_pc_norm[c] = (df_pc_norm[c] - lo) / (hi - lo)
@@ -2109,7 +2229,7 @@ class PlottingMixin(HourlyPlottingMixin):
                 lw = 1.2 if row['pareto_str'] == 'Pareto-optimal' else 0.5
                 ax.plot(range(len(param_cols)), row[param_cols].values, color=colour, alpha=alpha, lw=lw)
             ax.set_xticks(range(len(param_cols)))
-            ax.set_xticklabels([c.replace('_', '\n') for c in param_cols], fontsize=9)
+            ax.set_xticklabels(tick_labels, fontsize=9)
             ax.set_ylabel('Normalised parameter value', fontsize=10)
             ax.set_title(f'Parallel Coordinates [{epw_tag}]\n(Red = Pareto-optimal | Grey = Dominated)', fontsize=11)
             legend_elements = [Line2D([0], [0], color='#e63946', lw=1.5, label='Pareto-optimal'), Line2D([0], [0], color='#adb5bd', lw=1.0, label='Dominated')]
@@ -2365,6 +2485,9 @@ class PlottingMixin(HourlyPlottingMixin):
         except ImportError:
             print('[!] Seaborn is required for PairGrid. Please pip install seaborn.')
             return
+        if getattr(self, 'outputs_optimisation', None) is None or self.outputs_optimisation.empty:
+            raise ValueError('plot_pairwise_scatter_matrix needs the results of an optimisation '
+                             '(outputs_optimisation): run run_optimisation() first.')
         os.makedirs(out_dir, exist_ok=True)
         df = self.outputs_optimisation.copy()
         (df, _) = self._apply_plot_data_filter(
@@ -2379,14 +2502,16 @@ class PlottingMixin(HourlyPlottingMixin):
             raise ValueError('No optimisation rows available for pairwise scatter matrix after filtering.')
         heating_col = next((c for c in df.columns if 'Heating:Electricity' in c), None)
         cooling_col = next((c for c in df.columns if 'Cooling:Electricity' in c), None)
-        if heating_col and cooling_col:
+        with_energy = bool(heating_col and cooling_col)
+        if with_energy:
             if normalize_per_m2:
                 divs = self._per_m2_divisors(df, area_attr, base_divisor, 'the optimisation results')
             else:
                 divs = base_divisor
             df['Total_Energy'] = (df[heating_col] + df[cooling_col]) / divs
         else:
-            df['Total_Energy'] = 0
+            print('[!] plot_pairwise_scatter_matrix: no columns of heating and cooling electricity; the points have no '
+                  'colour scale.')
         epw_labels = df['epw'].unique()
         param_cols = self.problem.names('inputs')
         subplot_orders = self._resolve_subplot_dimension_orders(
@@ -2402,11 +2527,12 @@ class PlottingMixin(HourlyPlottingMixin):
         seen_output_paths = set()
         for epw_label in epw_labels:
             epw_tag = epw_label.replace('\\', '/').split('/')[-1].replace('.epw', '').replace(' ', '_')
-            pareto_epw = df[(df['epw'] == epw_label) & df['pareto-optimal']].copy()
+            pareto_epw = df[(df['epw'] == epw_label) & df['pareto-optimal']].reset_index(drop=True)
             if len(pareto_epw) < 2:
                 print(f'  [!] Skipping PairGrid for {epw_tag}: fewer than 2 Pareto-optimal points.')
                 continue
-            norm_e = Normalize(pareto_epw['Total_Energy'].min(), pareto_epw['Total_Energy'].max())
+            norm_e = (Normalize(pareto_epw['Total_Energy'].min(), pareto_epw['Total_Energy'].max())
+                      if with_energy else None)
             try:
                 cmap_e = plt.colormaps['coolwarm']
             except AttributeError:
@@ -2414,18 +2540,19 @@ class PlottingMixin(HourlyPlottingMixin):
 
             def _pairplot_scatter(x, y, **kwargs):
                 ax_pg = plt.gca()
-                colours = cmap_e(norm_e(pareto_epw.loc[x.index, 'Total_Energy'].values))
+                colours = cmap_e(norm_e(pareto_epw.loc[x.index, 'Total_Energy'].values)) if with_energy else '#457b9d'
                 ax_pg.scatter(x.values, y.values, c=colours, s=30, alpha=0.8, edgecolors='k', linewidths=0.2)
 
             def _pairplot_hist(x, **kwargs):
                 plt.gca().hist(x, bins=10, color='#457b9d', alpha=0.7, edgecolor='white')
-            g = sns.PairGrid(pareto_epw[param_cols + ['Total_Energy']], vars=param_cols)
+            g = sns.PairGrid(pareto_epw[param_cols], vars=param_cols)
             g.map_diag(_pairplot_hist)
             g.map_offdiag(_pairplot_scatter)
-            sm = cm.ScalarMappable(cmap='coolwarm', norm=norm_e)
-            sm.set_array([])
-            cbar = g.figure.colorbar(sm, ax=g.axes, shrink=0.6, pad=0.02)
-            cbar.set_label(f'Total HVAC Energy ({unit_str})', fontsize=9)
+            if with_energy:
+                sm = cm.ScalarMappable(cmap='coolwarm', norm=norm_e)
+                sm.set_array([])
+                cbar = g.figure.colorbar(sm, ax=g.axes, shrink=0.6, pad=0.02)
+                cbar.set_label(f'Total HVAC Energy ({unit_str})', fontsize=9)
             g.figure.suptitle(f'Pairwise Parameter Space – Pareto-Optimal Solutions [{epw_tag}]', y=1.01, fontsize=11)
 
             filename_context = self._build_filename_template_context(
@@ -2451,7 +2578,7 @@ class PlottingMixin(HourlyPlottingMixin):
             )
             os.makedirs(os.path.dirname(fname_pair), exist_ok=True)
             g.figure.savefig(fname_pair, dpi=300, bbox_inches='tight')
-            plt.close('all')
+            plt.close(g.figure)  # and no other: the user may have figures open
             print(f'  Pairwise scatter matrix saved: {fname_pair}')
 
     def plot_categorical_boxplots(
@@ -2487,8 +2614,9 @@ class PlottingMixin(HourlyPlottingMixin):
         
         :param df_source: 'parametric' (uses outputs_param_simulation) or 'optimisation'
             (uses outputs_optimisation).
-        :param y_vars: List of column names to plot on the Y-axis. If None, it attempts
-            to find 'Heating' and 'Cooling' electricity columns.
+        :param y_vars: List of column names to plot on the Y-axis. If None, it takes the first
+            energy column with 'Heating' in its name and the first one with 'Cooling'. Energy is
+            given in kWh (or kWh/m2); the other outputs, such as hours, keep their values.
         :param col: Category mapping variable to use for grid columns.
         :param row: Category mapping variable to use for grid rows.
         :param hue: Category mapping variable to use for color coding.
@@ -2574,39 +2702,19 @@ class PlottingMixin(HourlyPlottingMixin):
             context=f'plot_categorical_boxplots[{df_source}]',
         )
         
-        if self._is_plot_source_normalized(df_source):
-            if normalize_per_m2:
-                print(f'[!] Warning: the {df_source} outputs are already normalized. The argument normalize_per_m2=True will have no effect.')
-            normalize_per_m2 = False
-            unit_str = 'kWh/m2'
-            base_divisor = 1.0
-        else:
-            unit_str = 'kWh/m2' if normalize_per_m2 else 'kWh'
-            base_divisor = 3600000.0
-            if normalize_per_m2:
-                area_attr = getattr(self, 'building_floor_area', None)
-                if not area_attr:
-                    print('[!] normalize_per_m2 is True but building_floor_area is not set. Call set_building_floor_area() first. Falling back to kWh.')
-                    unit_str = 'kWh'
-                    normalize_per_m2 = False
-
         if y_vars is None:
-            heating_col = next((c for c in df.columns if 'Heating' in c), None)
-            cooling_col = next((c for c in df.columns if 'Cooling' in c), None)
-            y_vars = []
-            if heating_col: y_vars.append(heating_col)
-            if cooling_col: y_vars.append(cooling_col)
+            y_vars = self._heating_and_cooling_columns(df)
             if not y_vars:
                 print('[!] Heating or Cooling columns not found and y_vars not provided.')
                 return
+        y_vars = list(dict.fromkeys(y_vars))
+        missing_y = [y_var for y_var in y_vars if y_var not in df.columns]
+        if missing_y:
+            raise KeyError(f'Missing y_vars columns: {missing_y}')
 
-        # Apply Normalization
-        for y_var in y_vars:
-            if normalize_per_m2:
-                divs = self._per_m2_divisors(df, area_attr, base_divisor, f'the {df_source} results')
-                df[y_var] = df[y_var] / divs
-            else:
-                df[y_var] = df[y_var] / base_divisor
+        # Only energy is converted to kWh or kWh/m2
+        (df, unit_map) = self._normalise_plot_columns(
+            df=df, columns=y_vars, normalize_per_m2=normalize_per_m2, df_source=df_source)
 
         # Build id_vars in a stable order without duplicates to avoid pandas.melt KeyError.
         id_vars = []
@@ -2625,8 +2733,22 @@ class PlottingMixin(HourlyPlottingMixin):
             value_name='Energy_Value'
         )
 
-        # Clean variable names for the legend
-        df_melt['Energy_Type'] = df_melt['Energy_Type'].apply(lambda x: 'Heating' if 'Heating' in x else ('Cooling' if 'Cooling' in x else x))
+        # Clean variable names for the axis: 'Heating' and 'Cooling' if there is only one column of each; otherwise the
+        # columns, since a box with those of electricity and gas would be neither of them
+        short_names = {y_var: next((name for name in ('Heating', 'Cooling') if name in str(y_var)), str(y_var))
+                       for y_var in y_vars}
+        repeated = [name for name in set(short_names.values()) if list(short_names.values()).count(name) > 1]
+        short_names = {y_var: str(y_var) if name in repeated else name for (y_var, name) in short_names.items()}
+        units = {unit_map.get(y_var) for y_var in y_vars}
+        if len(units) > 1:  # outputs with different units: each one says its own
+            short_names = {y_var: f'{name} ({unit_map[y_var]})' if unit_map.get(y_var) else name
+                           for (y_var, name) in short_names.items()}
+            (x_label, y_label) = ('Output', 'Value')
+        elif units == {None}:
+            (x_label, y_label) = ('Output', y_vars[0] if len(y_vars) == 1 else 'Value')
+        else:
+            (x_label, y_label) = ('Energy Type', f'Energy ({units.pop()})')
+        df_melt['Energy_Type'] = df_melt['Energy_Type'].map(short_names)
 
         os.makedirs(out_dir, exist_ok=True)
 
@@ -2652,7 +2774,7 @@ class PlottingMixin(HourlyPlottingMixin):
             'hue_order': hue_order,
             'sharex': True,
             'sharey': sharey,
-            'palette': 'Set2',
+            'palette': _level_colours(hue_order if hue else order, 'Set2'),
             'height': height,
             'aspect': aspect,
         }
@@ -2696,8 +2818,8 @@ class PlottingMixin(HourlyPlottingMixin):
         # Overlay highlights if requested
         combined_legend = False
         if highlight_dict:
-            axes_dict = g.axes_dict
-            markers = ['*', 'X', 'D', '^', 'v', 'p']
+            axes_dict = g.axes_dict or {None: g.ax}  # without facets the dict is empty
+            markers = ['*', 'X', 'D', '^', 'v', 'p', 'P', 's', 'h', '<', '>', '8', 'd', 'H']
             legend_handles = []
             
             for k, v in highlight_dict.items():
@@ -2706,11 +2828,11 @@ class PlottingMixin(HourlyPlottingMixin):
                     continue
                 v_list = v if isinstance(v, list) else [v]
                 
-                for i, val in enumerate(v_list):
-                    marker = markers[i % len(markers)]
+                for val in v_list:
                     df_val = df_melt[df_melt[k] == val]
                     if df_val.empty:
                         continue
+                    marker = markers[len(legend_handles) % len(markers)]  # one for each value of any of the columns
                         
                     # Add to legend handles
                     from matplotlib.lines import Line2D
@@ -2785,8 +2907,9 @@ class PlottingMixin(HourlyPlottingMixin):
                 g._legend = new_legend
                 combined_legend = True
 
-        g.set_axis_labels('Energy Type', f'Energy ({unit_str})')
-        self._set_grid_suptitle(g, f"Categorical Energy Boxplots ({df_source.capitalize()})", fontsize=14)
+        g.set_axis_labels(x_label, y_label)
+        boxplots = 'Energy Boxplots' if x_label == 'Energy Type' else 'Boxplots'
+        self._set_grid_suptitle(g, f'Categorical {boxplots} ({df_source.capitalize()})', fontsize=14)
         # Reserve room on the right so the combined legend (original hue
         # handles + highlight markers, which is wider/taller than
         # seaborn's default legend) doesn't overlap the rightmost facet
@@ -2862,7 +2985,7 @@ class PlottingMixin(HourlyPlottingMixin):
         :param size: Optional grouping column for point size.
         :param col: Optional faceting column.
         :param row: Optional faceting row.
-        :param add_trend: Optional trend line ('linear' or 'lowess').
+        :param add_trend: Optional trend line ('linear' or 'lowess'), if both axes are numeric.
         :param out_dir: Output directory for saving the figure.
         :param normalize_per_m2: Normalize energy-like axes to kWh/m2 (if possible).
         :param alpha: Point transparency.
@@ -2936,7 +3059,18 @@ class PlottingMixin(HourlyPlottingMixin):
             context=f'plot_parametric_scatter[{df_source}]',
         )
 
-        (df, unit_map) = self._normalise_plot_columns(df=df, columns=[x, y], normalize_per_m2=normalize_per_m2, df_source=df_source)
+        (df, unit_map) = self._normalise_plot_columns(
+            df=df, columns=[x, y] + [c for c in (hue, size) if c], normalize_per_m2=normalize_per_m2,
+            df_source=df_source)
+        # The legend has the name of the column: that of an energy says its unit
+        legend_columns = {}
+        for column in (hue, size):
+            legend_columns[column] = f'{column} ({unit_map[column]})' if unit_map.get(column) else column
+            if column:
+                df[legend_columns[column]] = df[column]
+        if add_trend is not None and not all(pd.api.types.is_numeric_dtype(df[column]) for column in (x, y)):
+            print(f'[!] plot_parametric_scatter: no trend line, since {x!r} or {y!r} is not numeric.')
+            add_trend = None
 
         subplot_orders = self._resolve_subplot_dimension_orders(
             dimension_values=self._collect_subplot_dimension_values(df=df, row=row, col=col),
@@ -2951,9 +3085,9 @@ class PlottingMixin(HourlyPlottingMixin):
             'data': df,
             'x': x,
             'y': y,
-            'hue': hue,
+            'hue': legend_columns[hue],
             'style': style,
-            'size': size,
+            'size': legend_columns[size],
             'col': col,
             'row': row,
             'kind': 'scatter',
@@ -2971,7 +3105,7 @@ class PlottingMixin(HourlyPlottingMixin):
         if figsize is not None:
             g.fig.set_size_inches(figsize)
 
-        if add_trend is not None and pd.api.types.is_numeric_dtype(df[x]) and pd.api.types.is_numeric_dtype(df[y]):
+        if add_trend is not None:
             if g.axes_dict:
                 for facet_key, ax in g.axes_dict.items():
                     mask = pd.Series(True, index=df.index)
@@ -3074,7 +3208,8 @@ class PlottingMixin(HourlyPlottingMixin):
         """Generates one or more line plots to inspect trends against a swept parameter.
         
         :param x: Column name for the X axis.
-        :param y_vars: List of output columns to plot. If None, Heating/Cooling are auto-detected.
+        :param y_vars: List of output columns to plot. If None, the first energy column with 'Heating' in its name and
+            the first one with 'Cooling'.
         :param df_source: 'parametric' or 'optimisation'.
         :param hue: Optional grouping column for colour.
         :param style: Optional grouping column for line style.
@@ -3082,8 +3217,9 @@ class PlottingMixin(HourlyPlottingMixin):
         :param col: Optional faceting column.
         :param row: Optional faceting row.
         :param estimator: Aggregation estimator (e.g., 'mean', 'median') or None for raw traces.
-        :param errorbar: Seaborn errorbar specification. Falls back to legacy ci= when needed.
-        :param markers: Show markers at sampled X locations.
+        :param errorbar: Seaborn errorbar specification, or None for no band. Falls back to legacy ci= when needed.
+        :param markers: Show markers at sampled X locations, one for each value of ``style`` (without ``style``,
+            seaborn draws none).
         :param dashes: Use dashed lines for style groups.
         :param out_dir: Output directory for saving figures.
         :param normalize_per_m2: Normalize energy-like Y columns to kWh/m2 (if possible).
@@ -3135,9 +3271,7 @@ class PlottingMixin(HourlyPlottingMixin):
             raise KeyError(f"Column '{x}' not found in dataframe.")
 
         if y_vars is None:
-            heating_col = next((c for c in df.columns if 'Heating' in c), None)
-            cooling_col = next((c for c in df.columns if 'Cooling' in c), None)
-            y_vars = [c for c in [heating_col, cooling_col] if c is not None]
+            y_vars = self._heating_and_cooling_columns(df)
             if not y_vars:
                 raise ValueError('Heating/Cooling columns not found and y_vars was not provided.')
 
@@ -3194,8 +3328,7 @@ class PlottingMixin(HourlyPlottingMixin):
             if 'col' in subplot_orders:
                 relplot_kwargs['col_order'] = subplot_orders['col']
 
-            if errorbar is not None:
-                relplot_kwargs['errorbar'] = errorbar
+            relplot_kwargs['errorbar'] = errorbar  # also None: seaborn draws a band if it is not given
 
             try:
                 g = sns.relplot(**relplot_kwargs)
@@ -3204,11 +3337,10 @@ class PlottingMixin(HourlyPlottingMixin):
                 if 'errorbar' not in str(err):
                     raise
                 relplot_kwargs.pop('errorbar', None)
-                if errorbar is not None:
-                    if isinstance(errorbar, tuple) and len(errorbar) == 2 and str(errorbar[0]).lower() == 'ci':
-                        relplot_kwargs['ci'] = errorbar[1]
-                    elif isinstance(errorbar, (int, float)):
-                        relplot_kwargs['ci'] = errorbar
+                if isinstance(errorbar, tuple) and len(errorbar) == 2 and str(errorbar[0]).lower() == 'ci':
+                    relplot_kwargs['ci'] = errorbar[1]
+                elif errorbar is None or isinstance(errorbar, (int, float)):
+                    relplot_kwargs['ci'] = errorbar
                 g = sns.relplot(**relplot_kwargs)
 
             if figsize is not None:
@@ -3491,6 +3623,9 @@ class PlottingMixin(HourlyPlottingMixin):
             filename_template: str = None,
     ) -> str:
         """Creates contour (or filled contour) plots from numeric x, y, z columns.
+
+        If several rows of a subplot have the same x and y, the contours are those of the mean of their z, and a
+        message says how many rows and points there are.
         
         :param filename_template: Optional output filename pattern using
             ``str.format`` (for example
@@ -3608,6 +3743,11 @@ class PlottingMixin(HourlyPlottingMixin):
                     ax.text(0.5, 0.5, 'No data', ha='center', va='center', transform=ax.transAxes)
                     ax.set_axis_off()
                     continue
+                if df_facet.duplicated([x, y]).any():  # the triangulation would take the first one of each point
+                    n_rows_facet = len(df_facet)
+                    df_facet = df_facet.groupby([x, y], as_index=False)[z].mean()
+                    print(f'[!] plot_parametric_contour: {n_rows_facet} rows in {len(df_facet)} points ({x}, {y}): the '
+                          'mean of the rows of each point is drawn. Use data_filter, row or col to tell them apart.')
 
                 if len(df_facet) < 3 or df_facet[x].nunique() < 2 or df_facet[y].nunique() < 2:
                     sc = ax.scatter(df_facet[x], df_facet[y], c=df_facet[z], cmap=cmap, s=35, alpha=0.85)
@@ -3710,8 +3850,8 @@ class PlottingMixin(HourlyPlottingMixin):
         Parameters
         ----------
         y_vars : Any
-            Columns to plot, one figure for each; None (default) takes the first with 'Heating' and the first with
-            'Cooling' in its name.
+            Columns to plot, one figure for each; None (default) takes the first energy column with 'Heating' and the
+            first one with 'Cooling' in its name.
         df_source : Any
             Input dataframe used by this routine.
         hue : Any
@@ -3782,9 +3922,7 @@ class PlottingMixin(HourlyPlottingMixin):
             raise KeyError(f"Column '{x}' not found in dataframe.")
 
         if y_vars is None:
-            heating_col = next((c for c in df.columns if 'Heating' in c), None)
-            cooling_col = next((c for c in df.columns if 'Cooling' in c), None)
-            y_vars = [c for c in [heating_col, cooling_col] if c is not None]
+            y_vars = self._heating_and_cooling_columns(df)
             if not y_vars:
                 raise ValueError('Heating/Cooling columns not found and y_vars was not provided.')
         else:
@@ -3847,17 +3985,28 @@ class PlottingMixin(HourlyPlottingMixin):
                 g.fig.set_size_inches(figsize)
 
             if show_points:
-                g.map_dataframe(
-                    sns.stripplot,
-                    x=x,
-                    y=y_var,
-                    hue=hue,
-                    dodge=True if hue else False,
-                    alpha=0.45,
-                    jitter=True,
-                    size=3,
-                    color='#4d4d4d' if hue is None else None,
-                )
+                # Facet by facet and with all the levels, so that the points are on the box of their group in the facets
+                # that lack one; not with map_dataframe, which removes the legend inside the axes
+                hue_levels = _levels(df[hue]) if hue else None
+                for ((i_row, i_col, _), df_facet) in g.facet_data():
+                    if df_facet.empty:
+                        continue
+                    sns.stripplot(
+                        data=df_facet,
+                        x=x,
+                        y=y_var,
+                        order=_levels(df[x]),
+                        hue=hue,
+                        hue_order=hue_levels,
+                        palette=['#4d4d4d'] * len(hue_levels) if hue else None,
+                        color=None if hue else '#4d4d4d',
+                        dodge=bool(hue),
+                        alpha=0.45,
+                        jitter=True,
+                        size=3,
+                        legend=False,
+                        ax=g.facet_axis(i_row, i_col),
+                    )
 
             x_label = f"{x} ({unit_map[x]})" if unit_map.get(x) else x
             y_label = f"{y_var} ({unit_map[y_var]})" if unit_map.get(y_var) else y_var
@@ -4259,13 +4408,17 @@ class PlottingMixin(HourlyPlottingMixin):
                         kde_kwargs['hue'] = hue
                         kde_kwargs['common_norm'] = False
                         kde_kwargs['alpha'] = alpha
+                        kde_kwargs.update(_same_in_all_facets(df, kde_kwargs))
                     else:
                         kde_kwargs['cmap'] = cmap
+                    n_artists = len(ax.collections)
                     try:
                         sns.kdeplot(**kde_kwargs)
                     except Exception:
-                        sc = ax.scatter(df_facet[x], df_facet[y], c='#1f77b4', s=22, alpha=0.75)
-                        ax.set_title('Fallback scatter', fontsize=9)
+                        pass
+                    if len(ax.collections) == n_artists:  # seaborn draws nothing for few points or a single value
+                        ax.scatter(df_facet[x], df_facet[y], c='#1f77b4', s=22, alpha=0.75)
+                        ax.set_title('Fallback scatter (no density for these points)', fontsize=9)
 
                 if scatter_overlay:
                     ax.scatter(df_facet[x], df_facet[y], c='#111111', s=10, alpha=0.35)
@@ -4281,7 +4434,9 @@ class PlottingMixin(HourlyPlottingMixin):
                 if col:
                     title_parts.append(f'{col}={col_val}')
                 if title_parts:
-                    ax.set_title(' | '.join(title_parts), fontsize=10)
+                    base_title = ax.get_title()
+                    prefix = ' | '.join(title_parts)
+                    ax.set_title(f'{prefix}\n{base_title}' if base_title else prefix, fontsize=10)
 
         fig.suptitle(f'Parametric 2D Density ({kind}) - {df_source.capitalize()}', fontsize=13)
         fig.tight_layout(rect=(0, 0, 1, 0.96))
@@ -4421,12 +4576,13 @@ class PlottingMixin(HourlyPlottingMixin):
         angles += angles[:1]
 
         (fig, ax) = plt.subplots(figsize=figsize, subplot_kw={'polar': True})
+        colours = _distinct_colours(len(normalised_df), base=plt.rcParams['axes.prop_cycle'].by_key().get('color', ()))
         for idx in range(len(normalised_df)):
             values = normalised_df.loc[idx, metrics].tolist()
             values += values[:1]
             label = str(agg_df[group_by].iloc[idx])
-            ax.plot(angles, values, linewidth=1.8, label=label)
-            ax.fill(angles, values, alpha=fill_alpha)
+            ax.plot(angles, values, linewidth=1.8, label=label, color=colours[idx])
+            ax.fill(angles, values, alpha=fill_alpha, color=colours[idx])
 
         metric_labels = [f"{m}\n({unit_map[m]})" if unit_map.get(m) else m for m in metrics]
         ax.set_xticks(angles[:-1])

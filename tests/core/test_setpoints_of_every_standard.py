@@ -23,17 +23,12 @@ METRICS = range(-10, 46)
 #: the periods of the setpoints that depend on the hour
 DAYS = (15, 121, 180, 285, 300)
 HOURS = (3.0, 6.5, 9.0, 18.0, 23.5)
-#: The static setpoints (cooling and heating, in cold and in warm weather) that the code and the table do not share: those
-#: of category 85 of IND IMAC C NV and MM (7 and 8) with comfort mode 2 out of the applicability limits. The table has
-#: the means of the categories 80 and 90, and accim has had these since its version 0.7.6 at least: a question for the
-#: author (TODO.md)
-NOT_THE_TABLE = {(number, 85, 2): {'ACST': {0: 25.72, 2: 27.89}, 'AHST': {0: 20.77, 2: 24.26}} for number in (7, 8)}
 #: The outdoor metric of the adaptive model of each comfort standard (that of the others is PMOT), the names of the
 #: metrics in the table, and how far from the metric of the comfort standard the comparison with the table takes the
 #: other ones. Until 2026-12-29 the three had the same value, so the test could not see that the table had the running
 #: means of 9 and 10 swapped, as accim until its version 1.1.0, and RMOT in 11 and 13
-METRIC = {1: 'RMOT', 9: 'Tout_metric', 23: 'RMOT'}
-NAMES_IN_THE_TABLE = {'PMOT': 'PMOT', 'RMOT': 'RMOT', '7DRM': 'Tout_metric'}
+METRIC = {1: 'RMOT', 3: 'RMOT', 23: 'RMOT', **{number: 'Tout_metric' for number in (4, 5, 6, 9, 13, 14, 15, 16, 21)}}
+NAMES_IN_THE_TABLE = {'PMOT': 'PMOT', 'RMOT': 'RMOT', '7DRM': 'Tout_metric', '7DWRM': 'Tout_metric'}
 APART = {'PMOT': 1.7, 'RMOT': -2.3, 'Tout_metric': 3.1}
 
 
@@ -100,8 +95,11 @@ def _expected(text, metrics):
     if ';' in text or '/' in text:
         # Those that depend on the hour
         return {float(part) for part in re.findall(r':\s(\d+)(?!\d*:)', text)}
+    # The lines of CHN GBT50785 (4 and 5), kept within the limits of the indoor temperature: 'line (20 to 28)'
+    text, lowest, highest = re.fullmatch(r'(.*?)(?: \((\d+) to (\d+)\))?', text).groups()
     text = re.sub('|'.join(NAMES_IN_THE_TABLE), lambda name: repr(metrics[NAMES_IN_THE_TABLE[name.group()]]), text)
-    return {round(eval(text), 6)}  # noqa: S307 (the arithmetic of the table)
+    value = eval(text)  # noqa: S307 (the arithmetic of the table)
+    return {round(value if lowest is None else min(max(value, float(lowest)), float(highest)), 6)}
 
 
 def test_the_setpoints_are_those_of_the_table_of_the_documentation(setpoints):
@@ -121,9 +119,9 @@ def test_the_setpoints_are_those_of_the_table_of_the_documentation(setpoints):
             continue
         for metric, day, hour in itertools.product(METRICS, DAYS, HOURS):
             if season in ('WS', 'SS'):
-                # The winter: out of the cooling season of the zone, with the running mean below 20 °C in the Brazilian
-                # ones, and until 121 and from 296 in the Mexican ones
-                winter = {15: metric < 20, 16: metric < 20}.get(
+                # The winter: out of the cooling season of the zone, with the running mean of ASHRAE 55 (PMOT) below 20
+                # °C in the static setpoints of the Brazilian ones, and until 121 and from 296 in the Mexican ones
+                winter = {15: metric + APART['PMOT'] < 20, 16: metric + APART['PMOT'] < 20}.get(
                     number, not 121 <= day < 274 if number in (1, 2, 22) else day <= 121 or day > 295)
                 if winter != (season == 'WS'):
                     continue
@@ -133,13 +131,11 @@ def test_the_setpoints_are_those_of_the_table_of_the_documentation(setpoints):
             get = setpoints(number, category, mode, metric, day, hour, **metrics)
             for name, columns in (('ACST', texts[:3]), ('AHST', texts[3:])):
                 column = (metric >= get(f'{name}all')) + (metric > get(f'{name}aul'))
-                expected = NOT_THE_TABLE.get((number, category, mode), {}).get(name, {}).get(column)
-                expected = _expected(columns[column], metrics) if expected is None else {expected}
-                assert round(get(name), 6) in expected, (row[:6], name, metric, day, hour)
+                assert round(get(name), 6) in _expected(columns[column], metrics), (row[:6], name, metric, day, hour)
                 compared += 1
-    # The table has every combination, and that of the static setpoints of IND Dhaka, which the code does not have
-    assert generated - combinations == set()
-    assert combinations - generated == {(11, 80, 0), (11, 90, 0)}
+    # The table has every combination, and no other one (until 2026-12-29, IND Dhaka had no static setpoints in the
+    # code)
+    assert generated == combinations
     assert compared > 100000
 
 

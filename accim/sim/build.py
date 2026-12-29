@@ -61,10 +61,14 @@ def check_pmv_setpoints(idf, script_type: str, setpoint_type: str) -> None:
     And, since 2026-12-28 (decided by the author that day), it stops with the VRF systems if the model has loops of air
     or of water that serve its zones, which they would leave cut (:func:`accim.sim.hvac.zone_systems.check_loops`).
 
+    And, since 2026-12-29, it stops with ``setpoint_type='pmv'`` if the occupants of a zone have the dynamic clothing
+    model of ASHRAE 55, with which EnergyPlus would stop
+    (:func:`accim.sim.ems.thermal_comfort_zones.check_dynamic_clothing`).
+
     And, before all that, if the model has the changeover from the cooling to the windows of a development version of
     accim (:func:`accim.sim.ems.mixed_mode_control.check_no_changeover`).
 
-    :raises ValueError: In the seven cases above.
+    :raises ValueError: In the eight cases above.
     """
     from accim.sim.ems.mixed_mode_control import check_no_changeover
     from accim.sim.hvac.thermostats import is_own_comfort_thermostat
@@ -76,10 +80,15 @@ def check_pmv_setpoints(idf, script_type: str, setpoint_type: str) -> None:
         check_loops(idf)
         vrf.check_replaced_thermostats(idf)
     if setpoint_type == 'pmv':
-        from accim.sim.ems.thermal_comfort_zones import check_thermostats
+        from accim.sim.ems.thermal_comfort_zones import (
+            check_dynamic_clothing,
+            check_thermostats,
+            zones_with_dynamic_clothing,
+        )
 
-        check_thermostats(idf, "the VRF systems of accim with setpoint_type='pmv' (those of "
-                               "accim.sim.apmv.add_vrf_system too)")
+        systems = "the VRF systems of accim with setpoint_type='pmv' (those of accim.sim.apmv.add_vrf_system too)"
+        check_thermostats(idf, systems)
+        check_dynamic_clothing(systems, zones_with_dynamic_clothing(idf))
 
     names = {str(program.Name).strip().upper(): str(program.Name)
              for program in idf.idfobjects['EnergyManagementSystem:Program']}

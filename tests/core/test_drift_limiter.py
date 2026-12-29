@@ -32,11 +32,11 @@ def test_the_arguments_of_the_limiter_are_checked():
     dl.check_drift_arguments('window', alpha_indoor=0, delta_cool=0, delta_heat=0)
     for arguments, message in ((dict(drift_mode='rates'), "drift_mode must be None, 'rate' or 'window'"),
                                (dict(drift_mode=1), "drift_mode must be None, 'rate' or 'window'"),
-                               (dict(max_drift_rate=0), r'max_drift_rate must be in \(0, None\]'),
+                               (dict(max_drift_rate=0), 'max_drift_rate must be above 0'),
                                (dict(max_drift_rate='0.5'), 'max_drift_rate must be a number'),
                                (dict(alpha_indoor=1), r'alpha_indoor must be in \[0, 1\)'),
                                (dict(alpha_indoor=-0.1), r'alpha_indoor must be in \[0, 1\)'),
-                               (dict(delta_cool=-1), r'delta_cool must be in \[0, None\]'),
+                               (dict(delta_cool=-1), 'delta_cool must be 0 or more'),
                                (dict(delta_heat=True), 'delta_heat must be a number'),
                                (dict(initial_T_rm_in='24'), 'initial_T_rm_in must be a number')):
         with pytest.raises(ValueError, match=message):
@@ -354,7 +354,7 @@ def test_the_errors_of_the_arguments_of_the_limiter(tmp_path, monkeypatch):
                  output_frequencies=['hourly'], keep_existing_outputs=False, energyplus_version='auto',
                  setpoint_type='pmv', comfort_standard=[1], category=[2], comfort_mode=[3], confirm=True,
                  verbose=False, drift_mode='rate')
-    with pytest.raises(ValueError, match=r'max_drift_rate must be in \(0, None\]'):
+    with pytest.raises(ValueError, match='max_drift_rate must be above 0'):
         AddAccis(script_type='vrf_ac', supply_air_temp_input_method='temperature difference', output_type='standard',
                  output_frequencies=['hourly'], keep_existing_outputs=False, energyplus_version='auto',
                  setpoint_type='temperature', comfort_standard=[1], category=[2], comfort_mode=[3], confirm=True,
@@ -513,6 +513,9 @@ def test_the_ems_code_of_the_limiter():
     assert code.index('ApplyDriftLimiter_<zone>: after') < code.index('! --- SetASTnoTol')
     assert 'set DriftMode = 2' in code and 'set InitTrmIn = 24' in code and 'set T_rm_in_<zone> = InitTrmIn' in code
     assert 'DriftMode' not in get_setpoint_ems_code(1, 2, 3)
+    # What the program does with the setpoints of the previous days (its header said those of the end of the day)
+    assert 'of the means of those applied in the occupied timesteps of the last' in code
+    assert 'at the end of the previous day' not in code
     programs = get_setpoint_ems_programs(1, 2, 3, drift_mode='rate')
     assert list(programs)[0] == dl.INIT_PROGRAM
     assert list(programs)[-2:] == [f'{dl.PROGRAM_PREFIX}<zone>', 'SetASTnoTol']
@@ -539,7 +542,7 @@ def test_the_fields_of_the_limiter_in_the_graphical_user_interface(tmp_path):
     calls = forms.setpoint_ems_code_calls(dict(form, comfort_standard=[1], category='2', comfort_mode='3'))
     assert all(kwargs['drift_mode'] == 'window' for _, kwargs in calls)
     for values, message in ((dict(setpoint_type='pmv'), 'the PMV-based setpoints have no limiter'),
-                            (dict(max_drift_rate='0'), r'max_drift_rate must be in \(0, None\]'),
+                            (dict(max_drift_rate='0'), 'max_drift_rate must be above 0'),
                             (dict(drift_mode='fast'), "drift_mode must be None, 'rate' or 'window'"),
                             (dict(alpha_indoor='x'), "alpha_indoor: 'x' is not a number")):
         with pytest.raises(forms.FormError, match=message):
@@ -548,7 +551,7 @@ def test_the_fields_of_the_limiter_in_the_graphical_user_interface(tmp_path):
     # (found by the third review of 2026-12-23)
     assert forms.drift_arguments(dict(form, delta_cool=0, alpha_indoor=0)) == dict(
         drift_mode='window', max_drift_rate=0.5, alpha_indoor=0, delta_cool=0, delta_heat=1.0, initial_T_rm_in=24)
-    with pytest.raises(forms.FormError, match=r'max_drift_rate must be in \(0, None\]'):
+    with pytest.raises(forms.FormError, match='max_drift_rate must be above 0'):
         forms.drift_arguments(dict(form, max_drift_rate=0))
 
 

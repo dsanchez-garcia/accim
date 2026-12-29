@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -866,20 +867,24 @@ def test_the_mixed_mode_of_the_pmv_setpoints_in_the_form(tmp_path):
 
     (tmp_path / 'model.idf').write_text('')
     # The fields of the tab are the arguments of the mixed mode (since 2026-12-24), with their defaults: what decides
-    # when the windows open (since 2026-12-28), from its list, and the numbers
-    assert ['mixed_mode_control', *forms.PMV_MIXED_MODE_FIELDS] == list(mm.ARGUMENTS)
+    # when the windows open (since 2026-12-28) and how much they open (since 2026-12-29), from their lists, and the
+    # numbers
+    assert ['mixed_mode_control', 'ventilation_control', *forms.PMV_MIXED_MODE_FIELDS] == list(mm.ARGUMENTS)
     assert forms.APMV_DEFAULTS['mixed_mode'] is False
     assert forms.APMV_DEFAULTS['mixed_mode_control'] == mm.DEFAULTS['mixed_mode_control'] == 'default'
+    assert int(forms.APMV_DEFAULTS['ventilation_control']) == mm.DEFAULTS['ventilation_control'] == 2
+    assert tuple(forms.PMV_VENTILATION_CONTROLS) == mm.VENTILATION_CONTROLS
     for name in forms.PMV_MIXED_MODE_FIELDS:
         assert float(forms.APMV_DEFAULTS[name]) == mm.DEFAULTS[name], name
-    assert {'MIXED_MODE_CONTROLS', 'PMV_MIXED_MODE_FIELDS', 'pmv_mixed_mode_arguments'} <= set(forms.__all__)
+    assert {'MIXED_MODE_CONTROLS', 'PMV_MIXED_MODE_FIELDS', 'PMV_VENTILATION_CONTROLS',
+            'pmv_mixed_mode_arguments'} <= set(forms.__all__)
     # Without its box, the function of the index is called as before, whatever the fields of mixed mode say
-    form = _apmv_form(tmp_path, max_wind_speed='x', mixed_mode_control='rule')
+    form = _apmv_form(tmp_path, max_wind_speed='x', mixed_mode_control='rule', ventilation_control='4')
     assert forms.pmv_mixed_mode_arguments(form) == {}
     assert forms.apmv_arguments(form) == forms.apmv_arguments(_apmv_form(tmp_path))
     assert _mixed_mode(forms.apmv_arguments(form)['apmv']) == {}
-    # With it, the arguments of the windows ('default' is not given). The defaults of the form are those of the function
-    # of each index
+    # With it, the arguments of the windows ('default' and 2 are not given). The defaults of the form are those of the
+    # function of each index
     for index, function in forms.PMV_INDEX_FUNCTIONS.items():
         form = _apmv_form(tmp_path, index=index, mixed_mode=True)
         apmv = forms.apmv_arguments(form)['apmv']
@@ -901,6 +906,10 @@ def test_the_mixed_mode_of_the_pmv_setpoints_in_the_form(tmp_path):
                     min_opening_factor=1)
     assert forms.pmv_mixed_mode_arguments(form) == expected
     assert _mixed_mode(forms.apmv_arguments(form)['apmv']) == expected
+    # The automatic opening, with its code as a number
+    form = dict(form, ventilation_control='4')
+    expected = dict(expected, ventilation_control=4)
+    assert _mixed_mode(forms.apmv_arguments(form)['apmv']) == expected
     # A form with numbers (not the texts of the window): 0 is a value, not an empty field
     assert forms.pmv_mixed_mode_arguments(dict(form, max_wind_speed=0)) == dict(expected, max_wind_speed=0)
     # A form without the fields (that of a session of before them, or of a program) takes their defaults
@@ -911,6 +920,8 @@ def test_the_mixed_mode_of_the_pmv_setpoints_in_the_form(tmp_path):
 @pytest.mark.parametrize('values, message', [
     (dict(mixed_mode=True, mixed_mode_control='trial_and_lock'),
      r"mixed_mode_control must be 'default' or 'rule' .*, not 'trial_and_lock'"),
+    (dict(mixed_mode=True, ventilation_control='0'), r'ventilation_control must be 2 .* or 4 .*, not 0'),
+    (dict(mixed_mode=True, ventilation_control='all'), "ventilation_control: 'all' is not a number"),
     (dict(mixed_mode=True, max_wind_speed=''), 'max_wind_speed: enter a number'),
     (dict(mixed_mode=True, min_outdoor_temp='cold'), "min_outdoor_temp: 'cold' is not a number"),
     (dict(mixed_mode=True, ventilation_setpoint_offset='nan'), "ventilation_setpoint_offset: 'nan' is not a number"),
@@ -1553,6 +1564,12 @@ def test_the_mixed_mode_of_the_pmv_setpoints_of_the_form_on_the_sample_model(tmp
     own = dict(given, mixed_mode_control=1)
     assert mm.mixed_mode_zones(building) == {'Block1_Zone1': own, 'Block1_Zone2': own}
     assert 'apply_PMV_Block1_Zone1' in text and f'{mm.PROGRAM_PREFIX}Block1_Zone1' in text and mm.INIT_PROGRAM in text
+    assert 'AutoOpening_' not in text
+    # ... and the automatic opening of the windows
+    building, text, given = written('model_aPMV.idf', mixed_mode=True, ventilation_control='4')
+    assert given == dict(_PMV_WINDOWS, ventilation_control=4)
+    assert mm.mixed_mode_zones(building) == {'Block1_Zone1': given, 'Block1_Zone2': given}
+    assert 'AutoOpening_Block1_Zone1' in text and 'AutoOpening_Block1_Zone2' in text
 
 
 def test_the_task_of_rename_epw_files(tmp_path, monkeypatch):
@@ -2058,6 +2075,61 @@ def test_the_window_gives_the_values_of_its_form(app, tmp_path):
     assert form['folder'] == str(tmp_path) and form['idfs'] == ['model.idf']
     assert forms.add_accis_arguments(form) == forms.add_accis_arguments(_form(tmp_path))
     assert app.run.form()['folder'] == str(tmp_path)
+
+
+def test_the_window_opens_with_the_size_of_its_fonts_within_the_screen():
+    from accim.gui.app import _window_geometry
+
+    def geometry(dpi, width, height):
+        return _window_geometry(SimpleNamespace(winfo_fpixels=lambda inch: dpi, winfo_screenwidth=lambda: width,
+                                                winfo_screenheight=lambda: height))
+
+    assert geometry(96, 1920, 1080) == '1250x850'
+    # The scaling of the screens of many laptops: with 1250 pixels, their fonts did not fit
+    assert geometry(120, 1920, 1080) == '1562x980'
+    assert geometry(144, 1920, 1080) == '1875x960+22+0'
+    assert geometry(144, 2880, 1800) == '1875x1275'
+    # A small screen; and the 72 pixels per inch of macOS, whose fonts are not smaller
+    assert geometry(96, 1366, 768) == '1250x688+58+0' and geometry(96, 1024, 768) == '1024x688+0+0'
+    assert geometry(72, 1440, 900) == '1250x820'
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='the fonts of the window are others')
+def test_the_texts_of_the_tabs_are_whole_at_the_size_with_which_the_window_opens(app):
+    # Until 2026-12-29, the first tab cut the names of the ventilation controls, beside their label, and a button
+    import ctypes
+    from tkinter import ttk
+
+    # The widgets get their places when the window is shown: transparent, also to the mouse, and without the focus
+    app.root.attributes('-alpha', 0.0, '-toolwindow', True)
+    app.root.update_idletasks()
+    ctypes.windll.user32.ShowWindow(int(app.root.wm_frame(), 16), 4)
+    app.root.update()
+    if app.root.winfo_width() < 1250:
+        pytest.skip('the window does not fit in this screen')
+
+    def widgets(parent):
+        for child in parent.winfo_children():
+            yield child
+            yield from widgets(child)
+
+    seen, cut = 0, []
+    for name in app.notebook.tabs():
+        app.notebook.select(name)
+        app.root.update()
+        tab = app.root.nametowidget(name)
+        for widget in widgets(tab):
+            if not isinstance(widget, (ttk.Label, ttk.Button, ttk.Checkbutton)):
+                continue
+            # Each frame between the widget and the tab can cut it
+            right, frame = widget.winfo_rootx() + widget.winfo_width(), widget
+            while frame is not tab:
+                frame = frame.master
+                right = min(right, frame.winfo_rootx() + frame.winfo_width())
+            seen += 1
+            if right < widget.winfo_rootx() + widget.winfo_reqwidth():
+                cut.append((app.notebook.tab(name, 'text'), widget.cget('text')))
+    assert seen > 300 and not cut
 
 
 def test_the_fields_follow_the_script_type_and_the_comfort_standards(app):
@@ -2633,7 +2705,7 @@ def test_the_tab_enables_the_fields_of_mixed_mode_with_its_box(app, tmp_path, mo
     app.folder.set(str(tmp_path))
     _synchronous(app)
     tab = app.apmv
-    fields = ('mixed_mode_control', *forms.PMV_MIXED_MODE_FIELDS)
+    fields = ('mixed_mode_control', 'ventilation_control', *forms.PMV_MIXED_MODE_FIELDS)
     defaults = {name: forms.APMV_DEFAULTS[name] for name in fields}
     calls = []
     monkeypatch.setattr(accis, 'load_idf', lambda idf, version: _Building())
@@ -2643,22 +2715,24 @@ def test_the_tab_enables_the_fields_of_mixed_mode_with_its_box(app, tmp_path, mo
     def disabled():
         return [bool(widget.instate(['disabled'])) for widget in tab.mixed_mode_widgets]
 
-    # The box of mixed mode is not checked: what decides when the windows open and the fields of the windows, with their
-    # defaults, are disabled, and the form gives none of their arguments
+    # The box of mixed mode is not checked: what decides when the windows open, how much they open and the fields of the
+    # windows, with their defaults, are disabled, and the form gives none of their arguments
     assert tab.vars['mixed_mode'].get() is False and not tab.mixed_mode_check.instate(['disabled'])
-    assert len(tab.mixed_mode_widgets) == len(fields) == 7 and all(disabled())
+    assert len(tab.mixed_mode_widgets) == len(fields) == 8 and all(disabled())
     assert list(tab.mixed_mode_widgets[0].cget('values')) == list(forms.MIXED_MODE_CONTROLS)
+    assert [int(value) for value in tab.mixed_mode_widgets[1].cget('values')] == [2, 4]
     assert {name: tab.vars[name].get() for name in fields} == defaults
     assert _mixed_mode(forms.apmv_arguments(tab.form())['apmv']) == {}
-    # The box enables them, and the form gives the arguments of the windows, and 'rule' if it is chosen (from the list: no
-    # other text can be typed)
+    # The box enables them, and the form gives the arguments of the windows, and 'rule' and the automatic opening if
+    # they are chosen (from the lists: no other text can be typed)
     tab.mixed_mode_check.invoke()
     assert tab.vars['mixed_mode'].get() is True and not any(disabled())
     assert _mixed_mode(forms.apmv_arguments(tab.form())['apmv']) == _PMV_WINDOWS
     tab.vars['max_wind_speed'].set('6')
-    assert str(tab.mixed_mode_widgets[0].cget('state')) == 'readonly'
+    assert {str(widget.cget('state')) for widget in tab.mixed_mode_widgets[:2]} == {'readonly'}
     tab.vars['mixed_mode_control'].set('rule')
-    expected = dict(_PMV_WINDOWS, max_wind_speed=6, mixed_mode_control='rule')
+    tab.vars['ventilation_control'].set('4')
+    expected = dict(_PMV_WINDOWS, max_wind_speed=6, mixed_mode_control='rule', ventilation_control=4)
     assert _mixed_mode(forms.apmv_arguments(tab.form())['apmv']) == expected
     # A wrong value is shown, and nothing runs
     tab.vars['min_opening_factor'].set('2')
@@ -2670,7 +2744,8 @@ def test_the_tab_enables_the_fields_of_mixed_mode_with_its_box(app, tmp_path, mo
     assert calls[-1][0] == 'apply_apmv_setpoints' and _mixed_mode(calls[-1][1]) == expected
     # The values of the form in the sessions
     state = tab.state()
-    assert state['mixed_mode'] is True and (state['max_wind_speed'], state['mixed_mode_control']) == ('6', 'rule')
+    assert state['mixed_mode'] is True and (state['max_wind_speed'], state['mixed_mode_control'],
+                                            state['ventilation_control']) == ('6', 'rule', '4')
     # Without the box, its fields are disabled again (they keep their values): the function of the index is called as
     # before
     tab.mixed_mode_check.invoke()

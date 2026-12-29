@@ -25,6 +25,7 @@ from types import SimpleNamespace
 import pytest
 
 import accim.sim.accis
+from accim.data.postprocessing import indoor_adaptation, long_term_discomfort
 from accim.data.postprocessing.main import Table
 from accim.sim.targets import resolve_targets
 from accim.utils import get_people_instances
@@ -121,13 +122,14 @@ def _outputs(ems_suffixes, instances):
     return columns
 
 
-def _table(tmp_path, monkeypatch, building, ems_suffixes, instances, **kwargs):
-    """Run Table on a CSV file with the outputs of the model, with the names accim and EnergyPlus give them."""
+def _table(tmp_path, monkeypatch, building, ems_suffixes, instances, more_columns=None, **kwargs):
+    """Run Table on a CSV file with the outputs of the model (and ``more_columns``), with the names accim and EnergyPlus
+    give them."""
     # The names of the test data are those of accim: the EMS suffixes of the targets and the instances
     assert {t.zone_name: t.ems_suffix for t in resolve_targets(building)} == ems_suffixes
     assert [i['name'].upper() for i in get_people_instances(building)] == list(instances)
 
-    columns = _outputs(ems_suffixes, instances)
+    columns = {**_outputs(ems_suffixes, instances), **(more_columns or {})}
     lines = [','.join(['Date/Time', *columns])]
     for hour in range(2):
         lines.append(','.join([f' 01/01  0{hour + 1}:00:00', *(str(v[hour]) for v in columns.values())]))
@@ -253,6 +255,48 @@ def test_openstudio_model_with_one_space_per_zone_keeps_the_names_of_the_spaces(
     assert _values(table, 'BLOCK1:SPACE 1_Comfortable Hours_No Applicability (h)') == \
         ZONE_VALUES['Block1:Zone1']['comfortable']
     assert _values(table, 'BLOCK1_Total_Comfortable Hours_No Applicability (h) (summed)') == [1.0, 2.0]
+
+
+@pytest.mark.parametrize('rename_cols', [True, False])
+def test_the_indicators_of_the_zones_named_after_their_spaces(tmp_path, monkeypatch, rename_cols):
+    # The EMS outputs of these zones have the name of their People object after that of the space ('EMS:OCCUPIED
+    # HOURS_BLOCK1:SPACE 1_OCCUPANTS [H](HOURLY)'). Until 2026-12-29, both indicators of Table stopped with 'these zones
+    # do not have' the outputs. The name of a space begins with that of the other one
+    building = _FakeIDF(*ZONES, _space('Space 1', 'Block1:Zone1', 'All spaces'),
+                        _space('Space 1_2', 'Block1:Zone2', 'All spaces'),
+                        _space_list('All spaces', ['Space 1', 'Space 1_2']), _people('Occupants', 'All spaces'))
+    suffixes = {'Block1:Zone1': 'Space_1_Occupants', 'Block1:Zone2': 'Space_1_2_Occupants'}
+    hours = {'Space_1_Occupants': [1.0, 0.5], 'Space_1_2_Occupants': [1.0, 1.0]}
+    more_columns = {}
+    # Those of the zone whose name is longer, first
+    for suffix in reversed(list(hours)):
+        more_columns[f'EMS:Occupied Hours_{suffix} [H](Hourly)'] = hours[suffix]
+        for setpoint, values in (('Cooling', [25.5, 25.5]), ('Heating', [20.0, 20.0])):
+            more_columns[f'EMS:Adaptive {setpoint} Setpoint Temperature_No Tolerance_{suffix} [C](Hourly)'] = values
+        more_columns[f'EMS:DriftLimitedHours_{suffix} [H](Hourly)'] = hours[suffix]
+    table = _table(tmp_path, monkeypatch, building, suffixes,
+                   {'SPACE 1 OCCUPANTS': INSTANCE_1A, 'SPACE 1_2 OCCUPANTS': INSTANCE_2}, more_columns=more_columns,
+                   block_zone_hierarchy={'Block1': ['Space 1', 'Space 1_2']}, rename_cols=rename_cols,
+                   long_term_indicators=True, indoor_adaptation_indicators=True)
+
+    assert sorted(table.occupied_zone_list) == ['BLOCK1:SPACE 1', 'BLOCK1:SPACE 1_2']
+    # The operative temperatures: 25 and 26 °C in the first zone, and 27 and 28 °C in the second one
+    for zone, occupied, hot, degree_hours in (('BLOCK1:SPACE 1', 1.5, 0.5, 0.25), ('BLOCK1:SPACE 1_2', 2.0, 2.0, 4.0),
+                                              ('Building', 3.5, 2.5, 4.25)):
+        indicators = table.long_term_indicators.iloc[0]
+        assert indicators[f'{zone}_Occupied Hours (h)'] == occupied
+        assert indicators[f'{zone}_Hours Above Upper Limit (h)'] == hot
+        assert indicators[f'{zone}_Degree Hours Above Upper Limit (Kh)'] == pytest.approx(degree_hours)
+        indicators = table.indoor_adaptation_indicators.iloc[0]
+        assert indicators[f'{zone}_Occupied Hours (h)'] == indicators[f'{zone}_Drift Limited Hours (h)'] == occupied
+
+    # The functions with one of the zones of the table: its own numbers, and not those of the other zone if it has none
+    without = table.df[[column for column in table.df.columns if 'SPACE 1_OCCUPANTS' not in str(column).upper()]]
+    for module in (long_term_discomfort, indoor_adaptation):
+        of_the_zone = module.table_indicators(table.df, ['BLOCK1:SPACE 1'])
+        assert of_the_zone['BLOCK1:SPACE 1_Occupied Hours (h)'].tolist() == [1.5]
+        with pytest.raises(ValueError, match=r'BLOCK1:SPACE 1 \('):
+            module.table_indicators(without, ['BLOCK1:SPACE 1'])
 
 
 def test_model_without_spaces_keeps_its_columns(tmp_path, monkeypatch):

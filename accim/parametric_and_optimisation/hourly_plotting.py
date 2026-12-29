@@ -93,7 +93,7 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
-from matplotlib.colors import Normalize
+from matplotlib.colors import Normalize, to_hex
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
@@ -107,6 +107,15 @@ MONTH_INITIALS = ('J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D')
 
 #: Colour-blind-safe qualitative palette (Okabe and Ito), used when no palette is given.
 OKABE_ITO = ('#0072B2', '#E69F00', '#009E73', '#D55E00', '#56B4E9', '#CC79A7', '#F0E442', '#000000')
+
+#: Colours of the lines of ``plot_hourly_period``, those of the groups of ``plot_adaptive_comfort_chart`` and the greys
+#: of the weather files of ``plot_hourly_scatter_matrix``, when none are given.
+PERIOD_COLOURS = ('#9a9a9a', '#4d4d4d', '#0072B2', '#D55E00', '#009E73', '#CC79A7', '#E69F00')
+COMFORT_CHART_COLOURS = ('#0072B2', '#E69F00', '#009E73', '#D55E00')
+WEATHER_GREYS = ('0.55', '0.15', '0.35', '0.7', '0.25')
+
+#: Colour of the points without a value in a colour scale.
+NO_VALUE_COLOUR = '0.75'
 
 #: Adaptive comfort models available by name in :func:`adaptive_comfort_band`.
 #: ``categories`` maps each category to (offset above, offset below) the comfort temperature, in K.
@@ -338,6 +347,15 @@ def _find_columns(columns: Sequence, spec: str) -> List[str]:
     return [c for c in cols if low in c.lower()]
 
 
+def _energy_per_hour(unit: str) -> Tuple[float, str]:
+    """(factor, unit) to give the values of each hour as an energy in kWh: W is the mean rate of the hour.
+
+    A column without unit is taken as one in kWh; the unit of any other one (m3) is kept.
+    """
+    return {'J': (1 / 3.6e6, 'kWh'), 'W': (1e-3, 'kWh'), 'Wh': (1e-3, 'kWh'), 'kW': (1.0, 'kWh'),
+            '': (1.0, 'kWh')}.get(unit, (1.0, unit))
+
+
 def _pretty_name(column: str) -> str:
     """Readable name of an EnergyPlus output column ('ZONE:Zone Operative Temperature [C](Hourly)')."""
     name = re.sub(r'\((Hourly|TimeStep|Daily|Monthly|RunPeriod|Annual)\)', '', str(column))
@@ -376,7 +394,9 @@ def _match_label(value, labels) -> Optional[str]:
     Keys are matched exactly first (numbers with tolerance, tuples element by
     element), then string keys (or string elements of tuple keys) as
     case-insensitive substrings of the values, so ``{'Present': 'Present'}``
-    matches ``'Seville_Present.epw'``.
+    matches ``'Seville_Present.epw'``. Of the keys that match, the first one is
+    taken, but not one that is a part of another of them: with ``'Seville'`` and
+    ``'Seville_2050'``, ``'Seville_2050.epw'`` gets the label of the second.
     """
     if labels is None:
         return None
@@ -390,16 +410,26 @@ def _match_label(value, labels) -> Optional[str]:
     except TypeError:
         pass
     probe = value if isinstance(value, tuple) else (value,)
+    keys = [(key if isinstance(key, tuple) else (key,), lab) for key, lab in labels.items()]
     for matcher in (_values_equal, _element_matches):
-        for key, lab in labels.items():
-            kt = key if isinstance(key, tuple) else (key,)
-            if len(kt) == len(probe) and all(matcher(a, b) for a, b in zip(kt, probe)):
-                return lab
+        found = [(key, lab) for key, lab in keys
+                 if len(key) == len(probe) and all(matcher(a, b) for a, b in zip(key, probe))]
+        if found:
+            return _most_specific(found)
     text = ' | '.join(str(v) for v in probe).lower()
-    for key, lab in labels.items():
-        if isinstance(key, str) and key.lower() in text:
+    found = [(key, lab) for key, lab in keys if len(key) == 1 and isinstance(key[0], str) and key[0].lower() in text]
+    return _most_specific(found) if found else None
+
+
+def _most_specific(found: list) -> str:
+    """Label of the first of the keys (tuples) in ``found`` that is not a part of another one."""
+    def part_of(key, other):
+        return len(key) == len(other) and all(_element_matches(a, b) for a, b in zip(key, other))
+
+    for key, lab in found:
+        if not any(part_of(key, other) and not part_of(other, key) for other, _ in found):
             return lab
-    return None
+    return found[0][1]
 
 
 def _element_matches(key, value) -> bool:
@@ -445,7 +475,7 @@ def _group_labels(df: pd.DataFrame, by, labels=None, context: str = 'group') -> 
 
 
 def _ordered(present: Sequence, order=None, labels=None) -> list:
-    """Order of the labels in ``present``: ``order`` (labels or raw values) first, then the rest."""
+    """The labels in ``present``, or those of them in ``order`` (labels or raw values), in that order."""
     present = list(dict.fromkeys(present))
     if order is None:
         return present
@@ -462,16 +492,79 @@ def _ordered(present: Sequence, order=None, labels=None) -> list:
     return out
 
 
-def _colours(names: Sequence, palette=None) -> dict:
+def _colours(names: Sequence, palette=None, base: Sequence = OKABE_ITO) -> dict:
+    """Colour of each name: ``palette`` is a colormap, a list (repeated if it is short) or a dict ``{name: colour}``.
+
+    The names without a colour of their own take those of ``base`` and, after them, others: two names never get the
+    same one, which would make them the same case in the legend.
+    """
     names = list(names)
-    if isinstance(palette, dict):
-        cyc = iter(OKABE_ITO * 4)
-        return {n: palette.get(n, next(cyc)) for n in names}
     if isinstance(palette, str):
         cmap = plt.get_cmap(palette)
         return {n: cmap(i / max(1, len(names) - 1)) for i, n in enumerate(names)}
-    seq = list(palette) if palette is not None else list(OKABE_ITO)
-    return {n: seq[i % len(seq)] for i, n in enumerate(names)}
+    if palette is not None and not isinstance(palette, dict):
+        seq = list(palette)
+        return {n: seq[i % len(seq)] for i, n in enumerate(names)}
+    given = _by_name(names, palette)
+    used = {to_hex(c) for c in given.values()}
+    seq = _distinct_colours(len(names) + len(used), base)
+    out = {}
+    for i, n in enumerate(names):
+        if n in given:
+            out[n] = given[n]
+            continue
+        out[n] = seq[i] if to_hex(seq[i]) not in used else next(c for c in seq if to_hex(c) not in used)
+        used.add(to_hex(out[n]))
+    return out
+
+
+def _by_name(names: Sequence, given: Optional[dict]) -> dict:
+    """``{name: value}`` of the names that ``given`` has: its keys may be the values the names are texts of (3, '3')."""
+    out = {}
+    for n in names:
+        if n in (given or {}):
+            out[n] = given[n]
+            continue
+        for key, value in (given or {}).items():
+            if _values_equal(_short_value(key), n):
+                out[n] = value
+                break
+    return out
+
+
+def _distinct_colours(n: int, base: Sequence = OKABE_ITO) -> list:
+    """``n`` different colours: those of ``base``, those of OKABE_ITO, those of tab20b and tab20c, and hues."""
+    colours, seen = [], set()
+    n_hues = max(n, 1)
+    for colour in [*base, *OKABE_ITO, *plt.get_cmap('tab20b').colors, *plt.get_cmap('tab20c').colors,
+                   *(plt.get_cmap('hsv')(k / n_hues) for k in range(n_hues))]:
+        if to_hex(colour) not in seen:
+            seen.add(to_hex(colour))
+            colours.append(colour)
+    return colours[:n]
+
+
+def _legend_entries(axes: Sequence, order: Optional[Sequence] = None) -> Tuple[list, list]:
+    """Handles and names of the artists of several panels, each name once: a group may be missing in the first one."""
+    entries = {}
+    for ax in axes:
+        for handle, name in zip(*ax.get_legend_handles_labels()):
+            entries.setdefault(name, handle)
+    names = [n for n in order if n in entries] if order is not None else list(entries)
+    return [entries[n] for n in names], names
+
+
+def _distinct_values(values: pd.Series) -> list:
+    """The different values, in their order, with the missing ones as one at the end (NaN)."""
+    out = [v for v in pd.unique(values) if not pd.isna(v)]
+    return out + [np.nan] if values.isna().any() else out
+
+
+def _rows_with(values: pd.Series, value) -> np.ndarray:
+    """Rows with ``value``; those without a value if it is NaN."""
+    if pd.isna(value):
+        return values.isna().to_numpy()
+    return values.map(lambda v: bool(_values_equal(v, value))).to_numpy(bool)
 
 
 def _simulation_ids(df: pd.DataFrame) -> pd.Series:
@@ -487,27 +580,72 @@ def _simulation_ids(df: pd.DataFrame) -> pd.Series:
     raise KeyError("The hourly dataframe needs an 'hour' or 'datetime' column to identify simulations.")
 
 
-def _calendar(n_hours: int, data: Optional[pd.DataFrame] = None) -> pd.DataFrame:
-    """Month, day of year and hour of day for each hourly record (hour-ending records).
+def _time_step(times: pd.DatetimeIndex) -> pd.Timedelta:
+    """Time between the rows of a table: an hour, or less if it has several rows per hour."""
+    gaps = np.diff(np.sort(times.unique().to_numpy()))
+    hour = pd.Timedelta(hours=1)
+    return min(hour, pd.Timedelta(gaps.min())) if len(gaps) else hour
 
-    They are those of the column ``datetime`` of ``data``, a long hourly dataframe whose first rows are those of a
-    simulation, if its first ``n_hours`` values are consecutive hours; otherwise, those of a non-leap year from 1
-    January. A series whose first value is at midnight has the start of each hour, not its end.
+
+def _hour_starts(data: pd.DataFrame, sim: pd.Series) -> pd.Series:
+    """Start of the hour of each row of a long hourly dataframe; ``sim`` is the simulation of each row.
+
+    With a column ``datetime``, whose times are those of the end of each hour, they are one hour before them. They are
+    those of each row, so that each simulation can have its own period, and only some hours of the day after a data
+    filter. In a simulation that has the times of the start of each hour (the first one is at midnight), they are
+    those times. Without that column, they are the hours of a non-leap year from 1 January (column ``hour`` or, if
+    there is none, the position of each row in its simulation).
     """
-    if data is not None and 'datetime' in data.columns and len(data) >= n_hours > 0:
-        times = pd.DatetimeIndex(pd.to_datetime(data['datetime'].iloc[:n_hours]))
-        if (np.diff(times.to_numpy()) == np.timedelta64(1, 'h')).all():
-            if times[0] != times[0].normalize():
-                times = times - pd.Timedelta(hours=1)
-            return pd.DataFrame({'month': times.month, 'day_of_year': times.day_of_year, 'hour_of_day': times.hour,
-                                 'timestamp': times})
-    h = np.arange(n_hours)
-    hours_per_year = 8760
-    doy = (h % hours_per_year) // 24 + 1
-    month = np.searchsorted(np.cumsum(MONTH_DAYS), doy, side='left') + 1
-    start = pd.Timestamp('2025-01-01 00:00')
-    return pd.DataFrame({'month': month, 'day_of_year': doy, 'hour_of_day': h % 24,
-                         'timestamp': start + pd.to_timedelta(h, unit='h')})
+    hour = pd.to_numeric(data['hour'], errors='coerce') if 'hour' in data.columns else None
+    numbered = hour is not None and not hour.isna().any()
+    if not numbered:
+        hour = data.groupby(sim).cumcount() + 1
+    elif (hour == 0).any():
+        hour = hour + 1
+    times = pd.to_datetime(data['datetime'], errors='coerce') if 'datetime' in data.columns else None
+    if times is None or times.isna().any():
+        return pd.Timestamp('2025-01-01 00:00') + pd.to_timedelta(hour - 1, unit='h')
+    step = _time_step(pd.DatetimeIndex(times))
+    first = times.groupby(sim).transform('first')
+    if numbered:  # from the time of any row and its number to that of the first row of the simulation
+        first = first - (hour.groupby(sim).transform('first') - 1) * step
+    return times.where(first == first.dt.normalize(), times - step)
+
+
+def _same_start_year(times: pd.Series, sim: pd.Series) -> pd.Series:
+    """``times`` as if every simulation had started in the same year, a leap one if any of them has a 29 February."""
+    first_year = times.dt.year.groupby(sim).transform('first')
+    if first_year.nunique() <= 1:
+        return times
+    leap_days = first_year[(times.dt.month == 2) & (times.dt.day == 29)]
+    year = leap_days.iloc[0] if len(leap_days) else first_year.iloc[0]
+    parts = {name: getattr(times.dt, name) for name in ('month', 'day', 'hour', 'minute')}
+    return pd.to_datetime(pd.DataFrame({'year': times.dt.year - first_year + year, **parts}), errors='coerce')
+
+
+def _month_day_hour(times: pd.DatetimeIndex) -> np.ndarray:
+    """Month, day and hour of each time as one number (70113 is 1 July, 13:00), to match hours of different years."""
+    return np.asarray(times.month * 10000 + times.day * 100 + times.hour)
+
+
+def _calendar(n_hours: int, data: Optional[pd.DataFrame] = None) -> pd.DataFrame:
+    """Month, day of year and hour of day of each hourly record of a simulation (hour-ending records).
+
+    ``data`` has its rows (see :func:`_hour_starts`); without it, they are those of a non-leap year from 1 January.
+    """
+    rows = pd.DataFrame(index=pd.RangeIndex(n_hours)) if data is None else data.iloc[:n_hours].reset_index(drop=True)
+    times = _hour_starts(rows, pd.Series(0, index=rows.index))
+    return pd.DataFrame({'month': times.dt.month, 'day_of_year': times.dt.day_of_year, 'hour_of_day': times.dt.hour,
+                         'timestamp': times})
+
+
+def _is_hourly(data: pd.DataFrame) -> bool:
+    """True for a long hourly dataframe, also with a single simulation; False for a table with a row per evaluation."""
+    if 'hour' not in data.columns:
+        return False
+    paths = ('simulation_output_csv_path', 'simulation_directory', 'output_dir')
+    return ('datetime' in data.columns or len(data) > data['hour'].nunique()
+            or not any(c in data.columns for c in paths))
 
 
 def _smooth(values, sigma: float):
@@ -591,8 +729,8 @@ def _match_rows(data: pd.DataFrame, rows: pd.DataFrame, match_on=None, parameter
 
     Matching uses ``match_on`` if given; otherwise the simulation path columns
     shared by both tables (``simulation_output_csv_path``, ``simulation_directory``,
-    ``output_dir``), else the parameter columns (and ``epw``), else every shared
-    column except ``exclude``. Numbers are compared with tolerance and NaN equals NaN.
+    ``output_dir``), else the parameter columns (with ``epw`` and ``idf``), else every
+    shared column except ``exclude``. Numbers are compared with tolerance and NaN equals NaN.
     """
     shared = [c for c in rows.columns if c in data.columns and c not in exclude and c != '_orig_index']
     if match_on is not None:
@@ -601,8 +739,8 @@ def _match_rows(data: pd.DataFrame, rows: pd.DataFrame, match_on=None, parameter
         path_cols = [c for c in ('simulation_output_csv_path', 'simulation_directory', 'output_dir') if c in shared]
         if path_cols:
             keys = path_cols[:1]
-        elif parameter_names:
-            keys = [c for c in shared if c in parameter_names] + [c for c in ('epw',) if c in shared]
+        elif any(c in shared for c in parameter_names or ()):
+            keys = [c for c in shared if c in parameter_names or c in ('epw', 'idf')]
         else:
             keys = shared
     if not keys:
@@ -900,12 +1038,13 @@ class HourlyPlottingMixin:
             Treatment of running means outside the applicability limits.
         energy : dict, optional
             ``{name: column}`` energy outputs to total; default
-            ``{'E_HVAC': 'Electricity:HVAC'}``. Values in J are reported in kWh
-            (kWh/m² with ``normalize_per_m2``); ``{name}_peak`` and ``{name}_p99``
-            give the hourly maximum and 99th percentile in kWh.
+            ``{'E_HVAC': 'Electricity:HVAC'}``. Values in J, Wh or W (the mean of each
+            hour) are reported in kWh (kWh/m² with ``normalize_per_m2``); ``{name}_peak``
+            and ``{name}_p99`` give the hourly maximum and 99th percentile in kWh.
         normalize_per_m2 : bool
             Divide annual energy totals by the floor area (``building_floor_area``
-            or ``floor_area``).
+            or ``floor_area``). Columns that are already per m² are not divided: their
+            totals, maximums and percentiles are per m².
         floor_area : float or dict, optional
             Floor area in m² (or ``{idf: area}``) overriding ``building_floor_area``.
         cooling_rate, heating_rate : str, optional
@@ -1053,15 +1192,15 @@ class HourlyPlottingMixin:
                         out['comfort_outcome'] = 'too cool'
             for name, spec in energy.items():
                 s, col = self._hp_series(frame, spec, 'sum', f'energy {name}')
-                unit = _column_unit(col)
-                e = s.to_numpy(float)
-                e_kwh = e / 3.6e6 if unit == 'J' else e
-                total = np.nansum(e_kwh[mask])
-                if normalize_per_m2 and area is not None:
-                    total = total / area
+                factor, unit = _energy_per_hour(_column_unit(col))
+                e = s.to_numpy(float) * factor
+                total, total_unit = np.nansum(e[mask]), unit
+                if normalize_per_m2 and area is not None and not unit.endswith('/m²'):
+                    total, total_unit = total / area, f'{unit}/m²'
                 out[name] = float(total)
-                out[f'{name}_peak'] = float(np.nanmax(e_kwh[mask]))
-                out[f'{name}_p99'] = float(np.nanpercentile(e_kwh[mask], 99))
+                out[f'{name}_peak'] = float(np.nanmax(e[mask]))
+                out[f'{name}_p99'] = float(np.nanpercentile(e[mask], 99))
+                units.update({name: total_unit, f'{name}_peak': unit, f'{name}_p99': unit})
             cool = heat = None
             if cooling_rate and _find_columns(frame.columns, cooling_rate):
                 cool = self._hp_series(frame, cooling_rate, 'sum', 'cooling_rate')[0].to_numpy(float)[mask]
@@ -1079,8 +1218,8 @@ class HourlyPlottingMixin:
             return out
 
         rows = []
-        is_hourly = 'hour' in data.columns and len(data) > data['hour'].nunique()
-        if is_hourly:
+        units = {}
+        if _is_hourly(data):
             sim = _simulation_ids(data)
             id_cols = [c for c in data.columns if c not in ('hour', 'datetime', '_sim')
                        and data.groupby(sim)[c].nunique(dropna=False).max() <= 1]
@@ -1124,14 +1263,10 @@ class HourlyPlottingMixin:
                 if verbose and ((k + 1) % 100 == 0 or k + 1 == n_rows):
                     print(f'  [compute_hourly_indicators] {k + 1}/{n_rows} simulations')
         result = pd.DataFrame(rows)
-        units = {'T_mean': '°C', 'T_min': '°C', 'T_p05': '°C', 'T_p50': '°C', 'T_p95': '°C', 'T_max': '°C'}
+        units.update({'T_mean': '°C', 'T_min': '°C', 'T_p05': '°C', 'T_p50': '°C', 'T_p95': '°C', 'T_max': '°C'})
         for c in cats:
             units.update({f'share_above_{c}': '-', f'share_below_{c}': '-', f'share_outside_{c}': '-',
                           f'Kh_above_{c}': 'K·h', f'Kh_below_{c}': 'K·h', f'Kh_outside_{c}': 'K·h'})
-        for name in energy:
-            units[name] = 'kWh/m²' if normalize_per_m2 and self._hp_floor_area(data.iloc[:1], floor_area) is not None else 'kWh'
-            units[f'{name}_peak'] = 'kWh'
-            units[f'{name}_p99'] = 'kWh'
         result.attrs['units'] = units
         result.attrs['comfort'] = {'standard': comfort_standard if isinstance(comfort_standard, (str, dict)) else 'callable',
                                    'categories': cats, 'applicability': applicability,
@@ -1181,7 +1316,7 @@ class HourlyPlottingMixin:
         if 'epw' not in data.columns:
             raise KeyError("The dataframe needs an 'epw' column.")
         out = {}
-        if 'hour' in data.columns and len(data) > data['hour'].nunique():
+        if _is_hourly(data):
             sim = _simulation_ids(data)
             for sid, frame in data.groupby(sim, sort=True):
                 key = str(_short_value(frame['epw'].iloc[0]))
@@ -1210,6 +1345,11 @@ class HourlyPlottingMixin:
         file (from :meth:`get_hourly_series_by_epw`) can be attached to the
         hourly outputs of simulations that did not report it.
 
+        A series with a value for each hour of the simulation is taken in order.
+        One of a whole year (8760 or 8784 values from 1 January) gives the hours
+        of the simulation by their date, such as those of a run of July, or those
+        left by a data filter; 29 February has no value in a series of 8760.
+
         Parameters
         ----------
         name : str
@@ -1230,7 +1370,7 @@ class HourlyPlottingMixin:
         """
         data = self._hp_source(df, df_source, context='attach_hourly_series_by_epw')
         sim = _simulation_ids(data)
-        pos = data.groupby(sim).cumcount().to_numpy()
+        times = _hour_starts(data, sim)
         values = np.full(len(data), np.nan)
         keys = {k: k for k in series_by_epw}
         for sid in pd.unique(sim):
@@ -1239,7 +1379,16 @@ class HourlyPlottingMixin:
             if key is None:
                 raise KeyError(f"No series for epw {data['epw'].iloc[rows[0]]!r}; keys: {list(series_by_epw)}")
             arr = np.asarray(series_by_epw[key], dtype=float)
-            values[rows] = arr[pos[rows] % len(arr)]
+            if len(arr) == len(rows):
+                values[rows] = arr
+            elif len(arr) in (8760, 8784):
+                year = pd.date_range('2023-01-01' if len(arr) == 8760 else '2024-01-01', periods=len(arr), freq='h')
+                by_date = pd.Series(arr, index=_month_day_hour(year))
+                values[rows] = by_date.reindex(_month_day_hour(pd.DatetimeIndex(times.iloc[rows]))).to_numpy()
+            else:
+                raise ValueError(f'attach_hourly_series_by_epw: the series of {key!r} has {len(arr)} values and the '
+                                 f'simulation {len(rows)} hours. Give a value for each of its hours, or for each hour '
+                                 'of a year from 1 January (8760 or 8784 values).')
         data[name] = values
         if df is None and inplace:
             attr = {'parametric_hourly': 'outputs_param_simulation_hourly',
@@ -1252,10 +1401,10 @@ class HourlyPlottingMixin:
 
     def _hp_frame(self, data: pd.DataFrame, variables: Dict[str, Any], zone_aggregation='mean', energy_unit='kWh',
                   normalize_per_m2=False, floor_area=None, context='') -> Tuple[pd.DataFrame, dict, dict]:
-        """Numeric frame with ``_sim``, ``_h`` (hour index) and the requested variables (converted)."""
+        """Numeric frame with ``_sim``, ``_time`` (start of each hour) and the requested variables (converted)."""
         sim = _simulation_ids(data)
-        frame = pd.DataFrame({'_sim': sim.to_numpy(), '_h': data.groupby(sim).cumcount().to_numpy()},
-                             index=data.index)
+        times = _same_start_year(_hour_starts(data, sim), sim)
+        frame = pd.DataFrame({'_sim': sim.to_numpy(), '_time': times.to_numpy()}, index=data.index)
         units, labels = {}, {}
         for key, spec in variables.items():
             vals, unit, label = self._hp_values(data, spec, zone_aggregation, energy_unit, normalize_per_m2,
@@ -1283,16 +1432,39 @@ class HourlyPlottingMixin:
         return lab, names
 
     @staticmethod
-    def _hp_one_series(frame: pd.DataFrame, mask: np.ndarray, key: str, context: str) -> np.ndarray:
-        """Hourly values of ``key`` for the rows in ``mask``; several simulations are averaged hour by hour."""
-        sub = frame.loc[mask, ['_sim', '_h', key]]
+    def _hp_one_series(frame: pd.DataFrame, mask: np.ndarray, key: str, context: str) -> pd.Series:
+        """Hourly values of ``key`` of the rows in ``mask``, by the start of each hour.
+
+        Several simulations are averaged hour by hour.
+        """
+        sub = frame.loc[mask, ['_sim', '_time', key]]
         n_sims = sub['_sim'].nunique()
-        if n_sims == 0:
-            return np.array([])
         if n_sims > 1:
             warnings.warn(f'{context}: {n_sims} simulations share the same group; their hourly values are averaged. '
                           'Use data_filter or a finer grouping to select one simulation per panel.')
-        return sub.groupby('_h')[key].mean().to_numpy(float)
+            return sub.groupby('_time')[key].mean().astype(float)
+        return pd.Series(sub[key].to_numpy(float), index=pd.DatetimeIndex(sub['_time']))
+
+    def _hp_per_m2(self, data: pd.DataFrame, frame: pd.DataFrame, key: str, unit: str, floor_area) -> bool:
+        """Add to ``frame`` the values of ``key`` divided by the area of the building of each row, if it has one."""
+        if unit != 'kWh':
+            return False
+        area = self._hp_floor_area(data, floor_area)
+        if area is None:
+            return False
+        areas = area.to_numpy(float) if isinstance(area, pd.Series) else area
+        frame[f'{key}/m²'] = frame[key].to_numpy(float) / areas
+        return True
+
+    @staticmethod
+    def _hp_day_grid(values: pd.Series) -> np.ndarray:
+        """Hourly values (indexed by time) by hour of the day (rows) and day; NaN in the hours without a value."""
+        midnights = values.index.normalize()
+        days = (midnights - midnights.min()).days
+        step = _time_step(values.index)
+        grid = np.full((int(pd.Timedelta(days=1) / step), int(days.max()) + 1), np.nan)
+        grid[((values.index - midnights) / step).astype(int), days] = values.to_numpy(float)
+        return grid
 
     # ------------------------------------------------------------------- heat maps
 
@@ -1349,10 +1521,13 @@ class HourlyPlottingMixin:
         value_ranges : dict, optional
             ``{variable: (vmin, vmax)}`` shared by all rows.
         annotate : bool or dict
-            Write the annual mean (temperatures) or annual total (energy) in each
-            panel; a dict ``{variable: callable(values) -> str}`` customises it.
+            Write the mean (temperatures) or the total (energy) in each panel; a
+            dict ``{variable: callable(values) -> str}`` customises it. The total is
+            that of the year, or that of the hours of the simulation if they are
+            less than a year, per m² if the floor area of the building is known.
         zone_aggregation, energy_unit, normalize_per_m2, floor_area
-            Variable resolution and units (energy in J is shown in kWh per hour).
+            Variable resolution and units (energy in J is shown in kWh per hour, or
+            kWh/m² with ``normalize_per_m2``).
         panel_size, figsize
             Size of each panel or of the whole figure (inches).
         data_filter, data_filter_case_sensitive, data_filter_strict, data_filter_on_empty
@@ -1373,11 +1548,13 @@ class HourlyPlottingMixin:
         var_map = dict(variables) if isinstance(variables, dict) else {str(v): v for v in variables}
         data = self._hp_source(df, df_source, data_filter, data_filter_case_sensitive, data_filter_strict,
                                data_filter_on_empty, 'plot_hourly_heatmaps')
-        frame, units, labels = self._hp_frame(data, var_map, zone_aggregation, energy_unit, False, None,
-                                              'plot_hourly_heatmaps')
+        frame, units, labels = self._hp_frame(data, var_map, zone_aggregation, energy_unit, normalize_per_m2,
+                                              floor_area, 'plot_hourly_heatmaps')
         lab, rows = self._hp_cases(data, frame, case, case_labels, case_order, 'plot_hourly_heatmaps')
-        area = self._hp_floor_area(data.iloc[:1], floor_area)
-        area = float(area.iloc[0]) if isinstance(area, pd.Series) else area
+        per_m2 = {key: self._hp_per_m2(data, frame, key, units[key], floor_area) for key in var_map}
+        # The days of the axis: from the first one of any simulation to the last one; each has its own dates
+        shown = frame.loc[lab.isin(rows).to_numpy(), '_time']
+        dates = pd.date_range(shown.min().normalize(), shown.max().normalize(), freq='D')
         n_r, n_c = len(rows), len(var_map)
         summary = []
         with plt.rc_context(self._hp_rc(rc)):
@@ -1400,26 +1577,32 @@ class HourlyPlottingMixin:
                     vr = (float(np.nanmin(sel)), float(np.nanmax(sel)))
                 for i, row_name in enumerate(rows):
                     ax = axes[i, j]
-                    vals = self._hp_one_series(frame, (lab == row_name).to_numpy(), key, 'plot_hourly_heatmaps')
-                    n_days = len(vals) // 24
-                    grid = vals[:n_days * 24].reshape(n_days, 24).T
+                    of_row = (lab == row_name).to_numpy()
+                    series = self._hp_one_series(frame, of_row, key, 'plot_hourly_heatmaps')
+                    vals = series.to_numpy(float)
+                    grid = self._hp_day_grid(series)
+                    day0 = (series.index.min().normalize() - dates[0]).days
                     images[j] = ax.imshow(grid, aspect='auto', origin='lower', cmap=cmap, vmin=vr[0], vmax=vr[1],
-                                          extent=[0.5, n_days + 0.5, -0.5, 23.5], interpolation='nearest')
+                                          extent=[day0 + 0.5, day0 + grid.shape[1] + 0.5, -0.5, 23.5],
+                                          interpolation='nearest')
+                    ax.set_xlim(0.5, len(dates) + 0.5)
                     ax.grid(False)
                     ax.set_yticks([0, 6, 12, 18, 23])
-                    if n_days >= 365:
-                        cal = _calendar(n_days * 24, data)
-                        starts = np.flatnonzero((cal['timestamp'].dt.day == 1) & (cal['hour_of_day'] == 0))
-                        ax.set_xticks(starts // 24 + 1)
-                        ax.set_xticklabels([MONTH_INITIALS[month - 1] for month in cal['month'].iloc[starts]])
+                    if len(dates) >= 365:
+                        starts = [k for k, day in enumerate(dates) if day.day == 1]
+                        ax.set_xticks([k + 1 for k in starts])
+                        ax.set_xticklabels([MONTH_INITIALS[dates[k].month - 1] for k in starts])
                     if unit == '°C':
                         stat, text = float(np.nanmean(vals)), f'mean {np.nanmean(vals):.1f} °C'
                     elif unit.startswith('kWh'):
-                        total = float(np.nansum(vals))
-                        if area and unit == 'kWh':
-                            stat, text = total / area, f'{total / area:.1f} kWh/m² per year'
+                        when = 'per year' if len(vals) >= 8760 else 'in the period'
+                        if per_m2[key]:
+                            of_area = self._hp_one_series(frame, of_row, f'{key}/m²', 'plot_hourly_heatmaps')
+                            stat = float(np.nansum(of_area))
+                            text = f'{stat:.1f} kWh/m² {when}'
                         else:
-                            stat, text = total, f'{total:.0f} {unit} per year'
+                            stat = float(np.nansum(vals))
+                            text = f'{stat:.{1 if unit.endswith("/m²") else 0}f} {unit} {when}'
                     else:
                         stat, text = float(np.nanmean(vals)), f'mean {np.nanmean(vals):.2f} {unit}'.strip()
                     if isinstance(annotate, dict) and key in annotate:
@@ -1434,7 +1617,7 @@ class HourlyPlottingMixin:
                         ax.set_title(f'({_panel_letter(j)}) {_pretty_name(key) if key == str(var_map[key]) else key}',
                                      fontweight='bold')
                     if i == n_r - 1:
-                        ax.set_xlabel('Month' if n_days >= 365 else 'Day')
+                        ax.set_xlabel('Month' if len(dates) >= 365 else 'Day')
             for j, key in enumerate(var_map):
                 cb = fig.colorbar(images[j], ax=axes[:, j], location='bottom', aspect=30, shrink=0.95, pad=0.01)
                 cb.set_label((variable_labels or {}).get(key, labels[key]))
@@ -1446,13 +1629,18 @@ class HourlyPlottingMixin:
     # ------------------------------------------------------------------- selected period
 
     @staticmethod
-    def _hp_window_start(values: np.ndarray, days: int, how: str) -> int:
-        """First hour (multiple of 24) of the ``days``-day window with the largest/smallest sum of ``values``."""
-        n_days = len(values) // 24
-        daily = np.asarray(values[:n_days * 24], float).reshape(n_days, 24).sum(axis=1)
-        window = np.convolve(daily, np.ones(days), mode='valid')
-        k = int(np.argmin(window)) if how == 'min' else int(np.argmax(window))
-        return 24 * k
+    def _hp_window_start(values: pd.Series, days: int, how: str) -> pd.Timestamp:
+        """First day of the ``days``-day window with the largest/smallest sum of ``values`` (indexed by time)."""
+        daily = values.groupby(values.index.normalize()).sum().asfreq('D', fill_value=0.0)
+        window = np.convolve(daily.to_numpy(float), np.ones(min(days, len(daily))), mode='valid')
+        return daily.index[int(np.argmin(window)) if how == 'min' else int(np.argmax(window))]
+
+    @staticmethod
+    def _hp_step(values: pd.Series) -> Tuple[pd.DatetimeIndex, np.ndarray]:
+        """Start and end of each hour, with its value in both: the steps of the values, with that of the last hour."""
+        ends = values.index + _time_step(values.index)
+        return (pd.DatetimeIndex(np.stack([values.index.to_numpy(), ends.to_numpy()], axis=1).ravel()),
+                np.repeat(values.to_numpy(float), 2))
 
     def plot_hourly_period(
             self,
@@ -1474,7 +1662,7 @@ class HourlyPlottingMixin:
             linestyles: Optional[dict] = None,
             ylim: Optional[Tuple[float, float]] = None,
             energy_ylim: Optional[Tuple[float, float]] = None,
-            ylabel: str = 'Temperature (°C)',
+            ylabel: Optional[str] = None,
             energy_label: Optional[str] = None,
             notes: Optional[dict] = None,
             zone_aggregation: str = 'mean',
@@ -1532,7 +1720,11 @@ class HourlyPlottingMixin:
         colors, linestyles : dict, optional
             ``{variable or label: value}`` for the lines.
         ylim, energy_ylim : tuple, optional
-            Limits of the upper and lower panels.
+            Limits of the upper and lower panels. Without them, the panels of a row
+            have the same ones.
+        ylabel, energy_label : str, optional
+            Labels of the upper and lower panels (default: 'Temperature (°C)' for
+            temperatures, the variable and its unit otherwise).
         notes : dict, optional
             ``{(case label, column label): text}`` written in the panel.
         zone_aggregation, energy_unit, floor_area
@@ -1578,23 +1770,22 @@ class HourlyPlottingMixin:
                     sel_vars[spec['variable']] = name
         rlab, rows = self._hp_cases(data, frame, case, case_labels, case_order, 'plot_hourly_period')
         clab, cols = self._hp_cases(data, frame, col, col_labels, col_order, 'plot_hourly_period')
-        area = self._hp_floor_area(data.iloc[:1], floor_area)
-        area = float(area.iloc[0]) if isinstance(area, pd.Series) else area
-        calendar = _calendar(int(frame.groupby('_sim')['_h'].max().max()) + 1, data)
+        per_m2 = energy_variable is not None and self._hp_per_m2(data, frame, 'energy', units['energy'], floor_area)
         windows = {}
         for c in cols:
+            in_col = (clab == c).to_numpy()
+            times = pd.DatetimeIndex(frame.loc[in_col & rlab.isin(rows).to_numpy(), '_time'])
             st = start.get(c) if isinstance(start, dict) else start
             if st is not None:
                 if isinstance(st, str):
                     mm, dd = (int(x) for x in st.split('-'))
-                    of_day = (calendar['month'] == mm) & (calendar['timestamp'].dt.day == dd)
+                    of_day = (times.month == mm) & (times.day == dd)
                 else:
-                    of_day = calendar['day_of_year'] == int(st)
+                    of_day = times.dayofyear == int(st)
                 if not of_day.any():
                     raise ValueError(f'plot_hourly_period: the simulations have no hours of the day {st!r}: they go '
-                                     f"from {calendar['timestamp'].iloc[0]:%m-%d} to "
-                                     f"{calendar['timestamp'].iloc[-1]:%m-%d}.")
-                windows[c] = (int(np.flatnonzero(of_day)[0]), f'from {st}')
+                                     f'from {times.min():%m-%d} to {times.max():%m-%d}.')
+                windows[c] = (times[of_day].min().normalize(), times.max(), f'from {st}')
                 continue
             if select is None:
                 raise ValueError('plot_hourly_period: give start or select.')
@@ -1605,55 +1796,80 @@ class HourlyPlottingMixin:
             sv = sel_vars.get(spec.get('variable'), 'v0')
             cases_sel = [str(x) for x in _as_list(spec.get('cases'))] or [rows[0]]
             cases_sel = [_match_label(x, case_labels) or x for x in cases_sel]
-            in_col = (clab == c).to_numpy()
             a = self._hp_one_series(frame, in_col & (rlab == cases_sel[0]).to_numpy(), sv, 'plot_hourly_period')
             if method == 'max_difference':
                 if len(cases_sel) < 2:
                     raise ValueError("select method 'max_difference' needs two cases.")
                 b = self._hp_one_series(frame, in_col & (rlab == cases_sel[1]).to_numpy(), sv, 'plot_hourly_period')
-                values = a - b
+                values = (a - b).dropna()
                 how = 'max'
             else:
                 values, how = a, method
-            windows[c] = (self._hp_window_start(values, days, how), f'{method} of {spec.get("variable")}')
-        palette = _colours(list(var_map), colors if colors is not None else
-                           ['#9a9a9a', '#4d4d4d', '#0072B2', '#D55E00', '#009E73', '#CC79A7', '#E69F00'])
-        styles = linestyles or {}
+            if not len(values):
+                raise ValueError(f'plot_hourly_period: no hours to select the period of column {c!r} with the case(s) '
+                                 f'{cases_sel}; the cases are {rows}.')
+            windows[c] = (self._hp_window_start(values, days, how), times.max(),
+                          f'{method} of {spec.get("variable")}')
+        # colors and linestyles have the label of a line or its variable
+        names_of = {vlabel: str(spec) for vlabel, spec in var_map.items()}
+        styles, own_colours = (
+            {**_by_name(names_of, {lab: given[spec] for lab, spec in names_of.items() if spec in given}),
+             **_by_name(names_of, given)} for given in (linestyles or {}, colors or {}))
+        palette = _colours(list(var_map), own_colours, base=PERIOD_COLOURS)
+        if ylabel is None:
+            of_lines = [units[f'v{k}'] for k in range(len(var_map))]
+            ylabel = ('Temperature (°C)' if set(of_lines) == {'°C'} else labels['v0'] if len(of_lines) == 1
+                      else ', '.join(dict.fromkeys(u for u in of_lines if u)))
         n_r, n_c = len(rows), len(cols)
+        step = _time_step(pd.DatetimeIndex(frame['_time']))
         summary = []
         with plt.rc_context(self._hp_rc(rc)):
             fig = plt.figure(figsize=figsize or (panel_size[0] * n_c, panel_size[1] * n_r + 0.6), layout='constrained')
             outer = fig.add_gridspec(n_r, n_c)
             letter = 0
-            first_axes = None
+            upper_axes = []
             for i, r in enumerate(rows):
+                row_axes = None
                 for j, c in enumerate(cols):
-                    h0, how = windows[c]
-                    sl = slice(h0, h0 + 24 * days)
-                    t = calendar['timestamp'].iloc[sl]
+                    day0, last, how = windows[c]
+                    t = pd.date_range(day0, day0 + pd.Timedelta(days=days), freq=step, inclusive='left')
+                    t = t[t <= last]
                     mask = ((rlab == r) & (clab == c)).to_numpy()
+
+                    def in_window(key):
+                        """Values of the hours of the period; NaN in those that the simulation does not have."""
+                        values = self._hp_one_series(frame, mask, key, 'plot_hourly_period')
+                        return values[~values.index.duplicated()].reindex(t)
+
                     if energy_variable is not None:
                         g = outer[i, j].subgridspec(2, 1, height_ratios=[3, 1], hspace=0.05)
                         ax, axe = fig.add_subplot(g[0]), fig.add_subplot(g[1])
                     else:
                         ax, axe = fig.add_subplot(outer[i, j]), None
-                    first_axes = first_axes or ax
+                    upper_axes.append(ax)
+                    if row_axes is None:
+                        row_axes = ax, axe
+                    else:  # only the first panel of a row has tick labels
+                        ax.sharey(row_axes[0])
+                        if axe is not None:
+                            axe.sharey(row_axes[1])
                     if shade is not None:
-                        sh = self._hp_one_series(frame, mask, 'shade', 'plot_hourly_period')[sl]
-                        ax.fill_between(t, 0, 1, where=sh > 0, transform=ax.get_xaxis_transform(), color='#E69F00',
-                                        alpha=0.22, lw=0, step='post', label=shade[1])
-                    for k, (vlabel, spec) in enumerate(var_map.items()):
-                        vals = self._hp_one_series(frame, mask, f'v{k}', 'plot_hourly_period')[sl]
-                        ax.plot(t, vals, color=palette[vlabel], lw=1.1, ls=styles.get(vlabel, '-'), label=vlabel)
+                        sh = in_window('shade')
+                        t_step, sh_step = self._hp_step(sh)
+                        ax.fill_between(t_step, 0, 1, where=sh_step > 0, transform=ax.get_xaxis_transform(),
+                                        color='#E69F00', alpha=0.22, lw=0, label=shade[1])
+                    for k, vlabel in enumerate(var_map):
+                        ax.plot(t, in_window(f'v{k}').to_numpy(), color=palette[vlabel], lw=1.1,
+                                ls=styles.get(vlabel, '-'), label=vlabel)
                     if ylim is not None:
                         ax.set_ylim(*ylim)
-                    ax.set_xlim(t.iloc[0], t.iloc[-1] + pd.Timedelta(hours=1))
+                    ax.set_xlim(t[0], t[-1] + step)
                     title = f'({_panel_letter(letter)}) {c}, {r}' if n_c > 1 or col is not None else f'({_panel_letter(letter)}) {r}'
-                    row_summary = {'case': r, 'column': c, 'start': str(t.iloc[0].strftime('%m-%d')),
-                                   'end': str(t.iloc[-1].strftime('%m-%d')), 'selection': how}
+                    row_summary = {'case': r, 'column': c, 'start': str(t[0].strftime('%m-%d')),
+                                   'end': str(t[-1].strftime('%m-%d')), 'selection': how}
                     if axe is not None:
-                        e = self._hp_one_series(frame, mask, 'energy', 'plot_hourly_period')[sl]
-                        axe.fill_between(t, 0, e, step='post', color='0.45', lw=0)
+                        e = in_window('energy')
+                        axe.fill_between(*self._hp_step(e), color='0.45', lw=0)
                         axe.set_xlim(ax.get_xlim())
                         if energy_ylim is not None:
                             axe.set_ylim(*energy_ylim)
@@ -1662,23 +1878,25 @@ class HourlyPlottingMixin:
                         ax.xaxis.set_major_locator(mdates.DayLocator(interval=max(1, days // 7)))
                         ax.set_xticklabels([])
                         total = float(np.nansum(e))
-                        if area and units['energy'] == 'kWh':
-                            title += f': {total / area:.2f} kWh/m² in the period'
-                            row_summary['energy_per_m2'] = total / area
+                        if not mask.any():
+                            title += ': no data'
+                        elif per_m2:
+                            total_m2 = float(np.nansum(in_window('energy/m²')))
+                            title += f': {total_m2:.2f} kWh/m² in the period'
+                            row_summary['energy_per_m2'] = total_m2
                         else:
                             title += f': {total:.1f} {units["energy"]} in the period'
-                        row_summary['energy'] = total
-                        row_summary['energy_peak'] = float(np.nanmax(e)) if len(e) else np.nan
+                        row_summary['energy'] = total if e.notna().any() else np.nan
+                        row_summary['energy_peak'] = float(e.max())
                         if j == 0:
                             axe.set_ylabel(energy_label or f'{_pretty_name(str(energy_variable))}\n({units["energy"]})')
                         else:
-                            axe.set_yticklabels([])
+                            axe.tick_params(labelleft=False)
                     else:
                         ax.xaxis.set_major_locator(mdates.DayLocator(interval=max(1, days // 7)))
                         ax.xaxis.set_major_formatter(mdates.DateFormatter('%d %b'))
                     if shade is not None:
-                        row_summary['shaded_hours'] = int((self._hp_one_series(frame, mask, 'shade',
-                                                                               'plot_hourly_period')[sl] > 0).sum())
+                        row_summary['shaded_hours'] = int((sh > 0).sum())
                     summary.append(row_summary)
                     ax.set_title(title, loc='left', fontsize=8)
                     if notes and (r, c) in notes:
@@ -1687,10 +1905,9 @@ class HourlyPlottingMixin:
                     if j == 0:
                         ax.set_ylabel(ylabel)
                     else:
-                        ax.set_yticklabels([])
+                        ax.tick_params(labelleft=False)
                     letter += 1
-            handles, names = first_axes.get_legend_handles_labels()
-            fig.legend(handles, names, loc='outside lower center', ncol=legend_ncol, frameon=False)
+            fig.legend(*_legend_entries(upper_axes), loc='outside lower center', ncol=legend_ncol, frameon=False)
             fig.summary = pd.DataFrame(summary)
             self._hp_save(self, fig, out_dir, filename, filename_template, 'plot_hourly_period.png',
                           'plot_hourly_period', {'plot': 'hourly_period'}, dpi, close)
@@ -1802,11 +2019,12 @@ class HourlyPlottingMixin:
         hlab, groups = self._hp_cases(data, frame, hue, hue_labels, hue_order, 'plot_hourly_binned_response')
         clab, cols = self._hp_cases(data, frame, col, col_labels, col_order, 'plot_hourly_binned_response')
         colours = _colours(groups, palette)
-        styles = linestyles or {}
+        styles = _by_name(groups, linestyles)
         if bins is None:
             lo = np.floor(np.nanmin(frame['x']) / bin_width) * bin_width
             hi = np.ceil(np.nanmax(frame['x']) / bin_width) * bin_width + bin_width
             bins = np.arange(lo, hi + 1e-9, bin_width)
+        bins = np.asarray(bins, dtype=float)
         summary = []
         with plt.rc_context(self._hp_rc(rc)):
             fig, axes = plt.subplots(1, len(cols), squeeze=False, sharex=True, sharey=True, layout='constrained',
@@ -1819,9 +2037,11 @@ class HourlyPlottingMixin:
                     if not mask.any():
                         continue
                     sub = pd.DataFrame({'x': frame['x'].to_numpy()[mask], 'y': frame['y'].to_numpy()[mask]})
-                    sub['bin'] = pd.cut(sub['x'], bins)
-                    grp = sub.groupby('bin', observed=True)['y']
-                    st = pd.DataFrame({'mid': [b.mid for b in grp.size().index], 'n': grp.size().to_numpy(),
+                    # Each bin has its upper edge; the first one has both, so that the hours at the lowest one count
+                    sub['bin'] = pd.cut(sub['x'], bins, labels=False, include_lowest=True)
+                    grp = sub.dropna(subset=['bin', 'y']).groupby('bin')['y']
+                    k_bin = grp.size().index.to_numpy(int)
+                    st = pd.DataFrame({'mid': (bins[k_bin] + bins[k_bin + 1]) / 2, 'n': grp.size().to_numpy(),
                                        'stat': (grp.mean() if statistic == 'mean' else grp.median()).to_numpy()})
                     if band is not None:
                         st['lo'] = grp.quantile(band[0]).to_numpy()
@@ -1833,7 +2053,9 @@ class HourlyPlottingMixin:
                     rec = {'group': g, 'column': c}
                     if idle_when_zero:
                         idle_mask = frame['idle'].to_numpy()[mask]
-                        level = float(np.median(sub['y'].to_numpy()[idle_mask])) if idle_mask.any() else np.nan
+                        idle_y = sub['y'].to_numpy()[idle_mask]
+                        idle_y = idle_y[np.isfinite(idle_y)]
+                        level = float(np.median(idle_y)) if idle_y.size else np.nan
                         idle_levels.append(level)
                         rec.update({'idle_level': level, 'idle_hours': int(idle_mask.sum())})
                     rec['bins'] = st.reset_index(drop=True)
@@ -1851,7 +2073,7 @@ class HourlyPlottingMixin:
                 axes[0, 0].set_xlim(*xlim)
             if ylim is not None:
                 axes[0, 0].set_ylim(*ylim)
-            axes[0, 0].legend(loc='upper left', frameon=False)
+            axes[0, 0].legend(*_legend_entries(axes[0], groups), loc='upper left', frameon=False)
             fig.summary = pd.DataFrame(summary)
             self._hp_save(self, fig, out_dir, filename, filename_template, 'plot_hourly_binned_response.png',
                           'plot_hourly_binned_response', {'plot': 'hourly_binned_response'}, dpi, close)
@@ -1970,8 +2192,10 @@ class HourlyPlottingMixin:
                     mask = ((plab == p) & (hlab == hname)).to_numpy()
                     if not mask.any():
                         continue
-                    v = self._hp_one_series(frame, mask, 'v', 'plot_load_duration_curves')
-                    curve = np.sort(v)[::-1]
+                    v = self._hp_one_series(frame, mask, 'v', 'plot_load_duration_curves').dropna()
+                    if not len(v):
+                        continue
+                    curve = np.sort(v.to_numpy())[::-1]
                     ax.plot(np.arange(1, len(curve) + 1) / scale, curve, color=colours[hname], lw=1.2, label=hname)
                     summary.append({'panel': p, 'hue': hname, 'peak': float(curve[0]),
                                     'hours_above_zero': int((curve > 1e-9).sum()), 'total': float(curve.sum())})
@@ -1983,9 +2207,11 @@ class HourlyPlottingMixin:
                 axs[k // n_cols, k % n_cols].set_visible(False)
             if ylim is not None:
                 axs[0, 0].set_ylim(*ylim)
-            axs[0, 0].set_xlim(0, (len(_calendar(int(frame['_h'].max()) + 1))) / scale)
-            axs[0, 0].legend(frameon=False, fontsize=6.5, loc='upper right')
-            left.supxlabel('Hours of the year, sorted' + (' (thousands)' if hours_in_thousands else ''), fontsize=8)
+            n_hours = int(frame.groupby('_sim').size().max())
+            axs[0, 0].set_xlim(0, n_hours / scale)
+            axs[0, 0].legend(*_legend_entries(axs.ravel()[:n_p], hues), frameon=False, fontsize=6.5, loc='upper right')
+            left.supxlabel(('Hours of the year, sorted' if n_hours >= 8760 else 'Hours, sorted')
+                           + (' (thousands)' if hours_in_thousands else ''), fontsize=8)
             if suptitle:
                 left.suptitle(suptitle, fontsize=8)
             if right is not None:
@@ -1997,16 +2223,17 @@ class HourlyPlottingMixin:
                 ph = _group_labels(pdf, peak_hue, peak_hue_labels if peak_hue_labels is not None else hue_labels,
                                    'peak_hue') if peak_hue else pd.Series('all', index=pdf.index)
                 ph_names = _ordered(pd.unique(ph), hue_order, peak_hue_labels or hue_labels)
-                pcols = _colours(ph_names, palette if isinstance(palette, dict) else None)
-                pcols.update({n: colours[n] for n in ph_names if n in colours})
+                # The colours of the curves, and others for the names that have no curve
+                pcols = _colours([*hues, *(n for n in ph_names if n not in colours)],
+                                 {**(palette if isinstance(palette, dict) else {}), **colours})
                 markers = peak_markers or {}
-                mk_values = list(pd.unique(pdf[peak_marker_by])) if peak_marker_by else [None]
-                default_markers = ['o', '^', 's', 'D', 'v', 'P']
+                mk_values = _distinct_values(pdf[peak_marker_by]) if peak_marker_by else [None]
+                default_markers = ['o', '^', 's', 'D', 'v', 'P', 'X', '*', '<', '>', 'p', 'h', 'd', '8']
                 for name in ph_names:
                     for m_i, mv in enumerate(mk_values):
-                        sel = (ph == name)
+                        sel = (ph == name).to_numpy()
                         if peak_marker_by:
-                            sel &= pdf[peak_marker_by].map(lambda v: _values_equal(v, mv))
+                            sel = sel & _rows_with(pdf[peak_marker_by], mv)
                         s_ = pdf[sel]
                         mk = markers.get(mv, default_markers[m_i % len(default_markers)]) if peak_marker_by else 'o'
                         ax.scatter(s_[peak_x], s_[peak_y], color=pcols[name], marker=mk, s=16, edgecolors='k',
@@ -2135,8 +2362,9 @@ class HourlyPlottingMixin:
         frame, units, labels = self._hp_frame(data, {'t': temperature}, zone_aggregation, 'kWh', False, None,
                                               'plot_adaptive_comfort_chart')
         if isinstance(running_mean, dict):
-            frame['rm'] = self.attach_hourly_series_by_epw('_rm', running_mean, df=data[['epw', 'hour']] if 'hour'
-                                                           in data.columns else data, inplace=False)['_rm'].to_numpy()
+            ids = [c for c in ('epw', 'hour', 'datetime') if c in data.columns]
+            frame['rm'] = self.attach_hourly_series_by_epw('_rm', running_mean, df=data[ids],
+                                                           inplace=False)['_rm'].to_numpy()
             rm_label = 'Running mean outdoor temperature (°C)'
         else:
             spec = running_mean
@@ -2157,16 +2385,19 @@ class HourlyPlottingMixin:
             else:
                 hraw = self._hp_series(data, hue, 'max', 'hue')[0] if hue not in data.columns else data[hue]
             if hue_bins is not None:
-                binned = pd.cut(pd.to_numeric(hraw, errors='coerce'), hue_bins)
-                cats_ = list(binned.cat.categories)
+                numbers = pd.to_numeric(hraw, errors='coerce')
+                cats_ = list(pd.cut(numbers, hue_bins).cat.categories)
+                # The first bin has its two edges (zero in [0, 0.75, 2])
+                binned = pd.cut(numbers, hue_bins, labels=False, include_lowest=True)
                 # hue_labels may map the bin intervals, their position (0, 1...) or their text ('(0.0, 0.75]')
                 names_by_bin = {}
                 for k_b, b in enumerate(cats_):
                     lab_b = None
                     if hue_labels:
                         lab_b = hue_labels.get(b, hue_labels.get(k_b, hue_labels.get(str(b))))
-                    names_by_bin[b] = str(lab_b) if lab_b is not None else str(b)
-                hlab = binned.map(lambda b: names_by_bin.get(b, 'n/a')).astype(str)
+                    names_by_bin[k_b] = (str(lab_b) if lab_b is not None else
+                                         str(b).replace('(', '[', 1) if k_b == 0 else str(b))
+                hlab = binned.map(lambda k_b: names_by_bin.get(k_b, 'n/a')).astype(str)
             else:
                 hlab = _group_labels(data, hue, hue_labels, 'hue')
             hnames = list(dict.fromkeys(hlab))
@@ -2176,13 +2407,14 @@ class HourlyPlottingMixin:
         else:
             hlab = pd.Series('Hours', index=data.index)
             hnames = ['Hours']
-        hcol = _colours(hnames, palette if palette is not None else ['#0072B2', '#E69F00', '#009E73', '#D55E00'])
+        hcol = _colours(hnames, palette, base=COMFORT_CHART_COLOURS)
         draw_mask = np.ones(len(data), bool)
         if scatter_filter is not None:
             from accim.parametric_and_optimisation.utils import apply_data_filter
-            kept, _ = apply_data_filter(df=data, data_filter=scatter_filter, case_sensitive=data_filter_case_sensitive,
-                                        strict=data_filter_strict, on_empty='ignore', context='scatter_filter')
-            draw_mask = data.index.isin(kept.index)
+            kept, _ = apply_data_filter(df=data.reset_index(drop=True), data_filter=scatter_filter,
+                                        case_sensitive=data_filter_case_sensitive, strict=data_filter_strict,
+                                        on_empty='ignore', context='scatter_filter')
+            draw_mask = np.isin(np.arange(len(data)), kept.index)  # by position: the labels of the rows may repeat
         alab = _group_labels(data, annotate_by, annotate_labels, 'annotate_by') if annotate_by is not None else None
         summary = []
         with plt.rc_context(self._hp_rc(rc)):
@@ -2191,29 +2423,30 @@ class HourlyPlottingMixin:
                                      figsize=figsize or (panel_size[0] * len(cols), panel_size[1] * len(rows) + 0.5))
             letter = 0
             box = dict(boxstyle='round,pad=0.25', fc='white', ec='0.8', lw=0.5, alpha=0.9)
+            band_style = dict(color='0.25', lw=1.0, ls='--')
+            band_label = band_label or (f'{comfort_standard} Cat. {category} limits'
+                                        if isinstance(comfort_standard, str) else 'Comfort limits')
             for i, r in enumerate(rows):
                 for j, c in enumerate(cols):
                     ax = axes[i, j]
                     pmask = ((rlab == r) & (clab == c)).to_numpy()
                     rm_p = frame['rm'].to_numpy()[pmask]
-                    if rm_p.size:
+                    if np.isfinite(rm_p).any():
                         xs = np.linspace(np.nanmin(rm_p), np.nanmax(rm_p), 200)
                         blo, bup = adaptive_comfort_band(xs, comfort_standard, category, applicability)
-                        ax.plot(xs, bup, color='0.25', lw=1.0, ls='--',
-                                label=band_label or (f'{comfort_standard} Cat. {category} limits'
-                                                     if isinstance(comfort_standard, str) else 'Comfort limits'))
-                        ax.plot(xs, blo, color='0.25', lw=1.0, ls='--')
+                        ax.plot(xs, bup, label=band_label, **band_style)
+                        ax.plot(xs, blo, **band_style)
                     for h in hnames:
                         m = pmask & draw_mask & (hlab == h).to_numpy()
                         ax.scatter(frame['rm'].to_numpy()[m], frame['t'].to_numpy()[m], s=point_size, color=hcol[h],
                                    alpha=alpha, lw=0, rasterized=True, label=h)
-                    groups = [None] if alab is None else list(dict.fromkeys(alab[pmask]))
+                    groups = [] if not pmask.any() else [None] if alab is None else list(dict.fromkeys(alab[pmask]))
                     lines = []
                     for g in groups:
                         m = pmask if g is None else pmask & (alab == g).to_numpy()
                         t = frame['t'].to_numpy()[m]
                         lo, up = frame['lo'].to_numpy()[m], frame['up'].to_numpy()[m]
-                        valid = np.isfinite(lo) & np.isfinite(up)
+                        valid = np.isfinite(lo) & np.isfinite(up) & np.isfinite(t)
                         above = (t > up + 1e-9) & valid
                         below = (t < lo - 1e-9) & valid
                         nv = max(int(valid.sum()), 1)
@@ -2235,9 +2468,9 @@ class HourlyPlottingMixin:
                         ax.set_xlabel(xlabel or rm_label)
             if ylim is not None:
                 axes[0, 0].set_ylim(*ylim)
-            handles, names = axes[0, 0].get_legend_handles_labels()
-            handles = [handles[0]] + [Line2D([], [], ls='', marker='o', color=hcol[h], ms=5) for h in hnames]
-            names = [names[0]] + hnames
+            handles = [Line2D([], [], **band_style)]
+            handles += [Line2D([], [], ls='', marker='o', color=hcol[h], ms=5) for h in hnames]
+            names = [band_label] + hnames
             fig.legend(handles, names, loc='outside lower center', ncol=min(4, len(names)), frameon=False)
             fig.summary = pd.DataFrame(summary)
             self._hp_save(self, fig, out_dir, filename, filename_template, 'plot_adaptive_comfort_chart.png',
@@ -2400,11 +2633,12 @@ class HourlyPlottingMixin:
                                                  floor_area, 'plot_hourly_scatter_matrix')
         hlab, groups = self._hp_cases(data, frame, hue, hue_labels, hue_order, 'plot_hourly_scatter_matrix')
         colours = _colours(groups, palette)
-        styles = linestyles or {}
+        styles = _by_name(groups, linestyles)
         weather = set(weather_variables or [])
         wlab = _group_labels(data, weather_by, weather_labels, 'weather_by') if weather else None
         wnames = _ordered(pd.unique(wlab[hlab.isin(groups)]), None) if weather else []
-        wcols = weather_colors or dict(zip(wnames, ['0.55', '0.15', '0.35', '0.7', '0.25']))
+        wcols = _colours(wnames, weather_colors,
+                         base=[*WEATHER_GREYS, *(f'{v:.3f}' for v in np.linspace(0.1, 0.8, len(wnames)))])
         labels = {**deflabels, **(labels or {})}
         rng = np.random.default_rng(seed)
         series = {}
@@ -2444,7 +2678,7 @@ class HourlyPlottingMixin:
             if is_weather(xc, yc):
                 for w in wnames:
                     idx = rng.choice(len(wseries[w][xc]), min(n_sample, len(wseries[w][xc])), replace=False)
-                    ax.scatter(wseries[w][xc][idx], wseries[w][yc][idx], s=1.2, c=wcols[w], alpha=0.35,
+                    ax.scatter(wseries[w][xc][idx], wseries[w][yc][idx], s=1.2, color=wcols[w], alpha=0.35,
                                linewidths=0, rasterized=True)
                 return
             xs, ys, cs = [], [], []
@@ -2467,7 +2701,9 @@ class HourlyPlottingMixin:
                         _hdr_contours(ax, wseries[w][xc], wseries[w][yc], lims[xc], lims[yc], wcols[w],
                                       levels=hdr_levels)
                     else:
-                        ax.scatter(wseries[w][yc][:n_sample], wseries[w][xc][:n_sample], s=1.2, c=wcols[w], alpha=0.3)
+                        idx = rng.choice(len(wseries[w][xc]), min(n_sample, len(wseries[w][xc])), replace=False)
+                        ax.scatter(wseries[w][xc][idx], wseries[w][yc][idx], s=1.2, color=wcols[w], alpha=0.3,
+                                   linewidths=0, rasterized=True)
                 return
             for g in groups:
                 if upper == 'hdr':
@@ -2475,7 +2711,7 @@ class HourlyPlottingMixin:
                                   styles.get(g, '-'), levels=hdr_levels)
                 else:
                     idx = sample[g]
-                    ax.scatter(series[g][xc][idx], series[g][yc][idx], s=1.2, c=colours[g], alpha=0.3,
+                    ax.scatter(series[g][xc][idx], series[g][yc][idx], s=1.2, color=colours[g], alpha=0.3,
                                linewidths=0, rasterized=True)
 
         def diag(tw, k):
@@ -2486,7 +2722,7 @@ class HourlyPlottingMixin:
             for colr, ls, v in items:
                 h, e = np.histogram(v[np.isfinite(v)], bins=edges)
                 h = h / max(h.sum(), 1)
-                tw.step(e[:-1], h, where='post', color=colr, ls=ls, lw=1.1)
+                tw.step(e, np.append(h, h[-1]), where='post', color=colr, ls=ls, lw=1.1)
                 srt = np.sort(h)
                 tops.append(srt[-2] if (len(srt) > 1 and srt[-1] > 3 * srt[-2]) else srt[-1])
             tw.set_ylim(0, 1.15 * max(max(tops), 1e-9))
@@ -2626,7 +2862,8 @@ class HourlyPlottingMixin:
         groups = _ordered(pd.unique(hlab), hue_order, hue_labels)
         colours = _colours(groups, palette)
         mlab = data[marker_by] if marker_by else pd.Series('all', index=data.index)
-        mvalues = list(pd.unique(mlab))
+        mvalues = _distinct_values(mlab)
+        mrows = {mv: _rows_with(mlab, mv) for mv in mvalues}
         mstyles = {}
         for k, mv in enumerate(mvalues):
             st = dict((marker_styles or {}).get(mv, {}))
@@ -2649,6 +2886,7 @@ class HourlyPlottingMixin:
         if color_by is not None:
             cvals = pd.to_numeric(data[color_by], errors='coerce')
             norm = Normalize(*(color_range or (float(cvals.min()), float(cvals.max()))))
+            colour_map = plt.get_cmap(cmap).with_extremes(bad=NO_VALUE_COLOUR)
         summary = []
         for g in groups:
             m = (hlab == g).to_numpy()
@@ -2662,9 +2900,9 @@ class HourlyPlottingMixin:
         def lower(ax, xc, yc):
             for k, g in enumerate(groups):
                 for mv in mvalues:
-                    m = ((hlab == g) & (mlab == mv)).to_numpy()
+                    m = (hlab == g).to_numpy() & mrows[mv]
                     st = mstyles[mv]
-                    ax.scatter(plot[xc][m], plot[yc][m], s=st['s'], c=colours[g], alpha=st['alpha'],
+                    ax.scatter(plot[xc][m], plot[yc][m], s=st['s'], color=colours[g], alpha=st['alpha'],
                                edgecolors=st['edgecolor'], linewidths=0.3, rasterized=True, zorder=2 + k * 0.01)
 
         def upper_fn(ax, xc, yc):
@@ -2690,16 +2928,20 @@ class HourlyPlottingMixin:
                     m = (hlab == g).to_numpy()
                     _hdr_contours(ax, plot[xc][m], plot[yc][m], lims[xc], lims[yc], colours[g], bins=40)
                 return
-            order = data.sort_values(color_by).index if color_by else data.index
+            # The rows by position, since their labels may repeat; those of the groups of hue_order only
+            order = np.argsort(cvals.to_numpy(float), kind='stable') if color_by else np.arange(len(data))
+            shown = hlab.isin(groups).to_numpy()
             for mv in mvalues:
-                idx = [i for i in order if _values_equal(mlab[i], mv) or mlab[i] == mv]
+                idx = order[(shown & mrows[mv])[order]]
                 st = mstyles[mv]
                 if color_by:
-                    ax.scatter(plot.loc[idx, xc], plot.loc[idx, yc], s=st['s'], c=data.loc[idx, color_by], cmap=cmap,
-                               norm=norm, alpha=0.85, edgecolors=st['edgecolor'], linewidths=0.3, rasterized=True)
+                    ax.scatter(plot[xc].iloc[idx], plot[yc].iloc[idx], s=st['s'], c=cvals.iloc[idx], cmap=colour_map,
+                               norm=norm, alpha=0.85, edgecolors=st['edgecolor'], linewidths=0.3, rasterized=True,
+                               plotnonfinite=True)
                 else:
-                    ax.scatter(plot.loc[idx, xc], plot.loc[idx, yc], s=st['s'], c=[colours[g] for g in hlab[idx]],
-                               alpha=0.85, edgecolors=st['edgecolor'], linewidths=0.3, rasterized=True)
+                    ax.scatter(plot[xc].iloc[idx], plot[yc].iloc[idx], s=st['s'],
+                               c=[colours[g] for g in hlab.iloc[idx]], alpha=0.85, edgecolors=st['edgecolor'],
+                               linewidths=0.3, rasterized=True)
 
         def diag_fn(tw, c):
             if diag == 'none':
@@ -2715,7 +2957,7 @@ class HourlyPlottingMixin:
                 v = plot[c][(hlab == g).to_numpy()].dropna().to_numpy()
                 h, e = np.histogram(v, bins=edges)
                 h = h / max(h.sum(), 1)
-                tw.step(e[:-1], h, where='post', color=colours[g], lw=1.2)
+                tw.step(e, np.append(h, h[-1]), where='post', color=colours[g], lw=1.2)
                 tops.append(h.max() if len(h) else 0)
             tw.set_ylim(0, 1.12 * max(max(tops), 1e-9))
 
@@ -2732,14 +2974,14 @@ class HourlyPlottingMixin:
                 handles += [Patch(color=colours[g], label=f'{g}: {counts.get(g, 0)}' if legend_counts else g)
                             for g in groups]
             if marker_by and len(mvalues) > 1 and marker_by not in _as_list(hue):
-                mc = mlab.value_counts()
                 for mv in mvalues:
                     st = mstyles[mv]
-                    lab = st.get('label', str(mv))
+                    lab = st.get('label', 'n/a' if pd.isna(mv) else str(mv))
+                    n_mv = int((mrows[mv] & hlab.isin(groups).to_numpy()).sum())
                     handles.append(Line2D([], [], ls='', marker='o', color='0.55',
                                           mec='k' if st['edgecolor'] != 'none' else '0.55', mew=0.4,
                                           ms=2.2 + st['s'] ** 0.5 * 0.6,
-                                          label=f'{lab}: {mc.get(mv, 0)}' if legend_counts else lab))
+                                          label=f'{lab}: {n_mv}' if legend_counts else lab))
             if handles:
                 fig.legend(handles=handles, loc='upper center', ncol=3, frameon=False, bbox_to_anchor=(0.53, 0.997),
                            fontsize=6.8, handlelength=1.2, columnspacing=1.0)
@@ -2747,7 +2989,7 @@ class HourlyPlottingMixin:
                 fig.text(0.53, top + 0.025, title, ha='center', va='center', fontsize=7.2, color='0.25')
             if upper == 'scatter' and color_by:
                 cax = fig.add_axes([0.25, 0.03, 0.5, 0.012])
-                cb = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cmap), cax=cax, orientation='horizontal')
+                cb = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=colour_map), cax=cax, orientation='horizontal')
                 cb.set_label(color_label or f'Upper panels: {color_by}', fontsize=7)
                 cb.ax.tick_params(labelsize=6.5)
             fig.summary = summary
@@ -2839,8 +3081,7 @@ class HourlyPlottingMixin:
                                data_filter_on_empty, 'plot_monthly_distributions')
         frame, units, labels = self._hp_frame(data, {'v': variable}, zone_aggregation, energy_unit, False, None,
                                               'plot_monthly_distributions')
-        cal = _calendar(int(frame['_h'].max()) + 1, data)
-        frame['month'] = cal['month'].to_numpy()[frame['_h'].to_numpy()]
+        frame['month'] = frame['_time'].dt.month
         plab, panels = self._hp_cases(data, frame, panel, panel_labels, panel_order, 'plot_monthly_distributions')
         clab, comps = self._hp_cases(data, frame, compare_by, compare_labels, compare_order,
                                      'plot_monthly_distributions')
@@ -2849,10 +3090,15 @@ class HourlyPlottingMixin:
             standard = band.get('standard', 'EN16798-1')
             rm_spec = band.get('running_mean', 'auto')
             if isinstance(rm_spec, dict):
-                rm = self.attach_hourly_series_by_epw('_rm', rm_spec, df=data[['epw', 'hour']] if 'hour' in data.columns
-                                                      else data, inplace=False)['_rm'].to_numpy()
+                ids = [c for c in ('epw', 'hour', 'datetime') if c in data.columns]
+                rm = self.attach_hourly_series_by_epw('_rm', rm_spec, df=data[ids], inplace=False)['_rm'].to_numpy()
             else:
-                spec = _model_definition(standard)['running_mean'] if rm_spec == 'auto' else rm_spec
+                spec = rm_spec
+                if rm_spec == 'auto':
+                    spec = None if callable(standard) else _model_definition(standard).get('running_mean')
+                    if spec is None:
+                        raise ValueError("plot_monthly_distributions: band={'running_mean': 'auto'} needs a named "
+                                         "comfort standard; give the column of the running mean instead.")
                 rm = self._hp_series(data, spec, 'first', 'band running_mean')[0].to_numpy(float)
             lo, up = adaptive_comfort_band(rm, standard, band.get('category', 'II'), band.get('applicability', 'clip'))
             frame['lo'], frame['up'] = lo, up
@@ -2860,7 +3106,11 @@ class HourlyPlottingMixin:
         vr = value_range or (np.floor(np.nanmin(vals)) - 1, np.ceil(np.nanmax(vals)) + 1)
         edges = np.arange(vr[0], vr[1] + bin_width / 2, bin_width)
         xc = 0.5 * (edges[1:] + edges[:-1])
-        band_greys = ['0.78', '0.35', '0.55', '0.2']
+        # Lines of the values of compare_by after the first one, and of the band of each of them: none are repeated
+        dashes = ['-', '--', ':', '-.']
+        line_styles = [dict(color=['k', '0.3', '0.5'][k % 3], ls=dashes[k // 3 % 4]) for k in range(len(comps) - 1)]
+        band_styles = [dict(color=['0.78', '0.35', '0.55', '0.2'][k % 4], ls=dashes[k // 4 % 4],
+                            lw=3.2 if k == 0 else 0.8) for k in range(len(comps))]
         summary = []
         with plt.rc_context(self._hp_rc(rc)):
             fig, axes = plt.subplots(1, len(panels), squeeze=False, sharey=True,
@@ -2877,8 +3127,8 @@ class HourlyPlottingMixin:
                             sel = (plab == p).to_numpy() & (clab == cname).to_numpy() & (frame['month'] == m).to_numpy()
                             if sel.any():
                                 b_lo, b_up = np.nanmean(frame['lo'].to_numpy()[sel]), np.nanmean(frame['up'].to_numpy()[sel])
-                                ax.plot([b_lo, b_up], [base - 0.12 * k, base - 0.12 * k], color=band_greys[k % 4],
-                                        lw=3.2 if k == 0 else 0.8, solid_capstyle='butt', zorder=1)
+                                ax.plot([b_lo, b_up], [base - 0.12 * k, base - 0.12 * k], solid_capstyle='butt',
+                                        zorder=1, **band_styles[k])
                     for k, cname in enumerate(comps):
                         sel = (plab == p).to_numpy() & (clab == cname).to_numpy() & (frame['month'] == m).to_numpy()
                         v = vals[sel]
@@ -2891,13 +3141,16 @@ class HourlyPlottingMixin:
                         if k == 0:
                             ax.fill_between(xc, base, base + h, color=fills[p], alpha=0.75, lw=0, zorder=2 + 0.01 * m)
                         else:
-                            ax.plot(xc, np.where(h > 0.015, base + h, np.nan), color=['k', '0.3', '0.5'][(k - 1) % 3],
-                                    lw=0.7, zorder=3 + 0.01 * m)
+                            ax.plot(xc, np.where(h > 0.015, base + h, np.nan), lw=0.7, zorder=3 + 0.01 * m,
+                                    **line_styles[k - 1])
                         rec = {'panel': p, 'compare': cname, 'month': m, 'median': float(np.median(v))}
                         if band is not None:
-                            lo_m, up_m = frame['lo'].to_numpy()[sel], frame['up'].to_numpy()[sel]
-                            rec['share_above'] = float(np.mean(frame['v'].to_numpy()[sel] > up_m))
-                            rec['share_below'] = float(np.mean(frame['v'].to_numpy()[sel] < lo_m))
+                            # Shares of the hours with a band and a value
+                            v_m, lo_m, up_m = (frame[key].to_numpy()[sel] for key in ('v', 'lo', 'up'))
+                            valid = np.isfinite(v_m) & np.isfinite(lo_m) & np.isfinite(up_m)
+                            n_valid = max(int(valid.sum()), 1)
+                            rec['share_above'] = float((valid & (v_m > up_m)).sum() / n_valid)
+                            rec['share_below'] = float((valid & (v_m < lo_m)).sum() / n_valid)
                         summary.append(rec)
                 ax.set_title(p, fontsize=7.5, fontweight='bold')
                 if xlim is not None:
@@ -2910,12 +3163,12 @@ class HourlyPlottingMixin:
             axes[0].set_yticklabels(MONTH_NAMES[::-1])
             axes[0].set_ylim(-0.4, 12.6)
             handles = [Patch(color='0.45', alpha=0.75, label=f'{comps[0]} (filled)')]
-            handles += [Line2D([], [], color=['k', '0.3', '0.5'][(k - 1) % 3], lw=0.8, label=f'{c} (line)')
-                        for k, c in enumerate(comps) if k > 0]
+            handles += [Line2D([], [], lw=0.8, label=f'{c} (line)', **line_styles[k])
+                        for k, c in enumerate(comps[1:])]
             if band is not None:
                 cat = band.get('category', 'II')
-                handles += [Line2D([], [], color=band_greys[k % 4], lw=3.2 if k == 0 else 0.8,
-                                   label=f'Cat. {cat} band, monthly mean ({c})') for k, c in enumerate(comps)]
+                handles += [Line2D([], [], label=f'Cat. {cat} band, monthly mean ({c})', **band_styles[k])
+                            for k, c in enumerate(comps)]
             fig.legend(handles=handles, loc='lower center', ncol=min(4, len(handles)), frameon=False, fontsize=6.6,
                        bbox_to_anchor=(0.54, 0.0))
             fig.summary = pd.DataFrame(summary)
@@ -2946,7 +3199,7 @@ class HourlyPlottingMixin:
             selection_markers: Optional[dict] = None,
             match_on: Optional[Sequence[str]] = None,
             threshold: Optional[float] = 0.05,
-            y_as_percent: bool = True,
+            y_as_percent: Optional[bool] = None,
             mark_best: bool = True,
             best_format: str = '{x:.1f}',
             best_legend_label: Optional[str] = None,
@@ -3011,8 +3264,10 @@ class HourlyPlottingMixin:
             with ``df`` among the parameters and ``epw``).
         threshold : float, optional
             Tolerance on ``y`` (in the units of ``y``; 0.05 = 5 % of the hours).
-        y_as_percent : bool
-            Draw ``y`` multiplied by 100.
+        y_as_percent : bool, optional
+            Draw ``y`` multiplied by 100. Default: the shares (``share_...`` and other
+            columns with values between 0 and 1) are, the degree-hours and hours
+            (``Kh_...``, ``hours_...``) are not.
         mark_best : bool
             Ring and label the lowest ``x`` with ``y <= threshold`` in each panel.
         best_format : str
@@ -3052,14 +3307,26 @@ class HourlyPlottingMixin:
         for c in [x, y] + ([color] if color else []):
             if c not in data.columns:
                 raise KeyError(f"plot_comfort_screening: column '{c}' not found.")
-        data = data.reset_index(drop=False).rename(columns={'index': '_orig_index'})
+        original_index = list(data.index)
+        data = data.reset_index(drop=True)
+        data['_orig_index'] = pd.Series(original_index, index=data.index)
+        if y_as_percent is None:
+            y_numbers = pd.to_numeric(data[y], errors='coerce').dropna()
+            y_as_percent = y.startswith('share_') or (not y.startswith(('Kh_', 'hours_'))
+                                                      and bool(y_numbers.between(0, 1).all()))
         yscale = 100.0 if y_as_percent else 1.0
+        y_unit = '%' if y_as_percent else getattr(data, 'attrs', {}).get('units', {}).get(y, '')
+        if ylabel is None:
+            of_shares = {'share_outside_': 'Hours outside the band (%)', 'share_above_': 'Hours above the band (%)',
+                         'share_below_': 'Hours below the band (%)'}
+            ylabel = next((text for start, text in of_shares.items() if y.startswith(start) and y_as_percent),
+                          f'{y} ({y_unit})' if y_unit not in ('', '-') else y)
         rlab = _group_labels(data, row, row_labels, 'row') if row else pd.Series('all', index=data.index)
         clab = _group_labels(data, col, col_labels, 'col') if col else pd.Series('all', index=data.index)
         rows = _ordered(pd.unique(rlab), row_order, row_labels)
         cols = _ordered(pd.unique(clab), col_order, col_labels)
         mlab = data[marker_by] if marker_by else pd.Series('all', index=data.index)
-        mvalues = list(pd.unique(mlab))
+        mvalues = _distinct_values(mlab)
         mstyles = {}
         for mv in mvalues:
             st = dict((marker_styles or {}).get(mv, {}))
@@ -3067,7 +3334,7 @@ class HourlyPlottingMixin:
             st.setdefault('s', 20)
             st.setdefault('edgecolor', 'none')
             st.setdefault('alpha', 0.85)
-            st.setdefault('label', str(mv))
+            st.setdefault('label', 'n/a' if pd.isna(mv) else str(mv))
             mstyles[mv] = st
         hl = data[highlight].fillna(False).astype(bool) if highlight and highlight in data.columns else None
         sel_masks = {}
@@ -3085,7 +3352,7 @@ class HourlyPlottingMixin:
         smk = {lab: {**default_sel[k % 4], **(selection_markers or {}).get(lab, {})} for k, lab in enumerate(sel_masks)}
         cvals = pd.to_numeric(data[color], errors='coerce') if color else None
         norm = Normalize(*(color_range or ((float(cvals.min()), float(cvals.max())) if color else (0, 1))))
-        cm = plt.get_cmap(cmap)
+        cm = plt.get_cmap(cmap).with_extremes(bad=NO_VALUE_COLOUR)
         summary = []
         with plt.rc_context(self._hp_rc(rc)):
             fig = plt.figure(figsize=figsize or (panel_size[0] * len(cols), panel_size[1] * len(rows) + 1.3),
@@ -3103,7 +3370,7 @@ class HourlyPlottingMixin:
                     pm = ((rlab == r) & (clab == c)).to_numpy()
                     pts = []
                     for mv in mvalues:
-                        m = pm & (mlab == mv).to_numpy()
+                        m = pm & _rows_with(mlab, mv)
                         if hl is not None:
                             m_plain = m & ~hl.to_numpy()
                         else:
@@ -3113,7 +3380,8 @@ class HourlyPlottingMixin:
                                   linewidths=0.4, zorder=3)
                         xs, ys = data[x].to_numpy()[m_plain], yscale * data[y].to_numpy()[m_plain]
                         if color:
-                            ax.scatter(xs, ys, c=cvals.to_numpy()[m_plain], cmap=cm, norm=norm, **kw)
+                            ax.scatter(xs, ys, c=cvals.to_numpy()[m_plain], cmap=cm, norm=norm, plotnonfinite=True,
+                                       **kw)
                         else:
                             ax.scatter(xs, ys, color='0.5', **kw)
                         pts += list(zip(data[x].to_numpy()[m], yscale * data[y].to_numpy()[m]))
@@ -3122,7 +3390,7 @@ class HourlyPlottingMixin:
                             kwh = dict(kw, s=max(st['s'], 14), edgecolors='k', linewidths=0.35, zorder=4, alpha=1)
                             if color:
                                 ax.scatter(data[x].to_numpy()[mh], yscale * data[y].to_numpy()[mh],
-                                           c=cvals.to_numpy()[mh], cmap=cm, norm=norm, **kwh)
+                                           c=cvals.to_numpy()[mh], cmap=cm, norm=norm, plotnonfinite=True, **kwh)
                             else:
                                 ax.scatter(data[x].to_numpy()[mh], yscale * data[y].to_numpy()[mh], color='0.5', **kwh)
                     rec = {'row': r, 'col': c, 'n': int(pm.sum())}
@@ -3140,8 +3408,9 @@ class HourlyPlottingMixin:
                         if hl is not None:
                             rec['n_highlight'] = int((pm & hl.to_numpy()).sum())
                             rec['n_highlight_meeting'] = int((ok & hl.to_numpy()).sum())
-                        if mark_best and ok.any():
-                            k_best = np.flatnonzero(ok)[np.argmin(data[x].to_numpy()[ok])]
+                        with_x = ok & data[x].notna().to_numpy()
+                        if mark_best and with_x.any():
+                            k_best = np.flatnonzero(with_x)[np.argmin(data[x].to_numpy()[with_x])]
                             xy = (float(data[x].iloc[k_best]), float(yscale * data[y].iloc[k_best]))
                             ax.scatter(*xy, s=170, facecolors='none', edgecolors='#D55E00', linewidths=1.4, zorder=7)
                             rec.update({'best_x': xy[0], 'best_y': float(data[y].iloc[k_best]),
@@ -3151,8 +3420,7 @@ class HourlyPlottingMixin:
                     ax.set_title(f'({_panel_letter(letter)}) {c}' if col else f'({_panel_letter(letter)})', loc='left')
                     letter += 1
                     if j == 0:
-                        ax.set_ylabel(ylabel or ('Hours outside the band (%)' if y.startswith('share_') and y_as_percent
-                                                 else y))
+                        ax.set_ylabel(ylabel)
                     ax.set_xlabel(xlabel or f'{x} ({getattr(data, "attrs", {}).get("units", {}).get(x, "")})'
                                   .replace(' ()', ''))
                 if row_ylims and r in row_ylims:

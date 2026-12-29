@@ -355,8 +355,10 @@ def set_clothing_method(building: Any, method: str, schedule: Optional[str] = No
     :param verbose: If True, prints the changes.
     :raises ValueError: Before changing anything, if the method is not one of :data:`CLOTHING_METHODS`, if
         ``calculation_method_schedule`` is missing with 'CalculationMethodSchedule' or given with another method, if
-        ``schedule`` is given with 'DynamicClothingModelASHRAE55', if a schedule is not in the model, or if the
-        calculation method schedule has values other than 1 and 2.
+        ``schedule`` is given with 'DynamicClothingModelASHRAE55', if a schedule is not in the model, if the
+        calculation method schedule has values other than 1 and 2, or if all the occupants would get the dynamic model,
+        at all times, in a model with thermal comfort (Fanger) thermostats, with which EnergyPlus stops
+        (:func:`accim.sim.ems.thermal_comfort_zones.check_dynamic_clothing`; since 2026-12-29).
     """
     methods = {m.upper(): m for m in CLOTHING_METHODS}
     if str(method).strip().upper() not in methods:
@@ -377,11 +379,16 @@ def set_clothing_method(building: Any, method: str, schedule: Optional[str] = No
                if name is not None and str(name).strip().upper() not in names]
     if missing:
         raise ValueError(f'The schedules {missing} are not in the model (as {", ".join(_SCHEDULE_TYPES)} objects).')
+    values = None
     if calculation_method_schedule is not None:
         values = schedule_values(building, calculation_method_schedule)
         if values is not None and not values <= {1.0, 2.0}:
             raise ValueError(f'The calculation method schedule {calculation_method_schedule!r} must have the values '
                              f'1 (the clothing insulation schedule) and 2 (the dynamic model), not {sorted(values)}.')
+    if method == 'DynamicClothingModelASHRAE55' or values == {2.0}:
+        from accim.sim.ems.thermal_comfort_zones import check_dynamic_clothing, thermal_comfort_thermostats
+
+        check_dynamic_clothing('this model', thermal_comfort_thermostats(building))
 
     for people in get_people_objects(building):
         people.Clothing_Insulation_Calculation_Method = method

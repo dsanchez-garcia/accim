@@ -507,7 +507,7 @@ def test_modify_accis_warns_when_its_zones_lose_the_weather_file(tmp_path):
     # The warning of the start with PMOT names the outdoor metric of the zone of the custom model only: the input of
     # that of the zone of JPN Aqilah 2025 ('rmot_alpha') stays, but its code does not read it
     [pmot] = _pmot_start_warnings(caught)
-    assert "custom_outdoor_metric ['rmot_7day'] begins" in str(pmot.message)
+    assert "The outdoor metric ['rmot_7day'] begins" in str(pmot.message)
     assert read_inputs(input_programs(idf)['Block1_Zone1'])['CustAST_metric'] == 2
 
     # The model reads RMOT now: another call without the weather file, which does not give comfort standard 23, does

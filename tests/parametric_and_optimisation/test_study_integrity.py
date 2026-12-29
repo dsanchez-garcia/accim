@@ -641,8 +641,9 @@ def test_the_warning_filters_of_a_simulation_end_with_it(monkeypatch):
 
 
 def test_the_valid_combinations_have_only_the_comfort_modes_with_setpoints():
-    # CHN Yang (6) has setpoints for the comfort modes 2 and 3 only, and IND Dhaka (11) for 1, 2 and 3: before, their
-    # other comfort modes were given as valid, and EnergyPlus stopped in the first timestep of their simulations
+    # CHN Yang (6) has setpoints for the comfort modes 2 and 3 only: before, its other comfort modes were given as
+    # valid, and EnergyPlus stopped in the first timestep of their simulations (as with the comfort mode 0 of IND Dhaka,
+    # 11, which has setpoints since 2026-12-29)
     from accim.parametric_and_optimisation.funcs_for_besos import param_accis
     from accim.sim.ems.setast import has_setpoints
     from accim.sim.generation import valid_values
@@ -650,7 +651,7 @@ def test_the_valid_combinations_have_only_the_comfort_modes_with_setpoints():
     valid = param_accis.get_valid_param_combinations()
 
     assert valid[6] == [[80, 90], [2, 3]]
-    assert valid[11] == [[80, 90], [1, 2, 3]]
+    assert valid[11] == [[80, 90], [0, 1, 2, 3]]
     assert valid[1] == [[1, 2, 3], [0, 1, 2, 3]] and valid[0] == [['n/a'], ['n/a']]
     for comfort_standard, (categories, comfort_modes) in valid.items():
         if comfort_standard in range(1, 24):

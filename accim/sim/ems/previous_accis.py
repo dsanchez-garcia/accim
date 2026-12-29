@@ -19,6 +19,10 @@ model has are not written again (:func:`accim.sim.ems.programs.add_programs` onl
   call away first, so that the output IDFs are those that ``AddAccis`` writes from the model without the ACCIS.
 - ``add_accis_to_idf`` has no arguments of the ACCIS: the model keeps those that it has, and its options, which
   :func:`accim.sim.accis.modify_accis` changes.
+- In mixed mode with the existing HVAC systems, the equipment of a zone may have changed since then: a zone with
+  radiators that gets a backup ideal loads air system in the new call can be cooled, and its windows have other
+  conditions (:func:`accim.sim.hvac.existing.zones_without_cooling`). :func:`accim.sim.ems.programs.add_programs` writes
+  its programs again, unless one of them is not that of accim (since 2026-12-29).
 - Both need the programs that the model has to be those of the script type of the call. They are not with full
   air-conditioning and mixed mode ('vrf_ac' or 'ex_ac' and 'vrf_mm' or 'ex_mm': other programs ApplyAST_<zone> and
   RunACCIS_<zone>, and other windows, whose controls the mixed mode replaces), nor in mixed mode with the VRF systems

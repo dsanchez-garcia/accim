@@ -179,6 +179,8 @@ the object does to each model when it is created:
        (W/person) and ``air_velocity`` (m/s); and the mixed mode of these setpoints (see below):
        ``pmv_mixed_mode`` (1, the EMS opens and closes the windows; 0, it keeps them closed; as options),
        ``pmv_mixed_mode_control`` (what decides when they open: 0, ``'default'``; 1, ``'rule'``; as options),
+       ``pmv_ventilation_control`` (how much they open: 2, by the difference between the temperatures; 4, the
+       automatic opening; as options),
        ``pmv_ventilation_setpoint_offset`` (on the aPMV scale), ``pmv_min_outdoor_temp`` (°C),
        ``pmv_max_wind_speed`` (m/s), ``pmv_opening_factor_max_temp_diff`` and
        ``pmv_opening_factor_min_temp_diff`` (K) and ``pmv_min_opening_factor`` (0 to 1)
@@ -294,11 +296,27 @@ The parameters of a simulation are applied one after the other, and these can co
 ``set_parameters``.
 ``pmv_opening_factor_max_temp_diff`` and ``pmv_opening_factor_min_temp_diff`` (6 and 1 K by default) are not checked
 against each other: with the first one below the second one, the opening factor is a step at the first one (the
-windows open fully below it, and by ``pmv_min_opening_factor`` from it). To choose the outputs of the mixed mode in
-step 3 (``Ventilation Hours_<zone>``, ``Window Opening Factor_<zone>``...), apply the setpoints with
+windows open fully below it, and by ``pmv_min_opening_factor`` from it). With ``pmv_ventilation_control`` 4 these
+three change nothing, so the simulations that differ only in them have the same results. To choose the outputs of the
+mixed mode in step 3 (``Ventilation Hours_<zone>``, ``Window Opening Factor_<zone>``...), apply the setpoints with
 ``mixed_mode=True`` to the model of the study, which then has them; those that are removed from it do not come back
 with these parameters (``pmv_mixed_mode_control`` requests those of the rule, such as ``Window Decision_<zone>``, in the
-zones that get the rule from it).
+zones that get the rule from it, and ``pmv_ventilation_control`` those of the automatic opening).
+
+The arguments of the ACCIS that a study does not vary keep the values that the models have. In those that the
+object prepares, they are those of :func:`~accim.sim.accis.add_accis_to_idf`: comfort standard 1, category 1, comfort
+mode 2, HVAC mode 2, ventilation control 0, a tolerance of the setpoints of 0.25 K, a minimum outdoor temperature
+offset of 7 K and a maximum wind speed of 6 m/s. The last three are not the default values of ``AddAccis`` (0.1 K,
+50 K and 50 m/s): in three days of July in Seville, the HVAC system of the sample model of two zones in mixed mode uses
+128.7 kWh with the former and 120.0 kWh with the latter. For the models of ``AddAccis``, set them before the
+simulations, or give each one as a parameter with one option:
+
+.. code-block:: python
+
+    from accim.sim.accis import modify_accis
+
+    for building in sim.buildings:
+        modify_accis(building, setpoint_tolerance=0.1, min_outdoor_temp_offset=50, max_wind_speed=50)
 
 The other arguments are passed to :func:`~accim.sim.accis.add_accis_to_idf`, which has the same
 names (those of accim 0.x, such as ``ScriptType`` or ``output_freqs``, still work, with a
@@ -968,7 +986,23 @@ shows the other methods for output objects, for example to find and remove dupli
 
 - A **list** gives the options of a parameter (``'comfort_standard': [1, 2]``), and a **tuple** gives
   its range (``'custom_slope': (0.0, 0.7)``). Which one to use depends on the plan (step 5): options for
-  all the combinations, ranges for sampling and optimisation.
+  all the combinations, ranges for sampling and optimisation. The options are numbers; those of
+  ``cooling_season_start`` and ``cooling_season_end`` can also be dates (``'01/05'``, dd/mm), and those of
+  ``mixed_mode_control``, ``drift_mode`` and ``custom_outdoor_metric``, their names (since 2026-12-29).
+- The comfort standards have different categories and comfort modes, and the predefined models have comfort
+  standard 1, category 1 and comfort mode 2. Give with ``comfort_standard`` the ``category`` and the
+  ``comfort_mode`` that its options need: ``{'comfort_standard': [1, 2], 'category': [1, 2, 80, 90]}``, of
+  which ``sampling_full_set`` keeps the combinations that are valid. With a category or a comfort mode that
+  the comfort standard does not have, EnergyPlus stops; since 2026-12-29, ``set_parameters`` says it before
+  any simulation (``ValueError``) when the category or the comfort mode of the models is not one of those of
+  the options.
+- The simulations apply the parameters one after the other, in the order in which they are given. A
+  parameter that sets two values (``custom_offset``, ``custom_lower_limit``, ``custom_upper_limit``,
+  ``adaptive_coefficient``, ``pmv_setpoint``, ``clothing_insulation``, ``activity_level``,
+  ``air_velocity``) goes before one that sets one of them (``custom_cooling_offset``,
+  ``pmv_heating_setpoint``...); in the other order it would replace its value, and since 2026-12-29 it is
+  a ``ValueError``. So does ``comfort_standard`` before ``custom_outdoor_metric``, ``custom_alpha`` and
+  ``custom_days``, which are those of the custom model.
 - With ``use_default_values=True``, the parameters of the custom model that are not varied take the
   values of the ASHRAE 55 adaptive model with 80 % acceptability (m = 0.31, n = 17.8 °C, offsets
   of ±3.5 K, applicability limits of 10 and 33.5 °C), and accim prints them.
@@ -1282,7 +1316,9 @@ Energy per floor area
 :meth:`~accim.parametric_and_optimisation.analysis.AnalysisMixin.normalize_outputs` converts the
 energy columns from J to kWh/m², in place. The plotting methods also accept
 ``normalize_per_m2=True``, which normalises only the plotted values: use one or the other. The floor
-area counts the multipliers of the zones and of the zone groups, as the meters of EnergyPlus do.
+area counts the multipliers of the zones and of the zone groups, as the meters of EnergyPlus do. A mode
+that finds no floor (``'air-conditioned'`` in a model without HVAC systems, for example) gives an area of
+0, with a warning, and ``normalize_outputs`` refuses it.
 
 Plots of the table of results
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1341,6 +1377,11 @@ without a unit (fractions, factors, statuses). For the outputs whose unit does n
 volumes and the masses, and the outputs of the EMS without a unit), the words of their names do, and
 those that accim does not recognise are added up, with a warning that names them. ``agg_funcs``
 changes it (``{'<column>': 'mean'}``).
+The files must have hourly outputs. Those with the outputs of each timestep give the values of each
+hour too (the energy and the hours are added up, and the others averaged), with a warning; those with
+daily, monthly or run period outputs only cannot give them, and are refused; and the design days, if
+the model simulates them, are left out. (Until 2026-12-29, each row of a file was taken for an hour,
+whatever it was.)
 :doc:`hourly_plotting` explains the hourly indicators of each evaluation (share of hours outside
 an adaptive comfort band, peaks, operating hours), the comfort screening and the hourly plots.
 

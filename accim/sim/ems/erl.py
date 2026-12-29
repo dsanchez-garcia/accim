@@ -15,7 +15,10 @@ behave as in the EMS of EnergyPlus (``RuntimeLanguageProcessor.cc``):
   the last digit.
 - A ``-`` at the beginning of an expression, or after an operator or ``(``, subtracts from 0.
 - ``IF``, ``ELSEIF`` and ``WHILE`` are false when the value is 0; ``&&`` and ``||`` are true when
-  their operands are 1. ``@Round`` rounds half away from zero.
+  their operands are 1. ``@Round`` rounds half away from zero, to an integer of 32 bits
+  (:func:`erl_round`).
+- The blocks have the limits of EnergyPlus: 5 nested ``IF``, no ``WHILE`` inside another one, and 200
+  ``ELSEIF`` and ``ELSE`` in each ``IF``. A program beyond them is not valid (:class:`ErlSyntaxError`).
 - The names are case-insensitive. The variables that are not global (global variables, sensors,
   actuators, internal variables and built-in variables) are local to each program or subroutine.
 - The values are numbers or Null, and the variables that have never been set are uninitialised.
@@ -155,8 +158,14 @@ class ErlRuntimeError(ErlError, RuntimeError):
 
 
 def erl_round(value: float) -> float:
-    """``@Round`` of Erl: the nearest integer, with the halves rounded away from zero."""
-    return float(int(value + (0.5 if value >= 0.0 else -0.5)))
+    """``@Round`` of Erl: the nearest integer, with the halves rounded away from zero. EnergyPlus keeps it in an integer
+    of 32 bits, so the values that do not fit in one (2147483647.5 or more, for instance, and those that are not
+    finite) give -2147483648 without a message (measured on 2026-12-29 with EnergyPlus 25.1 on Windows)."""
+    shifted = value + (0.5 if value >= 0.0 else -0.5)
+    # (the comparison is false for NaN)
+    if not -2147483649.0 < shifted < 2147483648.0:
+        return -2147483648.0
+    return float(int(shifted))
 
 
 # --------------------------------------------------------------------------------------------------
@@ -602,6 +611,12 @@ class _ExactEvaluator:
 # Statements
 # --------------------------------------------------------------------------------------------------
 
+#: The limits of the blocks of a program in EnergyPlus (the same in 9.4, 25.1 and 26.2, measured on 2026-12-29): the IF
+#: blocks that can be open at once, the WHILE blocks (the IF blocks between them do not count), and the ELSEIF and ELSE
+#: of an IF block
+_IF_DEPTH, _WHILE_DEPTH, _ELSEIF_LENGTH = 5, 1, 200
+
+
 def _parse_statements(name: str, lines: Sequence[str]) -> list:
     """Parse the lines of a program into nested statements."""
     root: list = []
@@ -631,6 +646,8 @@ def _parse_statements(name: str, lines: Sequence[str]) -> list:
             elif keyword == 'RETURN':
                 current.append(('return',))
             elif keyword == 'IF':
+                if sum(block[0] == 'if' for block in stack) >= _IF_DEPTH:
+                    raise ErlSyntaxError(f'Detected IF nested deeper than is allowed ({_IF_DEPTH} IF blocks).')
                 block = ['if', [(parse_expression(remainder), [])], None]
                 current.append(block)
                 stack.append(block)
@@ -638,11 +655,17 @@ def _parse_statements(name: str, lines: Sequence[str]) -> list:
             elif keyword == 'ELSEIF':
                 if not stack or stack[-1][0] != 'if' or stack[-1][2] is not None:
                     raise ErlSyntaxError('ELSEIF without IF.')
+                # (the first branch is that of the IF)
+                if len(stack[-1][1]) > _ELSEIF_LENGTH:
+                    raise ErlSyntaxError(f'Detected ELSEIF series that is longer than allowed ({_ELSEIF_LENGTH}).')
                 stack[-1][1].append((parse_expression(remainder), []))
                 current = stack[-1][1][-1][1]
             elif keyword == 'ELSE':
                 if not stack or stack[-1][0] != 'if' or stack[-1][2] is not None:
                     raise ErlSyntaxError('ELSE without IF.')
+                if len(stack[-1][1]) > _ELSEIF_LENGTH:
+                    raise ErlSyntaxError(f'Detected ELSEIF-ELSE series that is longer than allowed '
+                                         f'({_ELSEIF_LENGTH}).')
                 if remainder:
                     raise ErlSyntaxError('Nothing is allowed to follow the ELSE instruction.')
                 stack[-1][2] = []
@@ -653,6 +676,8 @@ def _parse_statements(name: str, lines: Sequence[str]) -> list:
                 stack.pop()
                 current = _innermost_body(stack, root)
             elif keyword == 'WHILE':
+                if sum(block[0] == 'while' for block in stack) >= _WHILE_DEPTH:
+                    raise ErlSyntaxError('Detected WHILE nested deeper than is allowed (inside another WHILE).')
                 block = ['while', parse_expression(remainder), []]
                 current.append(block)
                 stack.append(block)

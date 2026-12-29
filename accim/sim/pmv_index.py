@@ -46,6 +46,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import pandas as pd
 
 from accim.constants import EPMV_EXPECTANCY_RANGES, EPMV_MET_REDUCTION_PER_PMV
+from accim.sim.ems.own_names import check_own_ems_names, names_checked
 from accim.sim.ems.programs import add_program
 from accim.sim.ems.setast import COOLING_SEASON_LINES
 from accim.sim.hvac.thermostats import (
@@ -915,6 +916,7 @@ def apply_pmv_index_setpoints(
         report_ppd_weighted_hours: bool = False,
         mixed_mode: bool = False,
         mixed_mode_control: Union[str, int, Mapping[str, Union[str, int]]] = _MIXED_MODE['mixed_mode_control'],
+        ventilation_control: Union[int, Mapping[str, int]] = _MIXED_MODE['ventilation_control'],
         ventilation_setpoint_offset: ZoneValue = _MIXED_MODE['ventilation_setpoint_offset'],
         min_outdoor_temp: ZoneValue = _MIXED_MODE['min_outdoor_temp'],
         max_wind_speed: ZoneValue = _MIXED_MODE['max_wind_speed'],
@@ -973,7 +975,8 @@ def apply_pmv_index_setpoints(
     :param mixed_mode: True for mixed mode (:mod:`accim.sim.pmv_mixed_mode`): the EMS opens and closes the windows of
         the occupied zones, whose thermostats have no setpoints (neither heating nor cooling) while their windows have
         an opening. The windows of an occupied zone open if its HVAC system neither heated nor cooled in the previous
-        timestep, its index is above its ventilation setpoint and below its cooling setpoint, the outdoor air is cooler
+        timestep, its index is above its ventilation setpoint and below its cooling setpoint (or also above this one, if
+        nothing can cool the zone: :func:`accim.sim.hvac.existing.zones_without_cooling`), the outdoor air is cooler
         than the zone and warmer than ``min_outdoor_temp``, and the wind speed is not above ``max_wind_speed``; on the
         design days they are closed. False (the default) for the models of before: fully air-conditioned, with the
         windows under the control of the model. The arguments below are those of the mixed mode: each one, a value
@@ -983,6 +986,11 @@ def apply_pmv_index_setpoints(
         (:mod:`accim.sim.ems.window_rule`), which compares the temperatures of the zone and of the outdoor air in every
         timestep, also while the zone is cooled, with the setpoints of the index turned into operative temperatures. Or
         their codes, 0 and 1. ``'rule'`` needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
+    :param ventilation_control: How much the windows open, with the codes of :class:`accim.sim.accis.AddAccis`: 2 (the
+        default), the opening factor that depends on the difference between the indoor and outdoor temperatures (the
+        last three arguments); or 4, the automatic opening (:mod:`accim.sim.ems.auto_opening`): in every timestep, the
+        opening factor that holds the zone at its ventilation setpoint, calculated from the heat balance of its air (the
+        last three arguments are not used). 4 needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
     :param ventilation_setpoint_offset: What is added to the middle of the heating and cooling setpoints (with their
         tolerances) for the ventilation setpoint, on the scale of the index.
     :param min_outdoor_temp: The outdoor air temperature (°C) at or below which the windows stay closed; the default,
@@ -995,13 +1003,16 @@ def apply_pmv_index_setpoints(
         1; 1 opens them fully in every case).
     :return: The modified IDF object.
     :raises ValueError: If the index or its parameters are not valid, ``report_ppd_weighted_hours`` or ``mixed_mode``
-        is not a boolean, an argument of the mixed mode is not valid or ``mixed_mode_control='rule'`` is given without
-        ``mixed_mode=True``, the model has the setpoints of another index, or, with the aPMV and
-        ``adaptive_coefficient_by='pmv_sign'``, a cooling setpoint is negative or a heating setpoint positive
-        (:func:`check_pmv_sign_setpoints`); or if a zone of the model has ``hvac_off_with_windows_open``, or
-        ``mixed_mode_control`` 'rule', of the ACCIS, which act through its setpoint temperatures
-        (:mod:`accim.sim.ems.thermal_comfort_zones`). The model is not changed then.
+        is not a boolean, an argument of the mixed mode is not valid or ``mixed_mode_control='rule'`` or
+        ``ventilation_control=4`` is given without ``mixed_mode=True``, the model has the setpoints of another index,
+        or, with the aPMV and ``adaptive_coefficient_by='pmv_sign'``, a cooling setpoint is negative or a heating
+        setpoint positive (:func:`check_pmv_sign_setpoints`); or if a zone of the model has
+        ``hvac_off_with_windows_open``, or ``mixed_mode_control`` 'rule', of the ACCIS, which act through its setpoint
+        temperatures (:mod:`accim.sim.ems.thermal_comfort_zones`); or if the model has EMS objects of its own whose
+        names it cannot share with those of the setpoints (:mod:`accim.sim.ems.own_names`, since 2026-12-29). The
+        model is not changed then.
     """
+    call = dict(locals())
     pmv_index = get_pmv_index(index)
     if not isinstance(report_ppd_weighted_hours, bool):
         raise ValueError(f'report_ppd_weighted_hours must be True or False, not {report_ppd_weighted_hours!r}.')
@@ -1034,8 +1045,9 @@ def apply_pmv_index_setpoints(
     from accim.sim import pmv_mixed_mode
 
     mixed_mode_arguments = pmv_mixed_mode.check_call(mixed_mode, dict(
-        mixed_mode_control=mixed_mode_control, ventilation_setpoint_offset=ventilation_setpoint_offset,
-        min_outdoor_temp=min_outdoor_temp, max_wind_speed=max_wind_speed,
+        mixed_mode_control=mixed_mode_control, ventilation_control=ventilation_control,
+        ventilation_setpoint_offset=ventilation_setpoint_offset, min_outdoor_temp=min_outdoor_temp,
+        max_wind_speed=max_wind_speed,
         opening_factor_max_temp_diff=opening_factor_max_temp_diff,
         opening_factor_min_temp_diff=opening_factor_min_temp_diff, min_opening_factor=min_opening_factor),
         df_keys, building)
@@ -1053,9 +1065,17 @@ def apply_pmv_index_setpoints(
     # ... and the zones of the ACCIS with hvac_off_with_windows_open or mixed_mode_control, which act through its
     # setpoint temperatures: the thermal comfort thermostats of these setpoints do not follow them (decided by the
     # author on 2026-12-26; until then the setpoints replaced their thermostats without a word)
-    from accim.sim.ems.thermal_comfort_zones import check_thermostats
+    from accim.sim.ems.thermal_comfort_zones import (
+        check_dynamic_clothing,
+        check_thermostats,
+        zones_with_dynamic_clothing,
+    )
 
     check_thermostats(building, 'the setpoints based on the PMV', unique_zones)
+    check_dynamic_clothing('the setpoints based on the PMV', zones_with_dynamic_clothing(building), unique_zones)
+    # ... and the EMS objects of its own whose names the model cannot share with those of the setpoints
+    check_own_ems_names(building, lambda model: apply_pmv_index_setpoints(
+        **{**call, 'building': model, 'verbose': False}))
     # The Fanger model of the occupants, whose PMV the thermostats control and the EMS sensors read (it stops here,
     # before anything changes, if an object of the occupants has no field for it)
     _give_fanger_models(building, verbose)
@@ -1109,8 +1129,9 @@ def apply_pmv_index_setpoints(
                  verbose, report_ppd_weighted_hours)
     # G. Mixed mode: the windows of the zones, which the EMS opens and closes after the programs above.
     if mixed_mode:
-        pmv_mixed_mode.add_mixed_mode(building, **mixed_mode_arguments, output_frequencies=output_frequencies,
-                                      verbose=verbose)
+        with names_checked(building):
+            pmv_mixed_mode.add_mixed_mode(building, **mixed_mode_arguments, output_frequencies=output_frequencies,
+                                          verbose=verbose)
     if mixed_mode or not _windows_of_a_mixed_mode(building):
         # ... or, in full air-conditioning, those of the model, closed on the design days (after add_vrf_system or the
         # ACCIS, the program is there already); also in mixed mode those of the zones with thermostats that it does not

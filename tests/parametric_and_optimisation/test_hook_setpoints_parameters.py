@@ -296,7 +296,7 @@ def test_set_parameters_tries_the_parameters_of_the_athb_in_the_models(tmp_path,
         simulation.set_parameters(accis_params_dict={'athb_clo': [0.5, -1]})
     # The values of the parameters of a study are numbers: the clothing of the behavioural adaptation ('adaptive',
     # the default of apply_athb_setpoints) is that of the models of the studies without athb_clo
-    with pytest.raises(ValueError, match="could not convert string to float: 'adaptive'"):
+    with pytest.raises(ValueError, match="options of the parameter 'athb_clo' must be numbers, not 'adaptive'"):
         simulation.set_parameters(accis_params_dict={'athb_clo': ['adaptive', 0.5]})
     assert hook_arguments(building) == kept and 'clo' not in kept
     # Both setpoints: a warning if their values overlap, and the full set without the combinations that cross

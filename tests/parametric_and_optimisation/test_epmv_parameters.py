@@ -20,6 +20,7 @@ def test_the_parameters_of_the_epmv_setpoints():
                                                      'air_velocity',
                                                      # The mixed mode of the setpoints based on the PMV (2026-12-24)
                                                      'pmv_mixed_mode', 'pmv_mixed_mode_control',
+                                                     'pmv_ventilation_control',
                                                      'pmv_ventilation_setpoint_offset', 'pmv_min_outdoor_temp',
                                                      'pmv_max_wind_speed', 'pmv_opening_factor_max_temp_diff',
                                                      'pmv_opening_factor_min_temp_diff', 'pmv_min_opening_factor']

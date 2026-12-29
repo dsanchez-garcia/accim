@@ -39,6 +39,8 @@ import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
+from accim.sim.ems.own_names import is_trial
+
 __all__ = ['SCHEDULE_TYPE_LIMITS', 'absolute_schedule_files', 'daylight_saving_period', 'model_folder',
            'relative_schedule_files', 'remove_schedule_file', 'schedule_file_path', 'write_schedule_file']
 
@@ -135,7 +137,7 @@ def write_schedule_file(idf: Any, name: str, values: Sequence[float], file_name:
     path = Path(os.path.abspath(folder if folder is not None else model_folder(idf))) / file_name
     # The values as repr writes them, so that EnergyPlus reads the same floats
     text = f'{name}\n' + '\n'.join(repr(value) for value in values) + '\n'
-    if not path.is_file() or path.read_text(encoding='utf-8') != text:
+    if not is_trial(idf) and (not path.is_file() or path.read_text(encoding='utf-8') != text):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding='utf-8')
     if idf.getobject('ScheduleTypeLimits', SCHEDULE_TYPE_LIMITS) is None:

@@ -187,7 +187,8 @@ class AccimModel:
             raise ValueError(
                 'The model has no People objects or People:Instance objects (EnergyPlus 26.2 and later). '
                 'accim finds the occupied zones in these objects and adds the thermal comfort models to them '
-                '(to the People:Definition objects of the People:Instance objects), so the model needs at least one.'
+                '(to the People:Definition objects of the People:Instance objects), so the model '
+                f'{"" if self.name == str(self.idf) else f"{self.name} "}needs at least one.'
             )
         self.targets: List[Target] = resolve_targets(self.idf)
         # In the order of the targets, so that the output IDFs are the same in every run

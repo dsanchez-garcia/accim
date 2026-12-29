@@ -110,11 +110,8 @@ _CUSTOM_MODEL_DEFAULTS = {'custom_slope': 0.31, 'custom_intercept': 17.8, 'custo
                           'custom_cooling_lower_limit': 10, 'custom_heating_upper_limit': 33.5,
                           'custom_heating_lower_limit': 10}
 # The parameters of the custom model that set the cooling and heating coefficients at once
-_CUSTOM_MODEL_COMBINED_PARAMETERS = {
-    'custom_offset': ('custom_cooling_offset', 'custom_heating_offset'),
-    'custom_upper_limit': ('custom_cooling_upper_limit', 'custom_heating_upper_limit'),
-    'custom_lower_limit': ('custom_cooling_lower_limit', 'custom_heating_lower_limit'),
-}
+_CUSTOM_MODEL_COMBINED_PARAMETERS = {name: params_dicts.COMBINED_PARAMETERS[name]
+                                     for name in ('custom_offset', 'custom_upper_limit', 'custom_lower_limit')}
 
 #: The names of the arguments of the classes in accim 0.x -> their names since accim 1.0.0 (those of accim.sim). The
 #: old names keep working, with a DeprecationWarning.
@@ -1370,7 +1367,12 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             category, custom_slope...; the names of accim 0.x, such as ComfStand or CustAST_m, keep working with a
             DeprecationWarning; with the accim custom models, also the coefficients of the regimes of the custom model
             that the model has, ``custom_regime_<regime>_<field>`` such as custom_regime_1_slope), and in the values,
-            the options or range of values using respectively a list or tuple with min and max values.
+            the options or range of values using respectively a list or tuple with min and max values. The options
+            are numbers; those of cooling_season_start and cooling_season_end can also be dates ('dd/mm'), and those
+            of mixed_mode_control, drift_mode and custom_outdoor_metric their names. With the accim predefined
+            models, give the parameters comfort_standard, category and comfort_mode that must agree: a ValueError
+            says it if the comfort standards of the study have not the category or the comfort mode of the model
+            (1 and 2).
         :param additional_params: any other additional parameter, as it would be added in besos
         :param use_default_values: only used in accim custom models: True to give the coefficients of the custom
             model that are not parameters and are not set yet (their value is 0) the default values (those of
@@ -1405,8 +1407,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             else:
                 descriptors_has_options = True
         if descriptors_has_options is True:
-            for (k, v) in accis_params_dict.items():
-                accis_params_dict[k] = [float(i) for i in v]
+            accis_params_dict = {k: bf_accim.option_numbers(k, v) for (k, v) in accis_params_dict.items()}
         accis_descriptors_has_range = False
         add_descriptors_has_range = False
         descriptors_has_range = False
@@ -1435,6 +1436,11 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 not_allowed_parameters.append(p)
         if len(not_allowed_parameters) > 0 and self.parameters_type is not None:
             raise ValueError(f'The following parameters are not allowed in parameters_type {self.parameters_type}: {not_allowed_parameters}')
+        # The parameters of the study in the order in which the simulations apply them, with the additional ones
+        study = dict(accis_params_dict)
+        for descriptor in (d for parameter in additional_params or [] for d in parameter.value_descriptors):
+            study.setdefault(descriptor.name, getattr(descriptor, 'options', None))
+        params_dicts.check_order(study)
         # hvac_off_with_windows_open and mixed_mode_control act through the setpoint temperatures of the ACCIS, which
         # a zone with a thermal comfort (Fanger) thermostat does not follow: their modifiers refuse them there, and a
         # model that cannot take them is found now, before anything changes and not in the first simulation that
@@ -1446,8 +1452,12 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 getattr(self, 'buildings', None) or [getattr(self, 'building', None)], accis_params_dict)
         # Natural ventilation with a ventilation control of mixed mode, with which EnergyPlus stops
         from accim.sim.ems.mixed_mode_control import check_parameters as check_mixed_mode_parameters
-        check_mixed_mode_parameters(
-            getattr(self, 'buildings', None) or [getattr(self, 'building', None)], accis_params_dict)
+        models = getattr(self, 'buildings', None) or [getattr(self, 'building', None)]
+        check_mixed_mode_parameters(models, study)
+        # The options that do not exist, and the comfort standards without the category or the comfort mode of the model
+        bf_accim.check_parameters(models, study)
+        # The names of the EMS code of the parameters, which a model with EMS objects of its own could have
+        params.check_own_ems_names(models, study)
         if self.is_accim_custom_model:
             # Every loaded IDF gets the baseline of the custom model: each IDF is simulated from
             # its own copy, so a value set only in the first one would not reach the others.

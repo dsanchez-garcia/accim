@@ -8,8 +8,9 @@ ACCIS (proposal D2, with the outputs of B1, B2, B5, C2 and A4).
 Some arguments of :class:`accim.sim.accis.AddAccis` (and of :func:`accim.sim.accis.add_accis_to_idf`) and the setpoints
 of the ATHB add EMS outputs to the zones (``<output>_<zone>``, with the EMS suffix of the zone) and to the whole model:
 
-- ``custom_outdoor_metric`` (:mod:`accim.sim.ems.outdoor_metric`): the outdoor metric of the custom model,
-  ``Tout_metric`` (°C, that of the zone that runs last) and ``Tout_metric_<zone>``, averaged;
+- ``custom_outdoor_metric`` (:mod:`accim.sim.ems.outdoor_metric`): the outdoor metric of the custom model, and of the
+  comfort standards whose mean outdoor temperature the EMS calculates (4, 5, 6, 9, 13 to 16 and 21, and 3 and 23 with
+  ``epw``), ``Tout_metric`` (°C, that of the zone that runs last) and ``Tout_metric_<zone>``, averaged;
 - ``custom_regimes`` (:mod:`accim.sim.ems.custom_regimes`): the number of the regime of the custom model of each zone,
   ``CustomRegime_<zone>``, averaged;
 - ``report_hours_below`` (:mod:`accim.sim.ems.setpoint_limits`): the occupied hours below some temperatures,

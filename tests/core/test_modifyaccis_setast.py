@@ -196,9 +196,13 @@ def test_modify_accis_checks_the_combination_that_results(building):
     with pytest.raises(ValueError, match='The zone Floor_2_Residential_Living_Occupants would have'):
         accis.modify_accis(building, zone_arguments={'Floor_2_Zone': {'comfort_standard': 1}})
     assert _zone_inputs(building) == before
-    # Category 0 (no offset) of EN 16798-1 is valid in AddAccis
-    accis.modify_accis(building, comfort_standard=1, category=0, hvac_mode=2)
-    assert {values['CAT'] for values in _zone_inputs(building).values()} == {0}
+    # Category 0 of EN 16798-1, which no program has a branch for: accim took it, and EnergyPlus stopped (2026-12-29)
+    with pytest.raises(ValueError, match=r'category 0 is not a category of comfort_standard 1 \(valid: \[1, 2, 3\]\)'):
+        accis.modify_accis(building, comfort_standard=1, category=0, hvac_mode=2)
+    # Limits of the outdoor air with which no window would open
+    with pytest.raises(ValueError, match=r"max_wind_speed must be 0 or more \(zone '.*'\), not -1"):
+        accis.modify_accis(building, max_wind_speed=-1)
+    assert _zone_inputs(building) == before
 
 
 def test_modify_accis_checks_the_numbers_before_anything_changes(building):

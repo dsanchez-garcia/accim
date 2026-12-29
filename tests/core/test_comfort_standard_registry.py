@@ -352,7 +352,7 @@ def test_the_erl_lines_of_a_comfort_standard():
     ashrae = st.definition_from_mapping(_data(outdoor_metric='pmot', categories=_categories(80, 90),
                                               comfort_temperature={'slope': 0.31, 'intercept': 17.8}))
     assert sdl.setpoint_lines(ashrae)[2] == SETPOINT_LINES[(2, 2)]
-    rijal = st.definition_from_mapping(_data(outdoor_metric='pmot', comfort_temperature={'slope': 0.48,
+    rijal = st.definition_from_mapping(_data(outdoor_metric='rmot', comfort_temperature={'slope': 0.48,
                                                                                          'intercept': 14.4}))
     assert sdl.setpoint_lines(rijal)[3] == SETPOINT_LINES[(3, 3)]
     # PMOT and RMOT are those of EnergyPlus: no CountHours nor SetVST, and no EMS code of the outdoor metric
@@ -387,18 +387,30 @@ def test_the_chains_of_the_built_in_comfort_standards_do_not_change():
     functions = {'SetComfTemp': pl.set_comf_temp_lines, 'SetAppLimits': pl.set_app_limits_lines,
                  'ApplyCAT': pl.apply_cat_lines, 'CountHours': pl.count_hours_lines, 'SetVST': pl.set_vst_lines}
     # The comfort standards of the literal chains (those of accim 1.1.0), and the branches of JPN Aqilah 2025 (23,
-    # built in), at the end of the chains. IND IMAC R 7DRM (9) compares the outdoor metric that the EMS calculates for
-    # it with its limits (the decisions of 2026-11-12), so its branches of CountHours and SetVST are built-in branches
-    # too, before those of 23; its other branches are in the literal chains
-    others = [number for number in range(23) if number != 9] + [99]
-    aqilah, imac = pl.BUILT_IN_BRANCHES[23], pl.BUILT_IN_BRANCHES[9]
-    assert set(imac) == {'CountHours', 'SetVST'}
+    # built in), at the end of the chains. Those that compare another mean than PMOT with their limits have their
+    # branches of SetVST among the built-in branches too, before those of 23, and their other branches in the literal
+    # chains: IND IMAC R 7DRM (9, the decisions of 2026-11-12), and since 2026-12-29 JPN Rijal (3), with RMOT, and those
+    # whose mean the EMS calculates (4, 5, 6, 13, 14, 15, 16 and 21; the ventilation setpoint of CHN GBT50785 and CHN
+    # Yang, 4 to 6, is always the middle of the setpoints, so they have no branch of SetVST). In CountHours, which every
+    # zone has, JPN Rijal has its branch, and the others share one
+    own = {3: 'RMOT', **{number: 'Tout_metric' for number in sdl.BUILT_IN_METRICS}}
+    assert sorted(own) == [3, 4, 5, 6, 9, 13, 14, 15, 16, 21]
+    others = [number for number in range(23) if number not in own] + [99]
+    aqilah = pl.BUILT_IN_BRANCHES[23]
+    assert {number: set(branches) for number, branches in pl.BUILT_IN_BRANCHES.items() if number != 23} == {
+        3: {'CountHours', 'SetVST'}, **{number: {'SetVST'} for number in (9, 13, 14, 15, 16, 21)}}
+    shared = ' || '.join(f'ComfStand == {number}' for number in sorted(sdl.BUILT_IN_METRICS))
+    assert sum(line == f'elseif {shared}' for line in pl.count_hours_lines()) == 1
+    assert sum('Tout_metric >=' in line for line in pl.count_hours_lines()) == 1
 
-    def check_imac(lines, name):
-        if name == 'CountHours':
-            assert pl.for_comfort_standards(lines, [9]) == ['if ComfStand == 9', *imac[name][1:], 'endif']
-        else:
-            assert pl.for_comfort_standards(lines, [9]) == pl.for_comfort_standards(literal[name], [9]), name
+    def check_own(lines, name):
+        for number, metric in own.items():
+            if name == 'CountHours':
+                # The lines of the comfort standards that compare PMOT, with their mean
+                expected = [line.replace('PMOT', metric) for line in pl.for_comfort_standards(pl.COUNT_HOURS, [number])]
+            else:
+                expected = pl.for_comfort_standards(literal[name], [number])
+            assert pl.for_comfort_standards(lines, [number]) == expected, (name, number)
 
     assert pl.set_comf_temp_lines() == pl.SET_COMF_TEMP[:-1] + aqilah['SetComfTemp'] + ('endif',)
     assert pl.set_comf_temp_lines(True) == pl.SET_COMF_TEMP_OUTDOOR_METRIC[:-1] + aqilah['SetComfTemp'] + ('endif',)
@@ -406,8 +418,9 @@ def test_the_chains_of_the_built_in_comfort_standards_do_not_change():
         lines = functions[name]()
         assert pl.for_comfort_standards(lines, others) == pl.for_comfort_standards(literal[name], others), name
         assert pl.for_comfort_standards(lines, [23]) == ['if ComfStand == 23', *aqilah[name][1:], 'endif'], name
-        check_imac(lines, name)
-    assert len(pl.set_vst_lines()) == len(pl.SET_VST) + len(imac['SetVST']) + len(aqilah['SetVST'])
+        check_own(lines, name)
+    assert len(pl.set_vst_lines()) == len(pl.SET_VST) + sum(
+        len(own_branches.get('SetVST', ())) for own_branches in pl.BUILT_IN_BRANCHES.values())
     built_in = [(1, 2, 3), (2, 80, 2), (3, 90, 1), (13, 80, 1.3), (22, 2, 0), (23, 80, 1)]
     codes = [get_setpoint_ems_code(*arguments) for arguments in built_in]
     [definition] = st.load_comfort_standards(AQILAH)
@@ -422,12 +435,14 @@ def test_the_chains_of_the_built_in_comfort_standards_do_not_change():
         assert pl.for_comfort_standards(lines, others) == pl.for_comfort_standards(literal[name], others), name
         assert pl.for_comfort_standards(lines, [23]) == ['if ComfStand == 23', *aqilah[name][1:], 'endif'], name
         assert pl.for_comfort_standards(lines, [101]) == ['if ComfStand == 101', *branches[name][1:], 'endif'], name
-        check_imac(lines, name)
+        check_own(lines, name)
     # SetVST: before the branch of the comfort standards that compare PMOT with their limits
     lines = pl.set_vst_lines()
-    assert len(lines) == len(pl.SET_VST) + len(imac['SetVST']) + len(aqilah['SetVST']) + len(branches['SetVST'])
+    assert len(lines) == len(pl.SET_VST) + len(branches['SetVST']) + sum(
+        len(others.get('SetVST', ())) for others in pl.BUILT_IN_BRANCHES.values())
     assert pl.set_vst_lines(comfort_standards=[1]) == pl.SET_VST
-    assert pl.registered_standards_in(lines) == {9, 23, 101} and pl.registered_standards_in(pl.SET_VST) == set()
+    assert pl.registered_standards_in(lines) == {3, 9, 13, 14, 15, 16, 21, 23, 101}
+    assert pl.registered_standards_in(pl.SET_VST) == set()
     assert [get_setpoint_ems_code(*arguments) for arguments in built_in] == codes
 
 

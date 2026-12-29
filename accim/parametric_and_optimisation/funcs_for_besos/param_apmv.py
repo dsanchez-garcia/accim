@@ -20,7 +20,8 @@ These functions locate ``set_zone_input_data_*`` EMS programs in an IDF and
 rewrite the lines that set the adaptive coefficients, the expectancy factors
 and the PMV setpoints, found by the names of their variables, so that the PMV
 setpoints can be changed in the models with the setpoints of any index derived
-from the PMV (:mod:`accim.sim.pmv_index`). Since accim 1.2.0, they also set the
+from the PMV (:mod:`accim.sim.pmv_index`); in a model without those programs,
+they raise a ``ValueError``. Since accim 1.2.0, they also set the
 inputs of the PMV of the occupants (the clothing insulation, the activity level
 and the air velocity, with :func:`accim.sim.apmv.set_pmv_input_parameters`).
 
@@ -38,8 +39,9 @@ Since 2026-12-24, they also set the inputs of the mixed mode of the setpoints
 based on the PMV (:mod:`accim.sim.pmv_mixed_mode`), with
 :func:`accim.sim.pmv_mixed_mode.set_mixed_mode_inputs`: whether the EMS opens
 the windows of the zones (``change_pmv_mixed_mode_all_zones``), what decides
-when they open (``change_pmv_mixed_mode_control_all_zones``), their
-ventilation setpoint, the limits of the outdoor air and their opening factor.
+when they open (``change_pmv_mixed_mode_control_all_zones``), how much they
+open (``change_pmv_ventilation_control_all_zones``), their ventilation
+setpoint, the limits of the outdoor air and their opening factor.
 They are the modifiers of the parameters ``pmv_mixed_mode``,
 ``pmv_mixed_mode_control``, ``pmv_max_wind_speed``... of the parameters types
 ``'apmv setpoints'`` and ``'epmv setpoints'``. A model without the mixed mode
@@ -66,6 +68,7 @@ change_clothing_insulation_all_zones(idf, 0.5)
 change_clothing_insulation_cooling_season_all_zones(idf, 0.5)
 change_pmv_mixed_mode_all_zones(idf, 1)
 change_pmv_mixed_mode_control_all_zones(idf, 1)
+change_pmv_ventilation_control_all_zones(idf, 4)
 """
 
 import copy
@@ -111,6 +114,37 @@ def _get_apmv_input_programs_by_target(idf: besos.IDF_class):
         name = getattr(program, 'Name', '')
         if name.lower().startswith(prefix):
             programs[name[len(prefix):]] = program
+    return programs
+
+
+def _input_programs_of(idf: besos.IDF_class, parameter: str):
+    """The programs of :func:`_get_apmv_input_programs_by_target` of a model that a parameter is about to change.
+
+    Parameters
+    ----------
+    idf : besos.IDF_class
+        IDF object with the setpoints based on the PMV.
+    parameter : str
+        Name of the parameter, for the message.
+
+    Returns
+    -------
+    dict[str, Any]
+        Mapping from target suffix to EMS program object.
+
+    Raises
+    ------
+    ValueError
+        If the model has none (until 2026-12-29, the parameter changed nothing
+        without saying it, so all the simulations of its options were the
+        same).
+    """
+    programs = _get_apmv_input_programs_by_target(idf)
+    if not programs:
+        raise ValueError(f'The model has no setpoints based on the PMV (it has no EMS programs '
+                         f'set_zone_input_data_<zone>), so the parameter {parameter!r} cannot change them: give them '
+                         f'to it first (accim.sim.apmv.apply_apmv_setpoints or apply_epmv_setpoints; the parameters '
+                         f"types 'apmv setpoints' and 'epmv setpoints' do it, unless bypass_add_accis=True).")
     return programs
 
 
@@ -166,7 +200,7 @@ def change_adaptive_coeff_all_zones(idf: besos.IDF_class, value: float):
     --------
     change_adaptive_coeff_all_zones(idf, 0.4)
     """
-    for zonename, program in _get_apmv_input_programs_by_target(idf).items():
+    for zonename, program in _input_programs_of(idf, 'adaptive_coefficient').items():
         _set_input_line(program, f'adap_coeff_cooling_{zonename}', value)
         _set_input_line(program, f'adap_coeff_heating_{zonename}', value)
 
@@ -194,7 +228,7 @@ def change_adaptive_coeff_cooling_all_zones(idf: besos.IDF_class, value: float):
     --------
     change_adaptive_coeff_cooling_all_zones(idf, 0.35)
     """
-    for zonename, program in _get_apmv_input_programs_by_target(idf).items():
+    for zonename, program in _input_programs_of(idf, 'adaptive_coefficient_cooling').items():
         _set_input_line(program, f'adap_coeff_cooling_{zonename}', value)
 
 
@@ -221,7 +255,7 @@ def change_adaptive_coeff_heating_all_zones(idf: besos.IDF_class, value: float):
     --------
     change_adaptive_coeff_heating_all_zones(idf, 0.25)
     """
-    for zonename, program in _get_apmv_input_programs_by_target(idf).items():
+    for zonename, program in _input_programs_of(idf, 'adaptive_coefficient_heating').items():
         _set_input_line(program, f'adap_coeff_heating_{zonename}', value)
 
 
@@ -249,7 +283,7 @@ def change_pmv_setpoint_all_zones(idf: besos.IDF_class, value: float):
     --------
     change_pmv_setpoint_all_zones(idf, 0.6)
     """
-    for zonename, program in _get_apmv_input_programs_by_target(idf).items():
+    for zonename, program in _input_programs_of(idf, 'pmv_setpoint').items():
         _set_input_line(program, f'pmv_cooling_sp_{zonename}', value)
         _set_input_line(program, f'pmv_heating_sp_{zonename}', -value)
 
@@ -277,7 +311,7 @@ def change_pmv_cooling_setpoint_all_zones(idf: besos.IDF_class, value: float):
     --------
     change_pmv_cooling_setpoint_all_zones(idf, 0.7)
     """
-    for zonename, program in _get_apmv_input_programs_by_target(idf).items():
+    for zonename, program in _input_programs_of(idf, 'pmv_cooling_setpoint').items():
         _set_input_line(program, f'pmv_cooling_sp_{zonename}', value)
 
 
@@ -304,7 +338,7 @@ def change_pmv_heating_setpoint_all_zones(idf: besos.IDF_class, value: float):
     --------
     change_pmv_heating_setpoint_all_zones(idf, -0.7)
     """
-    for zonename, program in _get_apmv_input_programs_by_target(idf).items():
+    for zonename, program in _input_programs_of(idf, 'pmv_heating_setpoint').items():
         _set_input_line(program, f'pmv_heating_sp_{zonename}', value)
 
 
@@ -343,7 +377,7 @@ def change_expectancy_factor_all_zones(idf: besos.IDF_class, value: float):
     high = max(limits[1] for limits in EPMV_EXPECTANCY_RANGES.values())
     if not low <= float(value) <= high:
         raise ValueError(f'The expectancy factor must be between {low} and {high}, not {value}.')
-    for zonename, program in _get_apmv_input_programs_by_target(idf).items():
+    for zonename, program in _input_programs_of(idf, 'expectancy_factor').items():
         _set_input_line(program, f'expectancy_factor_{zonename}', value)
 
 
@@ -874,7 +908,8 @@ def _set_mixed_mode_input(idf, argument: str, value) -> None:
     if callable(item):
         value = item()
     if value is None:
-        kinds = {'mixed_mode': 'True or False', 'mixed_mode_control': "'default' or 'rule'"}
+        kinds = {'mixed_mode': 'True or False', 'mixed_mode_control': "'default' or 'rule'",
+                 'ventilation_control': '2 or 4'}
         raise ValueError(f"{argument} must be {kinds.get(argument, 'a number')}, not None.")
     check_arguments({argument: value})
     if not has_mixed_mode(idf):
@@ -938,8 +973,9 @@ def change_pmv_mixed_mode_control_all_zones(idf: besos.IDF_class, value):
         IDF object with the setpoints of an index derived from the PMV. A model without the mixed mode gets it first,
         with the defaults of its arguments (:func:`accim.sim.pmv_mixed_mode.add_mixed_mode`).
     value : int
-        0 or 'default' (the windows open only if the HVAC system neither heated nor cooled in the previous timestep), or
-        1 or 'rule' (the rule that compares the temperatures of the zone and of the outdoor air in every timestep).
+        0 or 'default' (the windows open only if the HVAC system neither heated nor cooled in the previous timestep; in
+        a zone that nothing cools, if it did not heat), or 1 or 'rule' (the rule that compares the temperatures of the
+        zone and of the outdoor air in every timestep).
 
     Returns
     -------
@@ -962,6 +998,45 @@ def change_pmv_mixed_mode_control_all_zones(idf: besos.IDF_class, value):
     change_pmv_mixed_mode_control_all_zones(idf, 1)
     """
     _set_mixed_mode_input(idf, 'mixed_mode_control', value)
+
+
+def change_pmv_ventilation_control_all_zones(idf: besos.IDF_class, value: int):
+    """Set how much the windows of the zones open in the mixed mode of the setpoints based on the PMV
+    (``ventilation_control``, the inputs ``ventilation_control_<zone>`` of :mod:`accim.sim.pmv_mixed_mode`), of all the
+    zones in mixed mode.
+
+    Parameters
+    ----------
+    idf : besos.IDF_class
+        IDF object with the setpoints of an index derived from the PMV. A model without the mixed mode gets it first,
+        with the defaults of its arguments (:func:`accim.sim.pmv_mixed_mode.add_mixed_mode`).
+    value : int
+        With the codes of the ACCIS: 2 (the opening factor by the difference between the indoor and outdoor
+        temperatures, with ``pmv_opening_factor_max_temp_diff``, ``pmv_opening_factor_min_temp_diff`` and
+        ``pmv_min_opening_factor``), or 4 (the automatic opening, that which holds the zone at its ventilation setpoint,
+        :mod:`accim.sim.ems.auto_opening`, which does not use those three).
+
+    Returns
+    -------
+    None
+        The IDF is modified in place.
+
+    Raises
+    ------
+    ValueError
+        If the value is another one, or the model cannot have the mixed mode (see
+        :func:`change_pmv_mixed_mode_all_zones`).
+
+    Usage
+    -----
+    Use as the modifier of the parameter ``pmv_ventilation_control`` of the parameters types ``'apmv setpoints'`` and
+    ``'epmv setpoints'``.
+
+    Examples
+    --------
+    change_pmv_ventilation_control_all_zones(idf, 4)
+    """
+    _set_mixed_mode_input(idf, 'ventilation_control', value)
 
 
 def change_pmv_ventilation_setpoint_offset_all_zones(idf: besos.IDF_class, value: float):

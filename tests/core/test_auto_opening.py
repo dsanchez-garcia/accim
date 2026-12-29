@@ -39,12 +39,13 @@ VOLUME = 100.0
 FIRST = 3 * 13.4 * VOLUME
 
 
-def _zone(mode='default', existing_hvac=False, windows=('Z_Win',), steps=6, **state):
+def _zone(mode='default', existing_hvac=False, windows=('Z_Win',), steps=6, cooling=True, **state):
     """The interpreter of the programs of a zone 'Z' with the automatic opening and one of the modes, with the state of
     InitAutoOpening, or ``state``, and ``steps`` timesteps per hour."""
     apply = wr.automatic_rule_program_lines if mode == 'rule' else ao.default_program_lines
-    erl = erl_of({'Opening': ao.opening_program_lines('Z', existing_hvac), 'Apply': apply('Z', windows, existing_hvac),
-                ao.INIT_PROGRAM: ao.init_program_lines(['Z'])})
+    erl = erl_of({'Opening': ao.opening_program_lines('Z', existing_hvac, cooling),
+                  'Apply': apply('Z', windows, existing_hvac, cooling),
+                  ao.INIT_PROGRAM: ao.init_program_lines(['Z'])})
     erl.windows = windows
     erl.set('ZAV_Z', VOLUME)
     erl.set('ZoneTimeStep', 1 / steps)

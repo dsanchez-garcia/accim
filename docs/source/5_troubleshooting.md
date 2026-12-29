@@ -26,7 +26,7 @@ If the missing module is another one, reinstall accim, so that its dependencies 
 
 `UnicodeEncodeError: 'latin-1' codec can't encode character '\u0144' in position  123174: ordinal not in range(256)`
 
-This error means that there are some unconventional characters within the model. To amend this problem, try the following:
+This error means that there are some unconventional characters within the model. Since accim 1.2.0, the models keep the characters of their files, and only those with letters that eppy cannot read (such as ‘Å’, or a name that ends in ‘à’, in a file in UTF-8) stop, with a `ValueError` that lists their lines (`... has 1 line(s) that eppy, with which accim reads the models, does not read as they are: ...`). To amend this problem, try the following:
 
 -   Open the IDF with a text editor and Check there are no accents or other unconventional characters such as ‘ñ’. For example, you can try replacing all instances of ‘á’ with ‘a’.
 -   If it doesn’t work and you are using Designbuilder to model the building, then you can try opening a new file, then importing the building geometry to the new file, exporting only libraries used from the old model (it is recommended to carefully check that all inherent data, from schedules to profiles, constructions and materials within these libraries are in English), and finally importing these to the new model and assigning them to the relevant objects as needed.
@@ -77,7 +77,7 @@ If you get an error similar to the one above (that of accim 0.x), you are probab
 
 *Troubleshooting_IDFversion_02*
 
-You can also update the IDF from Python with `accim.utils.update_idf_version()`, which runs the transition programs of EnergyPlus one version after another. The target version of EnergyPlus must be installed in its default folder. Give `output_idf_name`; otherwise, the input file is overwritten:
+You can also update the IDF from Python with `accim.utils.update_idf_version()`, which runs the transition programs of EnergyPlus one version after another. The target version of EnergyPlus must be installed in its default folder, or in that of the environment variable `ACCIM_ENERGYPLUS_DIR` ({doc}`1_requirements`). Give `output_idf_name`; otherwise, the input file is overwritten:
 
 ```python
 from accim.utils import update_idf_version
@@ -111,6 +111,12 @@ EnergyPlus stops in this way when the path of one of its output files reaches 26
 EnergyPlus closes without an error (exit code -1073741819, an access violation, and an empty `.err` file) with an output IDF of `ex_ac` or `ex_mm` whose input model simulates
 
 EnergyPlus crashed in this way with operative temperature thermostats, which accim adds with `existing_hvac_operative_temperature_control=True`, in three cases found with the example files of EnergyPlus: with EnergyPlus 25.1, at random (3 of 5 runs of the same file), when the radiative fraction of the thermostat comes from a schedule (`HeatPumpVSAS`), which EnergyPlus 25.2 does not do; and with EnergyPlus 25.1 and 25.2, always, with a Kiva foundation and the adaptive convection algorithm (`ZoneCoupledKivaConvection` and `ZoneCoupledKivaConvectionAdaptiveSmallOffice`). Update the model to a later version of EnergyPlus, or use `existing_hvac_operative_temperature_control=False`, with which the thermostats control the air temperature. Many simulations at the same time can also crash EnergyPlus in this way, when the computer runs out of memory: run fewer at a time (the argument `processes` of `run_ep`).
+
+---
+
+`ValueError: The model has EMS objects of its own with the names of those of accim: the sensor OutT (used in My_Program). (...)`
+
+(A warning of `AddAccis`, which leaves that input IDF out.) The model has EMS sensors, actuators, variables, programs or outputs with names that the EMS code of accim has too: EnergyPlus does not take two with the same name, and sharing them would change the results of the model or those of accim. Give those of the model other names (`My_OutT`, for instance) in its EMS objects and in the lines of its EMS programs, and call accim again. Section 4.1.6 says which names cannot be shared.
 
 ---
 

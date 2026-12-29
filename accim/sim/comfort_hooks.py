@@ -146,6 +146,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from accim.constants import PMV_BODY_SURFACE_AREA, PMV_INPUT_RANGES, PMV_MET_RANGE
 from accim.sim.ems.hook_setpoints import HUMIDITY_PREFIX
+from accim.sim.ems.own_names import check_own_ems_names
 
 __all__ = [
     'ATHB_SATURATED',
@@ -953,9 +954,11 @@ def apply_athb_setpoints(building, athb_cooling_setpoint: float = 0.5, athb_heat
     :return: The hook (:class:`AthbSetpointHook`), with the other arguments (see it: ``met`` greater than 0, warnings
         out of the ranges of ISO 7730:2025 of the metabolic rate and the air speed).
     :raises ValueError: If the model has no ACCIS of accim 1.0.0 or later, has already the objects of the ATHB or of
-        the SET (:func:`apply_set_setpoints`), has not the People objects whose schedules the hook reads, or an
-        argument is not valid.
+        the SET (:func:`apply_set_setpoints`), has not the People objects whose schedules the hook reads, or has EMS
+        objects of its own whose names it cannot share with those of the hook (:mod:`accim.sim.ems.own_names`, since
+        2026-12-29); or if an argument is not valid.
     """
+    call = dict(locals())
     keys = _model_zones(building, 'the ATHB', _HOOK_SENSOR_PREFIXES, running_mean=True)
     needed = [name for name, value in (('met', met), ('air_speed', air_speed)) if value is None]
     people = _people_inputs(building, list(keys), needed, hook='the hook of the ATHB') if needed else {}
@@ -964,6 +967,7 @@ def apply_athb_setpoints(building, athb_cooling_setpoint: float = 0.5, athb_heat
                             tolerance_k=tolerance_k, max_iterations=max_iterations,
                             temperature_range=temperature_range)
     hook.people = {zone: dict(values, key=keys[zone]) for zone, values in people.items()}
+    check_own_ems_names(building, lambda model: apply_athb_setpoints(**{**call, 'building': model}))
     _add_hook_objects(building, keys, _SENSORS, _OUTPUTS, _output_frequencies(building, output_frequencies),
                       summed=_SUMMED_OUTPUTS)
     _add_people_sensors(building, people, needed, prefixes=_ATHB_PEOPLE_SENSORS)
@@ -2493,10 +2497,12 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
     :return: The hook, with the other arguments, and the keys of the zones in the outputs (``hook.keys``).
     :raises ValueError: If the model has no ACCIS of accim 1.0.0 or later, has already the objects of
         the SET or of the ATHB (both would set the same thermostats), has not the People objects whose inputs the hook
-        reads (or, when they get the Pierce model, the schedules that it needs, or an empty field for it), or an
-        argument is not valid (with ``ems_fallback``, those of a hook that does not read the inputs of the occupants
-        from the People objects with the mean radiant temperature of the zones).
+        reads (or, when they get the Pierce model, the schedules that it needs, or an empty field for it), or has EMS
+        objects of its own whose names it cannot share with those of the hook (:mod:`accim.sim.ems.own_names`, since
+        2026-12-29); or if an argument is not valid (with ``ems_fallback``, those of a hook that does not read the
+        inputs of the occupants from the People objects with the mean radiant temperature of the zones).
     """
+    call = dict(locals())
     if ems_fallback:
         # The SET of the fallback is that of EnergyPlus, with the schedules of the People objects and the mean radiant
         # temperature of each zone: the hook must be the one that reads them, so that the setpoints of the fallback
@@ -2532,6 +2538,7 @@ def apply_set_setpoints(building, set_cooling_setpoint: float, set_heating_setpo
                            air_speed_heating=air_speed_heating)
     hook.keys = dict(keys)
     hook.people = {zone: dict(values, key=keys[zone]) for zone, values in people.items()}
+    check_own_ems_names(building, lambda model: apply_set_setpoints(**{**call, 'building': model}))
     if pierce:
         from accim.sim.people import add_thermal_comfort_model
 
@@ -2661,9 +2668,11 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
         still air).
     :return: The hook, with the keys of the zones in the outputs (``hook.keys``).
     :raises ValueError: If the model has no ACCIS of accim 1.0.0 or later, has already the objects of
-        the SET or of the ATHB, its People objects have not the schedules that the hook and the Pierce model need (or
-        no empty field for the Pierce model), or an argument is not valid.
+        the SET or of the ATHB, has EMS objects of its own whose names it cannot share with those of the hook
+        (:mod:`accim.sim.ems.own_names`, since 2026-12-29), its People objects have not the schedules that the hook and
+        the Pierce model need (or no empty field for the Pierce model), or an argument is not valid.
     """
+    call = dict(locals())
     from accim.sim.ems.set_feedback import set_set_feedback_code
     from accim.sim.ems.setpoint_limits import zone_limits
     from accim.sim.people import PIERCE_SET_OUTPUT, add_thermal_comfort_model
@@ -2682,6 +2691,7 @@ def apply_sun2026_setpoints(building, comfort_mode: Any = 1, category: int = 80,
                                air_speed_heating=air_speed_heating)
     hook.keys = dict(keys)
     hook.people = {zone: dict(values, key=keys[zone]) for zone, values in people.items()}
+    check_own_ems_names(building, lambda model: apply_sun2026_setpoints(**{**call, 'building': model}))
     # The Pierce model first: add_thermal_comfort_model raises its errors before changing anything
     add_thermal_comfort_model(building, 'Pierce')
     frequencies = _output_frequencies(building, output_frequencies)
@@ -3621,9 +3631,11 @@ def apply_pmv_hook_setpoints(building, pmv_cooling_setpoint: float = 0.5, pmv_he
     :return: The hook, with the other arguments (see :class:`PmvSetpointHook`), and the keys of the zones in the
         outputs (``hook.keys``).
     :raises ValueError: If the model has no ACCIS of accim 1.0.0 or later, has already the objects of the SET or of
-        the ATHB (they would set the same thermostats), has not the People objects whose inputs the hook reads, or an
-        argument is not valid.
+        the ATHB (they would set the same thermostats), has not the People objects whose inputs the hook reads, or has
+        EMS objects of its own whose names it cannot share with those of the hook (:mod:`accim.sim.ems.own_names`,
+        since 2026-12-29); or if an argument is not valid.
     """
+    call = dict(locals())
     keys = _model_zones(building, 'the PMV of the hook', _HOOK_SENSOR_PREFIXES, running_mean=False)
     needed = [name for name, value in (('met', met), ('clo', clo), ('air_speed', air_speed)) if value is None]
     people = _people_inputs(building, list(keys), needed, hook='the hook of the PMV') if needed else {}
@@ -3635,6 +3647,7 @@ def apply_pmv_hook_setpoints(building, pmv_cooling_setpoint: float = 0.5, pmv_he
                            relative_air_speed=relative_air_speed)
     hook.keys = dict(keys)
     hook.people = {zone: dict(values, key=keys[zone]) for zone, values in people.items()}
+    check_own_ems_names(building, lambda model: apply_pmv_hook_setpoints(**{**call, 'building': model}))
     if 'clo' in needed and _needs_comfort_model(building, people):
         from accim.sim.people import add_thermal_comfort_model
 

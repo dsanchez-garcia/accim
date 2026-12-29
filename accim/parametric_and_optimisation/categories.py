@@ -432,14 +432,15 @@ class CategoriesMixin:
         if epw_rules and not epw_df.empty:
             category_cols = list(epw_rules.keys())
             for _, r in epw_df.iterrows():
-                unmatched_cats = [c for c in category_cols if c in r and r[c] is None]
+                # The None of a column of texts is a NaN with pandas 3
+                unmatched_cats = [c for c in category_cols if c in r and pd.isna(r[c])]
                 if unmatched_cats:
                     unmatched.append(f"  EPW '{r['file']}' -> no match for: {unmatched_cats}")
 
         if idf_rules and not idf_df.empty:
             category_cols = list(idf_rules.keys())
             for _, r in idf_df.iterrows():
-                unmatched_cats = [c for c in category_cols if c in r and r[c] is None]
+                unmatched_cats = [c for c in category_cols if c in r and pd.isna(r[c])]
                 if unmatched_cats:
                     unmatched.append(f"  IDF '{r['file']}' -> no match for: {unmatched_cats}")
 

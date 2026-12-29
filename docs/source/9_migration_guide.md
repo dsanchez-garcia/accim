@@ -103,7 +103,7 @@ Other arguments:
 
 | Function | accim 0.x | accim 1.0.0 |
 | :--- | :--- | :--- |
-| `run_ep` | `runOnlyAccim`, `confirmRun`, `num_CPUs`, `EnergyPlus_version` | `only_accim_idfs`, `confirm`, `processes`, `energyplus_version` |
+| `run_ep` (`runEp`, with the old names) | `runOnlyAccim`, `confirmRun`, `num_CPUs`, `EnergyPlus_version` | `only_accim_idfs`, `confirm`, `processes`, `energyplus_version` |
 | `apply_apmv_setpoints` | `outputs_freq`, `other_PMV_related_outputs`, `verbose_mode` | `output_frequencies`, `other_pmv_related_outputs`, `verbose` |
 | `apply_apmv_setpoints` and `generate_df_from_args` | `adap_coeff_cooling`, `adap_coeff_heating` | `adaptive_coefficient_cooling`, `adaptive_coefficient_heating` |
 | | `pmv_cooling_sp`, `pmv_heating_sp` | `pmv_cooling_setpoint`, `pmv_heating_setpoint` |
@@ -506,8 +506,8 @@ unattended; `AddAccis` still asks for the arguments that it does not get. In a s
   | `rename_epw_files` | The files to amend, and their cities | `amendments={'<file>': '<city>'}` |
   | | The files to exclude | `exclusions=['<file>']` |
   | | Whether to rename the files and to delete the original ones | `confirm_renaming` and `confirm_deletion` (it still asks if they are not given) |
-  | `run_ep`, `estimate_results_size` | The EnergyPlus version | `energyplus_version='auto'` if it is not given |
-  | | Whether to run only the output IDFs of accim | `only_accim_idfs=True` if it is not given |
+  | `run_ep` | The EnergyPlus version | `energyplus_version='auto'` if it is not given |
+  | `run_ep`, `estimate_results_size` | Whether to run only the output IDFs of accim | `only_accim_idfs=True` if it is not given |
   | `run_ep` | Whether to proceed | `confirm=True` (it still asks if it is not given) |
   | `Table` | The zones to exclude | `level_excluded_zones` (none if it is not given) |
   | | The blocks and their zones | `block_zone_hierarchy` (an error without it, if the names of the zones do not give their blocks) |
@@ -528,13 +528,42 @@ unattended; `AddAccis` still asks for the arguments that it does not get. In a s
   ventilation setpoint is the middle of the setpoints plus `ventilation_setpoint_offset`, instead of 0 °C, with which the
   windows cooled the zones down to their heating setpoint; and with ventilation controls 2 and 3 and the outdoor air at
   0 °C or below, the opening factor is that of the difference between the indoor and outdoor temperatures, instead of
-  their sum. The other models with adaptive setpoints keep their results: the new mode of `mixed_mode_control` (section 4.2.8) is an
-  option.
+  their sum. The new modes of the windows (`mixed_mode_control`, section 4.2.8, and ventilation control 4) are options: the
+  other models with adaptive setpoints only change their results with the changes below.
+- **The zones that the existing HVAC systems cannot cool, in mixed mode** (`ex_mm`; those with radiators, baseboards or
+  unit heaters only, or without equipment): their windows also open above the cooling setpoint while the outdoor air is
+  cooler than the zone, instead of staying closed for a cooling that nothing gives (section 4.2.8.3). In a year in
+  Seville of the sample model with electric radiators, the occupied hours more than 1 K above the cooling setpoint go
+  down from 2,791 and 2,820 to 2,065 and 2,005, of 3,120. Generate the output IDFs again to have it.
 - **The ventilation setpoint of the static setpoints** (comfort mode 0, and 0.1 to 0.5 of comfort standards 13 and 14)
   with ventilation controls 0 and 2 is the middle of the two setpoints plus `ventilation_setpoint_offset`, also within
   the applicability limits of the comfort standard. It was the comfort temperature of the adaptive model there, often
   above the static cooling setpoint, and then no window opened (section 4.1.2). It changes the results of comfort mode 0
   in mixed mode, and in natural ventilation with ventilation control 0.
+- **The comfort standards that did not have the mean outdoor temperature, the limits or the hours of their papers**
+  (section 4.2 of the detailed use, with how much their setpoints change in three climates). Their setpoints change, so
+  simulate again the models that you compare with the new ones:
+  - JPN Rijal, CHN GBT50785, CHN Yang, AUS Williamson, AUS DeDear, BRA Rupp and CHL Perez-Fargallo (3 to 6, 13 to 16 and
+    21) read the mean of their comfort models, of about a week, instead of PMOT, the mean of the 30 previous days; and
+    IND IMAC R 7DRM and 30DRM (9 and 10), those of 7 and 30 days, which were swapped. The EMS calculates the means that
+    EnergyPlus does not have: give the weather file of the simulations (`epw` of `AddAccis` and `modify_accis`) so that
+    they begin with its values, or you get a warning.
+  - The setpoints of CHN GBT50785 Cold and HotMild (4 and 5) stay within the indoor temperatures of the standard, 18 to
+    28 °C (category I) and 16 to 30 °C (II), at any outdoor temperature. Before, those temperatures were the
+    applicability limits, of the outdoor temperature, and in Seville the cooling setpoint of comfort standard 4 went from
+    26 to 34 °C in category I.
+  - The adaptive model of CHL Perez-Fargallo (21) applies up to 12 °C, not 20 °C: in warm weather its setpoints are 5.4 K
+    lower. That of the summer of MEX Oropeza DryTropic (18) applies from 22 °C, not 23, and that of MEX Oropeza
+    HumTropic (20), up to 40 °C, not 45.
+  - The static heating setpoint of AUS Williamson and DeDear (13 and 14) is that of the day until midnight, not until
+    noon. And the static setpoints of comfort mode 2 of IND IMAC C NV and MM (7 and 8) with category 85 are between those
+    of 80 and 90: 24.5 and 19.5 °C below the applicability limits and 26.5 and 22.5 °C above them, instead of 25.72 and
+    20.77, and 27.89 and 24.26 °C.
+  - The models of accim 1.0 and 1.1 keep the setpoints of their version in `modify_accis`, unless a zone gets a comfort
+    standard whose code they do not have (section 4.2.1). In the parametric module, the parameter `comfort_standard`
+    gives all the runs those of this version. Both warn of the comfort standards whose setpoints change.
+  - The HVAC systems of the zones whose mean the EMS calculates are sized with the mean temperature of the design day,
+    not with 0 °C, the running means of EnergyPlus then.
 - **The static setpoints of BRA Rupp NV and AC (15 and 16)**: comfort mode 0 has those of the category and the season
   (23.5 and 21 °C in winter and 25.5 and 22.5 °C in summer with category 80; 23 and 21.5, and 25 and 23 °C with 90), as
   until accim 0.7.7, instead of 25 and 20 °C; and category 90 with comfort mode 1 has 21.5 °C for heating below its
@@ -543,23 +572,40 @@ unattended; `AddAccis` still asks for the arguments that it does not get. In a s
   its zones is removed whole, with its fans and coils, and a model whose zones are served by loops of air or of water is
   refused, a `ValueError` (a warning of `AddAccis`, which goes on with the other IDFs), instead of a model with which
   EnergyPlus stopped (section 4.1.5).
+- **A model whose own EMS objects have names of those of accim** (`OutT`, `DesignDay`, a counter `n`...) is a `ValueError`
+  (a warning of `AddAccis`, which goes on with the other IDFs) if its results, or those of accim, would change: they
+  shared them without a message. Give those of the model other names (section 4.1.6).
 - **A ventilation control that does not exist** (`ventilation_control=[7]`) is a `ValueError` of `AddAccis`: before, it
   wrote the output IDFs, and EnergyPlus stopped with them. The new one, 4, opens the windows of mixed mode as much as
   each zone needs (section 4.2.8.2 of the detailed use).
 - **The other values of `Table` that change**: the energy of the tables made from CSV files that are not hourly, the tables
   of the models that simulate their sizing periods (`sizing_periods=True` keeps their rows), the outputs with intensive
-  units, such as the air changes per hour, and the values of the schedules, which are averaged over time and not added up,
-  and the electricity of the whole building per floor area without `'building'` in `level`. The months of the tables made
-  from monthly outputs are their numbers (`'01'`) instead of their names.
+  units, such as the air changes per hour, those without units, such as the opening factors of the windows and the number
+  of occupants (with `standard_outputs=False`), and the values of the schedules, which are averaged over time and not added
+  up, and the electricity of the whole building per floor area without `'building'` in `level`. The months of the tables
+  made from monthly outputs are their numbers (`'01'`) instead of their names.
+- **The arguments of `Table`**: a `level`, `level_agg_func`, `type_of_table`, `reshaping`, `comparison_mode` or
+  `comparison_cols` that does not exist, and a text other than `'true'` or `'false'` where `True` or `False` goes, are a
+  `ValueError` with the valid ones. Before, the table came without what was asked for.
+- **The figures of `Table`**: a subplot no longer has the data of the categories whose names contain its name (that of
+  `Seville` also had those of `Seville_2050`), and the missing values are not drawn as zeros, which also stayed in the
+  table.
 - **`morph_epws`** returns the paths of the future EPW files and does not move the original ones. With
   `delete_morphing_files=False`, it stops if the folder for the other files of the tool already exists.
 - **`run_ep`** runs all the simulations even if some fail, and then raises a `RuntimeError` that names those that failed.
   With `backend='api'`, the call must be under `if __name__ == '__main__':`, or have `processes=0` (section 4.9). It no longer
-  creates the folder `multi_runs`, and `remove_files()` keeps the `.eio` files.
+  creates the folder `multi_runs`, and `remove_files()` keeps the `.eio` files. An `energyplus_version` that is not that of
+  the models is a `ValueError`: before, they were read as models of that version and simulated with their own.
 - **`verify_accim_simulation`**: an empty table means that all the checks passed only if its `attrs['compared']` is `True`.
+  The timesteps in which a zone is beyond its setpoint while its HVAC system is on (check 1) are no longer in the table,
+  but in its `attrs['setpoints_not_met']`; and the identifiers `Check1_TooHot`, `Check1_TooCold` and
+  `Check2_Cond<number>_<condition>` of `AccimSimulationVerifier` are gone: it has those of the function (section 4.6.1).
 - **`AddAccis`** raises a `ValueError` if its arguments give no output IDF (before, it ended without an error), and with
   `setpoint_type='pmv'` and `script_type` `'ex_ac'` or `'ex_mm'`.
 - **`load_idf(path, energyplus_version)`** raises a `ValueError` if the version is not that of the file.
+- **Category 0 of EN 16798-1 and ISO 7730, and negative values of `min_outdoor_temp_offset` and `max_wind_speed`**, are a
+  `ValueError`: before, EnergyPlus stopped with the first, and no window opened, or only with an outdoor temperature above
+  the heating setpoint, with the others.
 - **`modify_accis`** keeps every argument that is not given (before, only the comfort standard, the category, the comfort
   mode, the HVAC mode and the ventilation control; the others went back to their defaults in every call). A script that
   relied on a second call to reset them must now give them. The combination of comfort standard, category and comfort mode
@@ -568,6 +614,10 @@ unattended; `AddAccis` still asks for the arguments that it does not get. In a s
   R 7DRM) and 23 (JPN Aqilah 2025, with a weather file), and the custom model with a metric other than PMOT, RMOT and the
   monthly mean. If the systems of such a model are autosized, generate its output IDFs and simulate them again: the
   capacities, and with them the energy, change.
+- **The windows of the model on the design days**: in full air-conditioning (`vrf_ac`, `ex_ac` and `add_vrf_system()`)
+  they are closed on them, as in mixed mode, and so are, with `ex_mm`, those of the conditioned zones without occupants
+  (section 4.1.3). Where the model opened them on its design days, the autosized systems, and with them the energy,
+  change: generate the output IDFs again and simulate them.
 - **The heating was sized to little or nothing with the setpoints based on the PMV** (`apply_apmv_setpoints()` and those
   of the PMV and the ePMV) in the models without occupants on their winter design day, most of them: the zones have
   their setpoints on the design days whether they are occupied or not, and in full air-conditioning the windows of the
@@ -608,7 +658,24 @@ And in the scripts that use `accim.parametric_and_optimisation`:
   relative humidity of a zone named "Loading dock". The outputs of EnergyPlus without a unit, such as the number of
   occupants of a zone or the speed level of a fan, are averaged too (they were added up, with a warning). Give `agg_funcs`
   for another aggregation.
+- **The hourly tables without `start_date`** (`get_hourly_df()` and those made from it) have the dates of their simulations:
+  before, those of a run period from 1 July began on 1 January.
+- **`sampling_sobol()`** draws other plans than those of accim 1.1.0 for the same `num_samples`, and another one in each
+  call unless it gets a `seed`. `run_sensitivity_analysis()` takes the method and the number of levels from the plan of
+  the results, and a `ValueError` says if those given are others.
+- **`resume_from_checkpoint`** simulates the plan of the call, with the rows of the checkpoint that are in it: before, the plan
+  of the checkpoint replaced it, which it does now only if both were drawn with the same random sampling, or with
+  `resume_plan_source='checkpoint'`. If they have no row in common, it is a `ValueError`.
 - **`run_clustering()`** returns the table with the column `Cluster_ID` and does not change the stored results: use the table
   that it returns.
+- **The figures and the hourly indicators of the parametric module**: draw again those made with earlier versions of the
+  following. `compute_hourly_indicators()` gave the energy of the outputs in W 1000 times too high.
+  `plot_comfort_screening()` multiplied by 100 the hours and the degree hours, as if they were shares (`y_as_percent`
+  chooses now). `plot_categorical_boxplots()` divided every output by 3.6e6, as if it were an energy in J, and put the
+  electricity and the gas of the heating in the same box. `attach_hourly_series_by_epw()` gave the hours of a part of the
+  year the values of January, and `plot_hourly_heatmaps()` and `plot_hourly_period()` divided the energy of every building
+  by the floor area of the first one. With several subplots, the colour of a group could be different in each of them, and
+  other than that of the legend (`plot_hourly_scatter()`, `plot_hourly_lines()` and `plot_parametric_density_2d()`), and
+  the columns of `plot_hourly_period()` had y axes of different scales without their numbers.
 - **`set_building_floor_area()`** counts the multipliers of the zones and of the zone groups, so the kWh/m2 of the models
   with multipliers go down.

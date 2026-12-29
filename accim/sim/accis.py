@@ -23,7 +23,7 @@ import warnings
 from contextlib import contextmanager
 from io import StringIO
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 import pandas as pd
 
@@ -53,6 +53,7 @@ from accim.sim.arguments import (
     check_choice,
     check_custom_regimes,
     check_opening_factor,
+    check_outdoor_limits,
     check_setpoint_accuracy,
     is_mixed_mode,
     normalise_energyplus_version,
@@ -62,7 +63,12 @@ from accim.sim.arguments import (
 )
 from accim.sim.build import add_accis_objects, add_outputs, check_pmv_setpoints
 from accim.sim.ems.auto_opening import AUTOMATIC_OPENING, has_automatic_opening
-from accim.sim.ems.custom_regimes import set_custom_regimes, set_standard_regimes, uses_hvac_conditions
+from accim.sim.ems.custom_regimes import (
+    custom_regimes_of,
+    set_custom_regimes,
+    set_standard_regimes,
+    uses_hvac_conditions,
+)
 from accim.sim.ems.drift_limiter import ARGUMENTS as DRIFT_ARGUMENTS
 from accim.sim.ems.drift_limiter import DEFAULTS as DRIFT_DEFAULTS
 from accim.sim.ems.drift_limiter import INPUTS as DRIFT_INPUTS
@@ -99,26 +105,33 @@ from accim.sim.ems.outdoor_metric import (
     OUTDOOR_METRICS,
     begins_with_weather_file,
     check_outdoor_metric_arguments,
+    initial_running_means,
     metric_code,
     outdoor_metric_needed,
+    set_initial_running_means,
     set_outdoor_metric_code,
+    standards_of_earlier_versions,
     weather_file_zones,
 )
+from accim.sim.ems.own_names import OwnEmsObjects, check_own_ems_names, names_checked
 from accim.sim.ems.previous_accis import check_previous_accis, remove_options
 from accim.sim.ems.program_lines import OUTDOOR_METRIC_VARIABLE
 from accim.sim.ems.programs import (
     add_comfort_standard_code,
     add_program,
+    changes_of_the_code,
     code_comfort_standards,
     indent_programs,
     set_comfort_standard_code,
     set_program_lines,
+    standards_without_setpoints,
 )
 from accim.sim.ems.setast import (
     CUSTOM_COMFORT_STANDARD,
     MODULAR_COMFORT_MODES,
     depends_on_comfort_mode,
     master_program_lines,
+    subprogram_comfort_standards,
     subprograms,
 )
 from accim.sim.ems.setpoint_limits import (
@@ -150,6 +163,7 @@ from accim.sim.generation import (
     GenerationArguments,
     OutputIdfs,
     check_combinations,
+    check_name_suffix,
     combinations,
     generates_output_idf,
     hook_setpoints_arguments,
@@ -708,11 +722,16 @@ def _input_files(idfs: Optional[Iterable[Union[str, os.PathLike]]]) -> List[str]
         candidates = sorted(os.listdir())
     else:
         candidates = [os.fspath(f) for f in ([idfs] if isinstance(idfs, (str, os.PathLike)) else idfs)]
-    files = [f for f in candidates
-             if f.endswith('.idf') and '[' not in os.path.basename(f) and '_pymod' not in os.path.basename(f)]
+    files = [f for f in candidates if f.lower().endswith('.idf') and '[' not in os.path.basename(f)
+             and '_pymod' not in os.path.basename(f)]
+    left_out = [f for f in candidates if f not in files] if idfs is not None else []
+    why = (f"{left_out} of idfs are left out: the input IDFs are the files with the extension .idf without '[' (that "
+           f"of the names of the output IDFs) or '_pymod' in their names.") if left_out else ''
     if not files:
         raise FileNotFoundError('No idf files were found. There must be at least 1 idf file located at the path '
-                                'where this script is being run.')
+                                f'where this script is being run.{" " * bool(why)}{why}')
+    if left_out:
+        warnings.warn(why, UserWarning, stacklevel=3)
     return files
 
 
@@ -889,24 +908,27 @@ _NOT_ASKED_ARGUMENTS = (('custom_outdoor_metric', 'pmot'), ('custom_alpha', 0.8)
                         (HVAC_OFF_ARGUMENT, False))
 
 
-#: The text of :func:`_warn_rmot_start` for the zones of JPN Aqilah 2025 that lose the running mean of the weather file
-#: in a call of :func:`modify_accis` (finding A25 of the self-audit of 2026-11-11)
+#: The text of :func:`_warn_rmot_start` for the zones of JPN Rijal and JPN Aqilah 2025 that lose the running mean of the
+#: weather file in a call of :func:`modify_accis` (finding A25 of the self-audit of 2026-11-11)
 _RMOT_START_LOST = (', whose programs of the outdoor metric this call has written again without the weather file of '
                     'the simulation,')
 
 
-def _warn_rmot_start(where: str) -> None:
-    """Warn that JPN Aqilah 2025 reads the RMOT of EnergyPlus, without the weather file of the simulation (finding B4-1
-    of the review of accim 1.2.0).
+def _warn_rmot_start(comfort_standards: Set[int], where: str = '') -> None:
+    """Warn that JPN Rijal or JPN Aqilah 2025 read the RMOT of EnergyPlus, without the weather file of the simulation
+    (finding B4-1 of the review of accim 1.2.0).
 
-    :param where: A text after the name of the comfort standard ('' for none; :data:`_RMOT_START_LOST`).
+    :param comfort_standards: Those of :data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS` that do.
+    :param where: A text after their names ('' for none; :data:`_RMOT_START_LOST`).
     """
-    warnings.warn(f'JPN Aqilah 2025 (comfort standard 23){where} reads the running mean outdoor temperature of CEN '
-                  f'15251 that EnergyPlus calculates (RMOT), whose first value in a run period is the sum of the 7 '
-                  f'previous days of equation 19.82 of the Engineering Reference, not divided by 1 - 0.8**7 (about '
-                  f'21 % below the running mean of EN 16798-1), a difference that decays by 0.8 each day: give the '
-                  f'weather file of the simulation (argument epw) so that the EMS calculates the running mean of EN '
-                  f'16798-1 with alpha 0.8 from its values.', stacklevel=3)
+    names = ' and '.join(f'{COMFORT_STANDARDS[number].label} (comfort standard {number})'
+                         for number in sorted(comfort_standards))
+    warnings.warn(f'{names}{where} {"reads" if len(comfort_standards) == 1 else "read"} the running mean outdoor '
+                  f'temperature of CEN 15251 that EnergyPlus calculates (RMOT), whose first value in a run period is '
+                  f'the sum of the 7 previous days of equation 19.82 of the Engineering Reference, not divided by 1 - '
+                  f'0.8**7 (about 21 % below the running mean of EN 16798-1), a difference that decays by 0.8 each '
+                  f'day: give the weather file of the simulation (argument epw) so that the EMS calculates the running '
+                  f'mean of EN 16798-1 with alpha 0.8 from its values.', stacklevel=3)
 
 
 def _hook_comfort_standards(comfort_standard: Any) -> List[int]:
@@ -975,6 +997,24 @@ def _ems_output_frequencies(idf) -> List[str]:
             if frequency and frequency not in frequencies:
                 frequencies.append(frequency)
     return frequencies
+
+
+def _warn_custom_model_without_coefficients(custom_model: Mapping[Any, Mapping[str, Any]]) -> None:
+    """Warn of the custom model (comfort standard 99) without coefficients (since 2026-12-29): with the default values
+    of its slope and of its intercept, 0, its comfort temperature is 0 °C whatever the weather is, and its setpoints
+    are about 0 °C.
+
+    :param custom_model: ``custom_slope`` and ``custom_intercept`` of the zones that have it, by zone (that of ''
+        are those of the call, for all the others).
+    """
+    without = [zone for zone, own in custom_model.items() if not own['custom_slope'] and not own['custom_intercept']]
+    if without:
+        zones = [zone for zone in without if zone]
+        warnings.warn(f'The custom model (comfort standard {CUSTOM_COMFORT_STANDARD}) has no coefficients'
+                      f'{f" in the zones {zones}" if zones and "" not in without else ""}: with custom_slope and '
+                      f'custom_intercept 0, its comfort temperature is always 0 °C, and its setpoints are about 0 °C. '
+                      f'Give custom_slope, custom_intercept, custom_cooling_offset, custom_heating_offset and the '
+                      f'limits of the outdoor temperature.', UserWarning, stacklevel=3)
 
 
 def _check_drift_arguments(arguments: Dict[str, Any], zone_arguments: Dict[Any, Dict[str, Any]]) -> bool:
@@ -1166,8 +1206,8 @@ def _check_outdoor_metric(metric: Any, alpha: Any, days: Any, zone_arguments: Di
 class AddAccis:
     """Add the ACCIS to IDF files and write an output IDF for each combination of the arguments.
 
-    The input IDFs are those given in ``idfs`` or, by default, all the IDF files in the working folder
-    (except the output IDFs, whose names contain '['). The output IDFs are written next to them, with
+    The input IDFs are those given in ``idfs`` or, by default, all the IDF files in the working folder (in both cases,
+    except those whose names contain '[', the output IDFs, or '_pymod'). The output IDFs are written next to them, with
     names that give their arguments, such as ``Model[CS_INT EN16798[CA_1[CM_3[HM_2[VC_0[VO_0.0[MT_50.0[MW_50.0[AT_0.1[NS_X.idf``.
 
     Each output IDF only has the EMS code of the comfort standards of its zones (its comfort standard, and those of
@@ -1187,7 +1227,9 @@ class AddAccis:
     ``vrf_availability_schedule`` are others, and the changes of the ``existing_hvac_*`` arguments (``False`` in
     ``existing_hvac_operative_temperature_control`` or ``existing_hvac_radiant_setpoints`` does not undo them, with a
     warning). The IDFs with the ACCIS of another script type, of accim 0.x, 1.0.0 or 1.1.0, or with the setpoints of
-    a hook (the SET, comfort standard 24 too, or the ATHB) are left out, with a warning that gives the reason.
+    a hook (the SET, comfort standard 24 too, or the ATHB) are left out, with a warning that gives the reason; and so
+    are, since 2026-12-29, those with EMS objects of their own whose names they cannot share with the EMS code of the
+    output IDFs (:mod:`accim.sim.ems.own_names`), with a warning that names them.
 
     :param idfs: The IDF files. By default, those in the working folder.
     :param script_type: 'vrf_ac' (a new VRF system in each occupied zone, full air-conditioning), 'vrf_mm' (VRF
@@ -1208,7 +1250,7 @@ class AddAccis:
     :param vrf_availability_schedule: The availability schedule of the VRF systems.
     :param comfort_standard: The comfort standards (a list): 0 = ESP CTE; 1 = INT EN16798-1; 2 = INT ASHRAE55;
         3 = JPN Rijal; 4 = CHN GBT50785 Cold; 5 = CHN GBT50785 HotMild; 6 = CHN Yang; 7 = IND IMAC C NV;
-        8 = IND IMAC C MM; 9 = IND IMAC R 7DRM; 10 = IND IMAC R 30DRM; 11 = IND Dhaka; 12 = ROM Udrea;
+        8 = IND IMAC C MM; 9 = IND IMAC R 7DRM; 10 = IND IMAC R 30DRM; 11 = IND Dhaka; 12 = ROU Udrea;
         13 = AUS Williamson; 14 = AUS DeDear; 15 = BRA Rupp NV; 16 = BRA Rupp AC; 17 = MEX Oropeza Arid;
         18 = MEX Oropeza DryTropic; 19 = MEX Oropeza Temperate; 20 = MEX Oropeza HumTropic;
         21 = CHL Perez-Fargallo; 22 = INT ISO7730; 23 = JPN Aqilah2025; 24 = INT Sun2026 SET; 99 = CUSTOM; and those
@@ -1227,12 +1269,15 @@ class AddAccis:
         timesteps in which neither the hook nor the feedback gives the setpoints (the first one of each environment,
         and those with an activity level of 0). The People objects of the input IDFs need the activity level, work
         efficiency, clothing insulation and air velocity schedules, which are checked before any output IDF is
-        written. Only with ``setpoint_type`` 'temperature'; the prompts do not offer it. IND IMAC R 7DRM and 30DRM are
-        models A and B of Rawal et al. (2022), Building and Environment 219, 109187: 9 reads the arithmetic mean of the
-        daily means of the 7 previous days, which the EMS calculates (its zones get the EMS code of the outdoor
-        metric, 'ndrm' with 7 days, which begins with the values of ``epw``, or with PMOT without it, with a warning),
-        and 10 the running mean of 30 days of EnergyPlus (PMOT). Until accim 1.2.0, 9 read PMOT and the setpoints of
-        10 the exponential running mean of EnergyPlus (RMOT): their results differ from those of accim 1.1.0.
+        written. Only with ``setpoint_type`` 'temperature'; the prompts do not offer it. Each comfort standard reads the
+        mean outdoor temperature of its standard or paper. 1, 3 and 23, the exponential running mean with α = 0.8 (the
+        RMOT of EnergyPlus; 3 and 23, that of EN 16798-1 with ``epw``). 2, 7, 8, 10 and 12, the mean of the 30 previous
+        days of EnergyPlus (PMOT), and so do 11 and 17 to 20, whose papers do not define a mean. And the others, one
+        that the EMS calculates (their zones get the EMS code of the outdoor metric, which begins with the values of
+        ``epw``, or with PMOT without it, with a warning): 4, 5, 6, 14 and 21, the weighted mean of the 7 previous days
+        of EN 16798-1 ('rmot_7day'); 9, the arithmetic mean of those days ('ndrm' with 7 days); 13, the running mean
+        with α = 0.65; and 15 and 16, with α = 0.6 ('rmot_alpha'). Until accim 1.2.0, 3 to 6, 9, 13 to 16 and 21 read
+        PMOT, and the setpoints of 10 read RMOT: their results differ from those of accim 1.1.0.
     :param category: The categories (a list): 1, 2 or 3 (CAT I, II, III), or 80, 85 or 90 (% of acceptability). Those
         of INT Sun2026 SET (24), 80 and 90, both give the band of TSV of the paper, ±0.5 (``tsv_limit`` gives another).
     :param category_cooling_offset: An offset summed to the cooling setpoint offset of the category.
@@ -1243,8 +1288,8 @@ class AddAccis:
         Sun2026 SET (24) are others: 1 = 'SET band', the setpoints whose SET is that of the limits of the band of TSV
         (19.1 and 28.2 °C of SET with ±0.5); 2 = 'SET neutral +/- offset', those whose SET is the neutral SET (23.6 °C)
         ∓ ``set_offset``, without which comfort mode 2 gives no output IDF (a warning).
-    :param setpoint_accuracy: The accuracy of the setpoints, greater than 0: 2 rounds them to every half degree, 10 to
-        the first decimal...
+    :param setpoint_accuracy: The accuracy of the setpoints, greater than 0 and 10000000 at most: 2 rounds them to every
+        half degree, 10 to the first decimal...
     :param custom_cooling_upper_limit: Custom model (comfort_standard 99): upper applicability limit of the cooling
         setpoint (of the running mean outdoor temperature).
     :param custom_cooling_lower_limit: Custom model: lower applicability limit of the cooling setpoint.
@@ -1255,7 +1300,7 @@ class AddAccis:
     :param custom_cooling_offset: Custom model: offset of the cooling setpoint from the comfort temperature (positive).
     :param custom_heating_offset: Custom model: offset of the heating setpoint from the comfort temperature (negative).
     :param cooling_season_start: The start of the cooling season (a date 'dd/mm' or a day of the year), used by
-        some static models.
+        some static models and by the conditions 'cooling_season' and 'heating_season' of ``custom_regimes``.
     :param cooling_season_end: The end of the cooling season.
     :param hvac_mode: The HVAC modes (a list): 0 = fully air-conditioned; 1 = naturally ventilated; 2 = mixed mode.
     :param ventilation_control: The ventilation controls (a list). With HVAC mode 1: 0 = ventilates above the comfort
@@ -1264,13 +1309,13 @@ class AddAccis:
         with the customised venting opening factor; 4 = like 0, with the automatic opening (since 2026-12-28,
         :mod:`accim.sim.ems.auto_opening`): in every timestep the EMS calculates, from the balance of the air of the
         zone, how much its windows have to open to hold it at the comfort temperature, so they do not cool it too much.
-        It has no parameters, and needs ``mixed_mode_control`` 'default' or 'rule'.
+        It has no parameters, and works with both modes of ``mixed_mode_control``.
     :param opening_factor_max_temp_diff: The maximum temperature difference (indoor minus outdoor) of the venting
         opening factor (greater than ``opening_factor_min_temp_diff``).
     :param opening_factor_min_temp_diff: The minimum temperature difference of the venting opening factor.
     :param min_opening_factor: The venting opening factor from the maximum temperature difference up (between 0 and
-        1): with the ventilation controls 2 and 3, the opening factor goes from 1, below the minimum temperature
-        difference, to this value, above the maximum one.
+        1): in HVAC mode 1, and with the ventilation controls 2 and 3 in HVAC mode 2, the opening factor goes from 1,
+        below the minimum temperature difference, to this value, above the maximum one.
     :param ventilation_setpoint_offset: The offsets of the ventilation setpoint temperature (a list).
     :param min_outdoor_temp_offset: The offsets of the minimum outdoor temperature for ventilation (a list).
     :param max_wind_speed: The maximum wind speeds for ventilation (a list).
@@ -1279,7 +1324,8 @@ class AddAccis:
     :param setpoint_tolerance_step: The step between tolerances.
     :param name_suffix: A suffix for the names of the output IDFs.
     :param verbose: True to print the process.
-    :param confirm: True to write the output IDFs without asking; None to ask.
+    :param confirm: True to write the output IDFs without asking; False to print their list and the estimated size of
+        their results without writing them; None to ask.
     :param vrf_eer: The energy efficiency ratio of the VRF systems.
     :param vrf_cop: The coefficient of performance of the VRF systems.
     :param add_building_averages: True to add the building averages of the hours of each zone and of some outputs.
@@ -1322,7 +1368,8 @@ class AddAccis:
         reason (capacity, controls, operating limits, availability, no equipment that cools or heats...), so that the
         operative temperature stays between the setpoints. Its energy is reported apart, as district heating and
         cooling and in the outputs 'Zone Ideal Loads Zone Sensible Heating Rate' and 'Zone Ideal Loads Zone Sensible
-        Cooling Rate'. False (the default) adds nothing.
+        Cooling Rate'. In mixed mode, the windows of a zone with a backup close at its cooling setpoint also if its
+        other equipment cannot cool it (see ``mixed_mode_control``). False (the default) adds nothing.
     :param existing_hvac_radiant_setpoints: With the existing HVAC systems and ``setpoint_type`` 'temperature': True
         (the default) to make their radiant systems (``ZoneHVAC:LowTemperatureRadiant:*``,
         ``ZoneHVAC:HighTemperatureRadiant``),
@@ -1350,16 +1397,16 @@ class AddAccis:
     :param custom_days: Custom model, 'ndrm': the number of previous days (30 by default); outside 7 to 30 (ASHRAE
         55-2020, 5.4.2.1) it warns.
     :param epw: The weather file (EPW) of the simulations, with which the outdoor metrics of the custom model that the
-        EMS calculates (and the mean of the 7 previous days of IND IMAC R 7DRM, comfort standard 9) begin on the first
-        day of the RunPeriod of the model (the running means of the previous days,
+        EMS calculates (and those of the comfort standards 4, 5, 6, 9, 13 to 16 and 21) begin on the first day of the
+        RunPeriod of the model (the running means of the previous days,
         as :func:`accim.sim.preview.outdoor_metrics` calculates them), and whose monthly means 'monthly_mean' needs.
-        Without it, they begin with the running mean of ASHRAE 55 of EnergyPlus, with a warning. With it, JPN Aqilah
-        2025 (comfort standard 23) uses the running mean of EN 16798-1:2019 (B.1) with α = 0.8 that the EMS calculates
-        from it ('rmot_alpha', as the comfort standard of the sample file
+        Without it, they begin with the running mean of ASHRAE 55 of EnergyPlus, with a warning. With it, JPN Rijal and
+        JPN Aqilah 2025 (comfort standards 3 and 23) use the running mean of EN 16798-1:2019 (B.1) with α = 0.8 that the
+        EMS calculates from it ('rmot_alpha', as the comfort standard of the sample file
         ``accim/sample_files/comfort_standards/jpn_aqilah2025_fr.yaml``) instead of the RMOT of EnergyPlus, whose
         first value in a run period is lower (equation 19.82 of the Engineering Reference is not divided by 1 − α⁷,
-        about 21 % below the running mean, a difference that decays by α each day); without it, JPN Aqilah 2025 reads
-        the RMOT of EnergyPlus, with a warning (finding B4-1 of the review of accim 1.2.0).
+        about 21 % below the running mean, a difference that decays by α each day); without it, they read the RMOT of
+        EnergyPlus, with a warning (finding B4-1 of the review of accim 1.2.0).
     :param heating_setpoint_minimum: The minimum heating setpoint (°C), or None (the default) for none: in every
         comfort standard and comfort mode, the heating setpoint is not lower (the input ``AHSTmin`` of each zone,
         see :mod:`accim.sim.ems.setpoint_limits`); EN 16798-1:2019 (B.2.2) applies in winter the minimums of its Table
@@ -1480,6 +1527,10 @@ class AddAccis:
           the setpoint temperatures of the zone, so it is a ValueError with ``setpoint_type='pmv'`` and in the zones
           that keep a thermal comfort (Fanger) thermostat once the ACCIS is added, which does not follow them
           (:mod:`accim.sim.ems.thermal_comfort_zones`).
+
+        In the zones that the existing HVAC systems ('ex_mm') cannot cool, with radiators only for instance
+        (:func:`accim.sim.hvac.existing.zones_without_cooling`), the windows also open above the cooling setpoint while
+        the outdoor air is cooler than the zone, in both modes, and only the heating counts as the HVAC system on.
     :param hvac_off_with_windows_open: Mixed mode (HVAC mode 2 of the script types 'vrf_mm' and 'ex_mm'): True for
         neither heating nor cooling in a zone while its windows are open (:mod:`accim.sim.ems.hvac_off`): in those
         timesteps its thermostat has the setpoints of a zone without occupants, 100 °C for cooling and -100 °C for
@@ -1511,7 +1562,9 @@ class AddAccis:
         ('csv_memory_mb') and the size of the simulations of all its output IDFs with one EPW ('total_mb',
         'total_kept_mb'). :func:`accim.run.estimate_results_size` estimates or measures the size of the results of the
         output IDFs and EPWs of a folder. The estimate is that of the model with the ACCIS: the output IDFs of comfort
-        standard 24 (INT Sun2026 SET) also report the outputs of its hook, which it does not count (a note says so).
+        standard 24 (INT Sun2026 SET) also report the outputs of its hook, which it does not count (a note says so). It
+        does not count either those of the outdoor metric, the regimes of the custom model and the limiter of the drift
+        (with the standard outputs of the sample model, 3 % of the size for the first ones and 10 % for the limiter).
     """
 
     # heating_setpoint_floor and cooling_setpoint_ceiling, the names of the development of 1.2.0
@@ -1597,6 +1650,7 @@ class AddAccis:
         hvac_off_with_windows_open: bool = False,
     ):
         check_idf_writer(idf_writer)
+        name_suffix = check_name_suffix(name_suffix)
         files = _input_files(idfs)
         print(BANNER)
         _warn_hvac_zone_map(hvac_zone_map)
@@ -1667,6 +1721,13 @@ class AddAccis:
             check_setpoint_accuracy(numbers['setpoint_accuracy'])
             if is_mixed_mode(script_type):
                 check_opening_factor(numbers)
+                for zone, own in checked_zone_arguments.items():
+                    check_outdoor_limits(own, zone)
+                    # (a zone can be given by two of its names, which are not known until the models are read: if
+                    # another one has what this one lacks, both are checked then, together)
+                    others = {name for key, given in checked_zone_arguments.items() if key != zone for name in given}
+                    if not others.intersection(OPENING_FACTOR_ARGUMENTS).difference(own):
+                        check_opening_factor({**numbers, **own}, zone)
         if checked_zone_arguments and setpoint_type == 'pmv':
             raise ValueError("zone_arguments needs setpoint_type 'temperature': with 'pmv', the Fanger thermostats "
                              "control the zones and the arguments of the ACCIS are not used.")
@@ -1729,6 +1790,28 @@ class AddAccis:
         not_working = []
         dataframes = []
         found_zones = set()
+        # The models with EMS objects of their own, for the names of the options of the output IDFs
+        own_ems_objects: Dict[str, OwnEmsObjects] = {}
+
+        def write_in_copy(model):
+            """What the loop below writes in a model, in the copy of one with EMS objects of its own (all the outputs
+            with the output type 'custom', which asks for them)."""
+            add_accis_to_idf(
+                model, script_type=script_type, supply_air_temp_input_method=supply_air_temp_input_method,
+                output_type='detailed' if output_type == 'custom' else output_type,
+                output_frequencies=output_frequencies, keep_existing_outputs=keep_existing_outputs,
+                outputs_dataframe=outputs_dataframe, energyplus_version=energyplus_version,
+                setpoint_type=setpoint_type, vrf_availability_schedule=vrf_availability_schedule, verbose=False,
+                vrf_eer=vrf_eer, vrf_cop=vrf_cop, add_building_averages=add_building_averages, debug_ems=debug_ems,
+                hvac_zone_map=hvac_zone_map,
+                existing_hvac_operative_temperature_control=existing_hvac_operative_temperature_control,
+                existing_hvac_availability_schedule=existing_hvac_availability_schedule,
+                existing_hvac_widen_outdoor_temperature_limits=existing_hvac_widen_outdoor_temperature_limits,
+                existing_hvac_ideal_loads_backup=existing_hvac_ideal_loads_backup,
+                existing_hvac_radiant_setpoints=existing_hvac_radiant_setpoints,
+                report_long_term_discomfort=report_long_term_discomfort, long_term_range=long_term_range)
+            set_hours_below_code(model, hours_below)
+
         # The comfort standards given whose setpoints a hook sets (24), for which each model is checked
         hook_standards = _hook_comfort_standards(comfort_standard) if setpoint_type == 'temperature' else []
         sizes: Dict[str, Optional[SimulationSize]] = {}
@@ -1760,10 +1843,12 @@ class AddAccis:
                     self._log(f'{stem} already has the ACCIS: its arguments are those of this call.',
                               *(f'{argument} has been taken away from it.' for argument in remove_options(idf)))
                 check_pmv_setpoints(idf, script_type, setpoint_type)
+                own_ems = OwnEmsObjects(idf)
+                own_ems.check(write_in_copy)
             except ValueError as error:
                 # One model of the folder that the ACCIS cannot take (one that has the setpoints based on the PMV,
-                # as those that the interface writes beside the input IDF, or the ACCIS of another script type) does
-                # not stop the others
+                # as those that the interface writes beside the input IDF, the ACCIS of another script type, or EMS
+                # objects of its own with the names of those of the ACCIS) does not stop the others
                 warnings.warn(f'{stem}: {error} No output IDFs are generated from it.', UserWarning, stacklevel=2)
                 not_working.append(stem)
                 continue
@@ -1827,6 +1912,8 @@ class AddAccis:
             # characters with 7 significant digits), and with the units of the fields read from a table (idf_writer)
             with numbers_with_all_digits(), units_from_table(idf_writer):
                 models.append((stem, idf.idfstr()))
+            if own_ems:
+                own_ems_objects[stem] = own_ems
             self._log('Ending with file:', stem, _END_MODEL)
 
         missing_zones = [key for key in checked_zone_arguments if key not in found_zones]
@@ -1877,15 +1964,21 @@ class AddAccis:
                 for arguments in checked_zone_arguments.values()):
             raise ValueError(f'custom_regimes needs the custom model: comfort_standard {CUSTOM_COMFORT_STANDARD} in '
                              f'the output IDFs or in zone_arguments.')
-        # Without the weather file, JPN Aqilah 2025 reads the RMOT of EnergyPlus (finding B4-1 of accim 1.2.0)
-        if epw is None and setpoint_type == 'temperature' and (
-                set(generation.comfort_standard) & set(WEATHER_FILE_METRICS)
-                or any(arguments.get('comfort_standard') in WEATHER_FILE_METRICS
-                       for arguments in checked_zone_arguments.values())):
-            _warn_rmot_start('')
+        if setpoint_type == 'temperature' and not regimes:
+            _warn_custom_model_without_coefficients({
+                zone: {**vars(generation), **own} for zone, own in {'': {}, **checked_zone_arguments}.items()
+                if own.get('comfort_standard') == CUSTOM_COMFORT_STANDARD
+                or 'comfort_standard' not in own and CUSTOM_COMFORT_STANDARD in generation.comfort_standard})
+        # Without the weather file, JPN Rijal and JPN Aqilah 2025 read the RMOT of EnergyPlus (finding B4-1 of accim
+        # 1.2.0)
+        rmot_standards = {*generation.comfort_standard, *(arguments.get('comfort_standard')
+                                                          for arguments in checked_zone_arguments.values())}
+        rmot_standards &= set(WEATHER_FILE_METRICS)
+        if epw is None and setpoint_type == 'temperature' and rmot_standards:
+            _warn_rmot_start(rmot_standards)
 
         paths = self._write_output_idfs(models, generation, setpoint_type, confirm, is_mixed_mode(script_type), sizes,
-                                        epw, regimes, idf_writer)
+                                        epw, regimes, idf_writer, own_ems_objects)
         from eppy.modeleditor import IDF
         self.output_idfs = OutputIdfs(paths, IDF)
         self._log(_END_OUTPUTS)
@@ -1902,7 +1995,7 @@ class AddAccis:
         defaults = dict(_NOT_ASKED_ARGUMENTS)
         not_asked = {name: kwargs.pop(name, default) for name, default in defaults.items()}
         if _asks_generation_arguments(script_type, kwargs):
-            kwargs = prompts.ask_generation_arguments(script_type)
+            kwargs = prompts.ask_generation_arguments(script_type, given=kwargs)
         if not is_mixed_mode(script_type):
             return GenerationArguments.air_conditioned(**kwargs, name_suffix=name_suffix, **not_asked)
         return GenerationArguments(**kwargs, name_suffix=name_suffix, **not_asked)
@@ -1915,6 +2008,7 @@ class AddAccis:
             for zone, arguments in self.zone_arguments.get(stem, {}).items():
                 if mixed_mode:
                     check_opening_factor({**vars(generation), **arguments}, zone)
+                    check_outdoor_limits(arguments, zone)
                 for combination in combos:
                     reasons = zone_arguments_errors(zone_input_arguments(generation, combination, arguments),
                                                     mixed_mode)
@@ -1930,11 +2024,15 @@ class AddAccis:
     def _write_output_idfs(self, models, generation: GenerationArguments, setpoint_type: str, confirm,
                            mixed_mode: bool, sizes: Dict[str, Optional[SimulationSize]],
                            epw: Optional[str] = None, regimes: Sequence[CustomRegime] = (),
-                           idf_writer: str = 'eppy_units_table') -> Dict[str, str]:
+                           idf_writer: str = 'eppy_units_table',
+                           own_ems_objects: Optional[Dict[str, OwnEmsObjects]] = None) -> Dict[str, str]:
         """Write the output IDFs: for each combination, eppy saves the model with the arguments of the combination
         and the EMS code of the comfort standards of its zones only (and that of the outdoor metric of the custom
         model, which begins with the values of ``epw``, if a zone needs it, and that of the regimes of the custom
         model in its zones). ``idf_writer`` is that of :func:`units_from_table`.
+
+        ``own_ems_objects`` has the EMS objects of its own of the models that have them: a model whose names the EMS
+        code of a combination has too gets no output IDFs, with a warning (:mod:`accim.sim.ems.own_names`).
 
         The output IDFs of comfort standard 24, INT Sun2026 SET (since 2026-12-10), also have the objects of its hook
         and of the feedback of the EMS (:func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`, with the arguments of
@@ -1952,9 +2050,38 @@ class AddAccis:
             indent_programs(model)
             return model
 
+        def set_options(idf, stem, combination):
+            """Give a model the arguments of a combination and the EMS code that they need."""
+            set_combination(idf, generation, combination, self.zone_arguments.get(stem))
+            set_setpoint_limits_code(idf)
+            set_drift_limiter_code(idf, _ems_output_frequencies(idf))
+            if has_control_code(idf):
+                set_mixed_mode_control_code(idf, _ems_output_frequencies(idf))
+            set_custom_regimes(idf, regimes)
+            set_comfort_standard_code(idf, zone_comfort_standards(idf), epw)
+            hook_arguments = hook_setpoints_arguments(generation, combination)
+            if hook_arguments is not None:
+                # After the minimum heating setpoints of the zones, which the hook reads for its warning
+                from accim.sim.comfort_hooks import apply_sun2026_setpoints
+
+                with names_checked(idf):
+                    apply_sun2026_setpoints(idf, **hook_arguments)
+
         combos = list(combinations(generation, setpoint_type))
         check_combinations(generation, combos, setpoint_type)
         self._check_zone_arguments(models, generation, combos, mixed_mode)
+        for stem, own_ems in (own_ems_objects or {}).items():
+            # The names of the EMS code do not depend on the numbers of the combinations. The objects of a hook stay
+            # in the model: each combination with one is a model of its own, as below
+            try:
+                for combination in {(c.comfort_standard, c.comfort_mode, c.hvac_mode, c.ventilation_control): c
+                                    for c in combos}.values():
+                    own_ems.check(lambda model: set_options(model, stem, combination),
+                                  keep=hook_setpoints_arguments(generation, combination) is None)
+            except ValueError as error:
+                warnings.warn(f'{stem}: {error} No output IDFs are generated from it.', UserWarning, stacklevel=3)
+                models = [(name, text) for name, text in models if name != stem]
+                sizes = {name: size for name, size in sizes.items() if name != stem}
         names = [output_name(stem, c, generation.name_suffix) for stem, _ in models for c in combos]
         self._log('The list of output IDFs is going to be:', *names,
                   f'And the total number of output IDFs is going to be {len(names)}')
@@ -1974,26 +2101,14 @@ class AddAccis:
             for combination in combos:
                 path = output_name(stem, combination, generation.name_suffix)
                 self._log(path)
-                hook_arguments = hook_setpoints_arguments(generation, combination)
-                if hook_arguments is not None:
+                if hook_setpoints_arguments(generation, combination) is not None:
                     # Comfort standard 24: the objects of its hook are not those of the other output IDFs
                     idf = read_model()
                 else:
                     if shared is None:
                         shared = read_model()
                     idf = shared
-                set_combination(idf, generation, combination, self.zone_arguments.get(stem))
-                set_setpoint_limits_code(idf)
-                set_drift_limiter_code(idf, _ems_output_frequencies(idf))
-                if has_control_code(idf):
-                    set_mixed_mode_control_code(idf, _ems_output_frequencies(idf))
-                set_custom_regimes(idf, regimes)
-                set_comfort_standard_code(idf, zone_comfort_standards(idf), epw)
-                if hook_arguments is not None:
-                    # After the minimum heating setpoints of the zones, which the hook reads for its warning
-                    from accim.sim.comfort_hooks import apply_sun2026_setpoints
-
-                    apply_sun2026_setpoints(idf, **hook_arguments)
+                set_options(idf, stem, combination)
                 if has_setpoint_limits(idf):
                     warn_crossed_setpoint_limits(idf, epw)
                 with numbers_with_all_digits(), units_from_table(idf_writer), _texts_kept(texts):
@@ -2063,8 +2178,11 @@ def add_accis_to_idf(
         Table B.2, or ``('en16798_seasonal', category, building_type)`` for the ranges of the heating and cooling
         seasons of its Table B.5 (see :class:`AddAccis`).
     :return: The model, whose attributes give its occupied zones and windows.
-    :raises ValueError: If an argument is missing or not valid, or if the model has the ACCIS of another script type.
+    :raises ValueError: If an argument is missing or not valid, if the model has the ACCIS of another script type, or
+        if it has EMS objects of its own whose names it cannot share with those of the ACCIS
+        (:mod:`accim.sim.ems.own_names`, since 2026-12-29).
     """
+    call = dict(locals())
     if verbose:
         print(BANNER)
     _warn_hvac_zone_map(hvac_zone_map)
@@ -2091,6 +2209,10 @@ def add_accis_to_idf(
         print(_START_MODEL)
     check_pmv_setpoints(idf, script_type, setpoint_type)
     check_previous_accis(idf, script_type)
+    # (all the outputs with the output type 'custom', which asks for them)
+    call.update(output_type='detailed' if output_type == 'custom' else output_type,
+                output_frequencies=output_frequencies, verbose=False)
+    check_own_ems_names(idf, lambda model: add_accis_to_idf(**{**call, 'idf': model}))
     model = AccimModel(idf, script_type, setpoint_type, verbose=verbose, hvac_zone_map=hvac_zone_map)
     add_accis_objects(model, supply_air_temp_input_method, vrf_availability_schedule=vrf_availability_schedule,
                       vrf_eer=vrf_eer, vrf_cop=vrf_cop, add_building_averages=add_building_averages,
@@ -2212,34 +2334,43 @@ def modify_accis(
     setpoints are set in each timestep by the subprograms of the comfort standard (SetAST_Master), so these arguments can also be changed later in
     the programs SetInputData_<zone>, except the comfort standard in the output IDFs of :class:`AddAccis`, which only
     have the EMS code of the comfort standards of their zones: this function adds that of the comfort standards that
-    it sets (the models of :func:`add_accis_to_idf` have that of all of them), and IND IMAC R 7DRM (comfort standard
-    9), which also needs the EMS code of its outdoor metric, which this function adds: in a model without it, a zone
-    whose program is edited to ``set ComfStand = 9`` stops EnergyPlus (``Tout_metric`` is not initialised). The lines
-    of the EMS programs of the model are indented inside the blocks IF and WHILE.
+    it sets (the models of :func:`add_accis_to_idf` have that of all of them), and those whose outdoor metric the EMS
+    calculates (4, 5, 6, 9, 13 to 16 and 21), which also need its EMS code, which this function adds: in a model without
+    it, a zone whose program is edited to ``set ComfStand = 9``, for instance, stops EnergyPlus (``Tout_metric`` is not
+    initialised). The lines of the EMS programs of the model are indented inside the blocks IF and WHILE.
 
     The outdoor metric of the custom model (``custom_outdoor_metric``, ``custom_alpha`` and ``custom_days``, see
     :class:`AddAccis`) keeps its value if it is None (the models without its EMS code have 'pmot'). If one of them (or
     ``epw``) is given, here or in ``zone_arguments``, the model gets the EMS code of the outdoor metric if it has the
     code of the custom model and a zone has a metric other than 'pmot' (and loses it otherwise), and its programs are
     written again: with ``epw``, they begin with the values of the weather file; without it, with the running mean of
-    ASHRAE 55 of EnergyPlus (:func:`accim.sim.ems.outdoor_metric.set_outdoor_metric_code`). The zones of JPN Aqilah
-    2025 (comfort standard 23) use the running mean of EN 16798-1 with α = 0.8 that the EMS calculates if ``epw`` is
-    given or the programs of the outdoor metric of the model begin with the values of a weather file, and the RMOT of
-    EnergyPlus otherwise (with a warning if this call gives them comfort standard 23; see :class:`AddAccis`). A call
-    without ``epw`` that writes those programs again (one that gives an outdoor metric, here or in ``zone_arguments``,
-    also to another zone) loses the values of the weather file with which they began: the zones of JPN Aqilah 2025
-    then read the RMOT of EnergyPlus again, with the same warning, and their outdoor metric is not one of those of the
-    warning of the metrics that begin with PMOT (finding A25 of the self-audit of 2026-11-11); give ``epw`` in that
-    call to keep the running mean of the weather file. The zones
-    of IND IMAC R 7DRM (comfort standard 9) always have the EMS code of the outdoor metric, with the mean of the 7
-    previous days ('ndrm' with 7 days), which begins with the values of ``epw`` or, without it, with the running mean
-    of ASHRAE 55 of EnergyPlus, with the warning of the outdoor metrics that the EMS calculates.
+    ASHRAE 55 of EnergyPlus (:func:`accim.sim.ems.outdoor_metric.set_outdoor_metric_code`). The zones of JPN Rijal and
+    JPN Aqilah 2025 (comfort standards 3 and 23) use the running mean of EN 16798-1 with α = 0.8 that the EMS calculates
+    if ``epw`` is given or the programs of the outdoor metric of the model begin with the values of a weather file, and
+    the RMOT of EnergyPlus otherwise (with a warning if this call gives them one of these comfort standards; see
+    :class:`AddAccis`). A call without ``epw`` that writes those programs again (one that gives an outdoor metric, here
+    or in ``zone_arguments``, also to another zone) loses the values of the weather file with which they began: the
+    zones of JPN Rijal and JPN Aqilah 2025 then read the RMOT of EnergyPlus again, with the same warning, and their
+    outdoor metric is not one of those of the warning of the metrics that begin with PMOT (finding A25 of the self-audit
+    of 2026-11-11); give ``epw`` in that call to keep the running mean of the weather file. The zones of the comfort
+    standards whose outdoor metric EnergyPlus does not calculate (4, 5, 6, 9, 13 to 16 and 21; see :class:`AddAccis`)
+    always have the EMS code of the outdoor metric, which begins with the values of ``epw`` or, without it, with the
+    running mean of ASHRAE 55 of EnergyPlus, with the warning of the outdoor metrics that the EMS calculates.
 
     The models of earlier versions of accim, which have one program SetInputData for all the zones, can only have
     the same arguments in all the zones, and they get the subprograms of this version where they behave
     differently (those of ESP CTE and INT ISO7730 set the setpoints whatever the comfort mode is). Their custom model
     only has the outdoor metric 'pmot', their setpoints have neither minimum nor maximum, and their comfort standards
-    9 and 10 are those of their version (IND IMAC R 7DRM with PMOT: they have no EMS code of the outdoor metric).
+    read the mean outdoor temperatures of their version (PMOT in 3 to 6, 9, 13 to 16 and 21: they have no EMS code of
+    the outdoor metric) and have its applicability limits.
+
+    The models of accim 1.0 and 1.1, which have the programs of each zone, keep the EMS code of their comfort standards
+    too, with the mean outdoor temperatures and the applicability limits of their version, so their results are still
+    those of that version: ``epw`` changes nothing in the zones of 3 to 6, 9, 13 to 16 and 21 (with a warning). If a
+    zone gets a comfort standard whose code the model does not have, the code of all of them is written again, and it
+    is that of this version: the setpoints of the other zones can change (with a warning that names those of their
+    comfort standards whose code is not the same: 3 to 10, 13 to 16, 18, 20 and 21, with some of their comfort modes).
+    To have the setpoints of this version, add the ACCIS with it to the model without them.
 
     The minimum heating setpoint and the maximum cooling setpoint (``heating_setpoint_minimum`` and
     ``cooling_setpoint_maximum``, see :class:`AddAccis`) keep their values if they are None (the models without them
@@ -2283,7 +2414,9 @@ def modify_accis(
     ``mixed_mode_control``, here or in ``zone_arguments``, changes what decides when the windows of the zones take over
     from their HVAC systems in mixed mode ('default' or 'rule', see :class:`AddAccis` and
     :mod:`accim.sim.ems.mixed_mode_control`), and their programs with it; if it is None, each zone keeps its own. With
-    'default' the zones have the programs of a model without the argument.
+    'default' the zones have the programs of a model without the argument. A zone that the existing HVAC systems cannot
+    cool ('ex_mm') gets those of such a zone if it has them since the ACCIS was added, whatever its equipment is now
+    (:func:`accim.sim.ems.programs.programs_without_cooling`).
 
     ``ventilation_control=4``, the automatic opening of the windows (:mod:`accim.sim.ems.auto_opening`), has programs of
     its own too, which the zones get, and lose with another ventilation control.
@@ -2318,8 +2451,8 @@ def modify_accis(
     :param custom_outdoor_metric: The outdoor metric of the custom model (see :class:`AddAccis`), or None to keep it.
     :param custom_alpha: The alpha of 'rmot_alpha', or None to keep it.
     :param custom_days: The days of 'ndrm', or None to keep them.
-    :param epw: The weather file with which the outdoor metric of the custom model, and that of JPN Aqilah 2025, begin
-        (see :class:`AddAccis`).
+    :param epw: The weather file with which the outdoor metric of the custom model, and those of the comfort standards
+        that have one, begin (see :class:`AddAccis`).
     :param heating_setpoint_minimum: The minimum heating setpoint (°C), or None to keep it.
     :param cooling_setpoint_maximum: The maximum cooling setpoint (°C), or None to keep it.
     :param custom_regimes: The regimes of the custom model (see :class:`AddAccis`), or None to keep them; an empty
@@ -2341,8 +2474,9 @@ def modify_accis(
     :param hvac_off_with_windows_open: Mixed mode: True for neither heating nor cooling in a zone while its windows are
         open, False for the programs without it, or None to keep what each zone has.
     :raises ValueError: If the model has no ACCIS, one of the arguments that are one number is something else,
-        setpoint_accuracy is not greater than 0, a zone would have a min_opening_factor that is not between 0 and 1 or
-        an opening_factor_max_temp_diff that is not above its opening_factor_min_temp_diff, zone_arguments is not valid
+        setpoint_accuracy is not greater than 0 or is above 10000000, a zone would have a min_opening_factor that is not
+        between 0 and 1 or an opening_factor_max_temp_diff that is not above its opening_factor_min_temp_diff,
+        zone_arguments is not valid
         (or is given for a model of an earlier version of accim), a zone would have a category or a comfort mode that
         its comfort standard does not have, an argument of the outdoor metric is not valid (or is
         not 'pmot' in a model of an earlier version of accim), 'monthly_mean' has no weather file, a minimum or a
@@ -2354,9 +2488,12 @@ def modify_accis(
         mixed mode, or its programs of mixed mode are not those of this version of accim), hvac_off_with_windows_open is
         neither True nor False (or is True for a
         model that is not in mixed mode, or of an earlier version of accim), a zone with a thermal comfort (Fanger)
-        thermostat would get mixed_mode_control or hvac_off_with_windows_open, or a zone would get comfort standard 24
-        (INT Sun2026 SET), or another category or comfort mode in a zone that has it.
+        thermostat would get mixed_mode_control or hvac_off_with_windows_open, a zone would get comfort standard 24
+        (INT Sun2026 SET), or another category or comfort mode in a zone that has it, or the model has EMS objects of
+        its own whose names it cannot share with those that this call adds (:mod:`accim.sim.ems.own_names`, since
+        2026-12-29).
     """
+    call = dict(locals())
     arguments = dict(
         comfort_standard=comfort_standard, category=category, category_cooling_offset=category_cooling_offset,
         category_heating_offset=category_heating_offset, comfort_mode=comfort_mode,
@@ -2451,6 +2588,7 @@ def modify_accis(
         given, current = {**arguments, **resolved.get(zone, {})}, read_inputs(program)
         _check_resulting_arguments(current, given, mixed_mode, zone)
         _check_resulting_opening_factor(current, given, zone)
+        check_outdoor_limits(given, zone)
     metric_given = (bool(outdoor_metric) or epw is not None
                     or any(name in own for own in resolved.values() for name in _OUTDOOR_METRIC_ARGUMENTS))
     if metric_given:
@@ -2515,12 +2653,32 @@ def modify_accis(
     # 2026-11-11), not for the zones that keep it
     _warn_window_drift_mode(drift, resolved)
     # Whether the programs of the outdoor metric begin with the values of a weather file before the changes (finding
-    # A25 of the self-audit of 2026-11-11: the zones of JPN Aqilah 2025 read RMOT again if the call loses them)
+    # A25 of the self-audit of 2026-11-11: the zones of JPN Rijal and JPN Aqilah 2025 read RMOT again if the call loses
+    # them)
     began_with_weather_file = begins_with_weather_file(idf)
     # The comfort standard of each zone before the changes: the zones that leave a comfort standard with regimes lose
     # them (accim.sim.ems.custom_regimes.set_standard_regimes)
     previous = {zone: read_inputs(program).get('ComfStand') for zone, program in zone_programs.items()}
     left_built_in_metric = False
+    # The comfort standards of the model whose EMS code is that of accim 1.0 or 1.1, and those whose code stays in this
+    # call
+    earlier_code = standards_of_earlier_versions(idf)
+
+    def after(zone: str, program) -> Dict[str, Any]:
+        # The comfort standard, the category and the comfort mode of a zone after the call
+        own, inputs = resolved.get(zone, {}), read_inputs(program)
+        return {name: next((value for value in (own.get(argument), given_value) if value is not None), inputs.get(name))
+                for name, argument, given_value in (('ComfStand', 'comfort_standard', comfort_standard),
+                                                    ('CAT', 'category', category),
+                                                    ('ComfMod', 'comfort_mode', comfort_mode))}
+
+    earlier = _earlier_code_that_stays(idf, earlier_code,
+                                       [after(zone, program) for zone, program in zone_programs.items()], epw)
+    # The EMS objects of its own that the model cannot share with the EMS code of this call, before anything changes
+    check_own_ems_names(idf, lambda model: modify_accis(**{**call, 'idf': model}))
+    # The values of the weather file with which the running means begin: those of the zones whose alpha changes are
+    # calculated again
+    began = initial_running_means(idf)
     for zone, program in zone_programs.items():
         current = read_inputs(program)
         given = {**{name: value for name, value in arguments.items() if value is not None}, **outdoor_metric, **limits,
@@ -2534,18 +2692,23 @@ def modify_accis(
         if given_control[zone] and CONTROL_INPUT not in values:
             remove_inputs(program, [CONTROL_INPUT])
         # The zones that keep a comfort standard with its own outdoor metric keep it: those defined by their data
-        # (accim.sim.standards), and IND IMAC R 7DRM (9)
+        # (accim.sim.standards), and the built-in ones of accim.sim.ems.standard_lines.BUILT_IN_METRICS
         own_metric = own_metric_inputs(current.get('ComfStand')) if 'ComfStand' not in values else None
-        if own_metric is not None:
+        if int(values.get('ComfStand', previous[zone])) in earlier:
+            # Its code reads PMOT: nothing would read the inputs of its outdoor metric
+            values = {name: value for name, value in values.items() if name not in OUTDOOR_METRIC_INPUTS}
+        elif own_metric is not None:
             values.update(own_metric)
-        elif 'ComfStand' in values and 'CustAST_metric' not in values:
-            # The zones that leave IND IMAC R 7DRM (9) for a comfort standard without an outdoor metric of its own do
-            # not keep its mean of the 7 previous days (the custom model would inherit it): 'pmot', unless the call
-            # gives them an outdoor metric
+        elif 'ComfStand' in values:
+            # The zones that leave a comfort standard with its own outdoor metric (IND IMAC R 7DRM, 9, for instance) for
+            # another one without it do not keep its outdoor metric, nor its alpha or its days (the custom model would
+            # inherit them): those of 'pmot', unless the call gives them others
             left = left_metric_inputs(current.get('ComfStand'), values['ComfStand'], current)
             if left is not None:
                 values.update({name: value for name, value in left.items() if name not in values})
-                left_built_in_metric = True
+                # (not JPN Rijal and JPN Aqilah 2025: the model keeps the programs that begin with the values of its
+                # weather file, which their zones read again if they come back in a call without epw)
+                left_built_in_metric |= int(current['ComfStand']) not in WEATHER_FILE_METRICS
         not_set = set_inputs(program, values)
         # The inputs of the outdoor metric of the models without its EMS code, and the minimum and maximum of the
         # setpoints of the zones without them
@@ -2580,30 +2743,95 @@ def modify_accis(
     else:
         # The regimes of the comfort standards of the registry with regimes (task H5 of the review of accim 1.2.0)
         regimes_changed = set_standard_regimes(idf, previous)
+    # The zones that this call gives the custom model without its coefficients (those of its regimes are in them)
+    with_regimes = {zone.upper() for zone in custom_regimes_of(idf)}
+    _warn_custom_model_without_coefficients({
+        zone: {'custom_slope': inputs.get('m'), 'custom_intercept': inputs.get('n')}
+        for zone, inputs in ((zone, read_inputs(program)) for zone, program in zone_programs.items())
+        if zone.upper() not in with_regimes and CUSTOM_COMFORT_STANDARD == resolved.get(zone, {}).get(
+            'comfort_standard', comfort_standard)})
+    _warn_code_written_again(idf, previous)
     add_comfort_standard_code(idf, zone_comfort_standards(idf), epw)
-    # The comfort standards defined by their data whose outdoor metric the EMS calculates (or with regimes) need its
-    # EMS code, and the zones of JPN Aqilah 2025 that of the outdoor metric of the weather file (finding B4-1 of accim
-    # 1.2.0)
+    # The comfort standards whose outdoor metric the EMS calculates (or with regimes) need its EMS code, and the zones
+    # of JPN Rijal and JPN Aqilah 2025 that of the outdoor metric of the weather file (finding B4-1 of accim 1.2.0)
     registered_metric = bool({int(n) for n in zone_comfort_standards(idf)} & outdoor_metric_standards())
     weather_zones = weather_file_zones(idf)
     # The regimes can have their own outdoor metric (task H5 of the review of accim 1.2.0); and the model loses the EMS
-    # code of the outdoor metric if its last zone of IND IMAC R 7DRM (9) left it
+    # code of the outdoor metric if its last zone with a comfort standard that needs it left it
     if (metric_given or registered_metric or weather_zones or regimes is not None or regimes_changed
             or left_built_in_metric):
         enabled = outdoor_metric_needed(idf, code_comfort_standards(idf), epw)
         set_outdoor_metric_code(idf, enabled, epw, rewrite=metric_given)
-    given_standards = {comfort_standard, *(own.get('comfort_standard') for own in resolved.values())}
+    set_initial_running_means(idf, began)
+    # (those of accim 1.0 and 1.1 whose code this call has written again begin to read RMOT too)
+    given_standards = {comfort_standard, *(own.get('comfort_standard') for own in resolved.values()),
+                       *((earlier_code - earlier) & {int(n) for n in zone_comfort_standards(idf)})}
     if weather_zones and not begins_with_weather_file(idf):
         if began_with_weather_file:
             # The call has written the programs of the outdoor metric again, without the weather file: the zones of
-            # JPN Aqilah 2025, which read the running mean of the weather file, read RMOT again (finding A25 of the
-            # self-audit of 2026-11-11: before, without this warning unless the call gave them the comfort standard)
-            _warn_rmot_start(_RMOT_START_LOST)
+            # JPN Rijal and JPN Aqilah 2025, which read the running mean of the weather file, read RMOT again (finding
+            # A25 of the self-audit of 2026-11-11: before, without this warning unless the call gave them the comfort
+            # standard)
+            _warn_rmot_start({int(n) for n in zone_comfort_standards(idf)} & set(WEATHER_FILE_METRICS),
+                             _RMOT_START_LOST)
         elif given_standards & set(WEATHER_FILE_METRICS):
-            _warn_rmot_start('')
+            _warn_rmot_start(given_standards & set(WEATHER_FILE_METRICS))
     if has_setpoint_limits(idf):
         warn_crossed_setpoint_limits(idf, epw)
     indent_programs(idf)
+
+
+def _warn_code_written_again(idf, before: Mapping[str, Any]) -> None:
+    """Warn that the setpoints of some zones can change in a call of :func:`modify_accis` that gives another zone a
+    comfort standard whose EMS code the model does not have: the code of all its comfort standards is written again
+    with this version of accim, and that of a model of an earlier version is not the same
+    (:func:`accim.sim.ems.programs.standards_with_other_setpoints`).
+
+    :param before: The comfort standard of each zone before the call.
+    """
+    if zone_comfort_standards(idf) <= subprogram_comfort_standards(idf) - standards_without_setpoints(idf):
+        return
+    comfort_modes: Dict[int, set] = {}
+    ventilated: Dict[int, set] = {}
+    with_setpoints = subprogram_comfort_standards(idf) - standards_without_setpoints(idf)
+    for zone, program in input_programs(idf).items():
+        inputs = read_inputs(program)
+        number, mode = int(inputs['ComfStand']), inputs.get('ComfMod', 0)
+        if number == int(before[zone]) and number in with_setpoints:
+            comfort_modes.setdefault(number, set()).add(mode)
+            if inputs.get('VentCtrl') in (0, 2):
+                ventilated.setdefault(number, set()).add(mode)
+    changes = changes_of_the_code(idf, comfort_modes, ventilated)
+    if changes:
+        warnings.warn(f'The model has the ACCIS of an earlier version of accim, and a zone gets a comfort standard '
+                      f'(or a category or comfort mode of it) whose EMS code the model does not have: the code of all '
+                      f'its comfort standards is written again with this version of accim.{changes}', stacklevel=3)
+
+
+def _earlier_code_that_stays(idf, earlier: Set[int], after: Sequence[Mapping[str, Any]], epw) -> Set[int]:
+    """The comfort standards of a model with the programs of each zone whose EMS code is that of accim 1.0 or 1.1, which
+    reads PMOT instead of the mean outdoor temperature of their comfort models
+    (:func:`accim.sim.ems.outdoor_metric.standards_of_earlier_versions`), and stays in a call of :func:`modify_accis`:
+    all of them, or none if a zone gets a comfort standard whose code the model does not have, since the code of all of
+    them is then written again (:func:`_warn_code_written_again`). It warns that the weather file (``epw``) changes
+    nothing in the zones whose code stays.
+
+    :param earlier: The comfort standards of the model with that code.
+    :param after: The comfort standard, the category and the comfort mode of each zone after the call (``ComfStand``,
+        ``CAT`` and ``ComfMod``).
+    """
+    if not earlier or standards_without_setpoints(idf, after):
+        return set()
+    after = {int(inputs['ComfStand']) for inputs in after}
+    if not after <= subprogram_comfort_standards(idf):
+        return set()
+    if epw is not None and earlier & after:
+        names = ', '.join(f'{COMFORT_STANDARDS[number].label} ({number})' for number in sorted(earlier & after))
+        warnings.warn(f'The weather file (epw) changes nothing in the zones of {names}: the model has the ACCIS of '
+                      f'accim 1.0 or 1.1, whose code of these comfort standards reads the running mean of ASHRAE 55 of '
+                      f'EnergyPlus (PMOT). To have the mean outdoor temperature of their comfort models, add the ACCIS '
+                      f'with this version of accim to the model without it.', stacklevel=3)
+    return earlier
 
 
 def _check_resulting_opening_factor(current: Mapping[str, Any], given: Mapping[str, Any], zone: str = '') -> None:
@@ -2653,9 +2881,6 @@ def _check_resulting_arguments(current: Mapping[str, Any], given: Mapping[str, A
     # categories nor comfort modes, and full air-conditioning
     not_checked = {'comfort_standard': 0, 'category': 1, 'comfort_mode': 0, 'hvac_mode': 0, 'ventilation_control': 0}
     arguments = {**not_checked, **{name: new[name] for name in checked}}
-    # AddAccis also makes output IDFs with category 0 (no offset) of EN 16798-1 and ISO 7730
-    if generates_output_idf(*[arguments[name] for name in ('comfort_standard', 'category', 'comfort_mode')]):
-        arguments.update({name: not_checked[name] for name in ('comfort_standard', 'category', 'comfort_mode')})
     errors = zone_arguments_errors(arguments, mixed_mode)
     if not errors:
         return
@@ -2839,6 +3064,7 @@ def _modify_accis_of_earlier_versions(
         read_inputs(programs['SetInputData']),
         dict(comfort_standard=comfort_standard, category=category, comfort_mode=comfort_mode, hvac_mode=hvac_mode,
              ventilation_control=ventilation_control), 'SetVST' in programs)
+    check_outdoor_limits(dict(min_outdoor_temp_offset=min_outdoor_temp_offset, max_wind_speed=max_wind_speed))
     if 'SetVOFinputData' in programs:
         _check_resulting_opening_factor(read_inputs(programs['SetVOFinputData']), dict(
             opening_factor_max_temp_diff=opening_factor_max_temp_diff,
@@ -2874,13 +3100,14 @@ def _modify_accis_of_earlier_versions(
     set_program_lines(programs['SetAST'], [f'set SetpointAcc = {setpoint_accuracy}', f'set m = {custom_slope}',
                                            f'set n = {custom_intercept}', 'run SetAST_Master'])
     # The models of accim before 0.8 have no SetAST_Master. They have no EMS code of the outdoor metric either, so
-    # their subprograms of IND IMAC R 7DRM (9) read PMOT, as their program SetComfTemp, instead of the mean of the 7
-    # previous days that the EMS calculates in the models of this version (Tout_metric)
+    # their subprograms read PMOT, as their program SetComfTemp, instead of the means that the EMS calculates in the
+    # models of this version (Tout_metric) and of the RMOT of JPN Rijal (3)
     if 'SetAST_Master' not in programs:
         add_program(idf, 'SetAST_Master', master_program_lines())
         for name, lines in subprograms().items():
             if name not in programs:
-                add_program(idf, name, [re.sub(rf'\b{OUTDOOR_METRIC_VARIABLE}\b', 'PMOT', line) for line in lines])
+                newer = f'{OUTDOOR_METRIC_VARIABLE}|RMOT' if name.startswith('SetAST_CS3_') else OUTDOOR_METRIC_VARIABLE
+                add_program(idf, name, [re.sub(rf'\b({newer})\b', 'PMOT', line) for line in lines])
     else:
         # The models of accim before 1.0 only set the setpoints of ESP CTE and INT ISO7730 if ComfMod is 0
         static = [cs for cs in MODULAR_COMFORT_MODES if not depends_on_comfort_mode(cs)]

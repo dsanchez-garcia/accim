@@ -7,6 +7,7 @@
 import re
 from typing import Iterable
 
+from accim.sim.ems.own_names import taken_names
 from accim.sim.ems.programs import add_program, zone_variables
 from accim.sim.ems.static_setpoints import set_static_setpoint_variables
 from accim.sim.hvac.schedules import DESIGN_DAY_SCHEDULE, add_design_day_schedule
@@ -334,7 +335,7 @@ def add_building_averages(model: AccimModel) -> None:
         # One sensor per zone: that of the zone if the model has it (the names of EMS objects are
         # case-insensitive), or a new one
         sensors = list(idf.idfobjects['EnergyManagementSystem:Sensor'])
-        all_names = {str(s.Name).upper() for s in sensors} | {str(name).upper() for name in names}
+        all_names = {str(s.Name).upper() for s in sensors} | {str(name).upper() for name in names} | taken_names(idf)
         zone_sensors = {}
         for sensor in sensors:
             if sensor.OutputVariable_or_OutputMeter_Name.lower() == output.lower():

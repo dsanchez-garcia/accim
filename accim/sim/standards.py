@@ -159,7 +159,7 @@ COMFORT_STANDARDS: Dict[int, ComfortStandard] = {s.number: s for s in [
     ComfortStandard(10, 'IND IMAC R 30DRM', '10 = IND IMAC R 30DRM', _ACCEPTABILITY_80_90,
                     _adaptive_modes('IMAC R 30DRM', 'Indian Building Code')),
     ComfortStandard(11, 'IND Dhaka', '11 = IND Dhaka', _ACCEPTABILITY_80_90,
-                    {m: d for m, d in _adaptive_modes('Dhaka', 'Indian Building Code').items() if m != 0}),
+                    _adaptive_modes('Dhaka', 'Indian Building Code')),
     ComfortStandard(12, 'ROU Udrea', '12 = ROM Udrea', _ACCEPTABILITY_80_90,
                     _adaptive_modes('Udrea', 'Romanian Building Code')),
     ComfortStandard(13, 'AUS Williamson', '13 = AUS Williamson', _ACCEPTABILITY_80_90,

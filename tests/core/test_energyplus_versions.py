@@ -294,11 +294,24 @@ def test_run_ep_auto_accepts_idfs_of_26_2(fake_run_folder, monkeypatch):
 
 @pytest.mark.parametrize('version', LATEST_VERSIONS)
 def test_run_ep_accepts_the_latest_versions(fake_run_folder, monkeypatch, version):
+    _write_idf(fake_run_folder / 'model[CS_INT EN16798[NS_X.idf', version)
     monkeypatch.setattr(builtins, 'input', _no_prompts)
 
     run.run_ep(only_accim_idfs=True, confirm=True, energyplus_version=version)
 
     assert _FakeIDF.iddname == _idd_path(version)
+
+
+def test_run_ep_rejects_a_version_that_is_not_that_of_the_idfs(fake_run_folder, monkeypatch):
+    # Until 2026-12-29, eppy read an IDF of 25.2 with the IDD of 26.2, and took some fields of its objects for others
+    monkeypatch.setattr(builtins, 'input', _no_prompts)
+    _write_idf(fake_run_folder / 'other[CS_INT EN16798[NS_X.idf', '26.2')
+
+    with pytest.raises(ValueError, match=r"energyplus_version='26\.2', but .* \(EnergyPlus 25\.2: "
+                                         r"\['model\[CS_INT EN16798\[NS_X\.idf'\]\)\. Give energyplus_version='auto'"):
+        run.run_ep(only_accim_idfs=True, confirm=False, energyplus_version='26.2')
+
+    assert _FakeIDF.iddname is None
 
 
 @pytest.mark.parametrize('backend', ['ems', 'api'])

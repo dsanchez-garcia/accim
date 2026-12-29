@@ -78,7 +78,7 @@ def compare_simulation_instances(
     -----
     Use `compare_simulation_instances` within ACCIM parametric and optimisation workflows.
     """
-    from collections import Counter, defaultdict
+    from collections import defaultdict
 
     def _derive_pickle_candidate(path: str) -> str:
         root, ext = os.path.splitext(path)
@@ -336,11 +336,20 @@ def compare_simulation_instances(
 
         return eq_mask, max_abs_diff
 
-    def _safe_float(value: Any) -> float:
-        coerced = pd.to_numeric(pd.Series([value]), errors='coerce').iloc[0]
-        if pd.isna(coerced):
-            return np.nan
-        return float(coerced)
+    def _same_rows_in_any_order(left_rows: pd.DataFrame, right_rows: pd.DataFrame, columns: list[str]) -> bool:
+        # Whether each row of the left has a row of its own in the right with the same values, within the tolerances
+        if len(left_rows) != len(right_rows):
+            return False
+        free = right_rows.reset_index(drop=True)
+        for position in range(len(left_rows)):
+            repeated = left_rows.iloc[[position] * len(free)].reset_index(drop=True)
+            same = pd.Series(True, index=free.index)
+            for col in columns:
+                same &= _compare_series_values(repeated[col], free[col])[0]
+            if not same.any():
+                return False
+            free = free.drop(index=same.idxmax()).reset_index(drop=True)
+        return True
 
     def _split_reference_columns(
         left_df_ref: pd.DataFrame,
@@ -367,33 +376,31 @@ def compare_simulation_instances(
 
         return numeric_cols, categorical_cols, numeric_ranges
 
-    def _reference_distance(
-        left_row: pd.Series,
-        right_row: pd.Series,
+    def _reference_distances(
+        left_df_ref: pd.DataFrame,
+        right_df_ref: pd.DataFrame,
         numeric_cols: list[str],
         categorical_cols: list[str],
         numeric_ranges: dict[str, float],
-    ) -> float:
-        terms: list[float] = []
+    ) -> np.ndarray:
+        # The distance from each row of the left (the rows of the array) to each one of the right (its columns): the
+        # mean of the distances in each column, from 0 to 1
+        total = np.zeros((len(left_df_ref), len(right_df_ref)))
 
         for col in numeric_cols:
-            lv = _safe_float(left_row.get(col, pd.NA))
-            rv = _safe_float(right_row.get(col, pd.NA))
-            if np.isnan(lv) and np.isnan(rv):
-                terms.append(0.0)
-            elif np.isnan(lv) or np.isnan(rv):
-                terms.append(1.0)
-            else:
-                terms.append(abs(lv - rv) / float(numeric_ranges.get(col, 1.0)))
+            lv = pd.to_numeric(left_df_ref[col], errors='coerce').to_numpy(dtype=float, na_value=np.nan)[:, None]
+            rv = pd.to_numeric(right_df_ref[col], errors='coerce').to_numpy(dtype=float, na_value=np.nan)[None, :]
+            term = np.abs(lv - rv) / float(numeric_ranges.get(col, 1.0))
+            term = np.where(np.isnan(lv) | np.isnan(rv), 1.0, term)
+            total += np.where(np.isnan(lv) & np.isnan(rv), 0.0, term)
 
         for col in categorical_cols:
-            lv = _normalise_scalar(left_row.get(col, pd.NA))
-            rv = _normalise_scalar(right_row.get(col, pd.NA))
-            terms.append(0.0 if lv == rv else 1.0)
+            right_values = [_normalise_scalar(value) for value in right_df_ref[col]]
+            for (position, value) in enumerate(left_df_ref[col]):
+                left_value = _normalise_scalar(value)
+                total[position] += [0.0 if left_value == right_value else 1.0 for right_value in right_values]
 
-        if len(terms) == 0:
-            return 0.0
-        return float(sum(terms) / len(terms))
+        return total / max(1, len(numeric_cols) + len(categorical_cols))
 
     def _pair_rows_by_row_order(
         left_df_ref: pd.DataFrame,
@@ -404,8 +411,10 @@ def compare_simulation_instances(
         right_temp = right_df_ref.copy()
 
         if len(ref_cols) > 0:
-            left_temp['__sort_key__'] = left_temp[ref_cols].astype(str).agg('|'.join, axis=1)
-            right_temp['__sort_key__'] = right_temp[ref_cols].astype(str).agg('|'.join, axis=1)
+            # (one text for each row, also without rows, and with cells without a value)
+            for table in (left_temp, right_temp):
+                texts = [[str(value) for value in table[col]] for col in ref_cols]
+                table['__sort_key__'] = ['|'.join(row) for row in zip(*texts)]
         else:
             left_temp['__sort_key__'] = left_temp['__input_key__'].map(repr)
             right_temp['__sort_key__'] = right_temp['__input_key__'].map(repr)
@@ -430,28 +439,26 @@ def compare_simulation_instances(
             ref_cols=ref_cols,
         )
 
-        candidates: list[tuple[float, int, int]] = []
-        for left_idx in left_df_ref.index:
-            left_row = left_df_ref.loc[left_idx]
-            for right_idx in right_df_ref.index:
-                right_row = right_df_ref.loc[right_idx]
-                distance = _reference_distance(
-                    left_row=left_row,
-                    right_row=right_row,
-                    numeric_cols=numeric_cols,
-                    categorical_cols=categorical_cols,
-                    numeric_ranges=numeric_ranges,
-                )
-                if max_distance is None or distance <= float(max_distance):
-                    candidates.append((distance, left_idx, right_idx))
-
-        candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+        distances = _reference_distances(
+            left_df_ref=left_df_ref,
+            right_df_ref=right_df_ref,
+            numeric_cols=numeric_cols,
+            categorical_cols=categorical_cols,
+            numeric_ranges=numeric_ranges,
+        )
         pairs: list[tuple[int, int, Optional[float]]] = []
         used_left: set[int] = set()
         used_right: set[int] = set()
 
         max_pairs = min(len(left_df_ref), len(right_df_ref))
-        for distance, left_idx, right_idx in candidates:
+        # From the nearest pair of rows to the farthest one; at the same distance, in the order of the rows
+        for candidate in np.argsort(distances, axis=None, kind='stable'):
+            (left_position, right_position) = divmod(int(candidate), len(right_df_ref))
+            distance = distances[left_position, right_position]
+            if max_distance is not None and not distance <= float(max_distance):
+                break
+            left_idx = left_df_ref.index[left_position]
+            right_idx = right_df_ref.index[right_position]
             if left_idx in used_left or right_idx in used_right:
                 continue
             pairs.append((left_idx, right_idx, float(distance)))
@@ -549,8 +556,11 @@ def compare_simulation_instances(
         ]
     ignore_columns_set = {str(c) for c in ignore_columns}
 
-    left_work = left_df.drop(columns=[c for c in ignore_columns_set if c in left_df.columns], errors='ignore').copy()
-    right_work = right_df.drop(columns=[c for c in ignore_columns_set if c in right_df.columns], errors='ignore').copy()
+    # (the rows are paired by the labels of the index, which must not be repeated)
+    left_work = left_df.drop(columns=[c for c in ignore_columns_set if c in left_df.columns],
+                             errors='ignore').reset_index(drop=True)
+    right_work = right_df.drop(columns=[c for c in ignore_columns_set if c in right_df.columns],
+                               errors='ignore').reset_index(drop=True)
 
     left_columns = list(left_work.columns)
     right_columns = list(right_work.columns)
@@ -697,20 +707,28 @@ def compare_simulation_instances(
         else:
             output_report['comparison_mode'] = 'multiset_per_input'
 
-            left_output_tuples = _build_key_tuples(left_work, output_columns_used)
-            right_output_tuples = _build_key_tuples(right_work, output_columns_used)
-            left_grouped = defaultdict(Counter)
-            right_grouped = defaultdict(Counter)
+            left_grouped = defaultdict(list)
+            right_grouped = defaultdict(list)
+            for (position, key) in enumerate(left_input_keys):
+                left_grouped[key].append(position)
+            for (position, key) in enumerate(right_input_keys):
+                right_grouped[key].append(position)
 
-            for (key, out_tuple) in zip(left_input_keys, left_output_tuples):
-                left_grouped[key][out_tuple] += 1
-            for (key, out_tuple) in zip(right_input_keys, right_output_tuples):
-                right_grouped[key][out_tuple] += 1
-
-            mismatched_keys = []
-            for key in common_input_keys:
-                if left_grouped[key] != right_grouped[key]:
-                    mismatched_keys.append(key)
+            # First the rows of each input in their order, all at once (the usual case, and a quick one), and then those
+            # of the inputs that differ, in any order
+            same_size = [key for key in common_input_keys if len(left_grouped[key]) == len(right_grouped[key])]
+            left_ordered = left_work.iloc[[position for key in same_size for position in left_grouped[key]]]
+            right_ordered = right_work.iloc[[position for key in same_size for position in right_grouped[key]]]
+            same_in_order = np.ones(len(left_ordered), dtype=bool)
+            for col in output_columns_used:
+                same_in_order &= _compare_series_values(left_ordered[col].reset_index(drop=True),
+                                                        right_ordered[col].reset_index(drop=True))[0].to_numpy()
+            to_pair = {left_input_keys[position] for position in left_ordered.index[~same_in_order]}
+            mismatched_keys = [
+                key for key in common_input_keys
+                if len(left_grouped[key]) != len(right_grouped[key]) or key in to_pair and not _same_rows_in_any_order(
+                    left_work.iloc[left_grouped[key]], right_work.iloc[right_grouped[key]], output_columns_used)
+            ]
 
             output_report['rows_compared'] = int(len(common_input_keys))
             output_report['mismatched_rows_count'] = int(len(mismatched_keys))
@@ -725,8 +743,8 @@ def compare_simulation_instances(
                         col: key[idx] if idx < len(key) else None
                         for (idx, col) in enumerate(input_columns_used)
                     },
-                    'left_rows_for_input': int(sum(left_grouped[key].values())),
-                    'right_rows_for_input': int(sum(right_grouped[key].values())),
+                    'left_rows_for_input': len(left_grouped[key]),
+                    'right_rows_for_input': len(right_grouped[key]),
                 }
                 for key in sorted(mismatched_keys, key=lambda item: repr(item))[:max_examples]
             ]

@@ -16,6 +16,7 @@ whose programs depend on the model and are not here: its code (since 2026-12-10,
 the setpoints of the timesteps in which neither gives them, the static setpoints of the zone.
 """
 
+import re
 from typing import Dict, Iterable, List, Optional, Sequence, Union
 
 from accim._deprecation import accepts_legacy_kwargs
@@ -51,11 +52,11 @@ from accim.sim.ems.standard_lines import (
     built_in_metric,
     metric_variable,
     needs_outdoor_metric_code,
-    standard_inputs,
     standard_metric_variable,
     uses_regimes,
-    weather_file_definition,
+    weather_file_inputs,
     weather_file_lines,
+    weather_file_metric,
 )
 from accim.sim.standards import COMFORT_STANDARDS, FIRST_REGISTRY_NUMBER, comfort_standard_definition, definition_of
 
@@ -88,13 +89,15 @@ _LEGEND = (
 )
 _OUTDOOR_METRIC_LEGEND = (
     '! Tout_metric: the outdoor metric of the custom model (custom_outdoor_metric), or of a comfort standard with its',
-    '! own (IND IMAC R 7DRM, or one defined by its data), for its comfort temperature and applicability.',
+    '! own (IND IMAC R 7DRM, for instance, or one defined by its data), for its comfort temperature and applicability.',
     '! SetOutdoorMetric runs in each timestep before the programs of the zones, and InitOutdoorMetric at the beginning',
     '! of each environment; OutT is the outdoor dry-bulb temperature (Site Outdoor Air Drybulb Temperature). Without',
     '! the weather file (argument epw of AddAccis), the daily means begin with PMOT; with it, with those of the',
     '! weather file. te_ref_nl: T0 (OutdoorMidRange) is, with the weather file, OutdoorMidRangeToday, the mean of the',
     '! maximum and minimum of the day of the weather file (the Schedule Value of the',
-    '! Schedule:File ACCIS Outdoor Mid Range); without it, that of the previous day (Tmid_1).',
+    '! Schedule:File ACCIS Outdoor Mid Range); without it, that of the previous day (Tmid_1). OutdoorDesignDay: in',
+    '! the zone sizing calculations, in which PMOT is 0, the mean of the design day (DesignDaySum/24), which is then',
+    '! the outdoor metric.',
 )
 _LIMIT_LEGEND = (
     '! AHSTmin and ACSTmax: the minimum heating setpoint and the maximum cooling setpoint of the',
@@ -110,10 +113,11 @@ _DRIFT_LEGEND = (
     '! DriftTargetACST_<zone>: the setpoints without the tolerance (the targets). sum_T_occ_<zone> and n_occ_<zone>:',
     '! the operative temperatures of the occupied timesteps of the day (<zone>_OpT, Occ_count_<zone>), flushed at the',
     '! change of DayOfYear into T_rm_in_<zone> = (1-AlphaIndoor)*mean+AlphaIndoor*T_rm_in_<zone>. DriftMode 1',
-    '! (rate): the setpoints within MaxDriftRate of those applied at the end of the previous day (DriftRefAHST_<zone>',
-    '! and DriftRefACST_<zone>), once a day has been occupied; 2 (window): within T_rm_in_<zone>-DeltaHeat and',
-    '! T_rm_in_<zone>+DeltaCool. Where it changes them, AHST and ACST are those of the limiter plus the tolerance,',
-    '! rounded again. InitDriftLimiter resets its variables at the beginning of each environment.',
+    '! (rate): the setpoints within MaxDriftRate of the means of those applied in the occupied timesteps of the last',
+    '! day with occupants (DriftRefAHST_<zone> and DriftRefACST_<zone>); 2 (window): within',
+    '! T_rm_in_<zone>-DeltaHeat and T_rm_in_<zone>+DeltaCool. Where it changes them, AHST and ACST are those of the',
+    '! limiter plus the tolerance, rounded again. InitDriftLimiter resets its variables at the beginning of each',
+    '! environment.',
 )
 _REGIME_LEGEND = (
     '! SelectCustomRegime_<zone>: the regimes of the custom model (custom_regimes), or those of a comfort standard',
@@ -121,9 +125,10 @@ _REGIME_LEGEND = (
     '! inputs of the custom model (m, n, CustAST_ACSToffset...), which SetAppLimits, ApplyCAT, SetComfTemp and SetAST',
     '! use, and CustomRegime_<zone>, its number; if none holds (CustomRegime_<zone> = 0), the inputs of',
     '! SetInputData_<zone> apply. NoH_NoC_reqs is 1 if the HVAC system of the zone neither heated nor cooled in the',
-    '! previous timestep (mixed mode). The conditions compare the outdoor metric of the zone; a regime with its own',
-    '! outdoor metric sets its inputs (CustAST_metric...) and Tout_metric to ToutRegime_<regime>_<zone>, which',
-    '! SetOutdoorMetric_<zone> calculates.',
+    '! previous timestep (mixed mode; with ex_mm, in a zone that the existing HVAC systems cannot cool, only the',
+    '! heating counts: <zone>_LoadToSetpoint <= 0). The conditions compare the outdoor metric of the zone; a regime',
+    '! with its own outdoor metric sets its inputs (CustAST_metric...) and Tout_metric to ToutRegime_<regime>_<zone>,',
+    '! which SetOutdoorMetric_<zone> calculates.',
 )
 #: The comments of the header of a comfort standard whose setpoints a hook sets (24, INT Sun2026 SET:
 #: accim.sim.ems.setast.HOOK_COMFORT_MODES), after those of its category and comfort mode
@@ -138,7 +143,8 @@ _HOOK_STANDARD_HEADER = (
     '! those with an activity level of 0): the static setpoints of the zone. The comfort standard has neither a',
     '! comfort temperature nor applicability limits (ComfTemp is not set, and the limits are 50).',
 )
-#: The lines that set NoH_NoC_reqs in each script type of mixed mode (accim.sim.ems.program_lines)
+#: The lines that set NoH_NoC_reqs in each script type of mixed mode (accim.sim.ems.program_lines); with 'ex_mm', those
+#: of a zone that its HVAC system can cool: this code is of no model, so nothing is known of the equipment
 _HVAC_OFF_LINES = {'vrf_mm': pl.HVAC_OFF_FROM_COILS, 'ex_mm': pl.HVAC_OFF_FROM_LOAD}
 
 
@@ -208,41 +214,46 @@ def _evidence_text(value) -> str:
     return str(value)
 
 
-def _metric_text(definition) -> str:
-    metric = definition.outdoor_metric
+def _metric_text(metric: str, alpha: float, days: int) -> str:
+    """An outdoor metric, with its alpha or its days if it uses them."""
     if metric == 'rmot_alpha':
-        metric += f' (alpha {definition.alpha})'
-    elif metric == 'ndrm':
-        metric += f' ({definition.days} days)'
-    return metric
+        return f'{metric} (alpha {alpha})'
+    return f'{metric} ({days} days)' if metric == 'ndrm' else metric
 
 
 def _definition_lines(comfort_standard: int, arguments: dict, weather_file: bool = False) -> List[str]:
-    """The comments with the source, the outdoor metric and the evidence of a comfort standard defined by its data
-    (:mod:`accim.sim.standards`: JPN Aqilah 2025, built in, and those of the registry), or none. With
-    ``weather_file``, the outdoor metric of JPN Aqilah 2025 is that of the models with the values of the weather file
-    (:data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`), and its static setpoints are those of ``arguments``
-    (:mod:`accim.sim.ems.static_setpoints`)."""
+    """The comments with the outdoor metric of a comfort standard whose outdoor metric is not PMOT nor RMOT, or can be
+    another one, and with the source and the evidence of one defined by its data (:mod:`accim.sim.standards`: JPN Aqilah
+    2025, built in, and those of the registry), or none. With ``weather_file``, the outdoor metric of JPN Rijal and JPN
+    Aqilah 2025 is that of the models with the values of the weather file
+    (:data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`); the static setpoints of JPN Aqilah 2025 are those of
+    ``arguments`` (:mod:`accim.sim.ems.static_setpoints`)."""
     definition = definition_of(comfort_standard)
+    weather = weather_file_metric(comfort_standard)
+    native = metric_variable('rmot')
+    metric_line = None
+    if weather is not None and weather_file:
+        metric_line = (f'! Outdoor metric: {_metric_text(*weather)}, in the EMS {metric_variable(weather[0])}, which '
+                       f'begins with the values of the weather file (without it, rmot, in the EMS {native})')
     if definition is None:
         metric = built_in_metric(comfort_standard)
-        if metric is None:
-            return []
-        # IND IMAC R 7DRM (9): its outdoor metric, which the EMS calculates
-        name, alpha, days = metric
-        text = name + (f' ({days} days)' if name == 'ndrm' else f' (alpha {alpha})' if name == 'rmot_alpha' else '')
-        return [f'! Outdoor metric: {text}, in the EMS {metric_variable(name)}, which the EMS calculates '
-                f'(SetOutdoorMetric); the static setpoints read PMOT']
+        if metric is not None:
+            # Its outdoor metric, which the EMS calculates. The static setpoints of the Indian building code (those of
+            # IND IMAC R 7DRM, 9) and the season of the Brazilian one (BRA Rupp, 15 and 16) read PMOT
+            metric_line = (f'! Outdoor metric: {_metric_text(*metric)}, in the EMS {metric_variable(metric[0])}, which '
+                           f'the EMS calculates (SetOutdoorMetric)')
+            code = [line for lines in subprograms([comfort_standard]).values() for line in lines]
+            if any(re.search(r'\bPMOT\b', line) for line in code):
+                metric_line += '; the static setpoints read PMOT'
+        elif weather is not None and metric_line is None:
+            metric_line = f'! Outdoor metric: rmot, in the EMS {native}'
+        return [] if metric_line is None else [metric_line]
     kind = 'defined by its data' if definition.number >= FIRST_REGISTRY_NUMBER else 'built in, defined by its data'
     lines = [f'! Comfort standard {kind} (accim.sim.standards): {definition.citation}']
-    if weather_file and comfort_standard in WEATHER_FILE_METRICS:
-        weather = weather_file_definition(comfort_standard)
-        lines.append(f'! Outdoor metric: {_metric_text(weather)}, in the EMS '
-                     f'{metric_variable(weather.outdoor_metric)}, which begins with the values of the weather file '
-                     f'(without it, {_metric_text(definition)}, in the EMS '
-                     f'{metric_variable(definition.outdoor_metric)})')
-    else:
-        lines.append(f'! Outdoor metric: {_metric_text(definition)}, in the EMS {standard_metric_variable(definition)}')
+    if metric_line is None:
+        text = _metric_text(definition.outdoor_metric, definition.alpha, definition.days)
+        metric_line = f'! Outdoor metric: {text}, in the EMS {standard_metric_variable(definition)}'
+    lines.append(metric_line)
     if uses_regimes(definition):
         # Its regimes (task H5 of the review of accim 1.2.0), which SelectCustomRegime_<zone> selects
         lines.append('! Regimes (the first one whose condition holds, in each timestep):')
@@ -281,10 +292,9 @@ def _input_lines(comfort_standard: int, category: Optional[Number], comfort_mode
     wanted = _SETPOINT_INPUTS | (_CUSTOM_INPUTS if comfort_standard == _CUSTOM else set())
     if outdoor_metric:
         wanted |= _OUTDOOR_METRIC_INPUTS
-        # JPN Aqilah 2025 with the weather file: the inputs of its outdoor metric (accim.sim.ems.outdoor_metric)
-        weather = weather_file_definition(comfort_standard)
-        if weather is not None:
-            values.update(standard_inputs(weather))
+        # JPN Rijal and JPN Aqilah 2025 with the weather file: the inputs of their outdoor metric
+        # (accim.sim.ems.outdoor_metric)
+        values.update(weather_file_inputs(comfort_standard) or {})
     # The minimum and maximum of the setpoints, if they are given, the limiter of the drift, if it is given, and the
     # static setpoints of JPN Aqilah 2025 and of INT Sun2026 SET
     wanted |= set(sl.INPUTS) | set(dl.INPUTS)
@@ -366,19 +376,17 @@ def _outdoor_metric_programs(comfort_standard: int, arguments: dict, epw, start_
     """The programs of the outdoor metric of the custom model, as in the output IDFs of AddAccis with the weather file
     ``epw`` and a RunPeriod that begins on ``start_date`` (none if the comfort standard is not the custom model or its
     metric is 'pmot'), or those of the outdoor metric of a comfort standard defined by its data (none if EnergyPlus
-    calculates it), or those of IND IMAC R 7DRM (9), the mean of the 7 previous days
-    (:data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`), or, with ``epw``, those of the outdoor metric of JPN
-    Aqilah 2025 with the weather file (:data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`)."""
+    calculates it), or those of a built-in one whose outdoor metric the EMS always calculates
+    (:data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`), or, with ``epw``, those of the outdoor metric of JPN Rijal
+    and JPN Aqilah 2025 with the weather file (:data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`)."""
     definition = comfort_standard_definition(comfort_standard)
-    if definition is None and epw is not None:
-        definition = weather_file_definition(comfort_standard)
+    built_in = built_in_metric(comfort_standard) or (None if epw is None else weather_file_metric(comfort_standard))
     if definition is not None:
         if not needs_outdoor_metric_code(definition):
             return {}
         metric, alpha, days = definition.outdoor_metric, definition.alpha, definition.days
-    elif built_in_metric(comfort_standard) is not None:
-        # IND IMAC R 7DRM (9): the mean of the 7 previous days, which the EMS always calculates
-        metric, alpha, days = built_in_metric(comfort_standard)
+    elif built_in is not None:
+        metric, alpha, days = built_in
     elif comfort_standard != _CUSTOM:
         return {}
     else:
@@ -518,8 +526,8 @@ def get_setpoint_ems_code(
         the comfort standard, whole). Those of INT Sun2026 SET (24) are 1 ('SET band') and 2 ('SET neutral +/-
         offset'), which its code does not read.
     :param setpoint_tolerance: The tolerance of the setpoints.
-    :param setpoint_accuracy: The accuracy of the setpoints: 2 rounds them to every half degree, 10 to the first
-        decimal...
+    :param setpoint_accuracy: The accuracy of the setpoints, greater than 0 and 10000000 at most: 2 rounds them to every
+        half degree, 10 to the first decimal...
     :param cooling_season_start: The start of the cooling season (a date 'dd/mm' or a day of the year), used by
         some static models.
     :param cooling_season_end: The end of the cooling season.
@@ -538,11 +546,13 @@ def get_setpoint_ems_code(
     :param custom_outdoor_metric: Custom model: its outdoor metric (see :class:`accim.sim.accis.AddAccis`).
     :param custom_alpha: Custom model, 'rmot_alpha': the alpha of the running mean.
     :param custom_days: Custom model, 'ndrm': the number of previous days.
-    :param epw: Custom model with an outdoor metric other than 'pmot': the weather file with which its programs begin
-        (argument ``epw`` of :class:`accim.sim.accis.AddAccis`); None to begin with PMOT. JPN Aqilah 2025 (23): with
-        it, the code of the output IDFs of AddAccis with the weather file, whose running mean is that of EN 16798-1
-        with α = 0.8 that the EMS calculates from it; without it, that of the output IDFs without it, which reads the
-        RMOT of EnergyPlus (:data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`).
+    :param epw: Custom model with an outdoor metric other than 'pmot', and comfort standards whose outdoor metric the
+        EMS calculates (IND IMAC R 7DRM, 9, for instance: :data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`): the
+        weather file with which its programs begin (argument ``epw`` of :class:`accim.sim.accis.AddAccis`); None to
+        begin with PMOT. JPN Rijal and JPN Aqilah 2025 (3 and 23): with it, the code of the output IDFs of AddAccis with
+        the weather file, whose running mean is that of EN 16798-1 with α = 0.8 that the EMS calculates from it; without
+        it, that of the output IDFs without it, which reads the RMOT of EnergyPlus
+        (:data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`).
     :param start_date: The first day of the RunPeriod of the model (a date 'dd/mm' or a day of the year), with which
         the programs of the outdoor metric begin with the values of ``epw``.
     :param heating_setpoint_minimum: The minimum heating setpoint (°C), or None for none.
@@ -550,10 +560,12 @@ def get_setpoint_ems_code(
     :param custom_regimes: Custom model: its regimes (see :class:`accim.sim.accis.AddAccis`), or None for none.
     :param script_type: The script type of the output IDFs ('vrf_mm' or 'ex_mm'), which the conditions 'hvac_off' and
         'hvac_on' of the regimes of the custom model need (they read the coils of the VRF systems of accim, or the
-        load of the thermostats of the existing HVAC systems); None otherwise.
-    :param static_heating_setpoint: JPN Aqilah 2025: its static heating setpoint (°C), the input ``StaticAHST`` of the
-        zone (:mod:`accim.sim.ems.static_setpoints`); the other comfort standards ignore it.
-    :param static_cooling_setpoint: JPN Aqilah 2025: its static cooling setpoint (°C), the input ``StaticACST``.
+        load of the thermostats of the existing HVAC systems, here as in a zone that these can cool: in the others,
+        only the heating counts); None otherwise.
+    :param static_heating_setpoint: JPN Aqilah 2025 and INT Sun2026 SET: the static heating setpoint of the zone (°C),
+        its input ``StaticAHST`` (:mod:`accim.sim.ems.static_setpoints`); the other comfort standards ignore it.
+    :param static_cooling_setpoint: JPN Aqilah 2025 and INT Sun2026 SET: the static cooling setpoint of the zone (°C),
+        its input ``StaticACST``.
     :param drift_mode: The limiter of the drift of the setpoints ('rate' or 'window'), or None for none; and its
         arguments ``max_drift_rate``, ``alpha_indoor``, ``delta_cool``, ``delta_heat`` and ``initial_T_rm_in`` (see
         :class:`accim.sim.accis.AddAccis`).
@@ -586,7 +598,8 @@ def get_setpoint_ems_code(
     )
     metric_programs = _outdoor_metric_programs(comfort_standard, arguments, epw, start_date)
     outdoor_metric = bool(metric_programs)
-    # JPN Aqilah 2025 with the weather file reads its outdoor metric, Tout_metric (finding B4-1 of accim 1.2.0)
+    # JPN Rijal and JPN Aqilah 2025 with the weather file read their outdoor metric, Tout_metric (finding B4-1 of
+    # accim 1.2.0)
     weather_file = outdoor_metric and comfort_standard in WEATHER_FILE_METRICS
     limit_lines = _limit_program(arguments)
     drift_programs = _drift_programs(arguments)
@@ -756,7 +769,8 @@ def get_setpoint_ems_programs(
                          f'(valid: {_valid_comfort_modes(comfort_standard)})')
     metric_programs = _outdoor_metric_programs(comfort_standard, arguments, epw, start_date)
     outdoor_metric = bool(metric_programs)
-    # JPN Aqilah 2025 with the weather file reads its outdoor metric, Tout_metric (finding B4-1 of accim 1.2.0)
+    # JPN Rijal and JPN Aqilah 2025 with the weather file read their outdoor metric, Tout_metric (finding B4-1 of
+    # accim 1.2.0)
     weather_file = outdoor_metric and comfort_standard in WEATHER_FILE_METRICS
     _check_static_setpoints(comfort_standard, arguments)
 

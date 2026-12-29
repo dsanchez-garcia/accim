@@ -390,7 +390,7 @@ def test_add_accis_gives_the_same_arguments_to_a_zone_in_all_the_output_idfs(tmp
     # The opening factor of the windows of a zone: with the values of the call, and with its own, given together or by
     # two of the names of the zone
     (dict(zone_arguments={'Block1:Zone2': {'opening_factor_min_temp_diff': 6, 'comfort_standard': 1, 'category': 3}}),
-     r"opening_factor_max_temp_diff \(6\) must be above opening_factor_min_temp_diff \(6\) \(zone 'Block1_Zone2'\)"),
+     r"opening_factor_max_temp_diff \(6\) must be above opening_factor_min_temp_diff \(6\) \(zone 'Block1:Zone2'\)"),
     (dict(zone_arguments={'Block1:Zone2': {'opening_factor_max_temp_diff': 3},
                           'Block1_Zone2': {'opening_factor_min_temp_diff': 5}}),
      r"\(3\) must be above opening_factor_min_temp_diff \(5\) \(zone 'Block1_Zone2'\)"),
@@ -427,7 +427,7 @@ def test_the_opening_factor_of_a_zone_is_checked_with_the_answers_of_the_prompts
         hvac_mode=[2], ventilation_control=[2], opening_factor_max_temp_diff=9, opening_factor_min_temp_diff=2,
         min_opening_factor=0.3, ventilation_setpoint_offset=[0], min_outdoor_temp_offset=[50], max_wind_speed=[50],
         setpoint_tolerance_start=0.1, setpoint_tolerance_end=0.1, setpoint_tolerance_step=0.1)
-    monkeypatch.setattr(prompts, 'ask_generation_arguments', lambda script_type: dict(answers))
+    monkeypatch.setattr(prompts, 'ask_generation_arguments', lambda script_type, given: dict(answers))
     given = dict(comfort_standard=None, setpoint_accuracy=None, opening_factor_max_temp_diff=1)
 
     def add(smallest):

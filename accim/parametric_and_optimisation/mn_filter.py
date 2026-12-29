@@ -24,6 +24,7 @@ mn_filter = MNFilter.from_data(drop_models=[55], add_models=[{'author': 'New mod
 mn_filter.contains(m=0.31, n=17.8)
 """
 
+import warnings
 from typing import Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -326,7 +327,8 @@ class MNFilter:
         Parameters
         ----------
         data : pd.DataFrame, optional
-            Models with columns ``m`` and ``n`` (other columns are kept for plotting).
+            Models with columns ``m`` and ``n`` (other columns are kept for plotting). Those whose
+            m or n is not a number are left out, with a warning.
             By default, the models collected by Yao et al. (2022), see ``review_models``.
         offset : {'farthest'} or float or tuple of two floats
             ``'farthest'`` (default): the bounds pass through the models farthest above and below
@@ -367,7 +369,7 @@ class MNFilter:
                 df = df.reset_index(drop=True)
             if 'origin' not in df.columns:
                 df['origin'] = 'data'
-            source = 'user data, ' + str(len(df)) + ' models'
+            source = None
         missing = [c for c in ('m', 'n') if c not in df.columns]
         if missing:
             raise ValueError(f'MNFilter: the data must have columns m and n; missing: {missing}.')
@@ -375,7 +377,14 @@ class MNFilter:
         next_id = int(df.index.max()) + 1 if integer_ids else len(df)
         df['m'] = pd.to_numeric(df['m'], errors='coerce')
         df['n'] = pd.to_numeric(df['n'], errors='coerce')
+        not_numbers = df.index[df[['m', 'n']].isna().any(axis=1)].tolist()
+        if not_numbers:
+            warnings.warn(f'MNFilter: {len(not_numbers)} of the {len(df)} models of the data are left out of the band, '
+                          f'because their m or n is not a number: the rows {not_numbers[:10]}'
+                          f'{"..." if len(not_numbers) > 10 else ""}.', UserWarning, stacklevel=2)
         df = df.dropna(subset=['m', 'n'])
+        if source is None:
+            source = 'user data, ' + str(len(df)) + ' models'
         removed = df.iloc[0:0]
         if drop_models is not None and not (isinstance(drop_models, (list, tuple)) and len(drop_models) == 0):
             mask = _drop_mask(df, drop_models)

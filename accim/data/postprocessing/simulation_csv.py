@@ -22,10 +22,10 @@ of file, and both are read:
 
 :func:`read_simulation_csv` gives the rows of one frequency of the run periods, with the parts of their dates and
 the hours that each row lasts, which :func:`aggregate_rows` aggregates to a longer frequency: the outputs that are
-rates in W are turned into the energy of each row in Wh first (whatever the frequency of the file), the intensive
-outputs (temperatures, percentages, air changes...) are averaged, and the others are added up or averaged as the
-caller asks. The eio file of the simulation, beside the CSV file, says which environments were simulated and when
-(:func:`read_environments`).
+rates in W are turned into the energy of each row in Wh first (whatever the frequency of the file), the outputs that
+are not amounts (temperatures, percentages, air changes, factors...: :func:`is_averaged`) are averaged, and the others
+are added up or averaged as the caller asks. The eio file of the simulation, beside the CSV file, says which
+environments were simulated and when (:func:`read_environments`).
 """
 
 import csv
@@ -49,6 +49,7 @@ __all__ = [
     'column_frequency',
     'column_units',
     'find_csv_files',
+    'is_averaged',
     'name_fields',
     'read_columns',
     'read_environments',
@@ -79,9 +80,15 @@ DATE_PARTS = {
     'monthly': ['Month'],
     'runperiod': [],
 }
-#: The units of the outputs that are averaged over time whatever the caller asks for the others (in lower case).
-INTENSIVE_UNITS = frozenset(['c', 'k', 'deltac', '%', 'ach', 'm/s', 'deg', 'pa', 'w/m2', 'w/m2-k', 'kg/s', 'm3/s',
-                             'lux', 'ppm', 'clo', 'kgwater/kgdryair'])
+#: The units of the outputs that are averaged over time whatever the caller asks for the others (in lower case): those
+#: with which EnergyPlus adds up no output (SetupOutputVariables.csv, in its installation folder, in the versions 8.9 to
+#: 26.2), but for two air flows of the zones until 25.1; without W, which Table turns into energy, and with 1/K, of the
+#: EMS of accim.
+INTENSIVE_UNITS = frozenset([
+    'c', 'k', 'deltac', '%', 'ach', 'm/s', 'deg', 'pa', 'w/m2', 'w/m2-k', 'kg/s', 'm3/s', 'lux', 'ppm', 'clo',
+    'kgwater/kgdryair', 'met', 'w/w', 'btu/h-w', 'lum/w', 'w/k', 'k/w', 'k/m', 'w/m-k', 'w/m2-c', '1/k', 'l/s',
+    'kgwater/s', 'kg/m2-s', 'kmol/s', 'umol/m2-s', 'rev/min', '1/hr', 'kpa', 'cd/m2', 'kgwater/kgair', 'kg/kg', 'kg/m3',
+    'j/kg', 'kj/kg', 'j/kgwater', 'j/kg-k', 'rad', 'm2', 'a', 'v', 'ah', 'min'])
 #: The share of the columns of a file under which it is faster to read only them than to read them all (measured with
 #: files of 100 and 388 columns and 8760 rows).
 USECOLS_SHARE = 1 / 3
@@ -91,6 +98,15 @@ HOURS = 'Row hours'
 # 'BLOCK1:ZONE1:Zone Mean Air Temperature [C](Hourly)', or '...(Hourly:ON)' for an output with a schedule of its own
 _FREQUENCY = re.compile(r'\((TimeStep|Hourly|Daily|Monthly|RunPeriod)(?::[^()]*)?\)\s*$', re.IGNORECASE)
 _UNITS = re.compile(r'\[([^\]]*)\]\s*\([^()]*\)\s*$')
+# The outputs of EnergyPlus that are a state, which it averages, though their units are those of amounts: the charge of
+# a battery ([J]), the refrigerant of a system ([kg]), the water of a tank ([m3]), a height ([m]), the time since
+# something began ([s])
+_STATES = re.compile(r'charge state|energy stored|inventory mass|accumulation mass|storage tank volume|cumulative|'
+                     r'elapsed time|start time before|\bheight\b|\blength\b')
+# The outputs of EnergyPlus without units that it adds up, 17 of the 395 to 489 of each version: numbers of times
+_NUMBERS_OF_TIMES = re.compile(r'iteration count|cycle on count|\bcalls\b|\bhours\b')
+# The outputs of the programs of a model, of which neither EnergyPlus nor the CSV file says what they are
+_OF_PROGRAMS = re.compile(r'^ems:|:pythonplugin:outputvariable')
 # The dates of the rows: ' 07/15  00:10:00' (timestep and hourly rows), '07/15' (daily), 'January' (monthly) and
 # 'simdays=365' (run period)
 _TIME_STAMP = re.compile(r'^\s*(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s*$')
@@ -869,18 +885,39 @@ def read_simulation_csv(csv_path: PathLike, source_frequency: str, only_run_peri
     return SimulationRows(rows, source_frequency, timesteps, int((candidates & ~selected).sum()), tuple(notes))
 
 
-def _is_averaged(column: str, averaged: Iterable[str]) -> bool:
-    """Whether an output is averaged over time whatever the caller asks for the others: one of ``averaged``, one
-    with intensive units, or the value of a schedule."""
-    units = column_units(column)
-    return (any(name in column for name in averaged) or (units or '').lower() in INTENSIVE_UNITS
-            or ':Schedule Value' in column)
+def is_averaged(column: str, averaged: Iterable[str] = ()) -> bool:
+    """Whether an output is averaged over time whatever the caller asks for the others, because it is not an amount.
+
+    It is so if it is one of ``averaged`` or the value of a schedule; if it has intensive units
+    (:data:`INTENSIVE_UNITS`); if it is a state of EnergyPlus, such as the charge of a battery; or if it has no units
+    (fractions, factors, statuses, numbers of occupants, the PMV...), but for the numbers of times, such as the
+    iterations of the solvers. An output without units of the EMS (or of a Python plugin) may be an amount, such as a
+    counter, and the CSV file does not say it: only those of ``averaged`` are averaged. The counters of hours of accim
+    have units (H, and Kh the degree hours).
+
+    :param column: The name of its column, in any case ('BLOCK1:ZONE1:Zone Operative Temperature [C](Hourly)').
+    :param averaged: Names, or parts of names, of outputs to average.
+    """
+    name = str(column).lower()
+    if any(part.lower() in name for part in averaged) or ':schedule value' in name:
+        return True
+    match = _UNITS.search(name)
+    if match is None:
+        return False
+    units = match.group(1).strip()
+    if units in INTENSIVE_UNITS:
+        return True
+    if _OF_PROGRAMS.search(name):
+        return False
+    # The name of the output, without that of its zone or system
+    output = name[:match.start()].rpartition(':')[2]
+    return bool(_STATES.search(output)) or (units in ('', 'unknown') and not _NUMBERS_OF_TIMES.search(output))
 
 
 def _aggregation(column: str, averaged: Iterable[str], constant: Iterable[str], frequency_agg_func: str) -> str:
     if column in constant:
         return 'first'
-    if _is_averaged(column, averaged):
+    if is_averaged(column, averaged):
         return 'mean'
     return frequency_agg_func
 
@@ -893,8 +930,8 @@ def aggregate_rows(simulation: SimulationRows, frequency: str, frequency_agg_fun
     Before aggregating, the outputs that are rates in W (``rates``) become the energy of each row in Wh: their
     value times the hours of the row. Then, for each period of ``frequency``:
 
-    - the outputs whose names contain one of ``averaged``, those with intensive units (:data:`INTENSIVE_UNITS`:
-      temperatures, percentages, air changes per hour, speeds...) and the values of the schedules are averaged,
+    - the outputs whose names contain one of ``averaged`` and those that are not amounts (:func:`is_averaged`:
+      temperatures, percentages, air changes per hour, speeds, factors, the values of the schedules...) are averaged,
       each row with the weight of its hours (the months do not last the same);
     - the outputs of ``constant`` (the floor area and the air volume of the zones) keep their first value;
     - the others are aggregated with ``frequency_agg_func``;
@@ -952,7 +989,7 @@ def aggregate_rows(simulation: SimulationRows, frequency: str, frequency_agg_fun
         # Rows of different lengths (the months): the means over time are weighted with the hours of each row
         groups = [rows[key] for key in keys] if keys else pd.Series(0, index=rows.index)
         for column in data:
-            if column not in constant and _is_averaged(column, averaged):
+            if column not in constant and is_averaged(column, averaged):
                 values = pd.to_numeric(rows[column], errors='coerce')
                 total = (values * hours).groupby(groups, sort=False).sum(min_count=1)
                 weight = hours.where(values.notna()).groupby(groups, sort=False).sum(min_count=1)

@@ -7,8 +7,8 @@
 from typing import Callable, Dict, Optional
 
 from accim.constants import SUPPORTED_ENERGYPLUS_VERSIONS
-from accim.sim.arguments import OUTPUT_FREQUENCIES, OUTPUT_TYPES, SCRIPT_TYPES, SUPPLY_AIR_TEMP_INPUT_METHODS, \
-    SETPOINT_TYPES, to_day_of_year
+from accim.sim.arguments import MAX_SETPOINT_ACCURACY, OUTPUT_FREQUENCIES, OUTPUT_TYPES, SCRIPT_TYPES, \
+    SUPPLY_AIR_TEMP_INPUT_METHODS, SETPOINT_TYPES, to_day_of_year
 from accim.sim.standards import COMFORT_STANDARDS, HOOK_COMFORT_STANDARDS
 
 __all__ = ['ask_generation_arguments', 'ask_model_arguments']
@@ -154,13 +154,23 @@ def _ask_day(ask, prompt: str, retry: str) -> int:
     return day
 
 
-def ask_generation_arguments(script_type: str, ask: Optional[Callable[[str], str]] = None) -> Dict:
+def ask_generation_arguments(script_type: str, ask: Optional[Callable[[str], str]] = None,
+                             given: Optional[Dict] = None) -> Dict:
     """Ask the arguments of the output IDFs: comfort models, HVAC modes, ventilation and tolerances.
 
     :param script_type: The script type, whose mixed mode (natural ventilation) needs more arguments.
     :param ask: The function that asks each question and returns the answer (by default, ``input``).
+    :param given: The arguments of the call. The questions of the cooling season, the opening factors and the custom
+        comfort model are only asked if the comfort standards or the ventilation controls of the answers need them:
+        without them, the values are those of the call (since accim 1.2.0; before, the defaults, although the custom
+        regimes, natural ventilation or a zone of ``zone_arguments`` read them).
     """
     ask = ask or input
+    given = {name: value for name, value in (given or {}).items() if value is not None}
+
+    def not_asked(**defaults) -> Dict:
+        return {name: given.get(name, default) for name, default in defaults.items()}
+
     print('The information you will be required to enter below will be used to generate the customised output IDFs:')
     # Not the comfort standards whose setpoints a hook of the API backend sets (comfort standard 24, INT Sun2026 SET,
     # task F1): AddAccis writes their output IDFs (since 2026-12-10) when the call gives them, with arguments that the
@@ -173,9 +183,9 @@ def ask_generation_arguments(script_type: str, ask: Optional[Callable[[str], str
         '     Enter the Comfort Standard numbers separated by space: ', int, choices=list(written),
         invalid_message='          Comfort Standard numbers are not correct. Please enter the numbers again.')
 
-    custom = {'custom_slope': 0, 'custom_intercept': 0, 'custom_heating_offset': 0, 'custom_cooling_offset': 0,
-              'custom_cooling_lower_limit': 0, 'custom_cooling_upper_limit': 0, 'custom_heating_lower_limit': 0,
-              'custom_heating_upper_limit': 0}
+    custom = not_asked(custom_slope=0, custom_intercept=0, custom_heating_offset=0, custom_cooling_offset=0,
+                       custom_cooling_lower_limit=0, custom_cooling_upper_limit=0, custom_heating_lower_limit=0,
+                       custom_heating_upper_limit=0)
     if 99 in args['comfort_standard']:
         print('\nYou have requested the use of a custom comfort model. Please enter the following data necessary '
               'to build the custom comfort model:')
@@ -234,8 +244,9 @@ def ask_generation_arguments(script_type: str, ask: Optional[Callable[[str], str
     args['setpoint_accuracy'] = _ask_number(
         ask, '\nEnter the setpoint accuracy number (any number greater than 0, if omitted will be 10000): ',
         '      Enter the setpoint accuracy number (any number greater than 0, if omitted will be 10000): ',
-        default=10000, valid=lambda v: v > 0,
-        invalid_message='          The setpoint accuracy number is not correct. It must be a number greater than 0. '
+        default=10000, valid=lambda v: 0 < v <= MAX_SETPOINT_ACCURACY,
+        invalid_message=f'          The setpoint accuracy number is not correct. It must be a number greater than 0, '
+                        f'and {MAX_SETPOINT_ACCURACY} at most. '
                         'Please enter the number again.')
     args['category_cooling_offset'] = _ask_number(
         ask, '\nEnter the number for the CAT cooling offset modifier (value will be summed to the ACST, '
@@ -260,7 +271,7 @@ def ask_generation_arguments(script_type: str, ask: Optional[Callable[[str], str
             ask, '\nEnter the end of the cooling season in numeric date format dd/mm or the day of the year: ',
             'Enter the end of the cooling season in numeric date format dd/mm or the day of the year: ')
     else:
-        args['cooling_season_start'], args['cooling_season_end'] = 121, 274
+        args.update(not_asked(cooling_season_start=121, cooling_season_end=274))
 
     if script_type.endswith('_mm'):
         args['hvac_mode'] = _ask_list(
@@ -308,7 +319,8 @@ def ask_generation_arguments(script_type: str, ask: Optional[Callable[[str], str
                 invalid_message='          The multiplier number is not correct. It must be a number between 0 '
                                 'and 1. Please enter the number again.')
         else:
-            args.update(opening_factor_max_temp_diff=6, opening_factor_min_temp_diff=1, min_opening_factor=0.25)
+            args.update(not_asked(opening_factor_max_temp_diff=6, opening_factor_min_temp_diff=1,
+                                  min_opening_factor=0.25))
         for name, text, default in (('ventilation_setpoint_offset', 'VSToffset', 0.0),
                                     ('min_outdoor_temp_offset', 'MinOToffset', 50.0),
                                     ('max_wind_speed', 'MaxWindSpeed', 50.0)):

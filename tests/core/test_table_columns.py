@@ -409,4 +409,8 @@ def test_the_running_means_that_the_setpoints_use():
     assert _running_mean_outputs(['CS_INT EN16798', 'CS_INT ASHRAE55'], ['CM_3', 'CM_2']) == ['EN16798-1', 'ASHRAE 55']
     # Static setpoints, and the setpoints of PMV
     assert _running_mean_outputs(['CS_ESP CTE', 'CS_INT EN16798', 'CS_PMV'], ['CM_X', 'CM_0', 'CM_X']) == []
-    assert _running_mean_outputs(['CS_AUS DeDear'], ['CM_1.1']) == ['ASHRAE 55']
+    # The comfort standards whose outdoor metric the EMS calculates (AUS DeDear since 2026-12-29); its static setpoints
+    # depend on the hour, and those of BRA Rupp on the season of PMOT
+    assert _running_mean_outputs(['CS_AUS DeDear'], ['CM_1.1']) == ['Tout_metric']
+    assert _running_mean_outputs(['CS_AUS DeDear', 'CS_BRA Rupp NV'], ['CM_0.1', 'CM_0']) == ['ASHRAE 55']
+    assert _running_mean_outputs(['CS_JPN Rijal'], ['CM_3']) == ['EN16798-1']

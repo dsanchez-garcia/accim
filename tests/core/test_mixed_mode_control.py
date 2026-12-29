@@ -444,6 +444,18 @@ def test_the_check_expects_what_the_rule_decides(existing_hvac, control, minimum
     ventilates, checked, _ = _rule_ventilates(values, calm, dict(control_values, found=closed))
     opening = _window_opening(2, control, values, (ventilates, checked))
     assert np.nansum(np.abs(opening - closed) > 1e-9) >= 1
+    # Where it does not know what the rule decides, it takes the decision that the EMS reports, if the outputs have it:
+    # it checks every timestep but the first one, whose previous one is of the warm-up days
+    reported = dict(values, decision=reasons)
+    opening = _window_opening(2, control, reported, _rule_ventilates(values, calm, control_values)[:2])
+    np.testing.assert_allclose(opening[1:], found[1:], atol=1e-12)
+    # So it sees a zone whose windows never open, which had no mismatches: in all the timesteps in which the rule opens
+    # them but a few, where it takes them for closed in the previous one, as they are, and knows that it would not
+    ventilates, checked, _ = _rule_ventilates(values, calm, dict(control_values, found=np.zeros(steps)))
+    assert not np.nansum(_window_opening(2, control, values, (ventilates, checked)))
+    opening = _window_opening(2, control, reported, (ventilates, checked))
+    np.testing.assert_allclose(opening[~checked][1:], found[~checked][1:], atol=1e-12)
+    assert (np.abs(opening - found)[1:] > 1e-12).mean() < 0.01 and (opening > 0).sum() > 200
     # An environment that begins at any timestep, with the state of the programs there
     for first in range(1, steps - 600, 97):
         last = first + 600
@@ -458,6 +470,43 @@ def test_the_check_expects_what_the_rule_decides(existing_hvac, control, minimum
         np.testing.assert_allclose(opening[compared], found[first:last][compared], atol=1e-12, err_msg=str(first))
         np.testing.assert_array_equal(expected[known], reasons[first:last][known], err_msg=str(first))
         assert compared.mean() > 0.5, first
+
+
+@needs_idd
+def test_check_2_of_the_windows_that_never_open(tmp_path):
+    # What the rule measures in each opening is not in the outputs if it was in the warm-up days: until the first
+    # opening, check 2 does not know what it decides if that matters, and it takes the decision that the EMS reports.
+    # Until 2026-12-29 it did not compare those timesteps, and a zone whose windows never open had no mismatches
+    from accim.sim.accis import modify_accis
+    from accim.utils.verification import _window_mismatches
+
+    from .test_verification import _frame, _timestamps, _window_surfaces, _zone_columns
+
+    model = _model(tmp_path, script_type='vrf_mm')
+    modify_accis(model, **RULE)
+    timestamps, surfaces = _timestamps(begin='05/07', days=1), _window_surfaces(model)
+    rows = len(timestamps)
+    columns, decision = _zone_columns(rows), np.full(rows, 3.0)
+    decision[[0, 50, 51]] = 1.0
+    for zone in ZONES:
+        columns[('EMS', f'Adaptive Heating Setpoint Temperature_{zone}', 'C')] = np.full(rows, 20.0)
+        for output in ('Mean Radiant Temperature', 'Air Temperature'):
+            columns[('EMS', f'{output} Read by the EMS_{zone}', 'C')] = np.full(rows, 25.0)
+    for surface in surfaces.values():
+        columns[(surface.upper(), 'AFN Surface Venting Window or Door Opening Factor', '')] = np.zeros(rows)
+
+    def check(columns):
+        mismatches, lines = _window_mismatches(model, {'Timestep': _frame(timestamps, columns)}, 1e-3)
+        return {(row['zone_or_window'], row['timestep'], row['value_expected']) for row in mismatches}, lines
+
+    mismatches, lines = check(columns)
+    assert not mismatches and sum('not checked' in line and 'is not known in any' in line for line in lines) == 6
+    mismatches, lines = check({**columns, ('EMS', f'Window Decision_{ZONES[0]}', ''): decision})
+    windows = [window for window in surfaces if window.startswith(ZONES[0])]
+    assert len(windows) == 3 and mismatches == {
+        (window, timestamps[row].strip(), 1.0) for window in windows for row in (50, 51)}
+    assert sum(f'2 mismatch(es) in {rows - 1} timesteps; open in 0' in line for line in lines) == 3
+    assert sum('is not known in any' in line for line in lines) == 3
 
 
 # EnergyPlus -----------------------------------------------------------------------------------------------------------

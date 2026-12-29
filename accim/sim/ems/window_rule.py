@@ -75,8 +75,16 @@ that opening is calculated. The windows open, and stay open, if all of this is t
   Windows Open_<zone>``) is below ACST; and, with the windows open, OpT too. It is VST, or what is left if the windows
   open in full take away less than what it needs, with the flow of air to expect of them (see that module). To open
   them, it has to be 0.1 K below ACST (:data:`AUTOMATIC_MARGIN`): otherwise, when it is about ACST, the windows and the
-  cooling would take turns.
+  cooling would take turns. (In the mixed mode of the setpoints based on the PMV, :mod:`accim.sim.pmv_mixed_mode`, whose
+  setpoints are closer to each other, OpT does not count in the first half an hour.)
 - [6] It was not being heated, and the wind speed and the minimum outdoor temperature allow it.
+
+**In the zones that nothing cools** (with the existing HVAC systems, 'ex_mm', those whose equipment only heats and those
+that have none: :func:`accim.sim.hvac.existing.zones_without_cooling`), neither program has [5], nor what only [5]
+needs, the effect and the excess: the windows open, and stay open, however warm the zone is expected to be with them,
+because it would be warmer with them closed (since 2026-12-29, accepted by the author). The other conditions are the
+same, [4] too: with ventilation controls 0 to 3, whose openings do not look at how much air the zone needs, the windows
+of a zone above its cooling setpoint stay closed if it would be cold with all of its air from outdoors.
 
 Measured (2026-12-28; a year of the sample model in Seville, EN 16798-1 category II, electricity of the HVAC system
 of ventilation controls 0 and 2): 6,258 and 6,936 kWh, against 9,522 and 8,865 kWh with 'default' and 10,771 kWh
@@ -90,7 +98,7 @@ whose zones are connected by doors that accim opens.
 
 import warnings
 from dataclasses import dataclass
-from typing import Iterable, List, Sequence
+from typing import Iterable, List, Sequence, Tuple
 
 __all__ = [
     'AUTOMATIC_MARGIN',
@@ -100,6 +108,7 @@ __all__ = [
     'PROGRAM_PREFIX',
     'STATE',
     'RuleNames',
+    'automatic_rule_lines',
     'automatic_rule_program_lines',
     'check_rule_code',
     'init_program_lines',
@@ -134,20 +143,20 @@ _LAST_LINE = 'set ACST_{zone} = ACST'
 
 @dataclass(frozen=True)
 class RuleNames:
-    """What the lines of the rule (:func:`rule_lines`) read of a zone, as the program that has them calls it: that of
-    the ACCIS (:func:`rule_program_lines`) or that of the setpoints based on the PMV
-    (:mod:`accim.sim.pmv_mixed_mode`).
+    """What the lines of the rule (:func:`rule_lines`, and :func:`automatic_rule_lines` with the automatic opening) read
+    of a zone, as the program that has them calls it: that of the ACCIS (:func:`rule_program_lines` and
+    :func:`automatic_rule_program_lines`) or that of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`).
 
     :ivar zone: The name of the zone in the EMS objects, that of its state (:data:`STATE`).
     :ivar operative: Its operative temperature (OpT; as the other two, of the previous timestep).
-    :ivar air: The temperature of its air (AirT).
+    :ivar air: The temperature of its air (AirT; '' with the automatic opening, which does not compare it).
     :ivar radiant: Its mean radiant temperature (RadT).
     :ivar outdoor: The outdoor air temperature (OutT).
     :ivar heating_setpoint: Its setpoints, as operative temperatures (AHST, ACST and VST).
     :ivar cooling_setpoint: (idem)
     :ivar ventilation_setpoint: (idem)
     :ivar closed: The condition with which its windows are closed whatever the temperatures are (no occupants...).
-    :ivar cooled: The condition that its HVAC system cooled in the previous timestep.
+    :ivar cooled: The condition that its HVAC system cooled in the previous timestep; '' in a zone that nothing cools.
     :ivar not_cooled: And its opposite.
     :ivar heated: The condition that it heated.
     :ivar wind: The wind speed at the zone.
@@ -182,49 +191,56 @@ def rule_lines(names: RuleNames, opened: Sequence[str], closed: Sequence[str]) -
     """
     n, z = names, names.zone
     low, high, vst = n.heating_setpoint, n.cooling_setpoint, n.ventilation_setpoint
+
+    def if_cooled(*lines: str) -> Tuple[str, ...]:
+        """The lines of [5], which a zone that nothing cools does not have."""
+        return lines if n.cooled else ()
+
     return [
         f'set OpTNext = 2*{n.operative} - OpTPrev_{z}',
         # What the last timestep with the windows open measures
         f'if WinSteps_{z} == 1',
         f'set RadTDrop_{z} = @Max 0 (RadTPrev_{z} - {n.radiant})',
         'endif',
-        f'if (WinSteps_{z} > 0) && (({n.radiant} - OutTPrev_{z}) > (2*(@Abs ({n.radiant} - {n.operative}))))',
-        f'if (WinFrom_{z} == 2) || (({n.radiant} - OutTPrev_{z}) > ({high} - {low}))',
-        f'set WinEffNow = ({n.radiant} - {n.operative})/({n.radiant} - OutTPrev_{z})',
-        f'if (WinFrom_{z} > 0) || (WinEffNow < WinEffect_{z})',
-        f'set WinEffect_{z} = WinEffNow',
-        f'set EffectAt_{z} = OpenPrev_{z}',
-        'endif',
-        f'set WinFrom_{z} = 0',
-        'endif',
-        'endif',
+        *if_cooled(
+            f'if (WinSteps_{z} > 0) && (({n.radiant} - OutTPrev_{z}) > (2*(@Abs ({n.radiant} - {n.operative}))))',
+            f'if (WinFrom_{z} == 2) || (({n.radiant} - OutTPrev_{z}) > ({high} - {low}))',
+            f'set WinEffNow = ({n.radiant} - {n.operative})/({n.radiant} - OutTPrev_{z})',
+            f'if (WinFrom_{z} > 0) || (WinEffNow < WinEffect_{z})',
+            f'set WinEffect_{z} = WinEffNow',
+            f'set EffectAt_{z} = OpenPrev_{z}',
+            'endif',
+            f'set WinFrom_{z} = 0',
+            'endif',
+            'endif'),
         # The outdoor air with which that of the zone is compared, and the warmest and the coldest that the zone is
         # expected to be with the windows open
         f'set OutTWith = {n.outdoor}',
         f'if WinSteps_{z} > 0',
         f'set OutTWith = OutTPrev_{z}',
-        f'set AirOver_{z} = {n.air} - OutTPrev_{z}',
+        *if_cooled(f'set AirOver_{z} = {n.air} - OutTPrev_{z}'),
         f'set RadTOpen = {n.radiant}',
-        'set HotIfOpen = OpTNext',
+        *if_cooled('set HotIfOpen = OpTNext'),
         'set ColdIfOpen = OpTNext',
         f'if WinSteps_{z} == 1',
         f'set ColdIfOpen = {n.operative}',
         'endif',
         'else',
         f'set RadTOpen = {n.radiant} - RadTDrop_{z}',
-        f'set WinEffNow = WinEffect_{z}',
-        f'if WinOpening < EffectAt_{z}',
-        f'set WinEffNow = WinEffect_{z}*WinOpening/EffectAt_{z}',
-        'endif',
-        f'set HotIfOpen = {n.radiant} - WinEffNow*({n.radiant} - {n.outdoor})',
-        f'set AirOverNow = AirOver_{z}',
-        f'if (WinOpening > 0) && (WinOpening < OpenPrev_{z})',
-        f'set AirOverNow = AirOver_{z}*OpenPrev_{z}/WinOpening',
-        'endif',
-        f'set HotIfOpen = @Max HotIfOpen (({n.radiant} + {n.outdoor} + AirOverNow)/2)',
-        f'if {n.not_cooled}',
-        'set HotIfOpen = @Min OpTNext HotIfOpen',
-        'endif',
+        *if_cooled(
+            f'set WinEffNow = WinEffect_{z}',
+            f'if WinOpening < EffectAt_{z}',
+            f'set WinEffNow = WinEffect_{z}*WinOpening/EffectAt_{z}',
+            'endif',
+            f'set HotIfOpen = {n.radiant} - WinEffNow*({n.radiant} - {n.outdoor})',
+            f'set AirOverNow = AirOver_{z}',
+            f'if (WinOpening > 0) && (WinOpening < OpenPrev_{z})',
+            f'set AirOverNow = AirOver_{z}*OpenPrev_{z}/WinOpening',
+            'endif',
+            f'set HotIfOpen = @Max HotIfOpen (({n.radiant} + {n.outdoor} + AirOverNow)/2)',
+            f'if {n.not_cooled}',
+            'set HotIfOpen = @Min OpTNext HotIfOpen',
+            'endif'),
         f'set ColdIfOpen = ({n.outdoor} + RadTOpen)/2',
         'endif',
         # The decision, and why
@@ -237,20 +253,20 @@ def rule_lines(names: RuleNames, opened: Sequence[str], closed: Sequence[str]) -
         f'set WinReason_{z} = 3',
         f'elseif ColdIfOpen <= {low}',
         f'set WinReason_{z} = 4',
-        f'elseif HotIfOpen >= {high}',
-        f'set WinReason_{z} = 5',
+        *if_cooled(f'elseif HotIfOpen >= {high}', f'set WinReason_{z} = 5'),
         f'elseif ({n.heated}) || ({n.outdoor} <= {n.min_outdoor}) || ({n.wind} > {n.max_wind})',
         f'set WinReason_{z} = 6',
         'elseif WinOpening <= 0',
         f'set WinReason_{z} = 6',
         'endif',
         f'if WinReason_{z} == 1',
-        f'if WinSteps_{z} == 0',
-        f'set WinFrom_{z} = 1',
-        f'if {n.cooled}',
-        f'set WinFrom_{z} = 2',
-        'endif',
-        'endif',
+        *if_cooled(
+            f'if WinSteps_{z} == 0',
+            f'set WinFrom_{z} = 1',
+            f'if {n.cooled}',
+            f'set WinFrom_{z} = 2',
+            'endif',
+            'endif'),
         f'set WinSteps_{z} = WinSteps_{z} + 1',
         *opened,
         f'set OpenPrev_{z} = WinOpening',
@@ -273,23 +289,33 @@ def start_lines(zone: str, program: str = INIT_PROGRAM) -> List[str]:
     return [f'if EffectAt_{zone} > 0', 'else', f'run {program}', 'endif']
 
 
-def rule_program_lines(zone: str, windows: Sequence[str], existing_hvac: bool = False) -> List[str]:
+def _names(zone: str, existing_hvac: bool, cooling: bool) -> RuleNames:
+    """What the programs of the ACCIS call what the rule reads of a zone (the arguments of
+    :func:`rule_program_lines`)."""
+    z = zone
+    cooled = f'{z}_LoadToSetpoint < 0' if existing_hvac else f'{z}_CoolCoil > 0'
+    not_cooled = f'{z}_LoadToSetpoint >= 0' if existing_hvac else f'{z}_CoolCoil <= 0'
+    return RuleNames(
+        zone=z, operative=f'{z}_OpT', air=f'{z}_AirT', radiant=f'{z}_RadT', outdoor=f'{z}_OutT',
+        heating_setpoint='roundedAHST', cooling_setpoint='roundedACST', ventilation_setpoint='VST',
+        closed=f'(Occ_count_{z} == 0) || (DesignDay == 1)',
+        cooled=cooled if cooling else '', not_cooled=not_cooled if cooling else '',
+        heated=f'{z}_LoadToSetpoint > 0' if existing_hvac else f'{z}_HeatCoil > 0',
+        wind=f'{z}_WindSpeed', max_wind='MaxWindSpeed', min_outdoor='MinOutTemp')
+
+
+def rule_program_lines(zone: str, windows: Sequence[str], existing_hvac: bool = False,
+                       cooling: bool = True) -> List[str]:
     """The lines of ApplyWindowRule_<zone> (see the module).
 
     :param zone: The name of the zone in the EMS objects.
     :param windows: Those of its windows.
     :param existing_hvac: True with the existing HVAC systems ('ex_mm'), whose heating and cooling are read from the
         load to the setpoints of the thermostat of the zone.
+    :param cooling: False if they cannot cool the zone (:func:`accim.sim.ems.programs.programs_without_cooling`).
     """
     z = zone
-    names = RuleNames(
-        zone=z, operative=f'{z}_OpT', air=f'{z}_AirT', radiant=f'{z}_RadT', outdoor=f'{z}_OutT',
-        heating_setpoint='roundedAHST', cooling_setpoint='roundedACST', ventilation_setpoint='VST',
-        closed=f'(Occ_count_{z} == 0) || (DesignDay == 1)',
-        cooled=f'{z}_LoadToSetpoint < 0' if existing_hvac else f'{z}_CoolCoil > 0',
-        not_cooled=f'{z}_LoadToSetpoint >= 0' if existing_hvac else f'{z}_CoolCoil <= 0',
-        heated=f'{z}_LoadToSetpoint > 0' if existing_hvac else f'{z}_HeatCoil > 0',
-        wind=f'{z}_WindSpeed', max_wind='MaxWindSpeed', min_outdoor='MinOutTemp')
+    names = _names(z, existing_hvac, cooling)
     return [
         'if HVACmode == 2',
         *start_lines(z),
@@ -319,18 +345,63 @@ def rule_program_lines(zone: str, windows: Sequence[str], existing_hvac: bool = 
     ]
 
 
-def automatic_rule_program_lines(zone: str, windows: Sequence[str], existing_hvac: bool = False) -> List[str]:
+def automatic_rule_program_lines(zone: str, windows: Sequence[str], existing_hvac: bool = False,
+                                 cooling: bool = True) -> List[str]:
     """The lines of ApplyWindowRule_<zone> in the zones with ventilation control 4 (see the module), which gives the
     windows the opening that SetAutoOpening_<zone> has calculated (:mod:`accim.sim.ems.auto_opening`).
 
     :param zone: The name of the zone in the EMS objects.
     :param windows: Those of its windows.
     :param existing_hvac: As in :func:`rule_program_lines`.
+    :param cooling: (idem)
     """
     z = zone
-    heated = f'{z}_LoadToSetpoint > 0' if existing_hvac else f'{z}_HeatCoil > 0'
+    names = _names(z, existing_hvac, cooling)
     return [
         'if HVACmode == 2',
+        *automatic_rule_lines(
+            names,
+            opened=[f'set VentHours_{z} = 1*ZoneTimeStep',
+                    f'set ACST_Act_{z} = 100',
+                    f'set AHST_Act_{z} = -100',
+                    *(f'set {window}_VentOpenFact = AutoOpening_{z}' for window in windows),
+                    f'set AutoOpenPrev_{z} = AutoOpening_{z}'],
+            closed=[f'set VentHours_{z} = 0',
+                    *(f'set {window}_VentOpenFact = 0' for window in windows),
+                    f'set AutoOpenPrev_{z} = 0',
+                    f'if (Occ_count_{z} > 0) || (DesignDay == 1)',
+                    f'set ACST_Act_{z} = roundedACST',
+                    f'set AHST_Act_{z} = roundedAHST',
+                    'else',
+                    f'set ACST_Act_{z} = 100',
+                    f'set AHST_Act_{z} = -100',
+                    'endif']),
+        'endif',
+    ]
+
+
+def automatic_rule_lines(names: RuleNames, opened: Sequence[str], closed: Sequence[str],
+                         just_open: str = '') -> List[str]:
+    """The lines of the rule for a zone whose windows open what its heat balance says (see the module), after those that
+    calculate that opening (:func:`accim.sim.ems.auto_opening.opening_lines`): what the zone would be at with it
+    (``OpTIfOpen_<zone>``), the decision (``WinReason_<zone>``) and the outdoor air temperature for the next timestep.
+
+    :param opened: The lines of what the program does with the windows open (``AutoOpening_<zone>``), which keep that
+        opening for the next timestep, in ``AutoOpenPrev_<zone>``.
+    :param closed: And with them closed, with an opening of 0.
+    :param just_open: The condition that the windows, which are open, opened so little ago that the zone is not yet at
+        what they do to it: they stay open then with the condition to open them, whatever the zone is at. '' (the
+        ACCIS) for none: that of the first timesteps is that of the others.
+    """
+    n, z, vst = names, names.zone, names.ventilation_setpoint
+    # The warmest that the zone is expected to be: with the windows open, also what it is; to open them, a margin
+    is_now, margin = (f'set HotIfOpen = @Max OpTIfOpen_{z} {n.operative}',
+                      f'set HotIfOpen = OpTIfOpen_{z} + {AUTOMATIC_MARGIN}')
+    warmest = [f'if AutoOpenPrev_{z} > 0', is_now, 'else', margin, 'endif']
+    if just_open:
+        warmest = [f'if AutoOpenPrev_{z} <= 0', margin, f'elseif {just_open}', margin, 'else', is_now, 'endif']
+    too_warm = [f'elseif HotIfOpen >= {n.cooling_setpoint}', f'set WinReason_{z} = 5']
+    return [
         # The operative temperature with the windows open as much as the zone needs: the ventilation setpoint, and what
         # the heat that they would not remove warms the air above it (or cools it, if there is none to remove), divided
         # by 2. It is that with the flow to expect, and not with the one that the opening counts on
@@ -338,50 +409,30 @@ def automatic_rule_program_lines(zone: str, windows: Sequence[str], existing_hva
         'set AutoTakes = 0',
         f'if AutoOpening_{z} > 0',
         f'set AutoTakes = AutoUsual_{z}',
-        f'set AutoLeft = @Max 0 (AutoHeat_{z} - AutoTakes*(2*VST - ({z}_RadT + {z}_OutT)))',
+        f'set AutoLeft = @Max 0 (AutoHeat_{z} - AutoTakes*(2*{vst} - ({n.radiant} + {n.outdoor})))',
         'endif',
-        f'set OpTIfOpen_{z} = VST + AutoLeft/(2*(AutoPerK_{z} + AutoLeak_{z} + AutoTakes))',
-        # The warmest that the zone is expected to be: with the windows open, also what it is; to open them, a margin
-        f'if AutoOpenPrev_{z} > 0',
-        f'set HotIfOpen = @Max OpTIfOpen_{z} {z}_OpT',
-        'else',
-        f'set HotIfOpen = OpTIfOpen_{z} + {AUTOMATIC_MARGIN}',
-        'endif',
+        f'set OpTIfOpen_{z} = {vst} + AutoLeft/(2*(AutoPerK_{z} + AutoLeak_{z} + AutoTakes))',
+        *(warmest if n.cooled else ()),
         # The decision, and why
         f'set WinReason_{z} = 1',
-        f'if (Occ_count_{z} == 0) || (DesignDay == 1)',
+        f'if {n.closed}',
         f'set WinReason_{z} = 0',
-        f'elseif OpTIfOpen_{z} <= ({z}_RadT + {z}_OutT)/2',
+        f'elseif OpTIfOpen_{z} <= ({n.radiant} + {n.outdoor})/2',
         f'set WinReason_{z} = 2',
         f'elseif AutoOpening_{z} <= 0',
         f'set WinReason_{z} = 3',
-        f'elseif (AutoOpenPrev_{z} > 0) && ({z}_OpT <= roundedAHST)',
+        f'elseif (AutoOpenPrev_{z} > 0) && ({n.operative} <= {n.heating_setpoint})',
         f'set WinReason_{z} = 4',
-        'elseif HotIfOpen >= roundedACST',
-        f'set WinReason_{z} = 5',
-        f'elseif ({heated}) || ({z}_OutT <= MinOutTemp) || ({z}_WindSpeed > MaxWindSpeed)',
+        *(too_warm if n.cooled else ()),
+        f'elseif ({n.heated}) || ({n.outdoor} <= {n.min_outdoor}) || ({n.wind} > {n.max_wind})',
         f'set WinReason_{z} = 6',
         'endif',
         f'if WinReason_{z} == 1',
-        f'set VentHours_{z} = 1*ZoneTimeStep',
-        f'set ACST_Act_{z} = 100',
-        f'set AHST_Act_{z} = -100',
-        *(f'set {window}_VentOpenFact = AutoOpening_{z}' for window in windows),
-        f'set AutoOpenPrev_{z} = AutoOpening_{z}',
+        *opened,
         'else',
-        f'set VentHours_{z} = 0',
-        *(f'set {window}_VentOpenFact = 0' for window in windows),
-        f'set AutoOpenPrev_{z} = 0',
-        f'if (Occ_count_{z} > 0) || (DesignDay == 1)',
-        f'set ACST_Act_{z} = roundedACST',
-        f'set AHST_Act_{z} = roundedAHST',
-        'else',
-        f'set ACST_Act_{z} = 100',
-        f'set AHST_Act_{z} = -100',
+        *closed,
         'endif',
-        'endif',
-        f'set AutoOutTPrev_{z} = {z}_OutT',
-        'endif',
+        f'set AutoOutTPrev_{z} = {n.outdoor}',
     ]
 
 
@@ -441,7 +492,8 @@ def set_rule_code(idf) -> None:
     from accim.sim.ems.inputs import input_programs
     from accim.sim.ems.mixed_mode_control import RULE, zones_with_control
     from accim.sim.ems.objects import remove_ems_objects
-    from accim.sim.ems.programs import add_program, get_program_lines, set_program_lines, zone_windows
+    from accim.sim.ems.programs import (add_program, get_program_lines, programs_without_cooling, set_program_lines,
+                                        zone_windows)
     from accim.sim.ems.setpoint_limits import _declared
 
     wanted = list(zones_with_control(idf, RULE))
@@ -471,7 +523,7 @@ def set_rule_code(idf) -> None:
         idf.newidfobject('EnergyManagementSystem:GlobalVariable',
                          **{f'Erl_Variable_{n}_Name': name for n, name in enumerate(new[start:start + 10], start=1)})
     programs = [(f'{PROGRAM_PREFIX}{zone}', (automatic_rule_program_lines if zone in automatic else rule_program_lines)(
-        zone, windows[zone], _existing_hvac(idf, zone))) for zone in written]
+        zone, windows[zone], _existing_hvac(idf, zone), not programs_without_cooling(idf, zone))) for zone in written]
     programs += [(INIT_PROGRAM, init_program_lines(measuring))] if measuring else []
     for name, lines in programs:
         existing = idf.getobject('EnergyManagementSystem:Program', name)

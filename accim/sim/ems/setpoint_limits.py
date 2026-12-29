@@ -49,8 +49,8 @@ limits change the equation of the setpoints (comfort modes 1, 2 and 3), but they
   thermostat gets it (plus the tolerance, :func:`thermostat_limits`), is at or above the cooling setpoint of their
   comfort model, or whose maximum is at or below its heating setpoint, in some timestep of the run period (with the
   setpoints of :func:`accim.sim.preview.compute_setpoints`; decision 19 of the review of 1.2.0, which replaced a
-  comparison with the applicability limits of the outdoor metric, ACSTaul and AHSTall, which are not setpoints). Only
-  the
+  comparison with the applicability limits of the outdoor metric, ACSTaul and AHSTall, which are not setpoints) or,
+  without the weather file too, in the zone sizing calculations (2026-12-29): EnergyPlus stops with them. Only the
   zones with a minimum or a maximum have the program and the inputs, so the output IDFs without them do not change.
   During the development of 1.2.0, the arguments were ``heating_setpoint_floor`` and ``cooling_setpoint_ceiling``
   (the inputs ``AHSTfloor`` and ``ACSTceil``), names that could be read as a physical floor (decision 8 of block F,
@@ -68,7 +68,7 @@ of 1.2.0): their thermostats have setpoints of the PMV, not of the temperature.
 
 import numbers
 import warnings
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from accim.sim.ems.erl import format_number
 from accim.sim.ems.setpoint_lines import ROUNDING
@@ -101,6 +101,13 @@ HOURS_BELOW_PROGRAM_PREFIX = 'CountHoursBelow_'
 #: The EMS variables (and outputs) of the hours below a temperature T of a zone are HoursBelow_<T>_<zone>
 HOURS_BELOW_PREFIX = 'HoursBelow_'
 _RUN_PREFIX = 'run '
+#: What EnergyPlus does with crossed setpoints ('Effective heating set-point higher than effective cooling set-point')
+_CROSSED = ('its heating setpoint is then at or above its cooling setpoint, and EnergyPlus stops with a heating '
+            'setpoint above the cooling one')
+#: How much the mean temperature of a design day is below its maximum, as a part of its daily range, with the profile
+#: that EnergyPlus gives it by default (Input Output Reference, SizingPeriod:DesignDay, DefaultMultipliers)
+_DESIGN_DAY_MEAN = sum((0.87, 0.92, 0.96, 0.99, 1.0, 0.98, 0.93, 0.84, 0.71, 0.56, 0.39, 0.23, 0.11, 0.03, 0.0, 0.03,
+                        0.10, 0.21, 0.34, 0.47, 0.58, 0.68, 0.76, 0.82)) / 24
 
 
 def check_setpoint_limits(minimum: Any, maximum: Any, where: str = '', setpoint_tolerance: Any = None) -> None:
@@ -424,13 +431,6 @@ def _crossing_message(zone: str, minimum: Optional[float], maximum: Optional[flo
         if inside is not None:
             setpoints, days = setpoints[inside], days[inside]
     heating, cooling = thermostat_limits(minimum, maximum, heating_tolerance, cooling_tolerance)
-
-    def limit_text(limit: float, thermostat: float) -> str:
-        # The limit, and the setpoint of the thermostat on it if the tolerance changes it
-        if thermostat == limit:
-            return f'{_number(limit)} °C'
-        return f'{_number(limit)} °C, {_number(round(thermostat, 10))} °C in its thermostat with the tolerance'
-
     parts = []
     for limit, thermostat, column, crossed_of, text in (
             (minimum, heating, 'ACST', lambda values: values <= heating, 'its minimum heating setpoint ({limit}) is at '
@@ -445,27 +445,141 @@ def _crossing_message(zone: str, minimum: Optional[float], maximum: Optional[flo
             continue
         crossed_days = days[crossed]
         extreme = values[crossed].min() if column == 'ACST' else values[crossed].max()
-        parts.append(f'{text.format(limit=limit_text(limit, thermostat), extreme=_number(extreme))} on '
+        parts.append(f'{text.format(limit=_limit_text(limit, thermostat), extreme=_number(extreme))} on '
                      f'{_days(crossed_days.nunique())}, the first {crossed_days.iloc[0]:%d/%m}')
     if not parts:
         return None
-    return (f'In the zone {zone}, with the weather file {os.path.basename(str(epw))}, {"; and ".join(parts)}: its '
-            f'heating setpoint is then at or above its cooling setpoint, with which EnergyPlus gives warnings and '
-            f'meaningless results.')
+    return (f'In the zone {zone}, with the weather file {os.path.basename(str(epw))}, {"; and ".join(parts)}: '
+            f'{_CROSSED}.')
+
+
+def _limit_text(limit: float, thermostat: float) -> str:
+    """A minimum or a maximum in the warnings, and the setpoint of the thermostat on it if the tolerance changes it."""
+    if thermostat == limit:
+        return f'{_number(limit)} °C'
+    return f'{_number(limit)} °C, {_number(round(thermostat, 10))} °C in its thermostat with the tolerance'
+
+
+def _design_days(idf) -> List[Tuple[str, int, int, Optional[float]]]:
+    """The name, the month, the day and the mean outdoor temperature of the design days of a model
+    (SizingPeriod:DesignDay): that of the profile that EnergyPlus gives them by default, or None if a schedule gives
+    another one."""
+    design_days = []
+    for design_day in idf.idfobjects['SizingPeriod:DesignDay']:
+        try:
+            month, day = int(float(design_day.Month)), int(float(design_day.Day_of_Month))
+            maximum = float(design_day.Maximum_DryBulb_Temperature)
+            daily_range = float(design_day.Daily_DryBulb_Temperature_Range or 0)
+        except (TypeError, ValueError):  # Without a date or a maximum, EnergyPlus does not run it
+            continue
+        profile = str(design_day.DryBulb_Temperature_Range_Modifier_Type).strip().upper()
+        mean = maximum - _DESIGN_DAY_MEAN * daily_range if profile in ('', 'DEFAULTMULTIPLIERS') else None
+        design_days.append((str(design_day.Name), month, day, mean))
+    return design_days
+
+
+def _sizing_setpoints(zone: str, programs: Mapping[str, Sequence[str]], sensors: Iterable[str],
+                      design_days: Sequence[Tuple[str, int, int, Optional[float]]]) -> List[Tuple[str, float, float]]:
+    """The setpoints that the comfort model of a zone gives in the zone sizing calculations of EnergyPlus: the name of
+    each design day, its lowest cooling setpoint and its highest heating setpoint (with the tolerance, rounded).
+
+    The EMS programs of the model that RunACCIS_<zone> runs until SetAST run with the Erl interpreter of accim
+    (:mod:`accim.sim.ems.erl`) as in those calculations: the running means of EnergyPlus (RMOT and PMOT) are 0 in them,
+    as the other sensors, and the outdoor metrics that the EMS calculates are the mean of the design day
+    (:func:`accim.sim.ems.outdoor_metric.building_program_lines`).
+
+    :param programs: The lines of the EMS programs and subroutines of the model, by name in upper case.
+    :param sensors: The names of its EMS sensors.
+    :param design_days: Those of :func:`_design_days`.
+    """
+    from datetime import date
+
+    from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
+    from accim.sim.ems.inputs import RUN_PROGRAM_PREFIX
+    from accim.sim.ems.outdoor_metric import PROGRAM as METRIC_PROGRAM
+    from accim.sim.preview import SETPOINT_EMS_VARIABLES
+
+    order = [METRIC_PROGRAM.upper()] if METRIC_PROGRAM.upper() in programs else []
+    for line in programs[f'{RUN_PROGRAM_PREFIX}{zone}'.upper()]:
+        words = line.upper().split()
+        if len(words) == 2 and words[0] == 'RUN':
+            order.append(words[1])
+            if words[1] == 'SETAST':
+                break
+    # Those programs, and the ones that they run
+    needed, pending = {}, list(order)
+    while pending:
+        name = pending.pop()
+        if name not in needed:
+            needed[name] = programs[name]
+            pending += [words[1] for words in (line.upper().split() for line in programs[name])
+                        if len(words) == 2 and words[0] == 'RUN']
+    names = {name.upper() for name in set().union(*variables_in_programs(needed).values())}
+    metric_of_the_ems = 'OUTT' in names
+    result = []
+    for design_day, month, day, mean in design_days:
+        if mean is None and metric_of_the_ems:
+            continue
+        erl = ErlProgramSet(needed, global_variables=names)
+        # An error of an expression does not stop EnergyPlus in the sizing
+        erl.strict = False
+        for name in sensors:
+            erl.set(name, 0)
+        cooling, heating = [], []
+        day_of_year = date(2023, month, min(day, 28) if month == 2 else day).timetuple().tm_yday
+        for hour in range(1, 25 if 'CURRENTTIME' in names else 2):
+            for name, value in (('DayOfYear', day_of_year), ('Month', month), ('DayOfMonth', day), ('Hour', hour - 1),
+                                ('TimeStepNum', 1), ('Minute', 60), ('CurrentTime', hour), ('OutT', mean or 0),
+                                ('WarmupFlag', 1)):
+                erl.set(name, value)
+            for program in order:
+                erl.run(program)
+            cooling.append(erl.get(SETPOINT_EMS_VARIABLES['ACST']))
+            heating.append(erl.get(SETPOINT_EMS_VARIABLES['AHST']))
+        if None not in cooling and None not in heating:
+            result.append((design_day, min(cooling), max(heating)))
+    return result
+
+
+def _sizing_crossing_message(zone: str, minimum: Optional[float], maximum: Optional[float],
+                             setpoints: Sequence[Tuple[str, float, float]], heating_tolerance: Any = 0,
+                             cooling_tolerance: Any = 0) -> Optional[str]:
+    """The warning of a zone whose minimum heating setpoint or maximum cooling setpoint crosses the setpoints of its
+    comfort model (:func:`_crossing_message`) in the zone sizing calculations of EnergyPlus, with those of
+    :func:`_sizing_setpoints`, or None if they do not cross."""
+    heating, cooling = thermostat_limits(minimum, maximum, heating_tolerance, cooling_tolerance)
+    parts = []
+    if minimum is not None:
+        crossed = [(value, name) for name, value, _ in setpoints if value <= heating]
+        if crossed:
+            extreme, name = min(crossed)
+            parts.append(f'its minimum heating setpoint ({_limit_text(minimum, heating)}) is at or above the cooling '
+                         f'setpoint of its comfort model ({_number(extreme)} °C) on the design day {name}')
+    if maximum is not None:
+        crossed = [(-value, name) for name, _, value in setpoints if value >= cooling]
+        if crossed:
+            extreme, name = min(crossed)
+            parts.append(f'its maximum cooling setpoint ({_limit_text(maximum, cooling)}) is at or below the heating '
+                         f'setpoint of its comfort model ({_number(-extreme)} °C) on the design day {name}')
+    if not parts:
+        return None
+    return f'In the zone {zone}, when EnergyPlus sizes the HVAC systems, {"; and ".join(parts)}: {_CROSSED}.'
 
 
 def warn_crossed_setpoint_limits(idf, epw=None) -> List[str]:
     """Warn about the zones of a model whose minimum heating setpoint is at or above the cooling setpoint of their
     comfort model, or whose maximum cooling setpoint is at or below its heating setpoint, with the weather file of the
-    simulations (decision 19 of the review of accim 1.2.0, option (ii): ``notes/decisions.md``, 2026-11-11).
+    simulations (decision 19 of the review of accim 1.2.0, option (ii): ``notes/decisions.md``, 2026-11-11) or in the
+    zone sizing calculations of EnergyPlus (2026-12-29).
 
     The minimum only bounds the heating setpoint and the maximum the cooling setpoint, so, where the heating setpoint
     of the thermostat on the minimum (the minimum plus the tolerance of the setpoints of the zone,
     :func:`thermostat_limits`: finding A19 of the self-audit of 2026-11-11, decided on 2026-11-12) is at or above the
     cooling setpoint of the comfort model of the zone (or the cooling setpoint of the thermostat on the maximum, the
     maximum minus the tolerance, at or below its heating setpoint), the heating setpoint of its thermostats is at or
-    above their cooling setpoint, with which EnergyPlus gives warnings and
-    meaningless results. The setpoints of the comfort model of each zone with a minimum or a maximum are those of
+    above their cooling setpoint, and EnergyPlus stops where it is above it ("Effective heating set-point higher than
+    effective cooling set-point"). The setpoints of the comfort model of each zone with a minimum or a maximum are those
+    of
     :func:`accim.sim.preview.compute_setpoints` with the arguments of the zone (its program SetInputData_<zone>, without
     the minimum and maximum; and the regimes of its program SelectCustomRegime_<zone> in the custom model) in each
     timestep of the weather file, with the timesteps per hour of the model, from the first day of its first RunPeriod
@@ -477,14 +591,21 @@ def warn_crossed_setpoint_limits(idf, epw=None) -> List[str]:
     setpoint of the comfort model with which it crosses, the number of days with a crossing and the first of them. A
     minimum not lower than the maximum is a ValueError (:func:`check_setpoint_limits`).
 
-    Without the weather file (``epw`` None), it warns of nothing: the setpoints of most comfort models depend on the
-    outdoor temperature. The zones that :func:`accim.sim.preview.compute_setpoints` does not cover are left out with a
+    The setpoints of the comfort models also cross in the zone sizing calculations of EnergyPlus, which do not depend on
+    the weather file: the running means of EnergyPlus are 0 in them, and the outdoor metrics that the EMS calculates are
+    the mean of each design day of the model (:func:`_sizing_setpoints`). The zones without a crossing in the run
+    period, or all of them without the weather file (``epw`` None), have the warning of those calculations, if the
+    model does them (``Do Zone Sizing Calculation`` of its SimulationControl). GB/T 50785 (4 and 5), for example, whose
+    cooling setpoint is 20 °C (category I) or 18 °C (II) in the cold, stops EnergyPlus with a minimum of 20 or 18 °C in
+    any climate with a winter design day of less than 10 °C.
+
+    The zones that :func:`accim.sim.preview.compute_setpoints` does not cover are left out with a
     debug message of the logger of this module: the zones whose setpoints a hook of the API backend gives
     (:mod:`accim.sim.ems.hook_setpoints`), the zones with the limiter of the drift of the setpoints
     (:mod:`accim.sim.ems.drift_limiter`, whose setpoints depend on the indoor temperature of the simulation), and those
     whose arguments compute_setpoints rejects (the conditions 'hvac_off' and 'hvac_on' of the regimes of the custom
     model, a weather file that is not of 365 days...); and so are all the zones of a model without a RunPeriod or a
-    Timestep object.
+    Timestep object, in the comparison with the weather file.
 
     :param idf: The model (eppy), with the ACCIS.
     :param epw: The path of the weather file of the simulations, or None.
@@ -498,8 +619,6 @@ def warn_crossed_setpoint_limits(idf, epw=None) -> List[str]:
     from accim.sim.ems.inputs import input_programs, read_inputs
     from accim.sim.ems.outdoor_metric import begins_with_weather_file
 
-    if epw is None:
-        return []
     zones = {}
     for zone, program in input_programs(idf).items():
         inputs = read_inputs(program)
@@ -507,17 +626,24 @@ def warn_crossed_setpoint_limits(idf, epw=None) -> List[str]:
             zones[zone] = inputs
     if not zones:
         return []
+    from accim.sim.energyplus_api.idf import read_ems
     from accim.sim.preview import compute_setpoints
     from accim.utils.verification import _compute_setpoints_arguments, _timesteps_per_hour
 
     logger = logging.getLogger(__name__)
     period = _run_period(idf)
     timesteps_per_hour = _timesteps_per_hour(idf, None)
-    if period is None or timesteps_per_hour is None:
+    if epw is not None and (period is None or timesteps_per_hour is None):
         logger.debug('The minimum and maximum of the setpoints are not compared with the setpoints of the comfort '
                      'models: the model has no RunPeriod or no Timestep object.')
-        return []
-    start_date, last_day = period
+        epw = None
+    start_date, last_day = period or (None, None)
+    # The zone sizing calculations, which every simulation begins with if the model has them
+    sizing = any(str(control.Do_Zone_Sizing_Calculation).strip().upper() == 'YES'
+                 for control in idf.idfobjects['SimulationControl'])
+    design_days = _design_days(idf) if sizing else []
+    ems = read_ems(idf) if design_days else None
+    in_the_sizing = {}
     hooked = {zone.upper() for zone in hook_zones(idf)}
     metric_start = 'epw' if begins_with_weather_file(idf) else 'pmot'
     previews = {}
@@ -532,23 +658,36 @@ def warn_crossed_setpoint_limits(idf, epw=None) -> List[str]:
                          'of its comfort model: the limiter of the drift of the setpoints changes them with the indoor '
                          'temperature of the simulation.', zone)
             continue
-        try:
-            arguments = _compute_setpoints_arguments(inputs)
-            for name in ('heating_setpoint_minimum', 'cooling_setpoint_maximum'):
-                arguments.pop(name, None)
-            regime_program = idf.getobject('EnergyManagementSystem:Program', f'{REGIME_PROGRAM_PREFIX}{zone}')
-            if regime_program is not None and arguments.get('comfort_standard') == 99:
-                arguments['custom_regimes'] = parse_regime_program(regime_program.fieldvalues[2:], zone)
-            key = repr(sorted(arguments.items()))
-            if key not in previews:
-                previews[key] = compute_setpoints(epw, timesteps_per_hour=timesteps_per_hour, start_date=start_date,
-                                                  frequency='timestep', outdoor_metric_start=metric_start, **arguments)
-        except (ValueError, TypeError) as error:
-            logger.debug('The minimum and maximum of the setpoints of the zone %s are not compared with the setpoints '
-                         'of its comfort model: %s', zone, error)
-            continue
-        message = _crossing_message(zone, *(inputs.get(name) for name in INPUTS), previews[key], last_day,
-                                    timesteps_per_hour, epw, inputs.get('AHSTtol', 0), inputs.get('ACSTtol', 0))
+        limits = [inputs.get(name) for name in INPUTS]
+        tolerances = inputs.get('AHSTtol', 0), inputs.get('ACSTtol', 0)
+        regime_program = idf.getobject('EnergyManagementSystem:Program', f'{REGIME_PROGRAM_PREFIX}{zone}')
+        message = None
+        if epw is not None:
+            try:
+                arguments = _compute_setpoints_arguments(inputs)
+                for name in ('heating_setpoint_minimum', 'cooling_setpoint_maximum'):
+                    arguments.pop(name, None)
+                if regime_program is not None and arguments.get('comfort_standard') == 99:
+                    arguments['custom_regimes'] = parse_regime_program(regime_program.fieldvalues[2:], zone)
+                key = repr(sorted(arguments.items()))
+                if key not in previews:
+                    previews[key] = compute_setpoints(epw, timesteps_per_hour=timesteps_per_hour, start_date=start_date,
+                                                      frequency='timestep', outdoor_metric_start=metric_start,
+                                                      **arguments)
+                message = _crossing_message(zone, *limits, previews[key], last_day, timesteps_per_hour, epw,
+                                            *tolerances)
+            except (ValueError, TypeError) as error:
+                logger.debug('The minimum and maximum of the setpoints of the zone %s are not compared with the '
+                             'setpoints of its comfort model: %s', zone, error)
+        if message is None and design_days:
+            # The zones with the same inputs (and the same regimes) have the same setpoints
+            regimes = [] if regime_program is None else regime_program.fieldvalues[2:]
+            key = repr((sorted((name, value) for name, value in inputs.items() if name not in INPUTS),
+                        [str(line).upper().replace(zone.upper(), '') for line in regimes]))
+            if key not in in_the_sizing:
+                in_the_sizing[key] = _sizing_setpoints(zone, ems.programs, [sensor[0] for sensor in ems.sensors],
+                                                       design_days)
+            message = _sizing_crossing_message(zone, *limits, in_the_sizing[key], *tolerances)
         if message is not None:
             messages.append(message)
     for message in messages:

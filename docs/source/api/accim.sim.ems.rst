@@ -108,6 +108,14 @@ accim.sim.ems.outdoor\_metric module
    :show-inheritance:
    :undoc-members:
 
+accim.sim.ems.own\_names module
+-------------------------------
+
+.. automodule:: accim.sim.ems.own_names
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.ems.previous\_accis module
 ------------------------------------
 

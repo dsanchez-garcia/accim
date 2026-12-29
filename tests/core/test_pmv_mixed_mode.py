@@ -33,19 +33,23 @@ def _opened(factor=1.0):
     return (factor, factor, -100.0, 100.0, -100.0, 100.0, STEP)
 
 
-def _zone(load=False, rule=False, index='aPMV'):
-    """The interpreter of the program of a zone 'Z' with two windows and, with the rule, with the state that
-    init_mixed_mode gives to it."""
+def _zone(load=False, rule=False, index='aPMV', cooling=True, automatic=False, step=STEP):
+    """The interpreter of the program of a zone 'Z' with two windows and, with the rule or the automatic opening (in a
+    zone of 100 m³), with the state that init_mixed_mode gives to it."""
     from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
 
-    programs = {'Zone': mm.program_lines(index, 'Z', WINDOWS, load=load, rule=rule)}
-    if rule:
-        programs[mm.INIT_PROGRAM] = mm.init_program_lines(['Z'])
+    programs = {'Zone': mm.program_lines(index, 'Z', WINDOWS, load=load, rule=rule, cooling=cooling,
+                                         automatic=automatic)}
+    if rule or automatic:
+        programs[mm.INIT_PROGRAM] = mm.init_program_lines(['Z'], ['Z'] if automatic else [])
     names = set().union(*variables_in_programs(programs).values())
     actuators = [name for name in names if name.upper().endswith('_ACT_Z') or name.upper().startswith('VENTOPENFACT_')]
     erl = ErlProgramSet(programs, global_variables=names, actuators=actuators)
     erl.strict = True
-    if rule:
+    if automatic:
+        erl.set('mm_air_volume_Z', 100.0)
+        erl.set('ZoneTimeStep', step)
+    if rule or automatic:
         erl.run(mm.INIT_PROGRAM)
     return erl
 
@@ -53,22 +57,28 @@ def _zone(load=False, rule=False, index='aPMV'):
 def _timestep(erl, index, operative=25.0, outdoor=20.0, cooling=0.0, heating=0.0, occupants=2.0, wind=3.0,
               design_day=0.0, mode=1.0, low=LOW, high=HIGH, offset=0.0, minimum_outdoor=-50.0, maximum_wind=50.0,
               widest=6.0, narrowest=1.0, minimum_factor=0.25, step=STEP, air=None, radiant=None,
-              thermostat=(20.0, 26.4), name='aPMV'):
+              thermostat=(20.0, 26.4), name='aPMV', coefficient=0.293, gains=0.0,
+              surfaces=0.0, zones=0.0, out=0.0, system=(0.0, 0.0)):
     """Run the program of the zone for a timestep, after apply_<index>_<zone> gave the thermostat its PMV setpoints.
     The cooling and the heating are those of the coils of the VRF system, and the load to the setpoints of the
     thermostat of another HVAC system. The air of the zone and its surfaces are 1 K cooler and 1 K warmer than its
     operative temperature, if ``air`` and ``radiant`` do not say it; ``thermostat``, the air temperatures that its
     thermostat followed in the previous timestep: with the setpoints of the index at -0.4 and 0.4, the index grows 0.25
-    for each kelvin of the operative temperature with the default ones."""
+    for each kelvin of the operative temperature with the default ones. ``gains``, ``surfaces``, ``zones``, ``out`` and
+    ``system``, for the automatic opening, are the heat (W) that the air got in the previous timestep from the people
+    and the equipment, the surfaces, the other zones, the outdoor air and the HVAC system (with its air, and by
+    convection)."""
+    air = operative - 1 if air is None else air
     values = {
         'CoolCoil_Z': cooling, 'HeatCoil_Z': heating, 'LoadToSetpoint_Z': heating - cooling, 'OpT_Z': operative,
         'OutT_Z': outdoor, 'WindSpeed_Z': wind, 'People_Occupant_Count_Z': occupants, 'DesignDay': design_day,
         f'{name}_Z': index, f'{name}_H_SP_Z': low, f'{name}_C_SP_Z': high, 'mixed_mode_Z': mode,
         'vent_sp_offset_Z': offset, 'min_outdoor_temp_Z': minimum_outdoor, 'max_wind_speed_Z': maximum_wind,
         'vof_max_temp_diff_Z': widest, 'vof_min_temp_diff_Z': narrowest, 'vof_min_Z': minimum_factor,
-        'ZoneTimeStep': step, 'AirT_Z': operative - 1 if air is None else air,
+        'adap_coeff_Z': coefficient, 'ZoneTimeStep': step, 'AirT_Z': air, 'AirEnd_Z': air,
         'RadT_Z': operative + 1 if radiant is None else radiant, 'ThermostatHeating_Z': thermostat[0],
-        'ThermostatCooling_Z': thermostat[1],
+        'ThermostatCooling_Z': thermostat[1], 'HeatGains_Z': gains, 'HeatSurf_Z': surfaces, 'HeatZones_Z': zones,
+        'HeatOut_Z': out, 'HeatSysAir_Z': system[0], 'HeatSysConv_Z': system[1],
         'PMV_H_SP_act_Z': PMV_LOW, 'PMV_C_SP_act_Z': PMV_HIGH, 'Air_H_SP_act_Z': 7.0, 'Air_C_SP_act_Z': 7.0,
     }
     for variable, value in values.items():
@@ -80,16 +90,17 @@ def _timestep(erl, index, operative=25.0, outdoor=20.0, cooling=0.0, heating=0.0
 
 
 def test_the_arguments_of_the_mixed_mode():
-    assert mm.ARGUMENTS == ('mixed_mode_control', 'ventilation_setpoint_offset', 'min_outdoor_temp', 'max_wind_speed',
-                            'opening_factor_max_temp_diff', 'opening_factor_min_temp_diff', 'min_opening_factor')
+    assert mm.ARGUMENTS == ('mixed_mode_control', 'ventilation_control', 'ventilation_setpoint_offset',
+                            'min_outdoor_temp', 'max_wind_speed', 'opening_factor_max_temp_diff',
+                            'opening_factor_min_temp_diff', 'min_opening_factor')
     # That of accim 'default', as AddAccis, with no limit of the outdoor temperature nor of the wind speed, and the
     # opening factor of its ventilation control 2
     assert mm.DEFAULTS == dict(
-        mixed_mode_control='default', ventilation_setpoint_offset=0, min_outdoor_temp=-50, max_wind_speed=50,
-        opening_factor_max_temp_diff=6, opening_factor_min_temp_diff=1, min_opening_factor=0.25)
+        mixed_mode_control='default', ventilation_control=2, ventilation_setpoint_offset=0, min_outdoor_temp=-50,
+        max_wind_speed=50, opening_factor_max_temp_diff=6, opening_factor_min_temp_diff=1, min_opening_factor=0.25)
     assert [item.variable for item in mm.INPUTS] == [
-        'mixed_mode', 'mixed_mode_control', 'vent_sp_offset', 'min_outdoor_temp', 'max_wind_speed',
-        'vof_max_temp_diff', 'vof_min_temp_diff', 'vof_min']
+        'mixed_mode', 'mixed_mode_control', 'ventilation_control', 'vent_sp_offset', 'min_outdoor_temp',
+        'max_wind_speed', 'vof_max_temp_diff', 'vof_min_temp_diff', 'vof_min']
 
     mm.check_arguments({})
     mm.check_arguments(dict(mm.DEFAULTS, mixed_mode=True, mixed_mode_control='rule'))
@@ -100,7 +111,7 @@ def test_the_arguments_of_the_mixed_mode():
     for wrong in ('trial_and_lock', 2, 0.5, True):
         with pytest.raises(ValueError, match=r"mixed_mode_control must be 'default' or 'rule' .* \(zone 'Office'\)"):
             mm.check_arguments({'mixed_mode_control': wrong}, 'Office')
-    numbers = mm.ARGUMENTS[1:]
+    numbers = mm.ARGUMENTS[2:]
     for name in numbers:
         for wrong in ('2', True, float('nan'), float('inf')):
             with pytest.raises(ValueError, match=name):
@@ -428,7 +439,18 @@ def test_check_2_expects_what_the_program_gives(load, rule):
             continue
         said = np.isfinite(reasons)
         np.testing.assert_array_equal(reasons[said], found['WinReason_Z'][said])
-        assert said.mean() > 0.95
+        assert said.mean() > 0.95 and not said[~known].any()
+        # Where it does not know what the rule decides, the decision that the EMS reports: it checks every timestep
+        reported = dict(values, decision=found['WinReason_Z'])
+        np.testing.assert_allclose(_pmv_mixed_mode_opening(reported, inputs, starts)[0], opening, atol=1e-9)
+        # ... and it sees a zone whose windows never open: in all the timesteps in which the rule opens them but a few,
+        # where it takes them for closed in the previous one, as they are, and knows that it would not
+        never = dict(values, found=np.zeros(count))
+        alone = _pmv_mixed_mode_opening(never, inputs, starts)[0]
+        expected = _pmv_mixed_mode_opening(dict(never, decision=found['WinReason_Z']), inputs, starts)[0]
+        assert not np.nansum(alone) and (expected > 0).sum() > 200
+        np.testing.assert_allclose(expected[np.isnan(alone)], opening[np.isnan(alone)], atol=1e-9)
+        assert (np.abs(expected - opening) > 1e-9).mean() < 0.02
         growth, temperatures = _pmv_setpoint_temperatures(values, setpoint, starts)
         measured = np.isfinite(growth)
         np.testing.assert_allclose(growth[measured], found['index_per_k_Z'][measured])
@@ -553,9 +575,10 @@ def test_the_model_in_mixed_mode(tmp_path, apply, name):
 def test_the_programs_of_the_model_run_in_the_interpreter(tmp_path):
     building = _mixed_mode_model(tmp_path, mixed_mode=True, mixed_mode_control={'Block1:Zone1': 'rule'})
     assert mm.mixed_mode_zones(building)['Block1_Zone1']['mixed_mode_control'] == 1
-    assert set(mm.mixed_mode_zones(building)['Block1_Zone1']) == {item.argument for item in mm.INPUTS}
-    assert set(mm.mixed_mode_zones(building)['Block1_Zone2']) == {item.argument for item in mm.INPUTS} - {
-        'mixed_mode_control'}
+    # (that of the automatic opening is only in the zones with it: test_pmv_auto_opening.py)
+    inputs = {item.argument for item in mm.INPUTS} - {'ventilation_control'}
+    assert set(mm.mixed_mode_zones(building)['Block1_Zone1']) == inputs
+    assert set(mm.mixed_mode_zones(building)['Block1_Zone2']) == inputs - {'mixed_mode_control'}
     programs = _programs(building)
     assert programs[mm.INIT_PROGRAM] == mm.init_program_lines(['Block1_Zone1'])
     assert any('WinReason_Block1_Zone1' in line for line in programs['apply_mixed_mode_Block1_Zone1'])

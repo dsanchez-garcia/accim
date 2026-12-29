@@ -371,10 +371,15 @@ def convert_standard_to_comfort_thermostats(
         ValueError: Before changing the model, if a zone of the model has ``hvac_off_with_windows_open``, or
             ``mixed_mode_control='rule'``, of the ACCIS, which act through its setpoint temperatures: a thermal comfort
             thermostat does not follow them (:mod:`accim.sim.ems.thermal_comfort_zones`; since 2026-12-26); if a
-            DemandManager:Thermostats object names one of the thermostats, with which EnergyPlus would stop; or if a
+            DemandManager:Thermostats object names one of the thermostats, with which EnergyPlus would stop; if the
+            occupants of a zone have the dynamic clothing model of ASHRAE 55, with which it would stop too; or if a
             People object has no empty field for the Fanger model.
     """
-    from accim.sim.ems.thermal_comfort_zones import check_thermostats
+    from accim.sim.ems.thermal_comfort_zones import (
+        check_dynamic_clothing,
+        check_thermostats,
+        zones_with_dynamic_clothing,
+    )
     from accim.sim.hvac.comfort_averages import follow_one_group
     from accim.sim.hvac.thermostats import (
         COMFORT_THERMOSTAT, FANGER_DUAL_SETPOINT, THERMOSTAT, give_idle_thermostats, is_idle_thermostat, objects,
@@ -385,6 +390,7 @@ def convert_standard_to_comfort_thermostats(
     from accim.sim.targets import resolve_targets
 
     check_thermostats(idf, 'convert_standard_to_comfort_thermostats()')
+    check_dynamic_clothing('convert_standard_to_comfort_thermostats()', zones_with_dynamic_clothing(idf))
 
     dual_setpoint = 'ThermostatSetpoint:DualSetpoint'
 

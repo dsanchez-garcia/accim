@@ -88,8 +88,8 @@ def test_esp_cte_without_category_or_comfort_mode_in_the_plan():
 
 
 def test_the_filter_drops_the_comfort_modes_without_setpoints(capsys):
-    # EnergyPlus stops in the first timestep of the models of CHN Yang (6) with the comfort modes 0 and 1 and of IND
-    # Dhaka (11) with 0. The filter had a table of its own, which still had them
+    # EnergyPlus stops in the first timestep of the models of CHN Yang (6) with the comfort modes 0 and 1. The filter
+    # had a table of its own, which still had them. (IND Dhaka, 11, had no setpoints with 0 until 2026-12-29)
     plan = pd.DataFrame([(standard, 80, mode) for standard in (1, 6, 11) for mode in (0, 1, 2, 3)],
                         columns=['comfort_standard', 'category', 'comfort_mode'])
     plan.loc[plan['comfort_standard'] == 1, 'category'] = 1
@@ -97,10 +97,10 @@ def test_the_filter_drops_the_comfort_modes_without_setpoints(capsys):
     cleaned = drop_invalid_param_combinations(plan)
 
     kept = {standard: rows['comfort_mode'].tolist() for standard, rows in cleaned.groupby('comfort_standard')}
-    assert kept == {1: [0, 1, 2, 3], 6: [2, 3], 11: [1, 2, 3]}
+    assert kept == {1: [0, 1, 2, 3], 6: [2, 3], 11: [0, 1, 2, 3]}
     said = capsys.readouterr().out
-    assert '3 of the 12 rows of the plan are not valid' in said
-    assert 'has no setpoints for the comfort mode (3)' in said
+    assert '2 of the 12 rows of the plan are not valid' in said
+    assert 'has no setpoints for the comfort mode (2)' in said
 
 
 def test_the_filter_takes_the_options_with_the_noise_of_the_floats(capsys):
@@ -121,11 +121,12 @@ def test_the_filter_takes_the_options_with_the_noise_of_the_floats(capsys):
 def test_the_filter_drops_the_numbers_that_stop_energyplus(capsys):
     # The EMS divides by the accuracy, and by the difference between the two temperatures of the opening factor. The
     # accuracy of 0 was kept until 2026-12-29
-    plan = pd.DataFrame({'setpoint_accuracy': [-1, 0, 0.5, 100], 'opening_factor_min_temp_diff': [1, 1, 1, 6],
-                         'opening_factor_max_temp_diff': [6, 6, 6, 6]})
+    plan = pd.DataFrame({'setpoint_accuracy': [-1, 0, 0.5, 100, 2e7], 'opening_factor_min_temp_diff': [1, 1, 1, 6, 1],
+                         'opening_factor_max_temp_diff': [6, 6, 6, 6, 6]})
     assert drop_invalid_param_combinations(plan).index.tolist() == [2]
     said = capsys.readouterr().out
     assert 'setpoint_accuracy is not greater than 0 (2)' in said
+    assert 'setpoint_accuracy is above 10000000 (1)' in said
     assert 'opening_factor_min_temp_diff is not lower than opening_factor_max_temp_diff (1)' in said
 
 
@@ -135,10 +136,44 @@ def test_the_filter_says_that_it_drops_the_rows_that_repeat_a_model(capsys):
     assert 'does not depend on the category, so they repeat a model (1)' in capsys.readouterr().out
 
 
+def test_a_plan_of_the_user_keeps_the_rows_that_repeat_no_model(capsys):
+    # The rows of ESP CTE (0) and of INT ISO7730 (22) were dropped as those that repeat a model if they had not the
+    # category and the comfort mode of the first row of the plan, although no other row had their model
+    plan = pd.DataFrame([(1, 1, 0, 2), (0, 2, 3, 0), (22, 2, 3, 0), (22, 3, 3, 0), (0, 1, 1, 2), (0, 2, 0, 2)],
+                        columns=['comfort_standard', 'category', 'comfort_mode', 'hvac_mode'])
+    cleaned = drop_invalid_param_combinations(plan)
+    # Row 5 is the model of row 4, which has the category of the first row
+    assert cleaned.index.tolist() == [0, 1, 2, 3, 4]
+    assert '1 of the 6 rows of the plan are not valid' in capsys.readouterr().out
+
+
+def test_the_row_kept_of_those_that_repeat_a_model_is_valid():
+    # The first one cannot be simulated for another reason
+    plan = pd.DataFrame({'comfort_standard': [0, 0], 'category': [1, 2], 'ventilation_control': [1, 0],
+                         'hvac_mode': [0, 0]})
+    assert drop_invalid_param_combinations(plan).index.tolist() == [1]
+
+
+def test_the_rows_without_a_value_are_told(capsys):
+    plan = pd.DataFrame({'comfort_standard': [1, 1, 2], 'category': [1, np.nan, 80]})
+    assert drop_invalid_param_combinations(plan).index.tolist() == [0, 2]
+    assert 'they have no value for some parameter (1)' in capsys.readouterr().out
+
+
+def test_a_plan_with_repeated_labels_in_its_index():
+    # Two plans joined with pd.concat: a TypeError of pandas
+    plan = pd.concat([pd.DataFrame({'comfort_standard': [1, 1], 'category': [1, 80]}),
+                      pd.DataFrame({'comfort_standard': [2, 2], 'category': [80, 1]})])
+    cleaned = drop_invalid_param_combinations(plan)
+    assert cleaned.index.tolist() == [0, 0]
+    assert cleaned.values.tolist() == [[1, 1], [2, 80]]
+
+
 def test_the_comfort_mode_is_written_without_the_noise_of_the_floats(monkeypatch):
     written = []
     monkeypatch.setattr(param_accis, '_check_hook_standard_input', lambda *args: None)
     monkeypatch.setattr(param_accis, '_set_inputs', lambda idf, values: written.append(values['ComfMod']))
+    monkeypatch.setattr(param_accis, '_add_missing_setpoints', lambda idf: None)
     for mode in (1.2000000000000002, 1.2, 3, 0.1):
         param_accis.modify_ComfMod(None, mode)
     assert written == [1.2, 1.2, 3, 0.1] and isinstance(written[2], int)

@@ -391,8 +391,6 @@ Lo que toca a la documentación. La construcción del paquete y la subida a PyPI
 - Los avisos de formato de los docstrings (41 en local, 39 en Read the Docs).
 - La figura de ComfMod de `4_detailed use.md` se enlaza desde MDPI y falta en el PDF y el EPUB; se
   arreglaría copiándola a `source/images`, con su cita.
-- Las páginas de 12 notebooks paramétricos imprimen todavía «(ACCIM) v0.7.8», una versión que
-  nunca se publicó.
 - Una redirección en Read the Docs de `jupyter_notebooks/full_example/full_example.html`, que
   imprimen accim 0.7.7 y anteriores, a `full_example_IBPSA` (propuesta, no hecha).
 - Otras mejoras de la revisión del 16/10/2026 (una referencia de la API con solo lo público,

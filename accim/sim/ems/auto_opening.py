@@ -64,7 +64,9 @@ system cooled those of the sample model in 41 hours of the year. The other condi
 
 - ``'default'``: those that it always had (the HVAC system was off, the zone is below its cooling setpoint and occupied,
   the outdoor air is cooler than the zone and above the minimum outdoor temperature, and the wind speed allows it).
-  What changes is that the windows do not close when the zone reaches VST: that is where the opening holds it.
+  What changes is that the windows do not close when the zone reaches VST: that is where the opening holds it. In a
+  zone that nothing cools (:func:`accim.sim.hvac.existing.zones_without_cooling`), only the heating counts as the HVAC
+  system on, and the zone can be above its cooling setpoint.
 - ``'rule'`` (:func:`accim.sim.ems.window_rule.automatic_rule_program_lines`): the balance also tells how warm the zone
   would be with that opening, and whether the outdoor air would cool it.
 
@@ -90,6 +92,10 @@ hours of each zone with ventilation control 0). In a sample house whose windows 
 time, 0.13 to 0.16 K on average, and once 1.6 K below VST. In a week of April, with 2 timesteps per hour, 0.16 to 0.19 K
 on average; with 4, 0.07 to 0.10; and with 12 to 60, 0.01 to 0.04.
 
+The mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`, its ``ventilation_control=4``) opens
+its windows by the same lines (:func:`opening_lines`), with the ventilation setpoint of its index turned into an
+operative temperature.
+
 Two earlier versions of that day were worse. The first one took the heat from the temperatures of the zone only: as the
 air takes half an hour to follow what the windows do, it opened too much and too little by turns in the first hours of
 some mornings, and took the zone 2.1 K away from VST. The second one counted on the last flow measured, however old it
@@ -97,6 +103,7 @@ was: with one measured in a calm, the windows opened in full, and took the sampl
 and the house 3.8 K.
 """
 
+from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Sequence
 
 from accim.sim.ems import program_lines as pl
@@ -112,13 +119,16 @@ __all__ = [
     'OUTPUTS',
     'SENSORS',
     'STATE',
+    'OpeningNames',
     'check_auto_opening_code',
     'default_program_lines',
     'has_automatic_opening',
     'init_program_lines',
+    'opening_lines',
     'opening_program_lines',
     'remove_automatic_opening',
     'set_auto_opening_code',
+    'start_lines',
     'zones_with_automatic_opening',
 ]
 
@@ -171,8 +181,8 @@ SENSORS = {
     'HeatSysAir': 'Zone Air Heat Balance System Air Transfer Rate',
     'HeatSysConv': 'Zone Air Heat Balance System Convective Heat Gain Rate',
 }
-#: The EMS internal variable of accim with the volume of the air of each zone, m³
-_VOLUME_PREFIX = 'ZAV_'
+#: The EMS internal variable of the ACCIS with the volume of the air of each zone, m³
+_VOLUME = 'ZAV_{zone}'
 #: The least difference between the air of the zone and the outdoor air (K), and the smallest opening, with which the
 #: flow is measured
 _LEAST_DIFFERENCE, _LEAST_MEASURED = 0.5, 0.01
@@ -180,36 +190,90 @@ _RUN_PREFIX = 'run '
 _VST_PROGRAM = 'SetVST'
 
 
-def _hvac_off(zone: str, existing_hvac: bool) -> str:
-    """The condition of the programs that the HVAC system of a zone was off in the previous timestep."""
+def _hvac_off(zone: str, existing_hvac: bool, cooling: bool) -> str:
+    """The condition of the programs that the HVAC system of a zone was off in the previous timestep: that it did not
+    heat, if it cannot cool the zone."""
     if existing_hvac:
-        return f'{zone}_LoadToSetpoint == 0'
+        return f"{zone}_LoadToSetpoint {'==' if cooling else '<='} 0"
     return f'({zone}_CoolCoil <= 0) && ({zone}_HeatCoil <= 0)'
 
 
-def opening_program_lines(zone: str, existing_hvac: bool = False) -> List[str]:
+@dataclass(frozen=True)
+class OpeningNames:
+    """What the lines of the opening (:func:`opening_lines`) read of a zone, as the program that has them calls it: that
+    of the ACCIS (:func:`opening_program_lines`) or that of the setpoints based on the PMV
+    (:mod:`accim.sim.pmv_mixed_mode`).
+
+    :ivar zone: The name of the zone in the EMS objects, that of its state (:data:`STATE`) and of what the lines set
+        (``AutoOpening_<zone>``, ``AutoHeat_<zone>`` and ``AutoFull_<zone>``).
+    :ivar operative: Its operative temperature (OpT, of the previous timestep).
+    :ivar radiant: Its mean radiant temperature (RadT).
+    :ivar outdoor: The outdoor air temperature (OutT).
+    :ivar ventilation_setpoint: Its ventilation setpoint, an operative temperature (VST).
+    :ivar volume: The volume of its air, m³ (an EMS internal variable).
+    :ivar hvac_off: The condition that its HVAC system neither heated nor cooled in the previous timestep.
+    :ivar sensor: The names of its other EMS sensors (those of :data:`SENSORS`), with ``{zone}`` and ``{name}`` in the
+        place of the zone and of the sensor.
+    """
+
+    zone: str
+    operative: str
+    radiant: str
+    outdoor: str
+    ventilation_setpoint: str
+    volume: str
+    hvac_off: str
+    sensor: str
+
+
+def start_lines(zone: str, program: str = INIT_PROGRAM) -> List[str]:
+    """The lines that start the state of a zone if nothing has: the first timesteps that EnergyPlus runs are before the
+    beginning of the first environment.
+
+    :param program: The program that starts the state of the zones (:func:`init_program_lines`).
+    """
+    return [f'if AutoPerK_{zone} > 0', 'else', f'run {program}', 'endif']
+
+
+def opening_program_lines(zone: str, existing_hvac: bool = False, cooling: bool = True) -> List[str]:
     """The lines of SetAutoOpening_<zone>, which calculates the opening of the windows of a zone (see the module).
 
     :param zone: The name of the zone in the EMS objects.
     :param existing_hvac: True with the existing HVAC systems ('ex_mm'), whose heating and cooling are read from the
         load to the setpoints of the thermostat of the zone.
+    :param cooling: False if they cannot cool the zone (:func:`accim.sim.ems.programs.programs_without_cooling`).
     """
     z = zone
     return [
         'if HVACmode == 2',
-        # (the first timesteps that EnergyPlus runs are before the beginning of the first environment)
-        f'if AutoPerK_{z} > 0',
-        'else',
-        f'run {INIT_PROGRAM}',
-        'endif',
+        *start_lines(z),
         f'set RadTRead_{z} = {z}_RadT',
+        *opening_lines(OpeningNames(
+            zone=z, operative=f'{z}_OpT', radiant=f'{z}_RadT', outdoor=f'{z}_OutT', ventilation_setpoint='VST',
+            volume=_VOLUME.format(zone=z), hvac_off=_hvac_off(z, existing_hvac, cooling), sensor='{zone}_{name}')),
+        'endif',
+    ]
+
+
+def opening_lines(names: OpeningNames) -> List[str]:
+    """The lines that calculate the opening of the windows of a zone (see the module): what the last timestep measures,
+    the heat to remove, the heat that the windows would take away open in full, and their quotient, the opening
+    (``AutoOpening_<zone>``; 0 if the zone needs none). The program that has them says afterwards whether the windows
+    open, and sets the state for the next timestep: the opening that they have (``AutoOpenPrev_<zone>``) and the outdoor
+    air temperature (``AutoOutTPrev_<zone>``).
+    """
+    n, z, vst = names, names.zone, names.ventilation_setpoint
+    air, out, gains, surfaces, zones, system_air, system_heat = (
+        n.sensor.format(zone=z, name=name)
+        for name in ('AirEnd', 'HeatOut', 'HeatGains', 'HeatSurf', 'HeatZones', 'HeatSysAir', 'HeatSysConv'))
+    return [
         # What the outdoor air took away in the previous timestep for each kelvin: the infiltration, if the windows were
         # closed; and with them open, what is above it, for each unit of opening. If the most of it was infiltration,
         # the flow of the windows stays as it was, unless they would have taken away more than there was. And with the
         # windows nearly closed, always: what enters by their cracks is not the flow of an open window
         f'set AutoLeakNow = AutoLeak_{z}',
-        f'if (@Abs ({z}_AirEnd - AutoOutTPrev_{z})) > {_LEAST_DIFFERENCE}',
-        f'set AutoTotal = @Max 0 ({z}_HeatOut/(AutoOutTPrev_{z} - {z}_AirEnd))',
+        f'if (@Abs ({air} - AutoOutTPrev_{z})) > {_LEAST_DIFFERENCE}',
+        f'set AutoTotal = @Max 0 ({out}/(AutoOutTPrev_{z} - {air}))',
         f'if AutoOpenPrev_{z} <= 0',
         f'set AutoLeak_{z} = AutoTotal',
         'set AutoLeakNow = AutoTotal',
@@ -221,7 +285,7 @@ def opening_program_lines(zone: str, existing_hvac: bool = False) -> List[str]:
         # (the largest one: the first one measured says how large the windows are, unless it was in a calm; and each one
         # counts for the hours since the previous one)
         f'if AutoMost_{z} == 0',
-        f'set AutoMost_{z} = @Max ({INITIAL_FLOW}*{_VOLUME_PREFIX}{z}) ({_LARGEST}*AutoFlow_{z})',
+        f'set AutoMost_{z} = @Max ({INITIAL_FLOW}*{n.volume}) ({_LARGEST}*AutoFlow_{z})',
         'endif',
         f'set AutoForget = (ZoneTimeStep + AutoShut_{z})/{_WEEK}',
         f'set AutoMost_{z} = @Max AutoFlow_{z} (AutoMost_{z} - (AutoMost_{z} - AutoFlow_{z})*AutoForget)',
@@ -243,14 +307,14 @@ def opening_program_lines(zone: str, existing_hvac: bool = False) -> List[str]:
         # The heat to remove for the zone to be at its ventilation setpoint, and what they would remove open in full (at
         # least with a part of the largest flow: with a wind that gives nearly none, they would be open in full when it
         # changed)
-        f'set AutoWanted = 2*VST - {z}_RadT',
-        f'set AutoHeat_{z} = AutoPerK_{z}*({z}_AirEnd - AutoWanted) - AutoLeakNow*(AutoWanted - {z}_OutT)',
-        f'set AutoHeat_{z} = AutoHeat_{z} + {z}_HeatGains + {z}_HeatSurf + {z}_HeatZones',
+        f'set AutoWanted = 2*{vst} - {n.radiant}',
+        f'set AutoHeat_{z} = AutoPerK_{z}*({air} - AutoWanted) - AutoLeakNow*(AutoWanted - {n.outdoor})',
+        f'set AutoHeat_{z} = AutoHeat_{z} + {gains} + {surfaces} + {zones}',
         # (what the HVAC system gave while it heated or cooled ends when the windows open)
-        f'if {_hvac_off(z, existing_hvac)}',
-        f'set AutoHeat_{z} = AutoHeat_{z} + {z}_HeatSysAir + {z}_HeatSysConv',
+        f'if {n.hvac_off}',
+        f'set AutoHeat_{z} = AutoHeat_{z} + {system_air} + {system_heat}',
         'endif',
-        f'set AutoFull_{z} = (@Max AutoFlow_{z} (AutoMost_{z}/{_CALM}))*(AutoWanted - {z}_OutT)',
+        f'set AutoFull_{z} = (@Max AutoFlow_{z} (AutoMost_{z}/{_CALM}))*(AutoWanted - {n.outdoor})',
         f'if AutoHeat_{z} <= 0',
         f'set AutoOpening_{z} = 0',
         f'elseif AutoFull_{z} <= AutoHeat_{z}',
@@ -262,27 +326,29 @@ def opening_program_lines(zone: str, existing_hvac: bool = False) -> List[str]:
         # ventilation setpoint, nor for less than the least
         f'if AutoOpening_{z} < {MIN_OPENING}',
         f'set AutoOpening_{z} = 0',
-        f'elseif (AutoOpenPrev_{z} <= 0) && (({z}_OpT <= VST) || (AutoOpening_{z} < {LEAST_TO_OPEN}))',
+        f'elseif (AutoOpenPrev_{z} <= 0) && (({n.operative} <= {vst}) || (AutoOpening_{z} < {LEAST_TO_OPEN}))',
         f'set AutoOpening_{z} = 0',
-        'endif',
         'endif',
     ]
 
 
-def default_program_lines(zone: str, windows: Sequence[str], existing_hvac: bool = False) -> List[str]:
+def default_program_lines(zone: str, windows: Sequence[str], existing_hvac: bool = False,
+                          cooling: bool = True) -> List[str]:
     """The lines of ApplyAutoOpening_<zone>, which opens the windows of a zone with ``mixed_mode_control='default'``
     as much as SetAutoOpening_<zone> says (see the module), and replaces what the other programs decided.
 
     :param zone: The name of the zone in the EMS objects.
     :param windows: Those of its windows.
     :param existing_hvac: As in :func:`opening_program_lines`.
+    :param cooling: (idem)
     """
     z = zone
+    below = f'({z}_OpT < roundedACST) && ' if cooling else ''
     return [
         'if HVACmode == 2',
         'set AutoVent = 0',
-        f'if {_hvac_off(z, existing_hvac)}',
-        f'if ({z}_OpT < roundedACST) && ({z}_OutT < {z}_OpT) && ({z}_OutT > MinOutTemp)',
+        f'if {_hvac_off(z, existing_hvac, cooling)}',
+        f'if {below}({z}_OutT < {z}_OpT) && ({z}_OutT > MinOutTemp)',
         f'if ({z}_WindSpeed <= MaxWindSpeed) && (Occ_count_{z} > 0) && (DesignDay == 0)',
         f'if AutoOpening_{z} > 0',
         'set AutoVent = 1',
@@ -308,14 +374,17 @@ def default_program_lines(zone: str, windows: Sequence[str], existing_hvac: bool
     ]
 
 
-def init_program_lines(zones: Iterable[str]) -> List[str]:
+def init_program_lines(zones: Iterable[str], volume: str = _VOLUME) -> List[str]:
     """The lines of InitAutoOpening, run at the beginning of each environment: the windows closed, and nothing
-    measured."""
+    measured.
+
+    :param volume: The EMS internal variable with the volume of the air of a zone, with ``{zone}`` in its place.
+    """
     # (ZoneTimeStep, of the EMS of EnergyPlus, is in hours: 1/6 is 10 minutes)
     initial = {'AutoFlow': f'{_LARGEST * INITIAL_FLOW:.1f}*', 'AutoUsual': f'{INITIAL_FLOW}*',
                'AutoPerK': f'({_SURFACES} + {_AIR}*(@Min 1 (1/(6*ZoneTimeStep))))*'}
     return [f'set {variable}_{zone} = '
-            + (f'{initial[variable]}{_VOLUME_PREFIX}{zone}' if variable in initial else '0')
+            + (initial[variable] + volume.format(zone=zone) if variable in initial else '0')
             for zone in zones for variable in STATE]
 
 
@@ -353,7 +422,7 @@ def check_auto_opening_code(idf, zones: Iterable[str]) -> None:
         if not _existing_hvac(idf, zone):
             sensors += [f'{zone}_CoolCoil', f'{zone}_HeatCoil']
         if (program is None or vst is None
-                or idf.getobject('EnergyManagementSystem:InternalVariable', f'{_VOLUME_PREFIX}{zone}') is None
+                or idf.getobject('EnergyManagementSystem:InternalVariable', _VOLUME.format(zone=zone)) is None
                 or not {pl.VST_AT_THE_CENTRE, pl.VST_AT_THE_CENTRE_AUTOMATIC} & set(get_program_lines(vst))
                 or any(idf.getobject('EnergyManagementSystem:Sensor', name) is None for name in sensors)):
             raise ValueError(f'The EMS programs of the zone {zone!r} are not those of mixed mode of this version of '
@@ -402,7 +471,8 @@ def set_auto_opening_code(idf) -> None:
     from accim.sim.ems.inputs import input_programs
     from accim.sim.ems.mixed_mode_control import RULE, resulting_control
     from accim.sim.ems.objects import remove_ems_objects
-    from accim.sim.ems.programs import add_program, get_program_lines, set_program_lines, zone_windows
+    from accim.sim.ems.programs import (add_program, get_program_lines, programs_without_cooling, set_program_lines,
+                                        zone_windows)
     from accim.sim.ems.setpoint_limits import _declared, _insert_run_line
 
     controls = {zone: resulting_control({}, own) for zone, own in zones_with_automatic_opening(idf).items()}
@@ -427,10 +497,10 @@ def set_auto_opening_code(idf) -> None:
                          **{f'Erl_Variable_{n}_Name': name for n, name in enumerate(new[start:start + 10], start=1)})
     programs = {INIT_PROGRAM: init_program_lines(written)}
     for zone in written:
-        existing_hvac = _existing_hvac(idf, zone)
-        programs[f'{OPENING_PREFIX}{zone}'] = opening_program_lines(zone, existing_hvac)
+        hvac = _existing_hvac(idf, zone), not programs_without_cooling(idf, zone)
+        programs[f'{OPENING_PREFIX}{zone}'] = opening_program_lines(zone, *hvac)
         if zone in applied:
-            programs[f'{APPLY_PREFIX}{zone}'] = default_program_lines(zone, windows[zone], existing_hvac)
+            programs[f'{APPLY_PREFIX}{zone}'] = default_program_lines(zone, windows[zone], *hvac)
     for name, lines in programs.items():
         existing = idf.getobject('EnergyManagementSystem:Program', name)
         if existing is None:

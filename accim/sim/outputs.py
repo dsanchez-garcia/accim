@@ -133,13 +133,13 @@ def add_simplified_outputs(model: AccimModel, frequencies: Iterable[str]) -> Non
 
 def only_at_timestep(output: str) -> bool:
     """True if an output of the EMS of a zone is one of those that say what the windows do in each timestep (with
-    ``mixed_mode_control='rule'``, in the ACCIS and with the setpoints based on the PMV, and with ventilation control
-    4). accim requests them at timestep frequency only, since their averages say nothing, so what requests all the
+    ``mixed_mode_control='rule'`` and with ventilation control 4, in the ACCIS and with the setpoints based on the
+    PMV). accim requests them at timestep frequency only, since their averages say nothing, so what requests all the
     outputs of the EMS of a model, which may have them already, leaves them out at the other frequencies."""
     from accim.sim.ems.mixed_mode_control import TIMESTEP_OUTPUTS
-    from accim.sim.pmv_mixed_mode import RULE_OUTPUTS
+    from accim.sim.pmv_mixed_mode import TIMESTEP_OUTPUTS as PMV_TIMESTEP_OUTPUTS
 
-    return output.upper().startswith(tuple(f'{name}_'.upper() for name in (*TIMESTEP_OUTPUTS, *RULE_OUTPUTS)))
+    return output.upper().startswith(tuple(f'{name}_'.upper() for name in (*TIMESTEP_OUTPUTS, *PMV_TIMESTEP_OUTPUTS)))
 
 
 def add_standard_outputs(model: AccimModel, frequencies: Iterable[str]) -> None:

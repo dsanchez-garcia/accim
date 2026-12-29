@@ -14,6 +14,7 @@ backend of the Python API of EnergyPlus and of the feedback of the EMS that foll
 """
 
 import math
+import re
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -21,16 +22,16 @@ from typing import Any, Dict, Iterator, List, Optional, Union
 
 import numpy as np
 
-from accim.sim.arguments import as_list, to_day_of_year
+from accim.sim.arguments import as_list, check_outdoor_limits, to_day_of_year
 from accim.sim.ems.auto_opening import AUTOMATIC_OPENING
 from accim.sim.ems.inputs import input_lines, input_programs, input_values
 from accim.sim.ems.programs import set_program_lines
 from accim.sim.ems.setast import has_setpoints
 from accim.sim.standards import COMFORT_STANDARDS, HOOK_COMFORT_STANDARDS
 
-__all__ = ['Combination', 'GenerationArguments', 'OutputIdfs', 'check_combinations', 'combinations',
-           'generates_output_idf', 'hook_setpoints_arguments', 'hook_zone_arguments_errors', 'output_name',
-           'set_combination', 'valid_values', 'zone_arguments_errors', 'zone_input_arguments']
+__all__ = ['Combination', 'GenerationArguments', 'OutputIdfs', 'check_combinations', 'check_name_suffix',
+           'combinations', 'generates_output_idf', 'hook_setpoints_arguments', 'hook_zone_arguments_errors',
+           'output_name', 'set_combination', 'valid_values', 'zone_arguments_errors', 'zone_input_arguments']
 
 Number = Union[int, float]
 #: The ventilation controls (``ventilation_control``) of mixed mode (HVACmode 2)
@@ -44,6 +45,27 @@ NO_VENTILATION = {'ventilation_control': 0, 'ventilation_setpoint_offset': 0, 'm
 _SET_OFFSET_COMFORT_MODES = {24: 2}
 #: The arguments of a zone that the hook of a comfort standard sets for all the zones of the model
 _HOOK_ZONE_ARGUMENTS = ('comfort_standard', 'category', 'comfort_mode')
+#: The characters that a file name cannot have, and '[', which separates the parts of the names of the output IDFs
+_NOT_IN_SUFFIX = re.compile(r'[\\/:*?"<>|\[]')
+
+
+def check_name_suffix(name_suffix: Any) -> str:
+    """The suffix of the names of the output IDFs, '' for None.
+
+    :raises ValueError: If it has a character that a file name cannot have, or '[' (since 2026-12-29). Windows writes a
+        file with ':' in its name inside another one, without an error, and
+        :class:`accim.data.postprocessing.main.Table` cannot read the results of a name with '['.
+    """
+    suffix = '' if name_suffix is None else str(name_suffix)
+    if _NOT_IN_SUFFIX.search(suffix):
+        raise ValueError('name_suffix: give it without \\ / : * ? " < > |, which a file name cannot have, nor [, which '
+                         f'separates the parts of the names of the output IDFs, not {suffix!r}.')
+    return suffix
+
+
+def _once(values: Any) -> List[Any]:
+    """The values of a list, once each: a repeated one would write the same output IDFs again."""
+    return list(dict.fromkeys(as_list(values)))
 
 
 @dataclass
@@ -115,18 +137,18 @@ class GenerationArguments:
     ems_slope: Optional[Number] = None
 
     def __post_init__(self):
-        self.comfort_standard = as_list(self.comfort_standard)
-        self.category = as_list(self.category)
-        self.comfort_mode = as_list(self.comfort_mode)
-        self.hvac_mode = as_list(self.hvac_mode)
-        self.ventilation_control = as_list(self.ventilation_control)
-        self.ventilation_setpoint_offset = [float(v) for v in as_list(self.ventilation_setpoint_offset)]
-        self.min_outdoor_temp_offset = [float(v) for v in as_list(self.min_outdoor_temp_offset)]
-        self.max_wind_speed = [float(v) for v in as_list(self.max_wind_speed)]
+        self.comfort_standard = _once(self.comfort_standard)
+        self.category = _once(self.category)
+        self.comfort_mode = _once(self.comfort_mode)
+        self.hvac_mode = _once(self.hvac_mode)
+        self.ventilation_control = _once(self.ventilation_control)
+        self.ventilation_setpoint_offset = _once([float(v) for v in as_list(self.ventilation_setpoint_offset)])
+        self.min_outdoor_temp_offset = _once([float(v) for v in as_list(self.min_outdoor_temp_offset)])
+        self.max_wind_speed = _once([float(v) for v in as_list(self.max_wind_speed)])
+        check_outdoor_limits(vars(self))
         self.cooling_season_start = to_day_of_year(self.cooling_season_start, 'cooling_season_start')
         self.cooling_season_end = to_day_of_year(self.cooling_season_end, 'cooling_season_end')
-        if self.name_suffix is None:
-            self.name_suffix = ''
+        self.name_suffix = check_name_suffix(self.name_suffix)
 
     @classmethod
     def air_conditioned(cls, **kwargs) -> 'GenerationArguments':
@@ -186,7 +208,8 @@ def _generates(comfort_standard: int, category: Number, comfort_mode: Number) ->
         standard = COMFORT_STANDARDS[comfort_standard]
         return category in standard.categories and comfort_mode in standard.comfort_modes
     if comfort_standard in (1, 4, 5, 22):
-        if comfort_standard in (1, 22) and category not in range(0, 4):
+        # Not category 0, which accim took until its version 1.1.0: no program has a branch for it, and EnergyPlus stops
+        if comfort_standard in (1, 22) and category not in (1, 2, 3):
             return False
         if comfort_standard in (4, 5) and category not in (1, 2):
             return False

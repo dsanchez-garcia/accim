@@ -1,4 +1,4 @@
-"""Golden master of the output IDFs of accim: 42 configurations of AddAccis, add_accis_to_idf, modify_accis,
+"""Golden master of the output IDFs of accim: 41 configurations of AddAccis, add_accis_to_idf, modify_accis,
 gen_outputs_df and the aPMV setpoints, compared object by object (in their order) with the outputs of accim 1.1.0
 (those of what came later, as comfort standard 24, ``b23`` and ``b24``, with the outputs of the day when it did).
 
@@ -67,13 +67,15 @@ def test_every_configuration_has_a_golden_file_and_every_golden_file_a_configura
 
 def test_the_configurations_that_accim_0_x_cannot_run_are_not_run_with_it():
     # accim 0.x has no comfort standard 24 (b23 and b24, 2026-12-10) nor ventilation control 4 (b30 and b31,
-    # 2026-12-28), so runner.py write --legacy skips them
+    # 2026-12-28, and s12, 2026-12-29), so runner.py write --legacy skips them
     def new(name):
         kwargs = configs.BATCH.get(name, {}).get('kwargs', {})
-        return 24 in kwargs.get('comfort_standard', []) or 4 in kwargs.get('ventilation_control', [])
+        calls = [kwargs for _, kwargs in configs.SINGLE.get(name, {}).get('calls', [])]
+        return (24 in kwargs.get('comfort_standard', []) or 4 in kwargs.get('ventilation_control', [])
+                or any(call.get('ventilation_control') == 4 for call in calls))
 
     assert configs.NOT_IN_LEGACY == ('b23_vrf_ac_sun2026', 'b24_vrf_mm_sun2026_arguments', 'b30_vrf_mm_auto_opening',
-                                     'b31_ex_mm_ptac_auto_opening')
+                                     'b31_ex_mm_ptac_auto_opening', 's12_apmv_auto_opening')
     assert [name for name in configs.NAMES if new(name)] == list(configs.NOT_IN_LEGACY)
     assert runner.names_to_write(None, legacy=False) == configs.NAMES
     assert runner.names_to_write(None, legacy=True) == [name for name in configs.NAMES

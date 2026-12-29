@@ -112,8 +112,8 @@ def test_the_modifiers_of_the_limiter_of_the_drift(tmp_path):
     assert {values['DriftMode'] for values in _inputs(idf).values()} == {0}
     assert dl.has_drift_limiter(idf)
     for modifier, value, message in ((param_accis.modify_DriftMode, 3, 'drift_mode must be 0'),
-                                     (param_accis.modify_MaxDriftRate, 0, 'max_drift_rate must be in'),
+                                     (param_accis.modify_MaxDriftRate, 0, 'max_drift_rate must be above 0'),
                                      (param_accis.modify_AlphaIndoor, 1.0, 'alpha_indoor must be in'),
-                                     (param_accis.modify_DeltaHeat, -1, 'delta_heat must be in')):
+                                     (param_accis.modify_DeltaHeat, -1, 'delta_heat must be 0 or more')):
         with pytest.raises(ValueError, match=message):
             modifier(idf, value)

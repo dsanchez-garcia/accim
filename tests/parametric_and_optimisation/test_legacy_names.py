@@ -33,7 +33,8 @@ PARAMETERS_WITHOUT_LEGACY_NAMES = {'expectancy_factor', 'clothing_insulation', '
                                    'hvac_off_with_windows_open',
                                    # The mixed mode of the setpoints based on the PMV (2026-12-24; parameters types
                                    # 'apmv setpoints' and 'epmv setpoints')
-                                   'pmv_mixed_mode', 'pmv_mixed_mode_control', 'pmv_ventilation_setpoint_offset',
+                                   'pmv_mixed_mode', 'pmv_mixed_mode_control', 'pmv_ventilation_control',
+                                   'pmv_ventilation_setpoint_offset',
                                    'pmv_min_outdoor_temp', 'pmv_max_wind_speed', 'pmv_opening_factor_max_temp_diff',
                                    'pmv_opening_factor_min_temp_diff', 'pmv_min_opening_factor',
                                    # The setpoints of the SET (parameters types 'set setpoints' and 'sun2026

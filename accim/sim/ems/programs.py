@@ -31,12 +31,13 @@ comfort standard add its code if the model does not have it (:func:`add_comfort_
 The lines of the programs are indented inside the blocks IF and WHILE (:func:`indent_lines`).
 """
 
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+import functools
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from accim.sim.ems import program_lines as pl
 from accim.sim.ems.inputs import INPUT_PROGRAM_PREFIX, RUN_PROGRAM_PREFIX, input_lines
-from accim.sim.ems.setast import (CUSTOM_COMFORT_STANDARD, master_program_lines, subprogram_comfort_standards,
-                                  subprograms)
+from accim.sim.ems.setast import (CUSTOM_COMFORT_STANDARD, HOOK_COMFORT_MODES, master_program_lines,
+                                  subprogram_comfort_standard, subprogram_comfort_standards, subprograms)
 from accim.sim.model import AccimModel
 
 __all__ = [
@@ -48,11 +49,16 @@ __all__ = [
     'add_program',
     'add_program_calling_managers',
     'add_programs',
+    'changes_of_the_code',
     'code_comfort_standards',
     'indent_lines',
     'indent_programs',
+    'programs_without_cooling',
     'set_comfort_standard_code',
     'set_program_lines',
+    'standards_with_other_setpoints',
+    'standards_with_other_ventilation_setpoint',
+    'standards_without_setpoints',
     'windows_by_zone',
     'zone_variables',
 ]
@@ -147,18 +153,19 @@ def set_comfort_standard_code(idf, comfort_standards: Optional[Iterable[int]] = 
     EnergyPlus stops.
 
     The model has the EMS code of the outdoor metric of the custom model (comfort standard 99) only if it has the code
-    of the custom model and a zone has an outdoor metric other than 'pmot' (``CustAST_metric``), or the code of JPN
-    Aqilah 2025, a zone of it and the values of the weather file of the simulation (``epw``, or those of the programs
-    of the model: :func:`accim.sim.ems.outdoor_metric.outdoor_metric_needed`); then the programs of the custom model
-    use its outdoor metric instead of PMOT, and those of JPN Aqilah 2025, with the values of a weather file, the running
-    mean of EN 16798-1 with α = 0.8 instead of RMOT (see
+    of the custom model and a zone has an outdoor metric other than 'pmot' (``CustAST_metric``), or a zone has a comfort
+    standard whose outdoor metric the EMS calculates (:data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`), or the
+    code of JPN Rijal or JPN Aqilah 2025, a zone of them and the values of the weather file of the simulation (``epw``,
+    or those of the programs of the model: :func:`accim.sim.ems.outdoor_metric.outdoor_metric_needed`); then the
+    programs of the custom model use its outdoor metric instead of PMOT, and those of JPN Rijal and JPN Aqilah 2025,
+    with the values of a weather file, the running mean of EN 16798-1 with α = 0.8 instead of RMOT (see
     :func:`accim.sim.ems.outdoor_metric.set_outdoor_metric_code`). Otherwise, the model has neither that code nor the
     inputs of the outdoor metric, as before accim 1.2.0. The models with the code of JPN Aqilah 2025 declare the EMS
     global variables of its static setpoints, StaticAHST and StaticACST (:mod:`accim.sim.ems.static_setpoints`).
 
-    :param epw: The weather file with which the outdoor metric of the custom model (and that of JPN Aqilah 2025)
-        begins (see :func:`accim.sim.ems.outdoor_metric.set_outdoor_metric_code`); None to begin with the running mean
-        of ASHRAE 55 of EnergyPlus, or to keep the programs of the outdoor metric of the model.
+    :param epw: The weather file with which the outdoor metric of the custom model (and those of the comfort standards
+        that have one) begins (see :func:`accim.sim.ems.outdoor_metric.set_outdoor_metric_code`); None to begin with the
+        running mean of ASHRAE 55 of EnergyPlus, or to keep the programs of the outdoor metric of the model.
     """
     from accim.sim.ems.inputs import input_programs
     from accim.sim.ems.outdoor_metric import (begins_with_weather_file, outdoor_metric_needed, set_outdoor_metric_code,
@@ -168,13 +175,28 @@ def set_comfort_standard_code(idf, comfort_standards: Optional[Iterable[int]] = 
     if comfort_standards is not None:
         # The models can have them as numbers with decimals (set ComfStand = 1.0)
         comfort_standards = {int(n) for n in comfort_standards}
+    programs = idf.idfobjects['EnergyManagementSystem:Program']
+    master = idf.getobject('EnergyManagementSystem:Program', 'SetAST_Master')
+    removed = []
+    if master is not None:
+        # The subprograms are written again below. They go before the outdoor metric, whose functions tell by them the
+        # models with the code of an earlier version (accim.sim.ems.outdoor_metric.standards_of_earlier_versions)
+        for program in [p for p in programs if p.Name.upper().startswith('SETAST_CS')]:
+            removed.append((program.Name, get_program_lines(program)))
+            idf.removeidfobject(program)
     # The objects of the outdoor metric first, so that the subprograms are the last programs of the model whatever
     # the output IDF is
     outdoor_metric = False
     if input_programs(idf):
-        outdoor_metric = outdoor_metric_needed(idf, comfort_standards, epw)
-        set_outdoor_metric_code(idf, outdoor_metric, epw)
-    # The chains as accim writes them (JPN Aqilah 2025 with RMOT), until the end
+        try:
+            outdoor_metric = outdoor_metric_needed(idf, comfort_standards, epw)
+            set_outdoor_metric_code(idf, outdoor_metric, epw)
+        except Exception:
+            # A weather file that cannot be used, a model without RunPeriod...: the model keeps its setpoints
+            for name, lines in removed:
+                add_program(idf, name, lines)
+            raise
+    # The chains as accim writes them (JPN Rijal and JPN Aqilah 2025 with RMOT), until the end
     set_weather_file_lines(idf, False)
 
     def lines_for(lines) -> List[str]:
@@ -182,7 +204,6 @@ def set_comfort_standard_code(idf, comfort_standards: Optional[Iterable[int]] = 
             return list(lines)
         return pl.for_comfort_standards(lines, comfort_standards) or ['return']
 
-    programs = idf.idfobjects['EnergyManagementSystem:Program']
     for name, lines_of in _COMFORT_STANDARD_PROGRAMS.items():
         program = idf.getobject('EnergyManagementSystem:Program', name)
         if program is not None:
@@ -194,23 +215,22 @@ def set_comfort_standard_code(idf, comfort_standards: Optional[Iterable[int]] = 
             zone = program.Name[len(_COUNT_HOURS_PREFIX):]
             set_program_lines(program, lines_for(pl.format_lines(count_hours, zone=zone)))
     _set_vst_registered_branches(idf, outdoor_metric, comfort_standards)
-    master = idf.getobject('EnergyManagementSystem:Program', 'SetAST_Master')
     if master is not None:
         set_program_lines(master, master_program_lines(comfort_standards))
-        for program in [p for p in programs if p.Name.upper().startswith('SETAST_CS')]:
-            idf.removeidfobject(program)
         for name, lines in subprograms(comfort_standards, outdoor_metric).items():
             add_program(idf, name, lines)
     # The static setpoints of JPN Aqilah 2025, and those of INT Sun2026 SET, are inputs of their zones
     # (accim.sim.ems.static_setpoints)
     set_static_setpoint_variables(idf)
-    # With the values of a weather file, the code of JPN Aqilah 2025 reads its outdoor metric (finding B4-1 of 1.2.0)
+    # With the values of a weather file, the code of JPN Rijal and JPN Aqilah 2025 reads its outdoor metric (finding
+    # B4-1 of 1.2.0)
     set_weather_file_lines(idf, outdoor_metric and begins_with_weather_file(idf))
 
 
 def _set_vst_registered_branches(idf, outdoor_metric: bool, comfort_standards: Optional[Set[int]]) -> None:
     """Write the program SetVST of a model in mixed mode with the branches of the registered comfort standards
-    (:mod:`accim.sim.standards`) of the model only (of all of them with None), if its lines are those of accim."""
+    (:mod:`accim.sim.standards`) of the model only (of all of them with None), if its lines are those of accim (of this
+    version, or of 1.0 and 1.1: its ventilation setpoint goes with the code of the comfort standards)."""
     program = idf.getobject('EnergyManagementSystem:Program', 'SetVST')
     if program is None:
         return
@@ -219,7 +239,8 @@ def _set_vst_registered_branches(idf, outdoor_metric: bool, comfort_standards: O
     automatic = pl.VST_AT_THE_CENTRE_AUTOMATIC in lines
     present = pl.registered_standards_in(lines)
     if pl.with_automatic_opening(lines, False) not in (list(pl.set_vst_lines(False, present)),
-                                                       list(pl.set_vst_lines(True, present))):
+                                                       list(pl.set_vst_lines(True, present)),
+                                                       list(pl.SET_VST_OF_EARLIER_VERSIONS)):
         return
     target = pl.with_automatic_opening(pl.set_vst_lines(outdoor_metric, comfort_standards), automatic)
     if target != lines:
@@ -229,11 +250,158 @@ def _set_vst_registered_branches(idf, outdoor_metric: bool, comfort_standards: O
 def add_comfort_standard_code(idf, comfort_standards: Iterable[int], epw=None) -> None:
     """Add to the EMS programs of ACCIS of a model the code of some comfort standards, if it does not have it (the
     output IDFs of :class:`accim.sim.accis.AddAccis` only have that of the comfort standards of their zones), and keep
-    that of the others (see :func:`set_comfort_standard_code`, which takes ``epw``)."""
+    that of the others (see :func:`set_comfort_standard_code`, which takes ``epw``). A comfort standard whose code does
+    not set the setpoints of a zone with it (:func:`standards_without_setpoints`) is one without code."""
     with_code = subprogram_comfort_standards(idf)
     wanted = {int(n) for n in comfort_standards}
-    if not wanted <= with_code:
+    if not wanted <= with_code - standards_without_setpoints(idf):
         set_comfort_standard_code(idf, with_code | wanted, epw)
+
+
+def standards_without_setpoints(idf, inputs: Optional[Iterable[Mapping[str, Any]]] = None) -> Set[int]:
+    """The comfort standards of the zones of a model whose EMS code, in the model, does not set the setpoints of the
+    category and the comfort mode of a zone, with which EnergyPlus stops, and that of this version does. So it is in the
+    models of accim 1.0 and 1.1 with those that accim 1.2.0 added: the comfort mode 0 of IND Dhaka (11), and the
+    category 85 of IND IMAC C (7 and 8) in comfort mode 2.
+
+    :param inputs: The inputs of the zones (``ComfStand``, ``CAT``, ``ComfMod``...; those of the programs
+        SetInputData_<zone> by default).
+    """
+    from accim.sim.ems.inputs import input_programs, read_inputs
+
+    if inputs is None:
+        inputs = [read_inputs(program) for program in input_programs(idf).values()]
+    code: Dict[int, List[Tuple[str, Tuple[str, ...]]]] = {}
+    for program in idf.idfobjects['EnergyManagementSystem:Program']:
+        number = subprogram_comfort_standard(program.Name)
+        if number is not None:
+            code.setdefault(number, []).append((program.Name, tuple(get_program_lines(program))))
+    found = set()
+    for own in inputs:
+        number = int(own['ComfStand'])
+        numbers_of_zone = tuple((name, own[name]) for name in ('ComfStand', 'CAT', 'ComfMod')
+                                if isinstance(own.get(name), (int, float)))
+        if (number in code and not _set_setpoints(tuple(code[number]), numbers_of_zone)
+                and _set_setpoints(tuple((name, tuple(lines)) for name, lines in subprograms({number}).items()),
+                                   numbers_of_zone)):
+            found.add(number)
+    return found
+
+
+@functools.lru_cache(maxsize=None)
+def _set_setpoints(code: Tuple[Tuple[str, Tuple[str, ...]], ...], inputs: Tuple[Tuple[str, float], ...]) -> bool:
+    """True if the subprograms of a comfort standard (their names and lines) set the setpoints with the category and the
+    comfort mode of a zone: they run with the Erl interpreter of accim, with the mean outdoor temperature below, within
+    and above the limits, in and out of the cooling season, and with any value of the other variables."""
+    from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
+
+    programs = {name: list(lines) for name, lines in code}
+    setpoints = ('ACST', 'AHST')
+    names = {name.upper() for name in set().union(*variables_in_programs(programs).values())}.union(setpoints)
+    erl = ErlProgramSet(programs, global_variables=names)
+    erl.strict = False
+    for outdoor in (-100, 15, 100):
+        for cooling_season in (0, 1):
+            for name in names:
+                erl.set(name, 15)
+            for name in {'RMOT', 'PMOT', pl.OUTDOOR_METRIC_VARIABLE.upper()} & names:
+                erl.set(name, outdoor)
+            for name, value in (*inputs, ('CoolingSeason', cooling_season), *((name, None) for name in setpoints)):
+                erl.set(name, value)
+            for name in programs:
+                erl.run(name)
+            if any(erl.get(name) is None for name in setpoints):
+                return False
+    return True
+
+
+def standards_with_other_setpoints(idf, comfort_modes: Mapping[int, Iterable[float]]) -> Set[int]:
+    """The comfort standards whose EMS code in a model is not that of this version of accim, among the built-in ones of
+    ``comfort_modes``, which has the comfort modes that matter of each one: the lines of the setpoints of those comfort
+    modes, its applicability limits or the offsets of its categories are others. So it is in the models of accim 1.0
+    and 1.1, whose code :func:`accim.sim.accis.modify_accis` keeps until :func:`add_comfort_standard_code` writes it
+    again.
+
+    The custom model, the comfort standards of a hook and those defined by their data are never among them: their lines
+    depend on other arguments of the model.
+    """
+    from accim.sim.ems.standard_lines import WEATHER_FILE_METRICS
+
+    def code(programs: Mapping[str, List[str]], number: int, comfort_mode: float) -> List[str]:
+        lines = []
+        for name in ('SetAppLimits', 'ApplyCAT'):
+            chain = programs.get(name.upper(), ['return'])
+            lines += [] if chain == ['return'] else pl.for_comfort_standards(chain, {number})
+        for name, subprogram in programs.items():
+            if subprogram_comfort_standard(name) == number:
+                lines += pl.for_comfort_mode(subprogram, comfort_mode)
+        if number in WEATHER_FILE_METRICS:
+            # They read RMOT, or the same mean calculated by the EMS, with the weather file
+            lines = [line.replace(pl.OUTDOOR_METRIC_VARIABLE, 'RMOT') for line in lines]
+        return lines
+
+    of_model = {program.Name.upper(): get_program_lines(program)
+                for program in idf.idfobjects['EnergyManagementSystem:Program']}
+    found = set()
+    for number in sorted(int(number) for number in comfort_modes):
+        if number >= CUSTOM_COMFORT_STANDARD or number in HOOK_COMFORT_MODES:
+            continue
+        of_this_version = {'SETAPPLIMITS': list(pl.set_app_limits_lines()), 'APPLYCAT': list(pl.apply_cat_lines()),
+                           **subprograms({number})}
+        for comfort_mode in comfort_modes[number]:
+            try:
+                same = code(of_model, number, comfort_mode) == code(of_this_version, number, comfort_mode)
+            except ValueError:
+                same = False  # Programs that the user has changed
+            if not same:
+                found.add(number)
+    return found
+
+
+def standards_with_other_ventilation_setpoint(idf, comfort_modes: Mapping[int, Iterable[float]]) -> Set[int]:
+    """The comfort standards of ``comfort_modes`` (the comfort modes that matter of each one) whose ventilation setpoint
+    of mixed mode, in a model with the program SetVST of accim 1.0 and 1.1, is not that of this version with the
+    ventilation controls that take the comfort temperature or the middle of the setpoints (0 and 2): the static
+    setpoints (comfort mode 0) and CHN GBT50785 and CYM (4 to 6) have the middle of both, and other comfort standards
+    compare another outdoor temperature with their limits. SetVST is written again with the code of the comfort
+    standards (:func:`set_comfort_standard_code`). The custom model and those of the registry are never among them."""
+    program = idf.getobject('EnergyManagementSystem:Program', 'SetVST')
+    if program is None or get_program_lines(program) != list(pl.SET_VST_OF_EARLIER_VERSIONS):
+        return set()
+    found = set()
+    for number in {int(number) for number in comfort_modes if int(number) < CUSTOM_COMFORT_STANDARD}:
+        of_this_version = pl.set_vst_lines(True, {number})
+        if any(pl.ventilation_setpoint_lines(pl.SET_VST_OF_EARLIER_VERSIONS, number, mode)
+               != pl.ventilation_setpoint_lines(of_this_version, number, mode) for mode in comfort_modes[number]):
+            found.add(number)
+    return found
+
+
+def changes_of_the_code(idf, comfort_modes: Mapping[int, Iterable[float]],
+                        ventilated: Mapping[int, Iterable[float]]) -> str:
+    """What changes in the setpoints of the zones of a model of an earlier version of accim when the code of its comfort
+    standards is written again with this one, for the warnings ('' if nothing).
+
+    :param comfort_modes: The comfort modes that matter of each comfort standard.
+    :param ventilated: Those of the zones in mixed mode with the ventilation controls 0 and 2.
+    """
+    from accim.sim.standards import COMFORT_STANDARDS
+
+    def names(numbers: Iterable[int]) -> str:
+        return ', '.join(f'{COMFORT_STANDARDS[number].label} ({number})' for number in sorted(numbers))
+
+    text = ''
+    setpoints = standards_with_other_setpoints(idf, comfort_modes)
+    if setpoints:
+        text += (f' That of {names(setpoints)} is not the same (its mean outdoor temperature, its applicability limits '
+                 f'or its static setpoints: section 9.5 of the migration guide), so the setpoints of the other zones '
+                 f'with it can change.')
+    ventilation = standards_with_other_ventilation_setpoint(idf, ventilated)
+    if ventilation:
+        text += (f' The ventilation setpoint of the zones of {names(ventilation)} is not the same either: with the '
+                 f'static setpoints, it is now the middle of both, and no longer the comfort temperature (or another '
+                 f'mean outdoor temperature decides it), so their windows can open at other hours.')
+    return text
 
 
 def code_comfort_standards(idf) -> Optional[Set[int]]:
@@ -278,6 +446,41 @@ def zone_windows(idf, zone: str) -> List[str]:
     return [line[len(start):] for line in get_program_lines(run_program) if line.lower().startswith(start)]
 
 
+def programs_without_cooling(idf, zone: str) -> bool:
+    """True if the programs of mixed mode of a zone (by its name in the EMS objects) are those of the zones that their
+    existing HVAC systems cannot cool (:func:`accim.sim.hvac.existing.zones_without_cooling`): ApplyAST_<zone> only
+    asks whether they heat (:data:`accim.sim.ems.program_lines.HEATING_OFF_FROM_LOAD`).
+
+    It is where the rest of the ACCIS looks: the programs of ``mixed_mode_control`` and of the automatic opening, which
+    can be written later, and check 2 of :func:`accim.utils.verification.verify_accim_simulation`. The models that
+    accim made before it had these programs have those of the other zones, and stay as they are."""
+    program = idf.getobject('EnergyManagementSystem:Program', f'ApplyAST_{zone}')
+    start = pl.format_lines(pl.HEATING_OFF_FROM_LOAD, zone=zone)
+    return program is not None and get_program_lines(program)[:len(start)] == start
+
+
+def _existing_hvac_programs(model: AccimModel) -> Dict[str, Dict[str, List[List[str]]]]:
+    """The programs ApplyAST_<zone> and SetWindowOperation_<window> of each zone (its name in capitals) of a model in
+    mixed mode with its existing HVAC systems ('ex_mm'), by their names: the lines of each one, and those that it would
+    have if the equipment of the zone, which can or cannot cool it
+    (:func:`accim.sim.hvac.existing.zones_without_cooling`), were of the other kind."""
+    from accim.sim.hvac.existing import zones_without_cooling
+
+    programs: Dict[str, Dict[str, List[List[str]]]] = {}
+    for zone, name in zip(model.ems_zones, model.ems_names):
+        programs.setdefault(zone.upper(), {})[f'ApplyAST_{name}'] = [pl.format_lines(lines, zone=name) for lines in (
+            pl.APPLY_AST_MIXED_MODE_EXISTING_HVAC, pl.APPLY_AST_MIXED_MODE_WITHOUT_COOLING)]
+    for zone, name in zip(model.window_zones, model.windows):
+        programs.setdefault(zone.upper(), {})[f'SetWindowOperation_{name}'] = [
+            pl.format_lines(lines, window=name) for lines in (
+                pl.SET_WINDOW_OPERATION_EXISTING_HVAC, pl.SET_WINDOW_OPERATION_WITHOUT_COOLING)]
+    idf = getattr(model, 'idf', None)
+    for zone in zones_without_cooling(idf, programs) if idf is not None else ():
+        for kinds in programs[zone].values():
+            kinds.reverse()
+    return programs
+
+
 def _run_program_lines(zone: str, windows: List[str], mixed_mode: bool) -> List[str]:
     """Lines of RunACCIS_<zone>, which runs the ACCIS of a zone."""
     lines = [f'run {INPUT_PROGRAM_PREFIX}{zone}']
@@ -320,16 +523,20 @@ def accis_programs(model: AccimModel) -> List[Tuple[str, List[str]]]:
     programs += [(f'{INPUT_PROGRAM_PREFIX}{z}', input_lines(mixed_mode=mixed_mode)) for z in zones]
     windows: Dict[Optional[str], List[str]] = {}
     if mixed_mode:
-        # The existing HVAC systems (ex_mm) are off when the thermostat of the zone asks for no load; the VRF
-        # systems of accim (vrf_mm), when their coils are off
-        existing_hvac = getattr(model, 'script_type', None) == 'ex_mm'
-        apply_ast = pl.APPLY_AST_MIXED_MODE_EXISTING_HVAC if existing_hvac else pl.APPLY_AST_MIXED_MODE
-        window_operation = pl.SET_WINDOW_OPERATION_EXISTING_HVAC if existing_hvac else pl.SET_WINDOW_OPERATION
+        # The existing HVAC systems (ex_mm) are off when the thermostat of the zone asks for no load (for heating, if
+        # they cannot cool it); the VRF systems of accim (vrf_mm), when their coils are off
+        if getattr(model, 'script_type', None) == 'ex_mm':
+            operation = {name: lines for own in _existing_hvac_programs(model).values()
+                         for name, (lines, _) in own.items()}
+        else:
+            operation = {f'ApplyAST_{z}': pl.format_lines(pl.APPLY_AST_MIXED_MODE, zone=z) for z in zones}
+            operation.update((f'SetWindowOperation_{w}', pl.format_lines(pl.SET_WINDOW_OPERATION, window=w))
+                             for w in model.windows)
         programs += [('SetVST', list(pl.set_vst_lines()))]
-        programs += [(f'ApplyAST_{z}', pl.format_lines(apply_ast, zone=z)) for z in zones]
+        programs += [(f'ApplyAST_{z}', operation[f'ApplyAST_{z}']) for z in zones]
         for w in model.windows:
             programs += [(f'SetMyVOF_{w}', pl.format_lines(pl.SET_MY_VOF, window=w)),
-                         (f'SetWindowOperation_{w}', pl.format_lines(window_operation, window=w))]
+                         (f'SetWindowOperation_{w}', operation[f'SetWindowOperation_{w}'])]
         windows = windows_by_zone(model)
     else:
         programs += [(f'ApplyAST_{z}', pl.format_lines(pl.APPLY_AST_AIR_CONDITIONED, zone=z)) for z in zones]
@@ -338,7 +545,8 @@ def accis_programs(model: AccimModel) -> List[Tuple[str, List[str]]]:
 
 
 def add_programs(model: AccimModel) -> None:
-    """Add the EMS programs of ACCIS that the model does not have yet."""
+    """Add the EMS programs of ACCIS that the model does not have yet. Those that it has are not written again, but for
+    what its existing HVAC systems changed (:func:`_follow_equipment`)."""
     idf = model.idf
     # SetAST, its master program and subprograms are added together
     master_existed = idf.getobject('EnergyManagementSystem:Program', 'SetAST_Master') is not None
@@ -349,6 +557,38 @@ def add_programs(model: AccimModel) -> None:
             continue
         add_program(idf, name, lines)
         model.log(f'Added - {name} Program')
+    if model.script_type == 'ex_mm':
+        _follow_equipment(model)
+
+
+def _follow_equipment(model: AccimModel) -> None:
+    """Give the zones of a model that already had the ACCIS, in mixed mode with its existing HVAC systems, the programs
+    of the equipment that they have now, if it was of the other kind when they were written
+    (:func:`_existing_hvac_programs`): a zone with electric radiators is cooled since it has a backup ideal loads air
+    system (``existing_hvac_ideal_loads_backup``), and its windows would stay open above its cooling setpoint. Also
+    those of its options that have the same conditions. A zone keeps its programs if one of them is not of accim.
+    """
+    from accim.sim.ems.custom_regimes import custom_regimes_of, set_zone_custom_regimes, uses_hvac_conditions
+    from accim.sim.ems.mixed_mode_control import has_control_code, set_mixed_mode_control_code
+
+    idf = model.idf
+    changed = False
+    for own in _existing_hvac_programs(model).values():
+        programs = {name: idf.getobject('EnergyManagementSystem:Program', name) for name in own}
+        present = {name: get_program_lines(program) for name, program in programs.items()}
+        if all(present[name] in kinds for name, kinds in own.items()):
+            for name, (lines, _) in own.items():
+                if present[name] != lines:
+                    set_program_lines(programs[name], lines)
+                    changed = True
+                    model.log(f'Modified - {name} Program, for the equipment that its zone has now')
+    if not changed:
+        return
+    if has_control_code(idf):
+        set_mixed_mode_control_code(idf)
+    for zone, regimes in custom_regimes_of(idf).items():
+        if uses_hvac_conditions(regimes):
+            set_zone_custom_regimes(idf, zone, regimes)
 
 
 def _priority(name: str) -> int:

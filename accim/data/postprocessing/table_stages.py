@@ -18,7 +18,8 @@ from accim.data.postprocessing import indoor_adaptation, optional_output_columns
 from accim.sim.hvac.thermostats import is_idle_thermostat
 
 
-# The outputs that Table averages over time, and over the occupant instances of a zone; it adds up the others
+# The outputs that Table averages over time, and over the occupant instances of a zone, by their names; the others, by
+# their units (simulation_csv.is_averaged)
 _AVERAGED_OUTPUTS = [
     'Environment:Site Outdoor Air Drybulb Temperature',
     'Environment:Site Wind Speed',
@@ -30,6 +31,14 @@ _AVERAGED_OUTPUTS = [
     'EMS:Adaptive Heating Setpoint Temperature_No Tolerance',
     'EMS:Ventilation Setpoint Temperature',
     'EMS:Minimum Outdoor Temperature for ventilation',
+    # The other outputs of the EMS of accim without units (those of pmv_index_columns and optional_output_columns are
+    # added below): nothing in the CSV file says that they are not amounts
+    'EMS:People Occupant Count_',
+    'EMS:Multiplier for Ventilation Opening Factor',
+    'EMS:Automatic Opening Factor_',
+    'EMS:Window Decision_',
+    'EMS:HookPMV_',
+    'EMS:z_test_',
     # 'Zone Thermostat Operative Temperature',
     # 'Zone Operative Temperature',
     'Zone Operative Temperature',
@@ -194,7 +203,7 @@ def _occupied_zones(building, columns: list, spacelists: bool):
 def _rename_and_merge_columns(df, renamed: dict):
     """
     Rename the columns of df, and merge those that get the same name: their mean for the outputs that Table
-    averages, and their sum for the others.
+    averages over time (:func:`simulation_csv.is_averaged`) but the number of occupants, and their sum for the others.
     """
     import pandas as pd
 
@@ -202,7 +211,7 @@ def _rename_and_merge_columns(df, renamed: dict):
     for name in df.columns[df.columns.duplicated()].unique():
         position = list(df.columns).index(name)
         same = df.loc[:, df.columns == name].apply(pd.to_numeric, errors='coerce')
-        if any(output.upper() in name.upper() for output in _averaged_outputs()):
+        if simulation_csv.is_averaged(name, _averaged_outputs()) and 'OCCUPANT COUNT' not in name.upper():
             merged = same.mean(axis=1)
         else:
             merged = same.sum(axis=1, min_count=1)

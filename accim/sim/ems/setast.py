@@ -31,6 +31,7 @@ __all__ = [
     'get_setpoint_lines',
     'has_setpoints',
     'master_program_lines',
+    'subprogram_comfort_standard',
     'subprogram_comfort_standards',
     'subprogram_name',
     'subprograms',
@@ -229,7 +230,14 @@ def subprogram_name(comfort_standard: int, comfort_mode: Number) -> str:
     return f'SetAST_CS{comfort_standard}_{chunk}'
 
 
+def subprogram_comfort_standard(name: str) -> Optional[int]:
+    """The comfort standard of a subprogram ``SetAST_CS<ComfStand>_<chunk>``, or None for the other programs."""
+    match = _SUBPROGRAM_NAME.match(str(name))
+    return int(match.group(1)) if match else None
+
+
 def subprogram_comfort_standards(idf) -> Set[int]:
     """The comfort standards whose subprograms ``SetAST_CS<ComfStand>_<chunk>`` a model has."""
-    names = (program.Name for program in idf.idfobjects['EnergyManagementSystem:Program'])
-    return {int(match.group(1)) for name in names if (match := _SUBPROGRAM_NAME.match(name))}
+    numbers = (subprogram_comfort_standard(program.Name)
+               for program in idf.idfobjects['EnergyManagementSystem:Program'])
+    return {number for number in numbers if number is not None}

@@ -101,7 +101,8 @@ def test_the_program_of_the_outdoor_metric_calculates_those_of_the_regimes():
     # has 'pmot'), and says what they are
     code = get_setpoint_ems_code(99, 80, 3, custom_regimes=[_regime(WARM, 'rmot_7day')], **SCALAR)
     assert 'SetOutdoorMetric_<zone>' in code and 'set ToutRegime_1_<zone> = (Tday_1+0.8*Tday_2' in code
-    assert 'Tout_metric to ToutRegime_<regime>_<zone>, which\n! SetOutdoorMetric_<zone> calculates.' in code
+    text = ' '.join(line.lstrip('! ') for line in code.splitlines())
+    assert 'Tout_metric to ToutRegime_<regime>_<zone>, which SetOutdoorMetric_<zone> calculates.' in text
     with pytest.raises(ValueError, match="'monthly_mean' needs the weather file of the simulations"):
         get_setpoint_ems_programs(99, 80, 3, custom_regimes=[_regime(WARM, 'monthly_mean')], **SCALAR)
 

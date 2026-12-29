@@ -8,8 +8,10 @@ decided by the author on 2026-12-27, ``notes/decisions.md``). They act in HVAC m
 'ex_mm':
 
 - ``'default'``: the programs that accim always had. The windows of a zone open only if its HVAC system neither heated
-  nor cooled in the previous timestep, so they stay closed while its coil holds the zone at its cooling setpoint. The
-  option ``hvac_off_with_windows_open`` (:mod:`accim.sim.ems.hvac_off`) is of this mode.
+  nor cooled in the previous timestep, so they stay closed while its coil holds the zone at its cooling setpoint. In
+  a zone that its existing HVAC system cannot cool (:func:`accim.sim.hvac.existing.zones_without_cooling`), only the
+  heating counts, and the windows open above the cooling setpoint too. The option ``hvac_off_with_windows_open``
+  (:mod:`accim.sim.ems.hvac_off`) is of this mode.
 - ``'rule'``: in every timestep the temperatures of the zone and of the outdoor air are compared to know whether the
   zone would stay within its setpoints with the windows open (:mod:`accim.sim.ems.window_rule`). It has no parameters,
   and the HVAC system of a zone neither heats nor cools while its windows are open, always: it is not an option there.

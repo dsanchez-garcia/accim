@@ -77,6 +77,7 @@ def test_invalid_arguments_are_rejected_before_reading_the_idfs(monkeypatch, arg
     (dict(custom_slope=[0.3]), r'custom_slope must be a number, not \[0\.3\]\.'),
     (dict(setpoint_accuracy='high'), "setpoint_accuracy must be a number, not 'high'"),
     (dict(setpoint_accuracy=0), 'setpoint_accuracy must be a number greater than 0, not 0'),
+    (dict(setpoint_accuracy=1e8), r'setpoint_accuracy must be 10000000 at most, not 100000000\.0: the EMS rounds'),
     (dict(setpoint_tolerance_start=None), 'setpoint_tolerance_start must be a number, not None'),
     (dict(custom_intercept=np.array([17.8])), r'custom_intercept must be a number, not array\(\[17\.8\]\)'),
     (dict(min_opening_factor=1.5), r'min_opening_factor must be between 0 and 1, not 1\.5'),
@@ -106,7 +107,7 @@ def test_the_numbers_of_the_ems_programs_are_checked_before_reading_the_idfs(mon
     dict(script_type='vrf_mm', min_opening_factor='0.25', custom_slope=np.float64(0.3), setpoint_accuracy=np.int64(2),
          custom_intercept=Decimal('17.8'), custom_cooling_offset=np.array(3.5), vrf_eer='3', **GENERATION_ARGS),
     dict(script_type='vrf_mm', min_opening_factor=0, opening_factor_min_temp_diff=0, opening_factor_max_temp_diff=1,
-         **GENERATION_ARGS),
+         setpoint_accuracy=10000000, **GENERATION_ARGS),
     # The prompts ask for all the arguments of the output IDFs if one of those that they need is missing
     dict(script_type='vrf_mm', min_opening_factor=None, setpoint_accuracy=None,
          **{**GENERATION_ARGS, 'ventilation_control': None}),

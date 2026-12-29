@@ -32,6 +32,13 @@ so). When they open is what ``mixed_mode_control`` says, as in the ACCIS (:mod:`
 - the outdoor air is cooler than the zone (its operative temperature) and warmer than ``min_outdoor_temp``, and the
   wind speed is not above ``max_wind_speed``.
 
+In a zone that nothing cools (its HVAC system, not one of accim, only heats, or there is none:
+:func:`accim.sim.hvac.existing.zones_without_cooling`), only the heating counts as the HVAC system on, and the index can
+be above its cooling setpoint too; and 'rule' does not ask whether the zone would stay below that setpoint. As in the
+ACCIS, since 2026-12-29. Such a zone can be very far above its setpoints (up to 55 °C in a year of the sample model with
+electric radiators in Seville), so its program also reads the aPMV beyond its scale (:func:`_beyond_the_scale_lines`)
+and takes the heating setpoint of the rule from the thermostat (:func:`_low_temperature_lines`).
+
 **With 'rule'** (since 2026-12-28, asked by the author), they are open if the rule of the ACCIS
 (:func:`accim.sim.ems.window_rule.rule_lines`) expects that the zone stays within its setpoints with them, also when its
 coil was cooling. The rule compares temperatures, and the setpoints here are on the scale of the index, so in every
@@ -50,9 +57,33 @@ narrow band the rule expects that the open windows would take the zone out of it
 setpoint beyond the minimum or the maximum dry-bulb temperature of the thermostat (12.8 and 40 °C in the VRF systems of
 accim) is that limit for the thermostat and for the rule.
 
-The windows open by the opening factor of the ACCIS with ventilation controls 2 and 3: 1 while the outdoor air is less
-than ``opening_factor_min_temp_diff`` cooler than the zone, ``min_opening_factor`` from
-``opening_factor_max_temp_diff``, and between them in a line (``min_opening_factor=1`` opens them fully in every case).
+How much they open is what ``ventilation_control`` says, with two of the codes of the ACCIS. **With 2** (the default),
+by the opening factor of its ventilation controls 2 and 3: 1 while the outdoor air is less than
+``opening_factor_min_temp_diff`` cooler than the zone, ``min_opening_factor`` from ``opening_factor_max_temp_diff``, and
+between them in a line (``min_opening_factor=1`` opens them fully in every case).
+
+**With 4** (since 2026-12-29), by the automatic opening of the ACCIS (:mod:`accim.sim.ems.auto_opening`): in every
+timestep, what holds the zone at its ventilation setpoint, from the heat balance of its air. The lines are those of the
+ACCIS (:func:`accim.sim.ems.auto_opening.opening_lines`), and the ventilation setpoint, the operative temperature to
+which the program turns that of the index, as for 'rule'. If the growth of the index is not exactly that one, the zone
+gets there faster or slower, but to the same place: the temperature is that of the zone where its index is at the
+setpoint. The mode says when, with other conditions than those of above:
+
+- 'default': the windows open if the zone needs an opening to be held at its ventilation setpoint (of 0.3 % or more),
+  and stay open while it needs one of 0.1 % or more, also at that setpoint; the index has to be below the cooling
+  setpoint, and the HVAC system off, as with 2.
+- 'rule': those of the ACCIS with this opening (:func:`accim.sim.ems.window_rule.automatic_rule_lines`), which expects
+  how warm the zone would be with it. One of them is not that of the ACCIS: with the windows open, the zone has to be
+  below its cooling setpoint too, but not in the first half an hour (:data:`JUST_OPEN`; a timestep, if it is longer). In
+  its first timestep an opening counts on the largest flow of air of late, so the windows open about a third of what
+  the zone needs, and it takes two or three timesteps to get to its ventilation setpoint; and a zone that its coil keeps
+  at the cooling setpoint is about 1 K above the ventilation one, since these setpoints are close to each other, so it
+  goes above the first one meanwhile. With the condition of the ACCIS the windows closed then, the coil worked for a
+  timestep, and they opened again: in a year of the sample model in Seville (-0.5 and 0.5), 363 and 365 of the 591 and
+  601 openings of its two zones lasted one timestep; now, 22 and 23 of 284 and 287. With 10 minutes there were 315 and
+  323 openings, and in two weeks of April with -0.2 and 0.2, 86 and 97 instead of 17 and 21. Without a limit, a zone
+  whose windows give less than what is expected of them would stay above its cooling setpoint.
+
 In every timestep in which the windows of a zone have an opening, its thermostat has no setpoints, so its HVAC system
 neither heats nor cools: the schedules of its PMV setpoints have -100 and 100, those of a zone without occupants, and
 the EMS also sets its air temperature setpoints to -100 and 100 °C (the actuators ``Zone Comfort Control``, which are
@@ -66,9 +97,10 @@ The inputs are lines of the program ``set_zone_input_data_<zone>`` of each zone 
 (:func:`set_mixed_mode_inputs`). :func:`set_mixed_mode_code` writes the programs of the zones from them.
 
 The outputs of each zone are those of its program (:func:`zone_outputs`: the hours with its windows open, its
-ventilation setpoint, the opening factor and what the EMS read and, with 'rule', what the rule decided, the setpoints as
-operative temperatures and the growth of the index), the opening factors of its windows and the air changes of its
-ventilation, and, at timestep frequency only, the air temperature setpoints that its thermostat follows
+ventilation setpoint, the opening factor and what the EMS read; with 'rule', what the rule decided; with the automatic
+opening, the opening that the zone needs and the two heats that it is the quotient of; and with either of them, the
+setpoints as operative temperatures and the growth of the index), the opening factors of its windows and the air changes
+of its ventilation, and, at timestep frequency only, the air temperature setpoints that its thermostat follows
 (:data:`THERMOSTAT_OUTPUTS`). Check 2 of :func:`accim.utils.verification.verify_accim_simulation` follows both modes
 with them, and checks that the thermostat has no setpoints while the windows have an opening, that it has them back
 afterwards, and that nothing heats nor cools the zone meanwhile.
@@ -84,6 +116,7 @@ From 2026-12-24 to 2026-12-28 (never in a published version) it had a changeover
 trial and a lock (``changeover_temp_diff``...), whose place the rule has taken.
 """
 
+import itertools
 import numbers
 import os
 import re
@@ -91,24 +124,33 @@ import warnings
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from accim.sim.ems import auto_opening
+from accim.sim.ems.auto_opening import AUTOMATIC_OPENING, OpeningNames, opening_lines
 from accim.sim.ems.mixed_mode_control import CONTROLS, RULE, check_control, check_no_changeover
+from accim.sim.ems.own_names import check_own_ems_names
+from accim.sim.ems.window_rule import AUTOMATIC_OUTPUTS as _RULE_AUTOMATIC_OUTPUTS
 from accim.sim.ems.window_rule import STATE as _RULE_STATE
-from accim.sim.ems.window_rule import RuleNames, rule_lines, start_lines
+from accim.sim.ems.window_rule import RuleNames, automatic_rule_lines, rule_lines, start_lines
 from accim.sim.ems.window_rule import init_program_lines as _init_rule_lines
 
 __all__ = [
     'ACTUATOR_PREFIX',
     'ARGUMENTS',
+    'AUTOMATIC_OUTPUTS',
+    'AUTOMATIC_STATE',
     'DEFAULTS',
     'INITIAL_GROWTH',
     'INIT_PROGRAM',
     'INPUTS',
     'INPUT_PROGRAM_PREFIX',
+    'JUST_OPEN',
     'MixedModeInput',
     'PROGRAM_PREFIX',
     'RULE_OUTPUTS',
     'STATE',
     'THERMOSTAT_OUTPUTS',
+    'TIMESTEP_OUTPUTS',
+    'VENTILATION_CONTROLS',
     'add_mixed_mode',
     'check_arguments',
     'check_call',
@@ -116,6 +158,7 @@ __all__ = [
     'init_program_lines',
     'mixed_mode_zones',
     'program_lines',
+    'program_without_cooling',
     'set_mixed_mode_code',
     'set_mixed_mode_inputs',
     'zone_outputs',
@@ -140,6 +183,9 @@ class MixedModeInput:
     default: Any
 
 
+#: The ventilation controls of this mixed mode (``ventilation_control``), with the codes of the ACCIS: the opening
+#: factor by the difference between the indoor and outdoor temperatures (2, the default), and the automatic opening (4)
+VENTILATION_CONTROLS = (2, AUTOMATIC_OPENING)
 #: The inputs, in the order of their lines in ``set_zone_input_data_<zone>``. The defaults of the windows are those of
 #: AddAccis (no limit of the outdoor temperature nor of the wind speed, and the opening factor of ventilation control
 #: 2; provisional choices of 2026-12-24, ``notes/decisions.md``). ``mixed_mode_control`` has its code there
@@ -147,6 +193,7 @@ class MixedModeInput:
 INPUTS = (
     MixedModeInput('mixed_mode', 'mixed_mode', 1),
     MixedModeInput('mixed_mode_control', 'mixed_mode_control', 'default'),
+    MixedModeInput('ventilation_control', 'ventilation_control', VENTILATION_CONTROLS[0]),
     MixedModeInput('ventilation_setpoint_offset', 'vent_sp_offset', 0),
     MixedModeInput('min_outdoor_temp', 'min_outdoor_temp', -50),
     MixedModeInput('max_wind_speed', 'max_wind_speed', 50),
@@ -164,37 +211,67 @@ _BY_ARGUMENT = {item.argument: item for item in INPUTS}
 INPUT_PROGRAM_PREFIX = 'set_zone_input_data_'
 #: The program of each zone in mixed mode is this prefix and the name of the zone in the EMS objects
 PROGRAM_PREFIX = 'apply_mixed_mode_'
-#: The program that sets the state of the zones with 'rule' at the beginning of each environment
+#: The program that sets the state of the zones with 'rule' or with the automatic opening at the beginning of each
+#: environment
 INIT_PROGRAM = 'init_mixed_mode'
 #: The EMS actuator of the opening of a window or door is this prefix and its name in the EMS objects
 ACTUATOR_PREFIX = 'VentOpenFact_'
 #: What the index grows for each kelvin of the operative temperature until the thermostat of the zone says it (that of
 #: the PMV of a person with 1.2 met, 0.5 clo and 0.1 m/s at 25 °C; 0.22 with 1 clo at 22 °C)
 INITIAL_GROWTH = 0.3
+#: What the setpoints as operative temperatures keep of each zone: what the index grows for each kelvin, and the
+#: difference between its setpoints if the thermostat had them in the previous timestep (0 if it had none)
+_GROWTH_STATE = ('index_per_k', 'mm_band')
 #: The variables that each zone with 'rule' keeps (``<variable>_<zone>``): those of the rule
-#: (:data:`accim.sim.ems.window_rule.STATE`), what the index grows for each kelvin, and the difference between its
-#: setpoints if the thermostat had them in the previous timestep (0 if it had none)
-STATE = (*_RULE_STATE, 'index_per_k', 'mm_band')
+#: (:data:`accim.sim.ems.window_rule.STATE`) and those of the growth of the index
+STATE = (*_RULE_STATE, *_GROWTH_STATE)
+#: And those of each zone with the automatic opening, with 'default' or with 'rule': those of
+#: :data:`accim.sim.ems.auto_opening.STATE` in the place of those of the rule
+AUTOMATIC_STATE = (*auto_opening.STATE, *_GROWTH_STATE)
+#: With 'rule' and the automatic opening, what is left of the time in which the windows have just opened (hours; set
+#: when they open), and that time: half an hour, or a timestep if it is longer (see the module)
+_JUST_OPEN = 'mm_just_open'
+JUST_OPEN = 0.5
 
-#: The outputs of the zones with 'rule' (:func:`zone_outputs`), requested at timestep frequency only, as those of the
-#: ACCIS (:data:`accim.sim.ems.mixed_mode_control.OUTPUTS`): their averages say nothing
-RULE_OUTPUTS = {
-    'Window Decision': ('WinReason', ''),
-    'Air Temperature Read by the EMS': ('airt_read', 'C'),
+#: The outputs of the setpoints as operative temperatures, of the zones with 'rule' or with the automatic opening
+_TEMPERATURE_OUTPUTS = {
     'Mean Radiant Temperature Read by the EMS': ('radt_read', 'C'),
     'Heating Setpoint as an Operative Temperature': ('mm_low_t', 'C'),
     'Cooling Setpoint as an Operative Temperature': ('mm_high_t', 'C'),
     'Ventilation Setpoint as an Operative Temperature': ('mm_vsp_t', 'C'),
     'Growth of the Index per Kelvin': ('index_per_k', '1/K'),
 }
+#: The outputs of the zones with 'rule' (:func:`zone_outputs`), requested at timestep frequency only, as those of the
+#: ACCIS (:data:`accim.sim.ems.mixed_mode_control.OUTPUTS`): their averages say nothing
+RULE_OUTPUTS = {
+    'Window Decision': ('WinReason', ''),
+    'Air Temperature Read by the EMS': ('airt_read', 'C'),
+    **_TEMPERATURE_OUTPUTS,
+}
+#: Those of the zones with the automatic opening, also at timestep frequency only: the opening and the two heats that it
+#: is the quotient of (:data:`accim.sim.ems.auto_opening.OUTPUTS`). With 'rule' they have ``Window Decision`` too, and
+#: ``Operative Temperature with the Windows Open`` (:data:`accim.sim.ems.window_rule.AUTOMATIC_OUTPUTS`)
+AUTOMATIC_OUTPUTS = {
+    **_TEMPERATURE_OUTPUTS,
+    **{output: own for output, own in auto_opening.OUTPUTS.items() if output not in _TEMPERATURE_OUTPUTS},
+}
+#: Every output that is requested at timestep frequency only
+TIMESTEP_OUTPUTS = {**RULE_OUTPUTS, **AUTOMATIC_OUTPUTS, **_RULE_AUTOMATIC_OUTPUTS}
 
 #: The EMS sensors of each zone (``<sensor>_<zone>``) and the outputs of the zone that they read
 _ZONE_SENSORS = {'OpT': 'Zone Operative Temperature', 'OutT': 'Zone Outdoor Air Drybulb Temperature',
                  'WindSpeed': 'Zone Outdoor Air Wind Speed'}
-#: And those of the zones with 'rule': also the air temperatures that their thermostats follow
-_RULE_SENSORS = {'AirT': 'Zone Mean Air Temperature', 'RadT': 'Zone Mean Radiant Temperature',
-                 'ThermostatHeating': 'Zone Thermostat Heating Setpoint Temperature',
-                 'ThermostatCooling': 'Zone Thermostat Cooling Setpoint Temperature'}
+#: Those of the air temperatures that the thermostat of a zone follows, from which its setpoints are turned into
+#: operative temperatures
+_THERMOSTAT_SENSORS = {'ThermostatHeating': 'Zone Thermostat Heating Setpoint Temperature',
+                       'ThermostatCooling': 'Zone Thermostat Cooling Setpoint Temperature'}
+#: And those of the zones with 'rule', and of the zones with the automatic opening (with either control)
+_RULE_SENSORS = {'AirT': 'Zone Mean Air Temperature', 'RadT': 'Zone Mean Radiant Temperature', **_THERMOSTAT_SENSORS}
+_AUTOMATIC_SENSORS = {**auto_opening.SENSORS, **_THERMOSTAT_SENSORS}
+#: The EMS internal variable of a zone with the automatic opening, the volume of its air (its own: that of the ACCIS,
+#: which a model with full air-conditioning has, is ``ZAV_<zone>``)
+_VOLUME = 'mm_air_volume_{zone}'
+_VOLUME_TYPE = 'Zone Air Volume'
 #: Those of the coils of the VRF system of accim of a zone, with the names of the coils (:mod:`accim.sim.hvac.vrf`)
 _COIL_SENSORS = {'CoolCoil': ('{zone} VRF Indoor Unit DX Cooling Coil', 'Cooling Coil Total Cooling Rate',
                               'Coil:Cooling:DX:VariableRefrigerantFlow'),
@@ -236,9 +313,10 @@ def _number(name: str, value: Any, where: str = '', minimum: Optional[float] = 0
 
 def check_arguments(arguments: Mapping[str, Any], where: str = '') -> None:
     """Check the arguments of the mixed mode of a zone (those that are not None): ``mixed_mode_control``, 'default' or
-    'rule' (or their codes, 0 and 1); and numbers: ``max_wind_speed`` and the temperature differences of the opening
-    factor, 0 or more; ``min_opening_factor``, between 0 and 1; and ``opening_factor_max_temp_diff`` not below
-    ``opening_factor_min_temp_diff`` (if both are given). ``mixed_mode`` is True or False, or 1 or 0.
+    'rule' (or their codes, 0 and 1); ``ventilation_control``, 2 or 4 (:data:`VENTILATION_CONTROLS`); and numbers:
+    ``max_wind_speed`` and the temperature differences of the opening factor, 0 or more; ``min_opening_factor``, between
+    0 and 1; and ``opening_factor_max_temp_diff`` not below ``opening_factor_min_temp_diff`` (if both are given).
+    ``mixed_mode`` is True or False, or 1 or 0.
 
     :param arguments: ``{'ventilation_setpoint_offset': 0.1, 'mixed_mode_control': 'rule'...}``.
     :param where: The zone, for the messages.
@@ -256,6 +334,8 @@ def check_arguments(arguments: Mapping[str, Any], where: str = '') -> None:
                 raise ValueError(f'mixed_mode must be True or False{suffix}, not {value!r}.')
         elif name == 'mixed_mode_control':
             check_control(value, where)
+        elif name == 'ventilation_control':
+            _check_ventilation_control(value, suffix)
         elif name in ('ventilation_setpoint_offset', 'min_outdoor_temp'):
             _number(name, value, where, minimum=None)
         elif name == 'min_opening_factor':
@@ -266,6 +346,17 @@ def check_arguments(arguments: Mapping[str, Any], where: str = '') -> None:
     if low is not None and high is not None and high < low:
         raise ValueError(f'opening_factor_max_temp_diff ({high!r}) must not be below opening_factor_min_temp_diff '
                          f'({low!r}){suffix}.')
+
+
+def _check_ventilation_control(value: Any, suffix: str) -> None:
+    """Stop with a ventilation control that this mixed mode does not have. The other ones of the ACCIS are other
+    arguments of it."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real) or value not in VENTILATION_CONTROLS:
+        raise ValueError(f'ventilation_control must be 2 (the opening factor of the windows depends on the difference '
+                         f'between the indoor and outdoor temperatures) or {AUTOMATIC_OPENING} (their automatic '
+                         f'opening){suffix}, not {value!r}. Of the other ventilation controls of the ACCIS, 0 is '
+                         f'min_opening_factor=1 here, and 1 and 3 are 0 and 2 with a ventilation_setpoint_offset of '
+                         f'minus half the difference between the cooling and the heating setpoint.')
 
 
 def _zone_arguments(arguments: Mapping[str, Any], keys: Sequence[str]) -> Dict[str, Dict[str, Any]]:
@@ -318,8 +409,9 @@ def check_call(mixed_mode: Any, arguments: Mapping[str, Any], keys: Sequence[str
     :return: The arguments, as given, without the keys of their dictionaries that are not zones of the model (which
         get their warning here, once).
     :raises ValueError: If ``mixed_mode`` is not a boolean, an argument is not valid (:func:`check_arguments`),
-        ``mixed_mode_control='rule'`` is given without ``mixed_mode=True``, the model has the ACCIS in mixed mode, or it
-        has that changeover (:func:`accim.sim.ems.mixed_mode_control.check_no_changeover`).
+        ``mixed_mode_control='rule'`` or ``ventilation_control=4`` is given without ``mixed_mode=True``, the model has
+        the ACCIS in mixed mode, or it has that changeover
+        (:func:`accim.sim.ems.mixed_mode_control.check_no_changeover`).
     """
     if not isinstance(mixed_mode, bool):
         raise ValueError(f'mixed_mode must be True or False, not {mixed_mode!r}.')
@@ -328,9 +420,13 @@ def check_call(mixed_mode: Any, arguments: Mapping[str, Any], keys: Sequence[str
         if mixed_mode:
             _check_accis(building)
     by_zone = _zone_arguments(arguments, keys)
-    if not mixed_mode and any(_control(values) == RULE for values in by_zone.values()):
-        raise ValueError("mixed_mode_control='rule' needs mixed_mode=True: without it, the EMS does not open the "
-                         "windows of the model.")
+    if not mixed_mode:
+        for given, name in ((any(_control(values) == RULE for values in by_zone.values()), "mixed_mode_control='rule'"),
+                            (any(_automatic(values) for values in by_zone.values()),
+                             f'ventilation_control={AUTOMATIC_OPENING}')):
+            if given:
+                raise ValueError(f'{name} needs mixed_mode=True: without it, the EMS does not open the windows of the '
+                                 f'model.')
     known = set(keys)
     return {name: ({key: own for key, own in value.items() if key in known}
                    if isinstance(value, Mapping) else value)
@@ -343,9 +439,15 @@ def _control(values: Mapping[str, Any]) -> str:
     return check_control(DEFAULTS['mixed_mode_control'] if value is None else value)
 
 
+def _automatic(values: Mapping[str, Any]) -> bool:
+    """True if the arguments, or the inputs, of a zone give it the automatic opening."""
+    return values.get('ventilation_control') == AUTOMATIC_OPENING
+
+
 def _input_lines(suffix: str, values: Mapping[str, Any]) -> List[str]:
     """The lines of the inputs of the mixed mode of a zone in its program ``set_zone_input_data_<zone>`` (a zone with
-    'default' does not have that of ``mixed_mode_control``, as in the ACCIS)."""
+    'default' does not have that of ``mixed_mode_control``, as in the ACCIS, nor one with the default of
+    ``ventilation_control`` that of it: the models without them are those of before)."""
     lines = []
     for item in INPUTS:
         value = values.get(item.argument)
@@ -356,6 +458,8 @@ def _input_lines(suffix: str, values: Mapping[str, Any]) -> List[str]:
             value = CONTROLS[check_control(value)]
             if not value:
                 continue
+        elif item.argument == 'ventilation_control' and value == item.default:
+            continue
         lines.append(f'set {item.variable}_{suffix} = {_text(value)}')
     return lines
 
@@ -373,7 +477,15 @@ def _text(value: Any) -> str:
 # The programs
 # ------------------------------------------------------------------------------------------------------------------
 
-def zone_outputs(index_name: str, load: bool = False, rule: bool = False) -> Dict[str, Tuple[str, str, str]]:
+def _state(rule: bool, automatic: bool, cooling: bool = True) -> Tuple[str, ...]:
+    """The variables that a zone keeps from a timestep to the next one (``<variable>_<zone>``)."""
+    if automatic:
+        return (*AUTOMATIC_STATE, _JUST_OPEN) if rule and cooling else AUTOMATIC_STATE
+    return STATE if rule else ()
+
+
+def zone_outputs(index_name: str, load: bool = False, rule: bool = False,
+                 automatic: bool = False) -> Dict[str, Tuple[str, str, str]]:
     """The EMS output variables that the mixed mode reports for each zone, ``<output>_<zone>``: the hours with its
     windows open, the ventilation setpoint of the index, the opening factor that the EMS gives to its windows, and what
     the EMS read at the beginning of the timestep (check 2 of
@@ -381,11 +493,14 @@ def zone_outputs(index_name: str, load: bool = False, rule: bool = False) -> Dic
     outdoor air temperature and the wind speed at it, and what its coils cooled and heated in the last system timestep
     of the previous timestep (or the load to the setpoints of its thermostat). With 'rule', also what the rule decided
     (``Window Decision``: the values of ``WinReason_<zone>``, :mod:`accim.sim.ems.window_rule`), the other temperatures
-    that it read, the setpoints of the index as operative temperatures, and what the index grows for each kelvin.
+    that it read, the setpoints of the index as operative temperatures, and what the index grows for each kelvin. With
+    the automatic opening, these setpoints and that growth, and the opening that the zone needs with the two heats that
+    it is the quotient of (:mod:`accim.sim.ems.auto_opening`).
 
     :param index_name: The name of the index in the EMS objects ('aPMV', 'ePMV' or 'PMV').
     :param load: True for a zone whose HVAC system is not a VRF system of accim.
     :param rule: True for a zone with ``mixed_mode_control='rule'``.
+    :param automatic: True for a zone with the automatic opening (``ventilation_control=4``).
     :return: A dictionary {output: (prefix of its EMS variable, units, type of data)}, in the order in which they are
         added to the model.
     """
@@ -402,8 +517,11 @@ def zone_outputs(index_name: str, load: bool = False, rule: bool = False) -> Dic
     else:
         outputs['Cooling Coil Rate Read by the EMS'] = ('cool_coil_read', 'W', 'Averaged')
         outputs['Heating Coil Rate Read by the EMS'] = ('heat_coil_read', 'W', 'Averaged')
-    if rule:
-        outputs.update({output: (variable, units, 'Averaged') for output, (variable, units) in RULE_OUTPUTS.items()})
+    own = dict(RULE_OUTPUTS) if rule and not automatic else {}
+    if automatic:
+        own = {**AUTOMATIC_OUTPUTS, **_RULE_AUTOMATIC_OUTPUTS} if rule else AUTOMATIC_OUTPUTS
+        own = {**({'Window Decision': RULE_OUTPUTS['Window Decision']} if rule else {}), **own}
+    outputs.update({output: (variable, units, 'Averaged') for output, (variable, units) in own.items()})
     return outputs
 
 
@@ -413,7 +531,7 @@ def _index_variable(index_name: str, zone: str) -> str:
 
 
 def program_lines(index_name: str, zone: str, windows: Sequence[str], load: bool = False, rule: bool = False,
-                  design_day: str = 'DesignDay') -> List[str]:
+                  design_day: str = 'DesignDay', cooling: bool = True, automatic: bool = False) -> List[str]:
     """The lines of ``apply_mixed_mode_<zone>``, which runs at the beginning of each timestep after the programs of
     the index of the zone (see the module): it reads what its HVAC system did in the previous timestep, sets the
     ventilation setpoint and the opening factor of the windows, decides whether they are open, gives them their opening
@@ -431,12 +549,15 @@ def program_lines(index_name: str, zone: str, windows: Sequence[str], load: bool
         ``HeatCoil_<zone>``).
     :param rule: True for ``mixed_mode_control='rule'``; False for 'default'.
     :param design_day: The EMS sensor of the schedule of the design days.
+    :param cooling: False if the HVAC system of the zone cannot cool it (with ``load``).
+    :param automatic: True for the automatic opening (``ventilation_control=4``): the windows open what
+        :func:`accim.sim.ems.auto_opening.opening_lines` calculates.
     """
     if load:
         lines = [f'set load_read_{zone} = {_LOAD_SENSOR}_{zone}']
-        off = f'(load_read_{zone} == 0)'
         # (the load to the cooling setpoint is negative)
-        cooled, not_cooled = f'load_read_{zone} < 0', f'load_read_{zone} >= 0'
+        off = f"(load_read_{zone} {'==' if cooling else '<='} 0)"
+        cooled, not_cooled = (f'load_read_{zone} < 0', f'load_read_{zone} >= 0') if cooling else ('', '')
         heated = f'load_read_{zone} > 0'
     else:
         lines = [f'set cool_coil_read_{zone} = CoolCoil_{zone}', f'set heat_coil_read_{zone} = HeatCoil_{zone}']
@@ -461,22 +582,33 @@ def program_lines(index_name: str, zone: str, windows: Sequence[str], load: bool
         f'set {index_name}_V_SP_{zone} = mm_mid + vent_sp_offset_{zone}',
         f'set mm_vsp = {index_name}_V_SP_{zone}',
         f'set mm_index = {_index_variable(index_name, zone)}',
-        # The opening factor of the windows, by how much cooler than the zone the outdoor air is
-        f'set mm_cooler = opt_read_{zone} - outt_read_{zone}',
-        'set mm_vof = 1',
-        f'if mm_cooler >= vof_max_temp_diff_{zone}',
-        f'set mm_vof = vof_min_{zone}',
-        f'elseif mm_cooler > vof_min_temp_diff_{zone}',
-        f'set mm_span = vof_max_temp_diff_{zone} - vof_min_temp_diff_{zone}',
-        f'set mm_part = mm_cooler - vof_min_temp_diff_{zone}',
-        'set mm_part = mm_part/mm_span',
-        f'set mm_drop = 1 - vof_min_{zone}',
-        'set mm_drop = mm_drop*mm_part',
-        'set mm_vof = 1 - mm_drop',
-        'endif',
+        *(() if cooling else _beyond_the_scale_lines(index_name, zone)),
     ]
+    cooler = f'set mm_cooler = opt_read_{zone} - outt_read_{zone}'
+    if automatic:
+        # The opening factor of the windows that holds the zone at its ventilation setpoint
+        lines += _automatic_opening_lines(zone, off, cooling)
+        lines += [] if rule else [cooler]
+        opening, wanted = f'AutoOpening_{zone}', f'AutoOpening_{zone} > 0'
+    else:
+        opening, wanted = 'mm_vof', 'mm_index > mm_vsp'
+        lines += [
+            # The opening factor of the windows, by how much cooler than the zone the outdoor air is
+            cooler,
+            'set mm_vof = 1',
+            f'if mm_cooler >= vof_max_temp_diff_{zone}',
+            f'set mm_vof = vof_min_{zone}',
+            f'elseif mm_cooler > vof_min_temp_diff_{zone}',
+            f'set mm_span = vof_max_temp_diff_{zone} - vof_min_temp_diff_{zone}',
+            f'set mm_part = mm_cooler - vof_min_temp_diff_{zone}',
+            'set mm_part = mm_part/mm_span',
+            f'set mm_drop = 1 - vof_min_{zone}',
+            'set mm_drop = mm_drop*mm_part',
+            'set mm_vof = 1 - mm_drop',
+            'endif',
+        ]
     if rule:
-        lines += _rule_lines(zone, cooled, not_cooled, heated, design_day)
+        lines += _rule_lines(zone, cooled, not_cooled, heated, design_day, automatic)
     else:
         lines += [
             # What the outdoor air allows
@@ -487,10 +619,11 @@ def program_lines(index_name: str, zone: str, windows: Sequence[str], load: bool
             'endif',
             'endif',
             # The windows open if the HVAC system was off, and the index is between the ventilation setpoint and the
-            # cooling setpoint
+            # cooling setpoint (above the first one, in a zone that nothing cools); with the automatic opening, if the
+            # zone needs an opening to be held at the first one, and the index is below the second one
             'set mm_vent = 0',
             f'if {off} && (mm_outdoor == 1)',
-            'if (mm_index > mm_vsp) && (mm_index < mm_high)',
+            f'if ({wanted}) && (mm_index < mm_high)' if cooling else f'if {wanted}',
             'set mm_vent = 1',
             'endif',
             'endif',
@@ -501,11 +634,16 @@ def program_lines(index_name: str, zone: str, windows: Sequence[str], load: bool
             'set mm_open = 0',
             'endif',
             'if mm_open == 1',
-            f'set vent_open_factor_{zone} = mm_vof',
+            f'set vent_open_factor_{zone} = {opening}',
             'else',
             f'set vent_open_factor_{zone} = 0',
             'endif',
         ]
+        if automatic:
+            # The state for the next timestep, that 'rule' sets with its decision
+            lines += [f'set AutoOpenPrev_{zone} = vent_open_factor_{zone}',
+                      f'set AutoOutTPrev_{zone} = outt_read_{zone}',
+                      *_band_lines(zone)]
     lines += [
         *(f'set {window} = vent_open_factor_{zone}' for window in windows),
         # Neither heating nor cooling while the windows have an opening: the PMV setpoints of a zone without
@@ -526,22 +664,35 @@ def program_lines(index_name: str, zone: str, windows: Sequence[str], load: bool
     return lines
 
 
-def _rule_lines(zone: str, cooled: str, not_cooled: str, heated: str, design_day: str) -> List[str]:
-    """The lines of ``apply_mixed_mode_<zone>`` with 'rule' that give its opening factor to the windows
-    (``vent_open_factor_<zone>``), after those that set the setpoints of the index and the opening factor that the
-    windows would have (``mm_vof``): the setpoints as operative temperatures, and the rule of the ACCIS with them
-    (:func:`accim.sim.ems.window_rule.rule_lines`)."""
-    names = RuleNames(
-        zone=zone, operative=f'opt_read_{zone}', air=f'airt_read_{zone}', radiant=f'radt_read_{zone}',
-        outdoor=f'outt_read_{zone}', heating_setpoint=f'mm_low_t_{zone}', cooling_setpoint=f'mm_high_t_{zone}',
-        ventilation_setpoint=f'mm_vsp_t_{zone}',
-        closed=f'(mixed_mode_{zone} == 0) || (People_Occupant_Count_{zone} == 0) || ({design_day} == 1)',
-        cooled=cooled, not_cooled=not_cooled, heated=heated, wind=f'wind_read_{zone}',
-        max_wind=f'max_wind_speed_{zone}', min_outdoor=f'min_outdoor_temp_{zone}')
+def _beyond_the_scale_lines(index_name: str, zone: str) -> List[str]:
+    """The lines with which the program of a zone that nothing cools reads an aPMV beyond its scale. PMV/(1 + λ·PMV)
+    changes its sign where λ·PMV goes below -1: with the λ of the heating season by default, -0.293, with a PMV above
+    3.4. These zones can be that hot, and their aPMV is then that of a very cold zone (-9 at 40 °C), which would keep
+    their windows closed. λ·aPMV is above 1 only there, and the program takes that aPMV with the opposite sign."""
+    if index_name != 'aPMV':
+        return []
+    return [f'if (adap_coeff_{zone}*mm_index) > 1', 'set mm_index = 0 - mm_index', 'endif']
+
+
+def _low_temperature_lines(zone: str) -> List[str]:
+    """The lines with which the program of a zone that nothing cools takes its heating setpoint as an operative
+    temperature (``mm_low_t_<zone>``) from its thermostat, if it had the setpoints in the previous timestep: that of the
+    air temperature to which EnergyPlus turned that setpoint, with the surfaces of the zone as they are. The index of
+    these zones can be very far above its setpoints, where the aPMV grows much less for each kelvin than between them:
+    the straight line from the index put the heating setpoint of a zone at 53 °C at 45 °C (the model with electric
+    radiators), and the rule kept the windows closed because the zone would be cold with them (its decision 4)."""
+    return [f'if mm_band_{zone} > 0',
+            f'set mm_low_t_{zone} = (ThermostatHeating_{zone} + radt_read_{zone})/2',
+            'endif']
+
+
+def _temperature_lines(zone: str, cooling: bool = True) -> List[str]:
+    """The lines that turn the setpoints of the index into operative temperatures (``mm_low_t_<zone>``,
+    ``mm_high_t_<zone>`` and ``mm_vsp_t_<zone>``), with which 'rule' and the automatic opening are calculated: that of
+    the zone, plus what is left of the index to each of them divided by what the index grows for each kelvin (see the
+    module). They need :func:`_band_lines` at the end of the program. ``cooling`` is False in a zone that nothing cools,
+    whose heating setpoint is that of its thermostat (:func:`_low_temperature_lines`)."""
     return [
-        *start_lines(zone, INIT_PROGRAM),
-        f'set airt_read_{zone} = AirT_{zone}',
-        f'set radt_read_{zone} = RadT_{zone}',
         # What the index grows for each kelvin of the operative temperature, if the thermostat had the setpoints in the
         # previous timestep: from the air temperatures to which it turned them (half a kelvin of the operative
         # temperature for each kelvin of the air)
@@ -552,9 +703,14 @@ def _rule_lines(zone: str, cooled: str, not_cooled: str, heated: str, design_day
         # The setpoints of the index as operative temperatures
         *(f'set {level}_t_{zone} = opt_read_{zone} + ({level} - mm_index)/index_per_k_{zone}'
           for level in ('mm_low', 'mm_high', 'mm_vsp')),
-        'set WinOpening = mm_vof',
-        *rule_lines(names, opened=[f'set vent_open_factor_{zone} = WinOpening'],
-                    closed=[f'set vent_open_factor_{zone} = 0']),
+        *(() if cooling else _low_temperature_lines(zone)),
+    ]
+
+
+def _band_lines(zone: str) -> List[str]:
+    """The lines that say to the next timestep whether the thermostat has the setpoints in this one, and how far they
+    are on the scale of the index (:func:`_temperature_lines`)."""
+    return [
         f'set mm_band_{zone} = 0',
         f'if (vent_open_factor_{zone} == 0) && (People_Occupant_Count_{zone} > 0)',
         f'set mm_band_{zone} = mm_high - mm_low',
@@ -562,12 +718,78 @@ def _rule_lines(zone: str, cooled: str, not_cooled: str, heated: str, design_day
     ]
 
 
-def init_program_lines(zones: Iterable[str]) -> List[str]:
+def _automatic_opening_lines(zone: str, off: str, cooling: bool) -> List[str]:
+    """The lines of ``apply_mixed_mode_<zone>`` that calculate the automatic opening of its windows
+    (``AutoOpening_<zone>``), after those that set the setpoints of the index: the setpoints as operative temperatures,
+    and the lines of the ACCIS with the ventilation one (:func:`accim.sim.ems.auto_opening.opening_lines`).
+
+    :param off: The condition that the HVAC system of the zone neither heated nor cooled in the previous timestep.
+    :param cooling: False in a zone that nothing cools (:func:`_temperature_lines`).
+    """
+    return [
+        *auto_opening.start_lines(zone, INIT_PROGRAM),
+        f'set radt_read_{zone} = RadT_{zone}',
+        *_temperature_lines(zone, cooling),
+        *opening_lines(OpeningNames(
+            zone=zone, operative=f'opt_read_{zone}', radiant=f'radt_read_{zone}', outdoor=f'outt_read_{zone}',
+            ventilation_setpoint=f'mm_vsp_t_{zone}', volume=_VOLUME.format(zone=zone), hvac_off=off,
+            sensor='{name}_{zone}')),
+    ]
+
+
+def _rule_lines(zone: str, cooled: str, not_cooled: str, heated: str, design_day: str, automatic: bool) -> List[str]:
+    """The lines of ``apply_mixed_mode_<zone>`` with 'rule' that give its opening factor to the windows
+    (``vent_open_factor_<zone>``), after those that set the setpoints of the index and the opening factor that the
+    windows would have (``mm_vof``, or ``AutoOpening_<zone>`` with ``automatic``): the setpoints as operative
+    temperatures, and the rule of the ACCIS with them (:func:`accim.sim.ems.window_rule.rule_lines`, or
+    :func:`accim.sim.ems.window_rule.automatic_rule_lines`; ``cooled`` and ``not_cooled`` are '' if nothing cools the
+    zone)."""
+    names = RuleNames(
+        zone=zone, operative=f'opt_read_{zone}', air='' if automatic else f'airt_read_{zone}',
+        radiant=f'radt_read_{zone}', outdoor=f'outt_read_{zone}', heating_setpoint=f'mm_low_t_{zone}',
+        cooling_setpoint=f'mm_high_t_{zone}', ventilation_setpoint=f'mm_vsp_t_{zone}',
+        closed=f'(mixed_mode_{zone} == 0) || (People_Occupant_Count_{zone} == 0) || ({design_day} == 1)',
+        cooled=cooled, not_cooled=not_cooled, heated=heated, wind=f'wind_read_{zone}',
+        max_wind=f'max_wind_speed_{zone}', min_outdoor=f'min_outdoor_temp_{zone}')
+    if automatic:
+        # (what is left of the time in which the windows have just opened, which only the decision 5 reads)
+        just_open = [f'if AutoOpenPrev_{zone} <= 0',
+                     f'set {_JUST_OPEN}_{zone} = @Max ZoneTimeStep {JUST_OPEN}',
+                     'else',
+                     f'set {_JUST_OPEN}_{zone} = {_JUST_OPEN}_{zone} - ZoneTimeStep',
+                     'endif'] if cooled else []
+        return [
+            *automatic_rule_lines(names, opened=[f'set vent_open_factor_{zone} = AutoOpening_{zone}', *just_open,
+                                                 f'set AutoOpenPrev_{zone} = AutoOpening_{zone}'],
+                                  closed=[f'set vent_open_factor_{zone} = 0', f'set AutoOpenPrev_{zone} = 0'],
+                                  just_open=f'{_JUST_OPEN}_{zone} > 0.01'),
+            *_band_lines(zone),
+        ]
+    return [
+        *start_lines(zone, INIT_PROGRAM),
+        f'set airt_read_{zone} = AirT_{zone}',
+        f'set radt_read_{zone} = RadT_{zone}',
+        *_temperature_lines(zone, bool(cooled)),
+        'set WinOpening = mm_vof',
+        *rule_lines(names, opened=[f'set vent_open_factor_{zone} = WinOpening'],
+                    closed=[f'set vent_open_factor_{zone} = 0']),
+        *_band_lines(zone),
+    ]
+
+
+def init_program_lines(zones: Iterable[str], automatic: Iterable[str] = ()) -> List[str]:
     """The lines of the program ``init_mixed_mode``, run at the beginning of each environment: the state of the zones
-    with 'rule', whose windows are closed, with nothing measured (:func:`accim.sim.ems.window_rule.init_program_lines`
-    and :data:`INITIAL_GROWTH`)."""
+    with 'rule' or with the automatic opening, whose windows are closed, with nothing measured
+    (:func:`accim.sim.ems.window_rule.init_program_lines`, :func:`accim.sim.ems.auto_opening.init_program_lines` and
+    :data:`INITIAL_GROWTH`).
+
+    :param zones: These zones.
+    :param automatic: Those of them with the automatic opening.
+    """
+    automatic = set(automatic)
     return [line for zone in zones for line in (
-        *_init_rule_lines([zone]), f'set index_per_k_{zone} = {INITIAL_GROWTH}', f'set mm_band_{zone} = 0')]
+        *(auto_opening.init_program_lines([zone], _VOLUME) if zone in automatic else _init_rule_lines([zone])),
+        f'set index_per_k_{zone} = {INITIAL_GROWTH}', f'set mm_band_{zone} = 0')]
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -580,6 +802,20 @@ def _lines(program) -> List[str]:
 
 def _programs(building: IDF) -> Dict[str, Any]:
     return {str(program.Name).upper(): program for program in building.idfobjects['EnergyManagementSystem:Program']}
+
+
+def program_without_cooling(building: IDF, zone: str) -> bool:
+    """True if the program ``apply_mixed_mode_<zone>`` of a zone of a model is that of a zone that nothing cools
+    (``cooling=False`` in :func:`program_lines`): with 'default' it does not compare the index with the cooling
+    setpoint, and with 'rule' it has not the decision 5. Check 2 of
+    :func:`accim.utils.verification.verify_accim_simulation` asks it: the models that accim made before 2026-12-29 have
+    the other program in all their zones."""
+    program = _programs(building).get(f'{PROGRAM_PREFIX}{zone}'.upper())
+    lines = [] if program is None else _lines(program)
+    decision = f'set WinReason_{zone} = '
+    if f'{decision}6' in lines:
+        return f'{decision}5' not in lines
+    return 'if mm_index > mm_vsp' in lines or f'if AutoOpening_{zone} > 0' in lines
 
 
 def _index_zones(building: IDF) -> Dict[str, str]:
@@ -678,17 +914,19 @@ def _add_output(building: IDF, key: str, variable: str, frequency: str) -> None:
 def _remove_former(building: IDF, index_name: str, zone: str, variables: Iterable[str],
                    outputs: Iterable[str]) -> None:
     """Remove from a model what the mixed mode of a zone no longer has, after :func:`add_mixed_mode` or
-    :func:`set_mixed_mode_inputs` gave it again with 'default' in place of 'rule', or with the load to the setpoints of
-    its thermostat in place of its coils: the EMS output variables of the other case (``Window Decision_<zone>``,
-    ``Cooling Coil Rate Read by the EMS_<zone>``...), which would report variables that no program sets, with their
-    outputs; and the EMS global variables that no program of the mixed mode uses any more (those declared alone in their
-    objects, as :func:`set_mixed_mode_code` declares them). Only what the mixed mode made: the outputs with those names
-    that report other EMS variables (``Window Decision_<zone>`` of the ACCIS) stay.
+    :func:`set_mixed_mode_inputs` gave it again with 'default' in place of 'rule', without the automatic opening, or
+    with the load to the setpoints of its thermostat in place of its coils: the EMS output variables of the other case
+    (``Window Decision_<zone>``, ``Cooling Coil Rate Read by the EMS_<zone>``...), which would report variables that no
+    program sets, with their outputs; and the EMS global variables that no program of the mixed mode uses any more
+    (those declared alone in their objects, as :func:`set_mixed_mode_code` declares them). Only what the mixed mode
+    made: the outputs with those names that report other EMS variables (``Window Decision_<zone>`` of the ACCIS) stay.
 
     :param variables: The EMS global variables of the zone, as it is now.
     :param outputs: Its outputs (:func:`zone_outputs`), as it is now.
     """
-    every = {**zone_outputs(index_name, True, True), **zone_outputs(index_name, False, True)}
+    every = {}
+    for load, rule, automatic in itertools.product((True, False), repeat=3):
+        every.update(zone_outputs(index_name, load, rule, automatic))
     kept = set(outputs)
     for output, (variable, _, _) in every.items():
         if output in kept:
@@ -703,7 +941,8 @@ def _remove_former(building: IDF, index_name: str, zone: str, variables: Iterabl
             building.removeidfobject(request)
     own = {f'{item.variable}_{zone}'.upper() for item in INPUTS}
     own |= {f'{variable}_{zone}'.upper() for variable, _, _ in every.values()}
-    own |= {f'{variable}_{zone}'.upper() for variable in STATE}
+    own |= {f'{variable}_{zone}'.upper() for case in itertools.product((True, False), repeat=2)
+            for variable in _state(*case)}
     unused = own - {variable.upper() for variable in variables}
     for declared in list(building.idfobjects['EnergyManagementSystem:GlobalVariable']):
         names = [str(name).strip().upper() for name in declared.fieldvalues[1:] if str(name).strip()]
@@ -711,26 +950,42 @@ def _remove_former(building: IDF, index_name: str, zone: str, variables: Iterabl
             building.removeidfobject(declared)
 
 
-def _remove_rule_sensors(building: IDF, zones: Iterable[str]) -> None:
-    """Remove the EMS sensors that only the zones with 'rule' have from others, unless another program reads them."""
+def _own_sensors(rule: bool, automatic: bool) -> Dict[str, str]:
+    """The EMS sensors that only the zones with 'rule', or with the automatic opening, have."""
+    if automatic:
+        return _AUTOMATIC_SENSORS
+    return _RULE_SENSORS if rule else {}
+
+
+def _remove_former_sensors(building: IDF, kept: Mapping[str, Iterable[str]]) -> None:
+    """Remove the EMS sensors, and the EMS internal variable of the volume, that the zones have no longer (those of
+    'rule' and of the automatic opening), unless another program reads them.
+
+    :param kept: What each zone in mixed mode has of them, by its name in the EMS objects.
+    """
     read = {word.upper() for program in building.idfobjects['EnergyManagementSystem:Program']
             for line in _lines(program) for word in re.findall(r'\w+', line)}
-    for zone in zones:
-        for sensor, variable in _RULE_SENSORS.items():
+    for zone, own in kept.items():
+        for sensor, variable in {**_RULE_SENSORS, **_AUTOMATIC_SENSORS}.items():
             former = building.getobject('EnergyManagementSystem:Sensor', f'{sensor}_{zone}')
-            if (former is not None and f'{sensor}_{zone}'.upper() not in read
+            if (former is not None and sensor not in own and f'{sensor}_{zone}'.upper() not in read
                     and str(former.OutputVariable_or_OutputMeter_Name).strip().upper() == variable.upper()):
                 building.removeidfobject(former)
+        volume = _VOLUME.format(zone=zone)
+        former = building.getobject('EnergyManagementSystem:InternalVariable', volume)
+        if former is not None and volume.upper() not in read:
+            building.removeidfobject(former)
 
 
 def set_mixed_mode_code(building: IDF, windows: Optional[Mapping[str, Sequence[str]]] = None,
                         output_frequencies: Optional[Sequence[str]] = None) -> List[str]:
     """Write the EMS code of the mixed mode of the zones of a model whose programs ``set_zone_input_data_<zone>`` have
     its inputs (see the module): the program ``apply_mixed_mode_<zone>`` of each one, that of 'default' or that of
-    'rule', and its program calling manager, after those of the index; its EMS global variables and outputs; and, if a
-    zone has 'rule', the sensors that only the rule reads and the program ``init_mixed_mode``, with its program calling
-    manager at the beginning of each environment. :func:`add_mixed_mode` calls it, and so do the modifiers of the
-    parametric module after they change the inputs.
+    'rule', with the automatic opening or without it, and its program calling manager, after those of the index; its EMS
+    global variables and outputs; and, if a zone has 'rule' or the automatic opening, the sensors that only they read
+    (and the EMS internal variable of the volume of the zone, for the automatic opening) and the program
+    ``init_mixed_mode``, with its program calling manager at the beginning of each environment. :func:`add_mixed_mode`
+    calls it, and so do the modifiers of the parametric module after they change the inputs.
 
     :param building: The eppy or besos IDF object, with the setpoints of an index.
     :param windows: The EMS actuators of the windows of each zone, by the name of the zone in the EMS objects; None for
@@ -742,6 +997,7 @@ def set_mixed_mode_code(building: IDF, windows: Optional[Mapping[str, Sequence[s
         (:func:`add_mixed_mode` adds them).
     """
     from accim.sim.ems.programs import add_program, set_program_lines
+    from accim.sim.hvac.existing import zones_without_cooling
 
     index_names = _index_zones(building)
     zones = mixed_mode_zones(building)
@@ -749,6 +1005,12 @@ def set_mixed_mode_code(building: IDF, windows: Optional[Mapping[str, Sequence[s
     sensors = _sensors(building)
     design_day = _design_day_sensor_name(building)
     with_rule = [zone for zone, inputs in zones.items() if _control(inputs) == RULE]
+    with_opening = [zone for zone, inputs in zones.items() if _automatic(inputs)]
+    # The zones that nothing cools: of those whose HVAC systems are read from the load to the setpoints of their
+    # thermostats (the VRF systems of accim, whose coils are read, cool theirs)
+    keys = {zone: str(sensors[f'OpT_{zone}'.upper()].OutputVariable_or_OutputMeter_Index_Key_Name) for zone in zones
+            if f'{_LOAD_SENSOR}_{zone}'.upper() in sensors and f'OpT_{zone}'.upper() in sensors}
+    without_cooling = set(zones_without_cooling(building, keys.values()))
     for zone, inputs in zones.items():
         index_name = index_names[zone]
         name = f'{PROGRAM_PREFIX}{zone}'
@@ -765,20 +1027,25 @@ def set_mixed_mode_code(building: IDF, windows: Optional[Mapping[str, Sequence[s
                              f'and not its EMS objects (the actuators of its windows and of the setpoints of its '
                              f'thermostat, the sensors {needed} and that of the schedule of the design days): add the '
                              f'mixed mode with accim.sim.pmv_mixed_mode.add_mixed_mode().')
-        rule = zone in with_rule
-        if rule:
-            key = str(sensors[f'OpT_{zone}'.upper()].OutputVariable_or_OutputMeter_Index_Key_Name)
-            for sensor, variable in _RULE_SENSORS.items():
-                _add_sensor(building, f'{sensor}_{zone}', key, variable)
+        rule, automatic = zone in with_rule, zone in with_opening
+        key = str(sensors[f'OpT_{zone}'.upper()].OutputVariable_or_OutputMeter_Index_Key_Name)
+        for sensor, variable in _own_sensors(rule, automatic).items():
+            _add_sensor(building, f'{sensor}_{zone}', key, variable)
+        volume = _VOLUME.format(zone=zone)
+        if automatic and building.getobject('EnergyManagementSystem:InternalVariable', volume) is None:
+            building.newidfobject('EnergyManagementSystem:InternalVariable', Name=volume,
+                                  Internal_Data_Index_Key_Name=key, Internal_Data_Type=_VOLUME_TYPE)
         # The variables of the zone, before the programs that use them
-        outputs = zone_outputs(index_name, load, rule)
+        cooling = keys.get(zone) not in without_cooling
+        outputs = zone_outputs(index_name, load, rule, automatic)
         variables = [f'{item.variable}_{zone}' for item in INPUTS if item.argument in inputs]
         variables += [f'{variable}_{zone}' for variable, _, _ in outputs.values()]
-        if rule:
-            variables += [f'{variable}_{zone}' for variable in STATE if f'{variable}_{zone}' not in variables]
+        variables += [f'{variable}_{zone}' for variable in _state(rule, automatic, cooling)
+                      if f'{variable}_{zone}' not in variables]
         _declare(building, variables)
         _remove_former(building, index_name, zone, variables, outputs)
-        lines = program_lines(index_name, zone, zone_windows, load=load, rule=rule, design_day=design_day)
+        lines = program_lines(index_name, zone, zone_windows, load=load, rule=rule, design_day=design_day,
+                              cooling=cooling, automatic=automatic)
         if existing is None:
             add_program(building, name, lines)
         elif _lines(existing) != lines:
@@ -797,18 +1064,18 @@ def set_mixed_mode_code(building: IDF, windows: Optional[Mapping[str, Sequence[s
                                       Update_Frequency='ZoneTimestep', Units=units)
                 for frequency in frequencies:
                     frequency = str(frequency).capitalize()
-                    if output not in RULE_OUTPUTS or frequency == 'Timestep':
+                    if output not in TIMESTEP_OUTPUTS or frequency == 'Timestep':
                         _add_output(building, '*', f'{output}_{zone}', frequency)
-    _remove_rule_sensors(building, [zone for zone in zones if zone not in with_rule])
-    # The state of the rule, set at the beginning of each environment
+    # The state of the rule and of the automatic opening, set at the beginning of each environment
     init = building.getobject('EnergyManagementSystem:Program', INIT_PROGRAM)
     manager = building.getobject('EnergyManagementSystem:ProgramCallingManager', INIT_PROGRAM)
-    if not with_rule:
+    with_state = [zone for zone in zones if zone in with_rule or zone in with_opening]
+    if not with_state:
         for existing in (init, manager):
             if existing is not None:
                 building.removeidfobject(existing)
     else:
-        lines = init_program_lines(with_rule)
+        lines = init_program_lines(with_state, with_opening)
         if init is None:
             add_program(building, INIT_PROGRAM, lines)
         elif _lines(init) != lines:
@@ -816,6 +1083,8 @@ def set_mixed_mode_code(building: IDF, windows: Optional[Mapping[str, Sequence[s
         if manager is None:
             building.newidfobject('EnergyManagementSystem:ProgramCallingManager', Name=INIT_PROGRAM,
                                   EnergyPlus_Model_Calling_Point='BeginNewEnvironment', Program_Name_1=INIT_PROGRAM)
+    # (with all the programs as they are now, that of the state too)
+    _remove_former_sensors(building, {zone: _own_sensors(zone in with_rule, zone in with_opening) for zone in zones})
     return list(zones)
 
 
@@ -884,6 +1153,7 @@ def _add_sensor(building: IDF, name: str, key: str, variable: str) -> None:
 def add_mixed_mode(
         building: IDF,
         mixed_mode_control: Any = DEFAULTS['mixed_mode_control'],
+        ventilation_control: Any = DEFAULTS['ventilation_control'],
         ventilation_setpoint_offset: Any = DEFAULTS['ventilation_setpoint_offset'],
         min_outdoor_temp: Any = DEFAULTS['min_outdoor_temp'],
         max_wind_speed: Any = DEFAULTS['max_wind_speed'],
@@ -898,8 +1168,8 @@ def add_mixed_mode(
     opens and closes the windows of its occupied zones, whose thermostats have no setpoints while their windows have an
     opening. The functions of the setpoints call it with ``mixed_mode=True``
     (:func:`accim.sim.apmv.apply_apmv_setpoints`...); it also takes a model that already has the setpoints, or the
-    mixed mode: its inputs are then those of this call (a zone with 'rule' that is not in it goes back to 'default'),
-    and its windows, sensors and outputs stay.
+    mixed mode: its inputs are then those of this call (a zone with 'rule', or with the automatic opening, that is not
+    in it goes back to the defaults), and its windows, sensors and outputs stay.
 
     The windows are those that mixed mode takes in the ACCIS (:mod:`accim.sim.windows`), and the model changes as
     there: the occupant ventilation controls of the AirflowNetwork windows and the hybrid ventilation managers are
@@ -916,6 +1186,10 @@ def add_mixed_mode(
         the zone neither heated nor cooled in the previous timestep; or 'rule', the rule of the ACCIS that compares the
         temperatures of the zone and of the outdoor air in every timestep (:mod:`accim.sim.ems.window_rule`), also while
         the zone is cooled. Or their codes, 0 and 1.
+    :param ventilation_control: How much the windows open, with the codes of the ACCIS: 2 (the default), the opening
+        factor that depends on the difference between the indoor and outdoor temperatures (the three arguments below
+        that say it); or 4, the automatic opening, that which holds the zone at its ventilation setpoint, calculated
+        from its heat balance in every timestep (:mod:`accim.sim.ems.auto_opening`).
     :param ventilation_setpoint_offset: What is added to the middle of the heating and cooling setpoints of the index
         (with their tolerances) for the ventilation setpoint, above which the windows open; on the scale of the index.
     :param min_outdoor_temp: The outdoor air temperature (°C) at or below which the windows stay closed. The default,
@@ -935,9 +1209,11 @@ def add_mixed_mode(
     :param verbose: True to print what is added.
     :return: The zones in mixed mode (their names in the EMS objects): those with windows.
     :raises ValueError: If an argument is not valid, the model has no setpoints of an index, or it has the ACCIS in
-        mixed mode, whose programs open and close its windows, or the changeover of a development version of accim.
-        Nothing changes then.
+        mixed mode, whose programs open and close its windows, the changeover of a development version of accim, or
+        EMS objects of its own whose names it cannot share with those of the mixed mode
+        (:mod:`accim.sim.ems.own_names`, since 2026-12-29). Nothing changes then.
     """
+    call = dict(locals())
     from accim.sim.ems.design_days import _design_day_sensor
     from accim.sim.model import AccimModel
     from accim.sim.pmv_index import _resolve_targets
@@ -945,7 +1221,7 @@ def add_mixed_mode(
     if hvac_sensors not in (None, 'load'):
         raise ValueError(f"hvac_sensors must be None or 'load', not {hvac_sensors!r}.")
     arguments = dict(
-        mixed_mode_control=mixed_mode_control,
+        mixed_mode_control=mixed_mode_control, ventilation_control=ventilation_control,
         ventilation_setpoint_offset=ventilation_setpoint_offset, min_outdoor_temp=min_outdoor_temp,
         max_wind_speed=max_wind_speed, opening_factor_max_temp_diff=opening_factor_max_temp_diff,
         opening_factor_min_temp_diff=opening_factor_min_temp_diff, min_opening_factor=min_opening_factor)
@@ -959,6 +1235,7 @@ def add_mixed_mode(
                          f'apply_pmv_setpoints), or give mixed_mode=True to them.')
     _check_accis(building)
     check_no_changeover(building)
+    check_own_ems_names(building, lambda model: add_mixed_mode(**{**call, 'building': model, 'verbose': False}))
     programs = _programs(building)
     existing = mixed_mode_zones(building)
     if existing:
