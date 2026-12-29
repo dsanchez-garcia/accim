@@ -6523,3 +6523,91 @@ referencia, comprobados línea a línea, y se quitan los dos del relevo.
 **Verificación.** Las pruebas completas, en una copia congelada con este código: sin EnergyPlus, 2.650 superadas y 262
 omitidas; las mismas con él instalado, 2.908 y 4; y las que simulan con él, 686 y 2. Ninguna falla. La documentación compila
 con sus 52 avisos de siempre.
+
+## 120. Lo que encontró la revisión de los cambios del 28 de diciembre
+
+Una revisión independiente del punto 119, terminada el 29 de diciembre, encontró cinco defectos. Los cinco se han
+reproducido y corregido, con pruebas (`notes/code-review-2026-12-22.md`, 7.28).
+
+**1. Sistemas VRF en modelos con equipos de zona: lo que controlaba los nodos que desaparecen.** Si un gestor de consigna
+(`SetpointManager:*`) o de disponibilidad (`AvailabilityManager:*`) actuaba sobre un nodo del equipo que se quita,
+EnergyPlus se paraba, y accim no decía nada. Ahora se quitan con el equipo si todos sus nodos han desaparecido. Lo que
+nombre alguno de esos nodos y se quede en el modelo, como un sensor del EMS propio, sale en el aviso.
+
+**2. Extractores de zona en modelos con AirflowNetwork.** Si un `Fan:ZoneExhaust` es también un componente del
+AirflowNetwork, EnergyPlus terminaba sin ningún mensaje. Ahora el modelo se rechaza antes de tocarlo, como los que tienen
+circuitos de aire o de agua.
+
+**3. Los modelos con el relevo de la versión de desarrollo se rechazan en todas partes.** `add_accis_to_idf()` y
+`modify_accis()` ya los rechazaban; los parámetros del módulo paramétrico los cambiaban a medias, y
+`verify_accim_simulation()` daba 45 discrepancias falsas. Ninguna versión publicada tuvo ese modo.
+
+**4. Lo mismo con los modelos de consignas basadas en el PMV** que tienen el relevo que esas consignas tuvieron del 24 al 28
+de diciembre.
+
+**5. Las salidas de `'rule'` y del control de ventilación 4 se piden solo en cada timestep**, también si se llama a las
+funciones por segunda vez con otras frecuencias. Sus medias horarias no significan nada.
+
+Al corregir el primero apareció otro: el nodo de aire exterior de lo que se queda en el modelo (un calentador de agua en el
+exterior, por ejemplo) se quitaba si estaba en un `OutdoorAir:NodeList`, y EnergyPlus daba dos errores graves. Corregido.
+
+**Una segunda revisión independiente**, la de estas correcciones y las del punto 121, encontró otros quince defectos antes de
+subirlas. Los quince se han corregido, con pruebas (`notes/code-review-2026-12-22.md`, 7.29). Los que más importan:
+
+- Los modelos de DesignBuilder llaman a sus listas de nodos igual que accim (`<zona> Air Inlet Node List`). Si un gestor de
+  consigna usaba una de ellas, el modelo acababa con dos listas del mismo nombre y EnergyPlus se paraba.
+- El nodo de aire exterior que solo lee un sensor del EMS se quitaba, y EnergyPlus se paraba. También el de una unidad
+  exterior de accim a la que el usuario hubiera puesto otro nodo, al llamar a accim por segunda vez.
+- Quedaban funciones que aceptaban los modelos con el relevo de la versión de desarrollo: varios parámetros de los estudios,
+  las consignas de los *hooks*, `add_vrf_system()` y `AddAccis` con `setpoint_type='pmv'`.
+
+**Una pregunta para el autor**, que no es de estos cambios sino de siempre: en las zonas cuya climatización solo calienta
+(radiadores, por ejemplo), el modo mixto cierra las ventanas por encima de la consigna de refrigeración y deja la zona a un
+sistema que no puede enfriarla. En dos semanas de mayo en Sevilla, las dos zonas del modelo de prueba con radiadores
+eléctricos llegan a 51,4 y 47,9 °C; con las ventanas abiertas (`hvac_mode` 1), a 43,1 y 41,4 °C. Está en `TODO.md`, con las
+opciones.
+
+**Verificación.** Las pruebas completas, en una copia congelada con este código: sin EnergyPlus, 2.675 superadas y 265
+omitidas; las mismas con él instalado, 2.936 y 4; y las que simulan con él, 713 y 3. Ninguna falla. La documentación compila
+con sus 52 avisos de siempre.
+
+## 121. Dos cosas que decían EnergyPlus o eppy, y que ahora dice o resuelve accim
+
+Era una tarea pendiente de `TODO.md`, del 28 de diciembre.
+
+**1. Los argumentos que son un número se comprueban** en `AddAccis`, `add_accis_to_idf()`, `modify_accis()`,
+`add_vrf_system()` y `print_setpoint_ems_code()`, antes de escribir ningún archivo o cambiar un modelo. Una lista
+(`min_opening_factor=[0]`), `None` o un texto que no es un número dan un error con el nombre del argumento, y con el de la
+zona si están en `zone_arguments`; antes accim los escribía tal cual y EnergyPlus se paraba. El texto de un número (`'0.5'`)
+vale como el número. Además:
+
+- En modo mixto se comprueba el factor de apertura de las ventanas, con las reglas que ya aplicaban las preguntas de la
+  consola: `opening_factor_max_temp_diff` mayor que `opening_factor_min_temp_diff` y `min_opening_factor` entre 0 y 1. Con el
+  mismo valor en las dos diferencias, el EMS dividía entre cero y EnergyPlus se paraba, fuera cual fuera el control de
+  ventilación. Se comprueba con los valores que tendría cada zona: los suyos de `zone_arguments`, los de la llamada y, en
+  `modify_accis()`, los que conserva.
+- `setpoint_accuracy` tiene que ser mayor que 0, como decía el manual: con 0, EnergyPlus también se paraba. Los estudios
+  paramétricos descartan ahora esa combinación.
+
+**2. Los modelos con un objeto que tiene más valores que campos el IDD**, como una `Table:Lookup` de 2.700 valores. eppy 0.6 se
+paraba al escribirlos (*list index out of range*, sin decir en qué objeto), porque busca las unidades de esos valores en el
+IDD, que se acaba antes. Pasaba con `run_ep()`, con `add_accis_to_idf()` al guardar el modelo y con las funciones de
+`accim.utils`, que leen el modelo una sola vez; `AddAccis` lo lee dos, y a la segunda eppy ya conoce esos campos. Ahora accim
+los escribe enteros. Con el ejemplo `LookupTables.idf` de EnergyPlus 25.1, los resultados del archivo guardado son los del
+original.
+
+**Verificación.** Las pruebas nuevas fallan con el código anterior. Las pruebas completas son las del punto 120.
+
+## 122. Las medias móviles de la tabla completa de consignas, y las normas leídas en sus artículos
+
+**1. La tabla de la documentación** (`full_setpoint_table.html` y su imagen) decía otra media móvil que la del código en cuatro
+normas, 36 filas. En IND IMAC R 7DRM y 30DRM (9 y 10) estaban cambiadas entre sí, como en accim hasta la versión 1.1.0; en IND
+Dhaka y AUS Williamson (11 y 13) decía RMOT, y accim usa PMOT. La prueba que compara la tabla con el código no lo veía, porque
+daba el mismo valor a las tres medias; ahora da uno distinto a cada una. El código no cambia.
+
+**2. Las normas 2, 3, 6 y 9 a 20 se leyeron en sus textos** (`notes/comfort-standards-check-2026-12-22.md`), y se cierra
+casi todo lo que quedó sin verificar el 22 de diciembre. Las rectas coinciden, y casi todas las bandas y los límites. Lo que
+más pesa de lo que no coincide es la temperatura exterior: siete normas (JPN Rijal, CHN Yang, las dos australianas, las dos
+brasileñas y la chilena) usan en accim la media de los 30 días anteriores, y en su artículo, una que da más peso a los
+últimos días. No se ha cambiado nada, porque cambiaría sus resultados: es una pregunta para el autor, con las demás
+diferencias, en `TODO.md`.

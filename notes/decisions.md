@@ -11,6 +11,36 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-29 — What the review of the decisions of 2026-12-28 found: the nodes of the equipment that goes, the exhaust fans of the AirflowNetwork, and the models of the development
+
+- **Status**: provisional, of Claude Code, on the five findings of the independent review of the decisions of the entry
+  below (`notes/code-review-2026-12-22.md`, 7.28) and on the fifteen of the review of their fixes (7.29). The author asked
+  to go on working ("continua trabajando"), and the fixes had been announced to them the day before.
+- **Context**: with the VRF systems of accim on a model with equipment of its zones, EnergyPlus stopped if a setpoint
+  manager controlled a node of that equipment, without a word of accim, and ended without a message if the AirflowNetwork
+  had its exhaust fans; and the models with the changeover of the development (2026-12-23 to 2026-12-28) were not refused
+  everywhere.
+
+| Choice | Why | To change it |
+|---|---|---|
+| The setpoint managers all of whose nodes went go too, and so do the availability managers that read one, with their lists | They controlled what went, and EnergyPlus stops with a node that no other object has | `accim.sim.hvac.zone_systems.controls_of_nodes` |
+| Those with a node of something that stays (a setpoint manager of several nodes, the availability managers of a `PlantLoop` that stays) stay, and the warning names them | What they do for the rest of the model is not known | The same, and `accim.sim.hvac.vrf._warn_removed` |
+| The node lists of the model with the names of those of accim go in any case, although something that stays names them | They are those of the zones, in the models of DesignBuilder, and accim writes its own with the same names: EnergyPlus stops with two of one name | `accim.sim.hvac.vrf.add_vrf_objects` (`own_lists`) |
+| What reads the air node of a zone that accim calls otherwise is told, and not changed | It would be the same node with another name, but the object is of the model; and the message says what to change | `accim.sim.hvac.vrf._warn_removed` |
+| The outdoor air nodes of what stays stay, also those that only an object of the EMS or of the external interface reads | EnergyPlus gave severe errors for a water heater outdoors, and stopped with a sensor of the EMS. A node more, that nothing uses, does no harm | `accim.sim.hvac.zone_systems.outdoor_air_lists_in_use` |
+| A model whose AirflowNetwork has the exhaust fans of its zones is refused, as those with loops | Without the fan, its surface would need another component, and which one (a crack with the coefficients of the fan that is off, or a wall without a leak) changes the infiltration of the model. It stopped before too | `accim.sim.hvac.zone_systems.check_loops` |
+| A model with the changeover of the development is refused by everything that changes or checks its setpoints or its HVAC systems: the parameters of the ACCIS and of the setpoints based on the PMV, the studies when their parameters are set, the verification, the VRF systems, and the setpoints based on the PMV and of the hooks. `AddAccis` leaves it out with a warning. What only changes its schedules of the occupants, and the generic utilities, take it | This version does not know its programs: it changed them by halves, or called false mismatches what they did. No published version had it, so nobody needs a conversion | `accim.sim.ems.mixed_mode_control.check_no_changeover` |
+| The outputs of what the windows do in each timestep are requested at that frequency only, also in a second call | It is how the first call requests them: their averages say nothing | `accim.sim.outputs.only_at_timestep` |
+| The arguments of the opening factor that the prompts refuse are refused in `AddAccis` and `modify_accis` too, with any ventilation control: the largest difference not above the smallest one, and a factor out of 0 to 1 (a pending task, not of the review) | With the two differences equal, EnergyPlus stops with any ventilation control: the program of the windows calculates the factor always. With them swapped, or with a factor above 1, it ran, and ventilation controls 2 and 3 gave another thing than what was asked; with the others it changed nothing, but the model can get another ventilation control later, and the prompts do not tell them apart either | `accim.sim.arguments.check_opening_factor` |
+| So are the other arguments that are one number, if they are not: a list, `None` or another text. A text with a number, a `Decimal` or an array of numpy without dimensions is taken as the number | accim wrote them as they were, and EnergyPlus stopped with a message about its EMS. The text of a number worked in most of them, and it stays | `accim.sim.arguments.as_numbers` |
+| The full table of the setpoints follows the code in 36 rows more, whose running means were others (9, 10, 11 and 13), as in the 33 of the day before | For 9 and 10 the author decided it on 2026-11-12, and the table had stayed behind; for 11 and 13, a table that says what accim does not do misleads. Which one is right for them is a question for the author ([[../TODO.md]]; [[comfort-standards-check-2026-12-22.md]], "Second reading") | The file |
+| `setpoint_accuracy` has to be greater than 0, as the manual and the prompts said | The EMS divides by it, and EnergyPlus stops with 0; only the negative ones were refused, in `modify_accis` and in `zone_arguments` | `accim.sim.arguments.check_setpoint_accuracy` |
+
+- **Alternatives considered**: for the exhaust fans, to turn their component into an `AirflowNetwork:MultiZone:Surface:Crack`
+  with the same coefficients; for the air node of the zones, to write its new name in what reads it.
+- **Consequences**: the output IDFs of the other models do not change (golden master). One question more for the author,
+  found while looking at what the review left: the zones whose HVAC system only heats ([[../TODO.md]]).
+
 ## 2026-12-28 — Mixed mode has two modes, and the rule compares the same moment; the static setpoints, BRA Rupp, the setpoints based on the PMV, and the VRF systems on models with HVAC systems
 
 - **Status**: **decided by the author** on 2026-12-28 (evening), on the questions that the work of that day and of the

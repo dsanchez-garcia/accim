@@ -9,6 +9,9 @@ created: 2026-12-22
 
 It answers finding RES-15 of `code-review-2026-12-22.md`. No code was changed.
 
+On 2026-12-29 the papers of 2, 3, 6 and 9 to 20 were read (section "Second reading"): the summary has the verdicts of that
+day for them, and the sections 2, 3, 6 and 9 to 20 are those of the first reading, kept as they were.
+
 ## Summary
 
 "Line" is the slope and the intercept; "metric", the outdoor temperature. Keys such as [Yao22] are in "Sources".
@@ -18,30 +21,103 @@ It answers finding RES-15 of `code-review-2026-12-22.md`. No code was changed.
 | 0 | ESP CTE | differs | hours one later; 25 °C from 8 to 16 h and all year, where the CTE gives none |
 | 1 | INT EN16798 | adaptive: matches | static, winter: category III 18 (19 in [Olesen]); upper limits |
 | 2 | INT ASHRAE55 | adaptive: matches | static values of ISO 7730 not verified in ISO 7730 |
-| 3 | JPN Rijal | differs (metric) | the authors use an exponential mean, α = 0.8; line within 0.1 K |
+| 3 | JPN Rijal | **differs** (metric) | the paper has an exponential mean, α = 0.8; the line matches; no bands or limits in it |
 | 4 | CHN GBT50785 Cold | **differs** | the limits are of the indoor temperature; the metric is a 7-day one |
 | 5 | CHN GBT50785 HotMild | **differs** | as 4 |
-| 6 | CHN Yang | not verified | - |
+| 6 | CHN Yang | **differs** (metric) | 7-day mean with the weights of EN 15251; the lines and the limits match |
 | 7 | IND IMAC C NV | matches | (static setpoints of 80 and 85 % not verified here) |
 | 8 | IND IMAC C MM | matches | (static setpoints of 80 and 85 % not verified here) |
-| 9 | IND IMAC R 7DRM | not verified | only the range 5.5 to 33 °C was seen, given for the 30-day mean |
-| 10 | IND IMAC R 30DRM | partly verified | range and metric match; line and offsets not seen |
-| 11 | IND Dhaka | line matches | metric, offsets and limits not verified |
-| 12 | ROU Udrea | line matches | offsets and limits not verified |
-| 13 | AUS Williamson | line matches | static heating: 20 °C until noon, the code says midnight |
-| 14 | AUS DeDear | line, 80 % match | static heating as 13; 90 % and limits not verified |
-| 15 | BRA Rupp NV | differs (metric) | 7-day mean, α = 0.6; the 90 % offset is not in the source |
-| 16 | BRA Rupp AC | differs (metric) | as 15; the source has no band of 90 % at all (minimum discomfort 13 %) |
-| 17 | MEX Oropeza Arid | partly verified | only the line from May to October was seen, second-hand |
-| 18 | MEX Oropeza DryTropic | partly verified | as 17 |
-| 19 | MEX Oropeza Temperate | not verified | - |
-| 20 | MEX Oropeza HumTropic | partly verified | as 17 |
+| 9 | IND IMAC R 7DRM | matches | - |
+| 10 | IND IMAC R 30DRM | matches | - |
+| 11 | IND Dhaka | line, offsets match | the paper does not say which mean its outdoor temperature is, and has no limits |
+| 12 | ROU Udrea | matches | (static setpoints not verified) |
+| 13 | AUS Williamson | **differs** (metric) | 7-day mean, α = 0.65; the bands of 80 and 90 % swapped, of another concept; static heating: 20 °C until noon, the code says midnight |
+| 14 | AUS DeDear | **differs** (metric) | weighted 7-day mean; the 90 % offset is not in the paper; static heating as 13 |
+| 15 | BRA Rupp NV | **differs** (metric) | 7-day mean, α = 0.6; the 90 % offset is not in the source |
+| 16 | BRA Rupp AC | **differs** (metric) | as 15; the source has no band of 90 % at all (minimum discomfort 13 %) |
+| 17 | MEX Oropeza Arid | lines, limits match | the paper has the outdoor temperature of the hour, not a mean, and no bands of 80 and 90 % |
+| 18 | MEX Oropeza DryTropic | lines match | as 17; the summer limits, from 23 °C, where the data begin at 22 |
+| 19 | MEX Oropeza Temperate | lines, limits match | as 17 |
+| 20 | MEX Oropeza HumTropic | lines match | as 17; the summer limit, 45 °C, where the data end at 40; the winter offset, 2 K, where the lines give 0.5 |
 | 21 | CHL Perez-Fargallo | **differs** | upper limit 12, not 20 °C; 7-day weighted metric; no line below 6.5 °C |
 | 22 | INT ISO7730 | not verified | the same values were seen as those of EN 16798-1, not in ISO 7730 |
 | 23, 24, 99 | - | not covered | 23 and 24 were checked in November 2026; 99 is the model of the user |
 
 **The doubt of RES-15 is confirmed for 4, 5 and 21 with sources that state it, and for 3 with a paper of the same
 authors on the same survey, not with the paper that accim cites. Standards 15 and 16 have the same problem.**
+
+## Second reading, 2026-12-29: the papers of 2, 3, 6 and 9 to 20
+
+The papers themselves were read (*source*), in the copies of the author. What was in doubt in the first reading:
+
+| CS | Item | accim | Paper | Verdict | Where in the paper |
+|---|---|---|---|---|---|
+| 2 | Lines, 80 % | 0.31·T + 17.8 ± 3.5 | 0.31·T + 21.3 and 0.31·T + 14.3 | matches | ASHRAE 55-2013, 5.4.2.2 |
+| 2 | Limits, metric | 10 to 33.5; PMOT, 30 days | above 10 and below 33.5; arithmetic mean of 7 to 30 previous days | matches | the same, 5.4.1 and 5.4.2.1 |
+| 3 | Line | 0.48·T + 14.4 | 0.480·T + 14.4 | matches | table 13: free running (neither heating nor cooling in use), n = 25 177 |
+| 3 | Metric | PMOT, 30 days | exponential running mean, α = 0.80 | **differs** | equation 6 and the text after it |
+| 3 | Offsets, limits | ±3.5, ±2.5; 5 to 30 | none | not in the paper | - |
+| 6 | Upper, 80 % and 90 % | 0.30·T + 25.9, 0.30·T + 23.6 | the same | matches | equations 6 and 8 |
+| 6 | Lower, 80 % and 90 % | 0.32·T + 14.88, 0.31·T + 17.14 | the same | matches | equations 7 and 9 |
+| 6 | Limits | -7 to 30 | the range of its running mean, -7 to 30 | matches | section 3.1.3 |
+| 6 | Metric | PMOT, 30 days | 7 previous days, weights of EN 15251 (1, 0.8, 0.6, 0.5, 0.4, 0.3 and 0.2 over 3.8) | **differs** | equation 3 |
+| 9, 10 | Lines, metrics | 0.39·T + 18.42 (7 days), 0.42·T + 17.6 (30) | the same | matches | figure 15 |
+| 9, 10 | Offsets, limits | ±3.6, ±2.15; 5.5 to 33 | the same, for both | matches | section 4.4 and figure 15 |
+| 11 | Metric | PMOT, 30 days | called a mean, without its period; its figures have the temperature of each vote | undefined in the paper | equation 8, figures 12 and 13 |
+| 11 | Offsets | ±3.5 (80 %), ±2.5 (90 %) | the same | matches | section 3.7 and figure 13; the labels of equations 11 to 14 are swapped in print |
+| 11 | Limits | 5.5 to 33 | none; the data go from 12 to 41 | not in the paper | figure 13 |
+| 12 | Metric | PMOT, 30 days | arithmetic mean of the 30 previous days | matches | section 4.6 |
+| 12 | Offsets | ±2.89 (80 %), ±1.7 (90 %) | the same | matches | table 5 |
+| 12 | Limits | 10 to 33.5 | the same | matches | figure 5 |
+| 13 | Metric | PMOT, 30 days | exponential mean of 7 days, α = 0.65 | **differs** | equation 6 and section 3.2.3 |
+| 13 | Offsets | ±4.55 (80 %), ±3.45 (90 %) | widths of 6.9 K (80 %) and 9.1 K (90 %) | see below | section 4.4, equations 10 to 13 |
+| 13 | Limits | 10 to 25 | the same | matches | section 5 |
+| 14 | Metric | PMOT, 30 days | weighted 7-day mean of ASHRAE 55, α not given | **differs** | section 2 |
+| 14 | Offsets | ±4.5 (80 %), ±3.5 (90 %) | ±4.5 (80 %) only | matches; 90 %, not in the paper | equations 3 and 4 |
+| 14 | Limits | 8 to 27 | the same | matches | section 3 |
+| 15, 16 | Metric | PMOT, 30 days | exponential mean of 7 days, α = 0.6 | **differs** | equation 1 |
+| 15, 16 | Lines, 80 % offsets, limits | as in the first reading | the same | matches | equations 5 and 6, table 9, figures 7 and 8 |
+| 17 to 20 | Lines, winter | 0.48·T + 13.9, 0.84·T + 5.3, 0.27·T + 17.9, 0.38·T + 15.7 | the same | matches | table 2, heating |
+| 17 to 20 | Lines, summer | 0.59·T + 9.6, 0.96·T - 3.6, 0.53·T + 10.3, 0.47·T + 9.07 | the same | matches | table 2, cooling |
+| 17 to 20 | Metric | PMOT, 30 days | the outdoor temperature of the hour of each answer | no mean in the paper | section 2.3 |
+| 17 to 20 | 90 % offsets, winter | ±2, ±2, ±2, ±2 | 2, 2, 2 and 0.53 K | 20 differs | figures 4 to 7, see below |
+| 17 to 20 | 90 % offsets, summer | ±2, ±2, ±1, ±5 | 2, 2, 1 and 5 K | matches | the same |
+| 17 to 20 | Limits, winter | 11.25-25.25, 15.5-27.5, 5-25.25, 13-29.75 | the range of the data | matches | the same |
+| 17 to 20 | Limits, summer | 23-45, 23-34, 11.75-25.25, 23-45 | the range of the data: 22-34 in 18 and 23-40 in 20 | 18 and 20 differ | the same |
+| 17 to 20 | Seasons | summer from day 122 to 295 | surveys in the winter and summer holidays, no dates of the seasons | not in the paper | section 2.3 |
+
+- **13, the bands.** The paper calls 80 % the narrow band and 90 % the wide one, because they are those that hold 80
+  and 90 % of the acceptable votes: a coverage, which the paper itself tells apart from the acceptability of ASHRAE 55.
+  accim gives the narrow one to category 90 and the wide one to category 80, as in its other comfort standards.
+- **17 to 20, the bands.** The paper has a line for the dwellings in free running and another one for those with air
+  conditioning, with the same slope, and its table 2 has their mean, which is the line of accim. The offsets of
+  category 90 are the distance from that mean to each of the two lines, and those of category 80 are 1 K wider: the
+  paper has no acceptability of 80 or 90 %. The two lines of the thesis [Sanchez21] of the first reading are thus
+  explained: + 11.62 is that of free running, and + 9.60 the mean.
+- **The static setpoints** of these papers were not looked for.
+
+### The outdoor temperature
+
+accim reads PMOT (the arithmetic mean of the 30 previous days) in 3, 6, 13, 14, 15, 16 and 21, whose papers have a mean
+of the last days that weighs the nearest ones more. How much the comfort temperature (in 6, which has none, the
+heating setpoint of category 80) changes with that of the paper, in K, on average and at most, in a year of three
+weather files (with the daily means of each file):
+
+| CS | Metric of the paper | Seville | Chicago | San Francisco |
+|---|---|---|---|---|
+| 3 | α = 0.80 | 0.7, 2.0 | 1.1, 5.0 | 0.3, 1.0 |
+| 6 | 7 days, weights of EN 15251 | 0.6, 1.8 | 0.9, 4.3 | 0.3, 0.9 |
+| 13 | 7 days, α = 0.65 | 0.5, 1.5 | 0.8, 3.8 | 0.2, 1.0 |
+| 14 | 7 days weighted (here, α = 0.8) | 0.5, 1.4 | 0.7, 3.5 | 0.2, 0.7 |
+| 15 | 7 days, α = 0.6 | 1.1, 3.6 | 1.7, 8.0 | 0.6, 2.0 |
+| 16 | the same | 0.2, 0.6 | 0.3, 1.3 | 0.1, 0.3 |
+| 21 | 7 days, weights of EN 15251 | 1.2, 3.7 | 1.9, 9.1 | 0.6, 2.0 |
+
+The days within the applicability limits change too: with 15, 71 of the 365 days of Seville are within them with one
+of the two means and not with the other. The EMS of accim can already calculate these means, as it does for 9 and 23:
+the outdoor metric `rmot_alpha` (α from 0.6 to 0.9), `rmot_7day` (the weights of EN 15251: that of 6 and 21) and the RMOT of
+EnergyPlus (α = 0.8). Whether these comfort standards change is a decision of the author, since it changes their
+results, as with 9 and 10 in accim 1.2.0 (`../TODO.md`).
 
 ## How this was done
 
@@ -369,7 +445,10 @@ coefficients of the user.
 
 ## Not verified
 
-What remains, with what is needed to close it (all behind paywalls or hosts that refused):
+After the second reading, what remains of this list: the points 2, 11 (but for ASHRAE 55), 12 and 13; the static setpoints of Romania
+in the point 6; and, in the others, what the papers do not have (the table of the second reading).
+
+What remained after the first one, with what was needed to close it (all behind paywalls or hosts that refused):
 
 1. **3**: Rijal et al. (2019): the equation with 0.48 and 14.4, the name and formula of its outdoor temperature,
    the range of 5 to 30 °C, and whether it gives any band.

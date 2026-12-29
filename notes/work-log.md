@@ -15,6 +15,27 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-29 — The five findings of the review of the decisions of 2026-12-28 (same branch; `8ea5a682`)
+
+- **Objective**: to reproduce, fix and test what the independent review of `1f483ee5` found, to look at what it left, and to
+  have the fixes reviewed before any commit.
+- **Affected files**: `zone_systems.py` and `vrf.py` of `accim/sim/hvac`; `mixed_mode_control.py`, `previous_accis.py`,
+  `pmv_mixed_mode.py`, `pmv_index.py`, `apmv.py`, `build.py`, `comfort_hooks.py` and `outputs.py` of `accim/sim`;
+  `verification.py`; `param_accis.py` and `param_apmv.py`; their tests; section 4.1.5 of the detailed use. With the pending
+  task on what EnergyPlus and eppy said first ([[../DEVLOG.md]], the other entry of this day): `arguments.py`, `accis.py`,
+  `inputs.py` and `ems_code.py`, their tests, and sections 4.2 and 4.9.
+- **Finding or decision**: [[code-review-2026-12-22.md]], 7.28 and 7.29, and [[decisions.md#2026-12-29 — What the review of the
+  decisions of 2026-12-28 found: the nodes of the equipment that goes, the exhaust fans of the AirflowNetwork, and the
+  models of the development|the decision record]]. Found on the way: with radiators, the zones in mixed mode reach 51 °C in
+  May in Seville with their windows closed.
+  While the suites ran, the full table of the setpoints and its test (the running means of 36 rows), and the papers of the
+  comfort standards 2, 3, 6 and 9 to 20 ([[comfort-standards-check-2026-12-22.md]], "Second reading"): six of them read
+  another running mean than that of their paper.
+- **Validation**: in [[../DEVLOG.md]], the entries of this day.
+- **Next step**: committed when the author asked for it. They accepted what was proposed for the zones whose HVAC system
+  only heats, the differences of the comfort standards with their papers and those of the full table of the setpoints with
+  the code ([[../TODO.md]]): that comes next.
+
 ## 2026-12-28 — The decisions of the author on mixed mode, the static setpoints, BRA Rupp and the VRF systems on models with HVAC systems (same branch; `1f483ee5`)
 
 - **Objective**: the code, the tests and the documentation of what the author answered that evening to the ten questions

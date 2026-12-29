@@ -134,7 +134,7 @@ of pylint come from the lazy `__getattr__` of `accim.utils` and `accim.sim`, and
 - **RES-14 (S, then M) — Confirmed and fixed (7.15). Sizing with an outdoor metric calculated by the EMS.** `sim/ems/outdoor_metric.py:238`: the state
   is first set at `BeginNewEnvironment`, so the setpoints may be unset during the sizing periods. To confirm:
   comfort standard 9, comfort mode 3, and compare the sizing loads of the `eio` with those of standard 10.
-- **RES-15 (S) — Checked, not changed: see `comfort-standards-check-2026-12-22.md` (7.10). Comfort standards to check against their sources:** the limits of GB/T 50785
+- **RES-15 (S) — Checked, not changed: see `comfort-standards-check-2026-12-22.md` (7.10; the papers of 2, 3, 6 and 9 to 20, read on 2026-12-29); the author decides (`TODO.md`). Comfort standards to check against their sources:** the limits of GB/T 50785
   (`program_lines.py:316-326`) are applied to the outdoor mean; standards 3, 4, 5 and 21 read the PMOT. This
   comes from the recollection of the reader, not from the texts.
 - **RES-16 (D) — One part fixed, the other is a guard, now documented (7.5, 7.15).** `sim/pmv_index.py:1311` turns a heating setpoint of 0 or more into 0; `sim/apmv.py:622` selects
@@ -1590,3 +1590,122 @@ and weeks in Seville, and in EnergyPlus 9.4 to 26.2. Six findings, all reproduce
 - **The tests**: 43 in `tests/core/test_auto_opening.py`, 8 of them with EnergyPlus. The whole suites, on a frozen copy:
   without EnergyPlus, 2,670 passed and 267 skipped; the same tests with it installed, 2,933 passed and 4 skipped; those
   that simulate with it, 681 passed and 2 skipped. None fails.
+
+### 7.28 The decisions of the author of 2026-12-28 on mixed mode, the static setpoints, BRA Rupp and the VRF systems: an independent review, and its fixes (2026-12-29)
+
+One reviewer, on `1f483ee5`: the trial and lock out, the comparison of the rule, the ventilation setpoint of the static
+setpoints, BRA Rupp, the mixed mode of the setpoints based on the PMV with `mixed_mode_control`, and the VRF systems on
+models with HVAC systems. The author stopped the work of that day when the review was about to end, so the commit was
+pushed with what it found. Five findings, all reproduced the next day:
+
+- **With the VRF systems of accim, a setpoint manager on a node of the equipment of the zones stopped EnergyPlus, and
+  accim said nothing (M)**: "Setpoint node did not find a matching node". Until `1f483ee5` it ended, with severe errors.
+  The same with an availability manager or a sensor of the EMS on the air node of a zone, if the model calls it otherwise
+  than accim; that was so before. *Fixed*: what controlled the nodes that go goes with them
+  (`accim.sim.hvac.zone_systems.controls_of_nodes`), and the warning names what else names one of them.
+- **An exhaust fan of a zone in a model with AirflowNetwork: EnergyPlus ended without a message (M)**, with an empty
+  error file. Before `1f483ee5` it stopped too, and said why. *Fixed*: the model is refused before it changes, as those
+  with loops.
+- **The models of the ACCIS with the trial and lock of the development were not refused everywhere (L)**:
+  `modify_HVACoffVent` wrote its input and then stopped, `modify_VentCtrl` with 4 said that the model had no EMS programs
+  of accim, the other parameters changed the model without a word, and `verify_accim_simulation()` gave 45 false
+  mismatches. *Fixed*: all of them, and the studies when their parameters are set, begin with `check_no_changeover()`.
+- **The models with the setpoints based on the PMV and the changeover of the development were taken (L)**, which stayed
+  or left its inputs and 16 global variables unused. *Fixed*: the same check.
+- **A second call of the functions of the setpoints requested the outputs of the rule at the other frequencies (L)**,
+  which say nothing as averages. Found with the fix: `add_accis_to_idf()` did the same with those of the rule and of
+  ventilation control 4. *Fixed*: `accim.sim.outputs.only_at_timestep`.
+- **Found while fixing them, and fixed**: a water heater outdoors lost its outdoor air node if it was in an
+  `OutdoorAir:NodeList` (two severe errors).
+- **Suspected, and left as it is**: with the setpoints based on the PMV, if the temperature that the thermostat works with
+  is at its limit of 40 °C, the rule measures a growth of the index of 0.7 to 1.9 for each kelvin instead of 0.3, and its
+  operative setpoints would be 0.6 K off. It was seen only with occupants whose activity was all external work (a work
+  efficiency of 1), for whom no temperature below 40 °C gives the setpoint, and with no wrong result.
+- **Found right**: 1,046 models of the ACCIS, before and after: only the differences that were decided; `'default'` with
+  the setpoints based on the PMV, 22 simulations the same as before; the static setpoints, 80 simulations with comfort
+  standards 13 to 16, in which the ventilation setpoint is the middle; the rule with ventilation controls 0 to 4 and with
+  the setpoints of the three indices, no mismatch in check 2; the calls in any order; 74 examples of EnergyPlus with HVAC
+  systems, 31 refused without a change and, in the others, only the equipment of the zones, its parts and its faults
+  gone; and the parametric module.
+- **What it left, looked at afterwards**: the rule with the chilled beams of a model, five days with the zones always
+  occupied: its windows open in up to 353 of the 720 timesteps, with no mismatch. The two offices of OpenStudio have no
+  window that accim opens, and those of the model with electric radiators do not open (below). Four days in EnergyPlus 9.6, 25.2 and 26.1 with the rule, the static setpoints,
+  ventilation control 4 and the setpoints based on the PMV: none either. The questions of the console with comfort mode
+  0: the same model as with the arguments. The interface: its tests open it.
+- **A question for the author, from the radiators**: the zones whose HVAC system only heats do not open their windows
+  above the cooling setpoint, in any mode, since accim 0.x ([[../TODO.md]]).
+- **Not covered**: whole years of the rule in those versions of EnergyPlus.
+- **The tests**: 14 new cases, 12 of which fail with `1f483ee5` (the other two watch that the fixes do not take away too
+  much), and two tests that were there with more to check, which fail with it too: that of the models of the development,
+  and the one that simulates the models whose equipment was replaced. The whole suites, with the fixes of 7.29 too:
+  below.
+
+### 7.29 The fixes of 7.28 and the checks of the arguments: a second independent review (2026-12-29)
+
+One reviewer, with experiments (EnergyPlus 25.1), on the fixes of 7.28 and on the pending task of what EnergyPlus and
+eppy say ([[../DEVLOG.md]], 2026-12-29), before any commit. Fifteen findings, all reproduced and fixed.
+
+The VRF systems of accim on models with HVAC systems:
+
+- **A setpoint manager of the model on a node list with the name of one of accim (M)**, which are the names of
+  DesignBuilder (`<zone> Air Inlet Node List`): the list stayed, accim wrote its own, and EnergyPlus stopped with
+  "Duplicate name found for object of type NodeList". **The same in a second call (M)**, with a manager of the user on a
+  list of accim. *Fixed*: those lists go in any case, and the nodes of a manager are those of the list that the model
+  had.
+- **An outdoor air node that only a sensor of the EMS reads (M)** went, and EnergyPlus stopped, and so did **that of an
+  outdoor unit of accim to which the user had given another node (M)**, in a second call. **That of a refrigeration
+  condenser that is outdoors (L)** went too, since the name of its field ends in `_Node_Name_or_Zone_Name`; EnergyPlus
+  ran. *Fixed*: they stay.
+- **The warning of what names what went said nothing (L)** of the EMS sensors of a manager that went with the nodes,
+  with which EnergyPlus stops, nor of the objects of the external interface. *Fixed*.
+
+The models of the development with the changeover:
+
+- **The parameters of the minimum and the maximum of the setpoints, the outdoor metric, the regimes, the limiter and the
+  static setpoints, and those of the setpoints based on the PMV, changed them (L)**, and so did **the setpoints of the
+  hooks and `add_vrf_system()` (L)**, or they stopped with another message. *Fixed*: `check_no_changeover()` comes first
+  in all the parameters, which a test goes through one by one, so that a new one does it too, and in what adds
+  setpoints.
+- **`AddAccis` with `setpoint_type='pmv'` wrote the output IDFs of a model with the changeover of the setpoints based on
+  the PMV (L)**. *Fixed*: it leaves it out, with a warning.
+
+The checks of the arguments:
+
+- **`zone_arguments` were not checked (M)**: a text (`custom_slope='steep'`) got to the EMS, and EnergyPlus stopped.
+  *Fixed*: `check_zone_arguments()` checks them, with the name of the zone.
+- **A zone given by two of its names, each with one of the differences of the opening factor (L)**: each half was
+  checked with the values of the call, so a right pair was refused, and a wrong one was taken. *Fixed*: the check of
+  each zone comes after its names are resolved, before any output IDF is written.
+- **Three refusals too many (L)**: the arguments that the prompts replace, when they ask for them; and a `Decimal` or an
+  array of numpy without dimensions, which worked before. *Fixed*.
+- **The text of a number passed the check and was a `TypeError` afterwards (L)** in `setpoint_tolerance_start` and
+  `setpoint_tolerance_step` of `AddAccis`, and in `setpoint_accuracy` and `setpoint_tolerance` of `modify_accis()`; and
+  **`vrf_eer` and `vrf_cop` were not checked (L)**. *Fixed*: the text is taken as its number (`as_numbers()`), also in
+  these two.
+- **The reason to refuse the two differences swapped (L)**, in [[decisions.md]], was true of ventilation controls 2 and
+  3 only. *Corrected* there: they stay refused with any of them, as the prompts do.
+- **Found while fixing them, and fixed**: with `setpoint_accuracy=0`, EnergyPlus stops too (the EMS divides by it). Only
+  the negative ones were refused, although the manual says "greater than 0"; now `modify_accis()`, `AddAccis`, the
+  parameter of the studies and `print_setpoint_ems_code()` refuse it, and `drop_invalid_param_combinations()` leaves it
+  out.
+
+The rest:
+
+- **Found right**: the outputs that are requested in one call and in two, with ventilation controls 0 and 4, with
+  `'default'` and `'rule'` and with the setpoints based on the PMV (28 cases): only those of the rule and of the
+  automatic opening that the second call requested at the other frequencies are gone. The models that accim writes: the
+  same bytes as before for the five examples of EnergyPlus of seven that the published code could write; the other two,
+  `LookupTables.idf` and `RefrigeratedWarehouse.idf`, are written now, whole. The numbers in the examples of the
+  documentation and of the notebooks: none is refused. The models of the development without the changeover are taken.
+- **Left as it is**: `accim.sim.apmv.set_pmv_input_parameters()`, which only gives values to the `People` objects, takes
+  the models with the changeover, as the generic utilities do.
+- **Not covered**: other versions of EnergyPlus than 25.1, whole years, a real study with besos, and the `SpaceHVAC`
+  objects without an air loop (the only example that has them has one, so it is refused). A study with only one of the
+  two temperature differences as a parameter can still give it the value that the model has for the other one, and
+  EnergyPlus stops in that simulation: `drop_invalid_param_combinations()` compares them when the plan has both.
+- **The tests**: the new ones fail with the published code or with that of before these fixes, but those that watch that
+  the checks do not refuse too much. Two older ones of `test_deprecation.py` failed with the fixes, because their
+  stand-in of an EMS program had no list of values, which `check_no_changeover()` reads; it has one now. The whole
+  suites, on a frozen copy with the fixes of 7.28 and 7.29: without EnergyPlus, 2,675 passed and 265 skipped; the same
+  tests with it installed, 2,936 passed and 4 skipped; those that simulate with it, 713 passed and 3 skipped. None
+  fails.

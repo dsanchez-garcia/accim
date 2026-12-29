@@ -35,6 +35,94 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 
 ## Entries
 
+### 2026-12-29
+#### [done] What EnergyPlus or eppy said, and accim says or does before (on the same branch; `8ea5a682`)
+- Context: the entry of `TODO.md` of 2026-12-28, "Two things that EnergyPlus or eppy say, and accim could say before".
+- Changes:
+  - **`accim/sim/arguments.py`**: `as_numbers()`, `check_opening_factor()` and `check_setpoint_accuracy()`. `AddAccis` and
+    `modify_accis` call them before any file is written and any model changes: the arguments that are one number, and not
+    only the three of the task, were written as they were in the EMS programs. With a list, EnergyPlus stops (`EMS
+    ParseExpression`), and also with the two differences of the opening factor equal, whatever the ventilation control
+    is, or an accuracy of 0 (divisions by zero). So do `add_accis_to_idf`, `add_vrf_system` (the efficiencies of the VRF
+    systems), `print_setpoint_ems_code` and the parameter of the accuracy, and `drop_invalid_param_combinations()` leaves
+    out the accuracy of 0.
+  - **`accim/sim/accis.py`**, `units_from_table()`: eppy writes the objects with more values than fields in the IDD. The
+    task asked for a message with the name of the object, but the cause was only the units of the comments: eppy has the
+    names of those values, and looks for their units in a list that ends before. It happened to what reads a model once
+    and writes it (`run_ep()`, `add_accis_to_idf()` and saving, the functions of `accim.utils`), and not to `AddAccis`,
+    which reads it twice: eppy makes that list longer the second time.
+- Files: those, `inputs.py`, `apmv.py`, `ems_code.py`, `param_accis.py`, sections 4.2 and 4.9 of the detailed use, and
+  `test_addaccis_arguments.py`, `test_modifyaccis_setast.py`, `test_zone_arguments.py`, `test_ems_code.py`,
+  `test_param_accis_filter.py` and `test_idf_writer.py`.
+- Verification: the new tests fail with `1f483ee5`. With `LookupTables.idf` of EnergyPlus 25.1 (a table of 2,700
+  values), the file that accim writes has the same values, and EnergyPlus gives the same results with it as with the
+  original; with the VRF systems of accim (`vrf_ac` and `vrf_mm`), it ends without severe errors. The suites are those
+  of the entry below.
+
+#### [done] The five findings of the review of the decisions of 2026-12-28, fixed (on the same branch; `8ea5a682`)
+- Context: the independent review of `1f483ee5` ended after the push of that evening. Its findings, what it found right
+  and what was looked at afterwards are in `notes/code-review-2026-12-22.md`, 7.28; the choices, provisional, in
+  `notes/decisions.md`. It closes the entry of `TODO.md` of that review.
+- Changes:
+  - **`accim/sim/hvac/zone_systems.py` and `vrf.py`**: with the VRF systems of accim, the setpoint managers and the
+    availability managers of the nodes of the equipment that goes, go with it (`controls_of_nodes()`), and the warning
+    names whatever else names one of those nodes, or the air node of a zone, which has another name then. `nodes_of()`
+    reads every field with a node, or with a node list, and not only those called `..._Node_Name`. The outdoor air
+    nodes of what stays, stay (`outdoor_air_lists_in_use()`). `check_loops()` refuses the models whose AirflowNetwork has
+    the exhaust fans of its zones.
+  - **`accim/sim/ems/mixed_mode_control.py`**: `check_no_changeover()` knows the changeover of the setpoints based on the
+    PMV too, and is called by the parameters of the ACCIS (`param_accis.py`), by the studies when their parameters are
+    set, by `verify_accim_simulation()` and by `accim/sim/pmv_mixed_mode.py`.
+  - **`accim/sim/outputs.py`**: `only_at_timestep()`, for the outputs that `add_accis_to_idf()` and the functions of the
+    setpoints based on the PMV request in a second call.
+  - A second independent review, of these fixes and of the entry above, before any commit, gave 15 findings more
+    (`notes/code-review-2026-12-22.md`, 7.29), fixed too: the node lists with the names of those of accim (`own_lists`,
+    in `vrf.py`), the outdoor air nodes of a condenser, of what the EMS reads and of the outdoor units of accim
+    (`_NODE_FIELD` and `pointers()`), the external interface in the warning; `check_no_changeover()` in the parameters of
+    the setpoints based on the PMV, in those of the hooks, in `previous_accis.py` and in `build.py`, and first in all the
+    parameters; and most of the checks of the numbers of the entry above.
+- Files: those, `accim/sim/pmv_index.py`, `apmv.py`, `build.py`, `comfort_hooks.py`, `previous_accis.py`,
+  `param_apmv.py`, `accim/utils/verification.py`, section 4.1.5 of the detailed use, and the tests.
+- Verification (EnergyPlus 25.1, on drive C):
+  - The experiments of the reviewer, again: the model with a setpoint manager and those with an availability manager on
+    the nodes that went end without severe errors; the one with the exhaust fans is refused; the models of the
+    development are refused in the 14 ways tried, unchanged; and no output of the rule is requested at another
+    frequency.
+  - 14 new test cases for the first review, 12 of which fail with `1f483ee5`, and two tests with more to check; and those
+    of the second one, which fail with it too, but those that watch that the checks do not refuse too much.
+  - The experiments of the second reviewer, again: EnergyPlus runs to the end with all their models but one, whose own EMS
+    reads a manager that went: the warning says it.
+  - The search of the nodes takes 0.1 s in the largest hospital of the examples (6,876 objects).
+  - The 94 examples of EnergyPlus 25.1 with occupants, conditioned zones and no air loop, with `vrf_ac` and `vrf_mm`: the
+    same objects and the same warnings as with `1f483ee5` in 41 of the 43 that get the VRF systems, and the same 51
+    refused without a change. The other two are `LookupTables.idf` (above) and
+    `EMSCurveOverride_PackagedTerminalHeatPump.idf`, which keeps the outdoor air nodes that its EMS reads.
+  - The golden master does not change.
+  - The whole suites, on a frozen copy with this code: without EnergyPlus, 2,675 passed and 265 skipped; the same tests
+    with it installed, 2,936 passed and 4 skipped; those that simulate with it, 713 passed and 3 skipped. None fails.
+- Left (`TODO.md`): a question for the author, the zones whose HVAC system only heats, whose windows stay closed in
+  mixed mode when they are too warm.
+
+#### [done] The running means of the full table of the setpoints, and the comfort standards read in their papers (on the same branch; `8ea5a682`)
+- Context: while looking at the two differences between the full table of the setpoints and the code that wait for the
+  author (`TODO.md`), a third one, which the test of 2026-12-28 could not see: it gave the same value to every running
+  mean.
+- Changes:
+  - **`docs/source/html_files/full_setpoint_table.html`**: 36 rows corrected after the code, those of IND IMAC R 7DRM and
+    30DRM (9 and 10), whose running means were swapped, as in accim until its version 1.1.0, and those of IND Dhaka and
+    AUS Williamson (11 and 13), which said RMOT and read PMOT. The limits of 11, which were a question mark, are those of
+    the code. `docs/source/images/full_table.png` was made again: the table of before gives the image of before.
+  - `tests/core/test_setpoints_of_every_standard.py`: each outdoor metric has a value of its own in the comparison with
+    the table, which finds the 34 rows of those that accim generates in the table of before.
+  - `notes/comfort-standards-check-2026-12-22.md`: the papers of the comfort standards 2, 3, 6 and 9 to 20, read, close
+    most of what the check of that day could not verify. The lines match, and most of the bands and limits; seven comfort
+    standards read another running mean than that of their paper. No code was changed: a question for the author, with
+    the other differences, in `TODO.md`.
+  - `docs/source/4_detailed use.md` (4.2): the votes of JPN Rijal (3) are those without heating or cooling, and its paper
+    has the running mean with α = 0.8.
+- Verification: the four tests of that file pass. The suites of the entry above ran with the table and the test of
+  before, which nothing else reads.
+
 ### 2026-12-28
 #### [done] The decisions of the author on mixed mode, the static setpoints, BRA Rupp and the VRF systems on models with HVAC systems (on the same branch; `1f483ee5`)
 - Context: the answers of the author, that evening, to the questions that were left in `TODO.md` (`notes/decisions.md`, the
