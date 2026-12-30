@@ -24,7 +24,7 @@ since what the next section says.
 | 11 | Comfort mode 0 | none | the line of the Indian building code | the same |
 | 13 | Metric | PMOT | α = 0.65 (`rmot_alpha`) | equation 6 |
 | 13, 14 | Static heating setpoint of the day | until noon | until midnight | [NCC22] |
-| 14 | Metric | PMOT | weights of EN 15251, 7 days (`rmot_7day`): the paper does not give its α | section 2 of the paper, and equation 1 of the case study of the author (2024) |
+| 14 | Metric | PMOT | α = 0.6 (`rmot_alpha`): the paper does not give its α (below) | section 2 of the paper |
 | 15, 16 | Metric | PMOT | α = 0.6 (`rmot_alpha`) | equation 1 |
 | 18, 20 | Limits of the summer | from 23, and to 45 °C | from 22, and to 40 °C | the data of the paper |
 | 21 | Metric | PMOT | weights of EN 15251, 7 days (`rmot_7day`) | equation 4 |
@@ -49,10 +49,12 @@ is already in Kim et al. (2016), 9th Windsor Conference, equations 6 to 8, with 
 events of air conditioning against the outdoor mean of their day, points to α = 0.6: its two warmest days with cooling are at
 26.69 and 26.62 °C, and with the observations of Bankstown Airport, the station of the climate of Sydney of that paper, the
 means of 7 days are 26.71 and 26.62 °C with α = 0.6, 26.12 and 26.05 with 0.7, 25.58 and 25.38 with 0.8, and 25.66 and
-25.50 with the weights of EN 15251, those that accim has. 0.6 is also the α of 15 and 16 (Rupp et al., 2018), of the same
-laboratory. It is an inference: the paper does not say which stations its homes have, and with other stations of Sydney the
-best α is another one (0.5 to 0.7, and never 0.8). With α = 0.6, the comfort temperature of 14 would change by 0.10 K on
-average in Seville and in Sydney, and by 0.37 and 0.47 K at most. The author says which one it is (`TODO.md`).
+25.50 with the weights of EN 15251, those of the case study of the author (2024), which accim had for some hours of
+2026-12-29. 0.6 is also the α of 15 and 16 (Rupp et al., 2018), of the same laboratory. It is an inference: the paper does
+not say which stations its homes have, and with other stations of Sydney the best α is another one (0.5 to 0.7, and never
+0.8). The author decided that day that it is 0.6. The setpoints of comfort mode 3 with it are 0.08 K on average from those
+with the weights of EN 15251 in Seville, 0.10 in Chicago and 0.07 in San Francisco, and 0.34, 0.90 and 0.31 K at most, and
+the hours within the applicability limits are the same percentages.
 
 The other items of the summary stay as they were (the hours of the CTE, the static setpoints
 of the winter of 1, the limits of 3 and 11, the bands of 90 % of 14 to 16, the names of the bands of 13 and the winter band

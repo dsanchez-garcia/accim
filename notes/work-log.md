@@ -15,6 +15,23 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-30 — The answers of the author to the seven decisions that the reviews left (same branch; `2ee8e81f`)
+
+- **Objective**: what the author accepted on the evening of 2026-12-29 ("sí a todo"): the size of the HVAC systems, comfort
+  mode 1 out of the limits, AUS DeDear, the default ventilation control of the mixed mode of the PMV, the defaults of the
+  studies, the zones that nothing cools, and the small things of the reviews.
+- **How**: eight agents in parallel, each one in a copy on drive C, and one of them to try to break what the others had
+  changed. The main session read every change, joined them one at a time and ran the suites and the notebooks.
+- **Affected files**: 52 modules of the package (`accim/sim/ems/design_day_mean.py` and `accim/data/postprocessing/figure_texts.py`
+  are new), the user guide, 25 notebooks with their pages, 38 golden files and 56 test files (three are new).
+- **Finding or decision**: the independent review measured the new size in the systems with a supply air temperature, which the
+  author had not seen: hundreds of hours above the setpoint in mixed mode. Asked again, the author chose it only for the VRF
+  systems of accim with a temperature difference ([[decisions.md]], [[code-review-2026-12-22.md]], 7.39).
+- **Validation**: the three suites without failures, the golden files compared program by program, and 25 of the 27 notebooks
+  executed again ([[../DEVLOG.md]]).
+- **Next step**: `TODO.md`: the dates of the hourly tables of a run period over the end of the year (P1), and whether the
+  examples of mixed mode take the automatic opening of the windows.
+
 ## 2026-12-29 — Eleven agents in parallel: the reviews of what nobody had read, and three tasks (same branch; `50964f9f`)
 
 - **Objective**: what the author asked for that noon, to use the quota: other agents on whatever could go in parallel with the
