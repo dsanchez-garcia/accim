@@ -39,8 +39,9 @@ limits change the equation of the setpoints (comfort modes 1, 2 and 3), but they
   mode) follows the minimum and maximum only where
   it comes from the rounded setpoints (``(roundedACST+roundedAHST)/2+VSToffset``, ``roundedAHST+VSToffset``, and
   MinOutTemp, ``roundedAHST - MinOToffset``): within the applicability limits, most comfort standards set it to the
-  comfort temperature plus VSToffset (``ComfTemp+VSToffset``), and ESP CTE from 7 to 15 h to 22.5 °C plus VSToffset,
-  which the minimum and the maximum do not bound (finding B5-3). The minimum only bounds the heating
+  comfort temperature plus VSToffset (``ComfTemp+VSToffset``), and ESP CTE from 7 to 15 h (and the comfort mode 1 of
+  INT EN16798 and INT ASHRAE55 then, out of their limits) to 22.5 °C plus VSToffset, which the minimum and the maximum
+  do not bound (finding B5-3). The minimum only bounds the heating
   setpoint and the maximum the cooling setpoint: with a minimum above the cooling setpoint of the comfort model (or a
   maximum below its heating setpoint), the heating setpoint is above the cooling setpoint; a minimum not lower than the
   maximum raises a ValueError (and so does a maximum less than twice the tolerance above the minimum, where the
@@ -105,9 +106,10 @@ _RUN_PREFIX = 'run '
 _CROSSED = ('its heating setpoint is then at or above its cooling setpoint, and EnergyPlus stops with a heating '
             'setpoint above the cooling one')
 #: How much the mean temperature of a design day is below its maximum, as a part of its daily range, with the profile
-#: that EnergyPlus gives it by default (Input Output Reference, SizingPeriod:DesignDay, DefaultMultipliers)
-_DESIGN_DAY_MEAN = sum((0.87, 0.92, 0.96, 0.99, 1.0, 0.98, 0.93, 0.84, 0.71, 0.56, 0.39, 0.23, 0.11, 0.03, 0.0, 0.03,
-                        0.10, 0.21, 0.34, 0.47, 0.58, 0.68, 0.76, 0.82)) / 24
+#: that EnergyPlus gives it by default (Input Output Reference, SizingPeriod:DesignDay, DefaultMultipliers: those of the
+#: ASHRAE Handbook of Fundamentals of 2009, which a simulation of its design days also gives)
+_DESIGN_DAY_MEAN = sum((0.88, 0.92, 0.95, 0.98, 1.0, 0.98, 0.91, 0.74, 0.55, 0.38, 0.23, 0.13, 0.05, 0.0, 0.0, 0.06,
+                        0.14, 0.24, 0.39, 0.50, 0.59, 0.68, 0.75, 0.82)) / 24
 
 
 def check_setpoint_limits(minimum: Any, maximum: Any, where: str = '', setpoint_tolerance: Any = None) -> None:
@@ -484,9 +486,10 @@ def _sizing_setpoints(zone: str, programs: Mapping[str, Sequence[str]], sensors:
     each design day, its lowest cooling setpoint and its highest heating setpoint (with the tolerance, rounded).
 
     The EMS programs of the model that RunACCIS_<zone> runs until SetAST run with the Erl interpreter of accim
-    (:mod:`accim.sim.ems.erl`) as in those calculations: the running means of EnergyPlus (RMOT and PMOT) are 0 in them,
-    as the other sensors, and the outdoor metrics that the EMS calculates are the mean of the design day
-    (:func:`accim.sim.ems.outdoor_metric.building_program_lines`).
+    (:mod:`accim.sim.ems.erl`) as in those calculations: the mean outdoor temperatures that they read are that of the
+    design day, or 0 °C in the models whose systems are not sized with it (:mod:`accim.sim.ems.design_day_mean`) and in
+    those of accim 1.0 and 1.1; the other sensors are 0. The design days whose mean is not known are left out, unless
+    it does not change the setpoints.
 
     :param programs: The lines of the EMS programs and subroutines of the model, by name in upper case.
     :param sensors: The names of its EMS sensors.
@@ -494,12 +497,13 @@ def _sizing_setpoints(zone: str, programs: Mapping[str, Sequence[str]], sensors:
     """
     from datetime import date
 
+    from accim.sim.ems.design_day_mean import PROGRAM as DESIGN_DAY_PROGRAM
     from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
     from accim.sim.ems.inputs import RUN_PROGRAM_PREFIX
     from accim.sim.ems.outdoor_metric import PROGRAM as METRIC_PROGRAM
     from accim.sim.preview import SETPOINT_EMS_VARIABLES
 
-    order = [METRIC_PROGRAM.upper()] if METRIC_PROGRAM.upper() in programs else []
+    order = [name.upper() for name in (DESIGN_DAY_PROGRAM, METRIC_PROGRAM) if name.upper() in programs]
     for line in programs[f'{RUN_PROGRAM_PREFIX}{zone}'.upper()]:
         words = line.upper().split()
         if len(words) == 2 and words[0] == 'RUN':
@@ -515,11 +519,8 @@ def _sizing_setpoints(zone: str, programs: Mapping[str, Sequence[str]], sensors:
             pending += [words[1] for words in (line.upper().split() for line in programs[name])
                         if len(words) == 2 and words[0] == 'RUN']
     names = {name.upper() for name in set().union(*variables_in_programs(needed).values())}
-    metric_of_the_ems = 'OUTT' in names
-    result = []
-    for design_day, month, day, mean in design_days:
-        if mean is None and metric_of_the_ems:
-            continue
+
+    def setpoints(month: int, day: int, mean: float) -> Optional[Tuple[float, float]]:
         erl = ErlProgramSet(needed, global_variables=names)
         # An error of an expression does not stop EnergyPlus in the sizing
         erl.strict = False
@@ -529,15 +530,20 @@ def _sizing_setpoints(zone: str, programs: Mapping[str, Sequence[str]], sensors:
         day_of_year = date(2023, month, min(day, 28) if month == 2 else day).timetuple().tm_yday
         for hour in range(1, 25 if 'CURRENTTIME' in names else 2):
             for name, value in (('DayOfYear', day_of_year), ('Month', month), ('DayOfMonth', day), ('Hour', hour - 1),
-                                ('TimeStepNum', 1), ('Minute', 60), ('CurrentTime', hour), ('OutT', mean or 0),
-                                ('WarmupFlag', 1)):
+                                ('ZoneTimeStep', 1), ('Minute', 60), ('CurrentTime', hour), ('OutT', mean),
+                                ('CurrentEnvironment', 1), ('WarmupFlag', 1)):
                 erl.set(name, value)
             for program in order:
                 erl.run(program)
             cooling.append(erl.get(SETPOINT_EMS_VARIABLES['ACST']))
             heating.append(erl.get(SETPOINT_EMS_VARIABLES['AHST']))
-        if None not in cooling and None not in heating:
-            result.append((design_day, min(cooling), max(heating)))
+        return None if None in cooling or None in heating else (min(cooling), max(heating))
+
+    result = []
+    for design_day, month, day, mean in design_days:
+        found = {setpoints(month, day, value) for value in ((mean,) if mean is not None else (0, 10, 20, 30, 40))}
+        if len(found) == 1 and None not in found:
+            result.append((design_day, *found.pop()))
     return result
 
 
@@ -592,12 +598,13 @@ def warn_crossed_setpoint_limits(idf, epw=None) -> List[str]:
     minimum not lower than the maximum is a ValueError (:func:`check_setpoint_limits`).
 
     The setpoints of the comfort models also cross in the zone sizing calculations of EnergyPlus, which do not depend on
-    the weather file: the running means of EnergyPlus are 0 in them, and the outdoor metrics that the EMS calculates are
-    the mean of each design day of the model (:func:`_sizing_setpoints`). The zones without a crossing in the run
-    period, or all of them without the weather file (``epw`` None), have the warning of those calculations, if the
+    the weather file: the mean outdoor temperature is that of each design day of the model in them, or 0 °C if its
+    systems are not sized with it (:func:`_sizing_setpoints`). The zones without a crossing in the run period, or all
+    of them without the weather file (``epw`` None), have the warning of those calculations, if the
     model does them (``Do Zone Sizing Calculation`` of its SimulationControl). GB/T 50785 (4 and 5), for example, whose
-    cooling setpoint is 20 °C (category I) or 18 °C (II) in the cold, stops EnergyPlus with a minimum of 20 or 18 °C in
-    any climate with a winter design day of less than 10 °C.
+    cooling setpoint is 20 °C (category I) or 18 °C (II) in the cold, stops EnergyPlus with a minimum of 20 or 18 °C if
+    the mean of the winter design day is below about 10.5 °C (4) or 14 °C (5) in category I, or 4 °C (4) or 7.5 °C (5)
+    in category II.
 
     The zones that :func:`accim.sim.preview.compute_setpoints` does not cover are left out with a
     debug message of the logger of this module: the zones whose setpoints a hook of the API backend gives

@@ -7,6 +7,7 @@ workflow of GitHub; the next ones compare the models with what accim writes in t
 ones simulate what the docstring of the module says."""
 import collections
 import csv
+import lzma
 import re
 import subprocess
 import types
@@ -173,7 +174,72 @@ def _counter(name):
 ])
 def test_what_the_objects_of_a_model_and_those_of_accim_cannot_share(objects, found):
     own = _ems(*objects)
-    assert on._clashes(own, _ems(*ACCIM), set(own.variables)) == found
+    assert on._clashes(own, _ems(*ACCIM), own) == found
+
+
+#: The same, in a model that has the ACCIS: with the program of its inputs
+INPUTS = [(PROGRAM, 'SetInputData', 'set ComfStand = 1'), (MANAGER, 'SetInputData', 'BeginNewEnvironment',
+                                                          'SetInputData')]
+
+
+@pytest.mark.parametrize('objects, found', [
+    # What its user adds to it, with the name of a local variable of accim: its programs run after those of accim
+    ([(SENSOR, 'slope', *WIND), *_mine('set x = slope')],
+     ['the sensor slope (used in Mine), which the programs of accim set']),
+    ([(SENSOR, 'slope', *WIND), *_mine('run Inner'), (SUBROUTINE, 'Inner', 'set x = slope')],
+     ['the sensor slope (used in Inner), which the programs of accim set']),
+    ([(SENSOR, 'slope', *WIND), (OUTPUT, 'My output', 'slope')],
+     ['the sensor slope, which the programs of accim set']),
+    ([(GLOBAL, 'slope'), *_counter('slope')],
+     ['the global variable slope (used in Mine), which the programs of accim set']),
+    ([(ACTUATOR, 'slope', 'Schedule 1', 'Schedule:Constant', 'Schedule Value')],
+     ['the actuator slope, which the programs of accim set']),
+    ([(INTERNAL, 'slope', 'Zone 1', 'Zone Floor Area'), *_mine('set x = slope')],
+     ['the internal variable slope (used in Mine), which the programs of accim set']),
+    # At another calling point, EnergyPlus gives the sensor its value again before
+    ([(SENSOR, 'slope', *WIND), (PROGRAM, 'Mine', 'set x = slope'),
+      (MANAGER, 'My manager', 'InsideHVACSystemIterationLoop', 'Mine')], []),
+    # Its programs give it their own value, or read or report that of accim
+    ([(GLOBAL, 'slope'), *_mine('set slope = 1', 'set x = slope')], []),
+    ([(GLOBAL, 'slope'), *_mine('set x = slope')], []),
+    ([(GLOBAL, 'slope'), (OUTPUT, 'The slope of accim', 'slope')], []),
+    # The variables that accim declares are of accim, and those that it does not use, of the model
+    ([(GLOBAL, 'x'), *_mine('set x = ACST + OutT', 'set ACST = ACST + 1', 'set Hours = Hours + x')], []),
+    ([(ACTUATOR, 'Mine', 'Schedule 1', 'Schedule:Constant', 'Schedule Value')], []),
+])
+def test_what_is_added_to_a_model_that_has_the_accis(objects, found):
+    model = _ems(*INPUTS, *ACCIM, *objects)
+    own = on._own_objects(model)
+    assert not set(own.programs) & set(_ems(*INPUTS, *ACCIM).programs)
+    assert on._clashes(own, _ems(*INPUTS, *ACCIM), model) == found
+    # The EMS objects that the model had before those of accim: its programs run before, and only what they report or
+    # keep would change
+    if found and any(kind == SENSOR for kind, *_ in objects) and not any(kind == OUTPUT for kind, *_ in objects):
+        model = _ems(*objects, *INPUTS, *ACCIM)
+        assert on._clashes(on._own_objects(model), _ems(*INPUTS, *ACCIM), model) == []
+
+
+def test_a_program_of_accim_that_runs_before_those_of_the_model_after_the_call():
+    """An option of modify_accis adds programs to a manager of accim, which can be before those of the user."""
+    model = _ems(*INPUTS, *ACCIM, (SENSOR, 'mm_low', *WIND), *_mine('set x = mm_low'))
+    own = on._own_objects(model)
+    assert [*own.variables] == ['MM_LOW'] and on._clashes(own, _ems(*INPUTS, *ACCIM), model) == []
+    after = _ems(*INPUTS, *ACCIM[:-3], (PROGRAM, 'SetAutoOpening_Z', 'set mm_low = 1'),
+                 (MANAGER, 'SetWindowOperation_Z', CALLING_POINT, 'SetWindowOperation_Z', 'SetAutoOpening_Z'))
+    assert on._clashes(own, after, model) == ['the sensor mm_low (used in Mine), which the programs of accim set']
+
+
+@pytest.mark.parametrize('objects, names', [
+    ([(GLOBAL, 'x', 'n', 'm')], ['n', 'm']),
+    # A local variable of accim, and one that accim declares and does not use
+    ([(GLOBAL, 'slope', 'ACSToffset')], ['slope']),
+    # Those that the model uses are looked at with its programs and its outputs
+    ([(GLOBAL, 'n', 'ACST'), *_mine('set n = 1', 'set x = ACST')], []),
+    ([(GLOBAL, 'x', 'n'), (OUTPUT, 'My output', 'n')], []),
+    ([(SENSOR, 'n', *WIND)], []),
+])
+def test_the_global_variables_that_only_a_script_can_use(objects, names):
+    assert on._only_for_scripts(_ems(*objects), _ems(*ACCIM)) == names
 
 
 def test_the_programs_of_accim_are_known():
@@ -196,6 +262,42 @@ def test_the_programs_of_accim_are_known():
     zones = ('Core_ZN', *(f'Perimeter_ZN_{number}' for number in range(1, 5)))
     assert {name for name in names if not on.ACCIM_PROGRAMS.fullmatch(name)} \
         == {f'SET_{zone}_Light_EMS_Program' for zone in zones}
+
+
+#: The variables of the programs of accim that some models declare and others do not (those in full air-conditioning
+#: have not the ones of the windows)
+SOMETIMES_DECLARED = {'HVACMODE', 'MAXWINDSPEED', 'MINOTOFFSET', 'VENTCTRL', 'VSTOFFSET'}
+
+
+def _local_variables(ems):
+    """Check the names of the variables that the programs of accim set in a model without declaring them, and that none
+    of those that it declares has one of ``ACCIM_LOCAL_VARIABLES``. Return them."""
+    of_accim = on._Flow({key: program for key, program in ems.programs.items()
+                         if on.ACCIM_PROGRAMS.fullmatch(program.name)})
+    local = of_accim.all_set() - set(ems.variables) - SOMETIMES_DECLARED
+    assert not {name for name in local if not on.ACCIM_LOCAL_VARIABLES.fullmatch(name)}
+    assert not {name for name in ems.variables if on.ACCIM_LOCAL_VARIABLES.fullmatch(name)}
+    # Nor does accim leave actuators that no program uses: they would be taken for those of the user
+    assert not {name for name, variable in ems.variables.items() if variable.kind == 'actuator'} - ems.flow.all_used()
+    return local
+
+
+def test_the_local_variables_of_accim_are_known():
+    """``ACCIM_LOCAL_VARIABLES`` has the names of those of the programs of all the output models of the golden files:
+    one that is not in it is not found in the models with the ACCIS to which it is added."""
+    types_of_ems = {object_type.upper(): object_type for object_type in (
+        SENSOR, ACTUATOR, INTERNAL, GLOBAL, PROGRAM, SUBROUTINE)}
+    found = set()
+    for path in sorted(runner.GOLDEN.glob('*.txt.xz')):
+        for model in re.split(r'(?m)^### .*$', decompress(path, path.read_bytes()).decode('utf-8')):
+            objects = []
+            for block in re.split(r';\s*\n', model):
+                # (each field in a line: the commas of the functions of the EMS are not of the fields)
+                object_type, *fields = [line.strip().rstrip(',') for line in block.strip().split('\n')]
+                if object_type.upper() in types_of_ems:
+                    objects.append((types_of_ems[object_type.upper()], *fields))
+            found |= _local_variables(_ems(*objects))
+    assert len(found) > 50
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -383,8 +485,7 @@ def test_the_models_without_ems_objects_of_their_own_are_not_copied(sample, monk
 def test_the_names_of_accim_are_those_of_the_call(given, sample, monkeypatch, capsys):
     """What is compared is what accim writes in the model with those arguments, not a list."""
     tried, clashes = [], on._clashes
-    monkeypatch.setattr(on, '_clashes', lambda own, accim, declared: tried.append(accim) or clashes(
-        own, accim, declared))
+    monkeypatch.setattr(on, '_clashes', lambda own, accim, model: tried.append(accim) or clashes(own, accim, model))
     own = _with(sample, *SHARED['its own names'])
     model = _add_accis(_with(own), **given)
     [accim] = tried
@@ -396,9 +497,12 @@ def test_the_names_of_accim_are_those_of_the_call(given, sample, monkeypatch, ca
 
 
 def _known(idf, own=('Mine',)):
-    """Check that ``ACCIM_PROGRAMS`` has the names of the programs that accim wrote in a model."""
-    programs = [program.name for program in on._EmsObjects.of(idf).programs.values()]
+    """Check that ``ACCIM_PROGRAMS`` has the names of the programs that accim wrote in a model, and
+    ``ACCIM_LOCAL_VARIABLES`` those of their local variables."""
+    ems = on._EmsObjects.of(idf)
+    programs = [program.name for program in ems.programs.values()]
     assert programs and not [name for name in programs if name not in own and not on.ACCIM_PROGRAMS.fullmatch(name)]
+    _local_variables(ems)
 
 
 @needs_idd
@@ -515,6 +619,143 @@ def test_the_parameters_of_a_study(accis):
             _refused(lambda _: simulation.set_parameters({'mixed_mode_control': [0, 1]}), model, named)
 
 
+# ----------------------------------------------------------------------------------------------------------
+# What is said in a warning: the actuators on what accim controls, and the variables of the scripts
+# ----------------------------------------------------------------------------------------------------------
+
+WINDOW = 'Block1:Zone2_Wall_3_0_0_0_0_0_Win'
+LAST = 'since EnergyPlus gives a component the value of its last actuator in the IDF'
+
+
+def _actuator(name, component, kind, control):
+    """An actuator and an EMS program that sets it."""
+    return [(ACTUATOR, name, component, kind, control), *_mine(f'set {name} = 1')]
+
+
+def _said(function, *args, **given):
+    """The warnings of a call about the actuators and the variables of the model, all in the line that calls it."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        function(*args, **given)
+    said = [warning for warning in caught if re.search('on what accim controls|a Python script', str(warning.message))]
+    assert {warning.filename for warning in said} <= {__file__}
+    return [str(warning.message) for warning in said]
+
+
+def _of_actuators(text):
+    return [f'The model has EMS actuators of its own on what accim controls: {text}. Remove them, or the lines of the '
+            f'EMS programs that set them, for accim to control it alone.']
+
+
+@needs_idd
+def test_the_actuators_of_a_model_on_the_windows_that_accim_opens(sample, accis):
+    from accim.sim.accis import add_accis_to_idf, modify_accis
+
+    mine = _actuator('MyOpening', WINDOW, *OPENING)
+    of_mine = f'MyOpening (Venting Opening Factor of {WINDOW})'
+    model = _with(sample, *mine)
+    # accim adds its actuators after those of the model, also when it is called again
+    assert _said(add_accis_to_idf, model, **ADD_ACCIS) == _of_actuators(f'those of accim undo {of_mine}, {LAST}')
+    assert _said(modify_accis, model, max_wind_speed=5) == _of_actuators(f'those of accim undo {of_mine}, {LAST}')
+    # The user has added it after them. (One that no program sets is Null: the window has its own control)
+    for objects in (mine, mine[:1]):
+        assert _said(modify_accis, _with(accis, *objects), max_wind_speed=5) == _of_actuators(
+            f'{of_mine} undoes those of accim, {LAST}')
+    # Those of the external interfaces
+    objects = [('ExternalInterface:Actuator', name, WINDOW, *OPENING) for name in ('One', 'Other')]
+    assert _said(add_accis_to_idf, _with(sample, *objects), **ADD_ACCIS) == _of_actuators(
+        f'One (Venting Opening Factor of {WINDOW}), Other (Venting Opening Factor of {WINDOW}) and those of accim undo '
+        f'each other')
+
+
+@needs_idd
+@pytest.mark.parametrize('script_type', ['vrf_ac', 'vrf_mm', 'ex_ac'])
+def test_the_actuators_of_a_model_on_the_setpoints_of_a_zone(script_type, sample):
+    from accim.sim.accis import add_accis_to_idf
+
+    kind = 'Zone Temperature Control'
+    model = _with(sample, *_actuator('Mine_C', 'BLOCK1:ZONE1', kind, 'Cooling Setpoint'),
+                  (ACTUATOR, 'Unused', 'Block1:Zone1', kind, 'Heating Setpoint'),
+                  (ACTUATOR, 'Another', 'Another zone', kind, 'Heating Setpoint'), (PROGRAM, 'P', 'set Another = 1'))
+    assert _said(add_accis_to_idf, model, **{**ADD_ACCIS, 'script_type': script_type}) == _of_actuators(
+        'Mine_C (Cooling Setpoint of BLOCK1:ZONE1) replaces the setpoints or the openings that accim gives with '
+        'schedules')
+
+
+@needs_idd
+def test_the_actuators_of_a_model_on_the_setpoints_based_on_the_pmv(sample):
+    from accim.sim import apmv
+
+    source = _pmv(_with(sample), 'add_vrf_system')
+    model = _with(source, *_actuator('Mine_C', 'Block1:Zone1', 'Zone Comfort Control', 'Cooling Setpoint'))
+    # In mixed mode, accim has an actuator on it too, which gives the thermostat no setpoints with the windows open
+    for given, text in ((dict(mixed_mode=False), 'Mine_C ({}) replaces the setpoints or the openings that accim gives '
+                                                 'with schedules'),
+                        (dict(mixed_mode=True), f'those of accim undo Mine_C ({{}}), {LAST}')):
+        assert _said(apmv.apply_apmv_setpoints, building=_with(model), verbose=False, **given) == _of_actuators(
+            text.format('Cooling Setpoint of Block1:Zone1'))
+
+
+@needs_idd
+def test_the_actuators_of_a_model_on_its_ventilation_objects(tmp_path):
+    from accim.sim.accis import add_accis_to_idf, load_idf
+
+    path = tmp_path / 'model.idf'
+    path.write_bytes(lzma.decompress((runner.INPUTS / 'osmresschvent.idf.xz').read_bytes()))
+    of_idf = load_idf(path)
+    name = 'Zone Ventilation Wind and Stack Open Area'
+    objects = _actuator('MyFlow', name, 'Zone Ventilation', 'Air Exchange Flow Rate')
+    for script_type, said in (('ex_mm', _of_actuators(
+            f'MyFlow (Air Exchange Flow Rate of {name}) replaces the setpoints or the openings that accim gives with '
+            f'schedules')), ('ex_ac', [])):
+        # In full air-conditioning, accim leaves to the EMS of the model the objects that it actuates
+        assert _said(add_accis_to_idf, _with(of_idf, *objects), **{**ADD_ACCIS, 'script_type': script_type}) == said
+
+
+@needs_idd
+def test_the_other_actuators_of_a_model_are_not_spoken_of(sample):
+    from accim.sim.accis import add_accis_to_idf
+
+    schedule = sample.idfobjects['ThermostatSetpoint:DualSetpoint'][0].Cooling_Setpoint_Temperature_Schedule_Name
+    for call, objects in (
+            # The setpoints of the model, which those of accim replace, and another control of its zones
+            (dict(script_type='vrf_mm'), [*_actuator('Mine', schedule, 'Schedule:Compact', 'Schedule Value'),
+                                          (ACTUATOR, 'Load', 'Block1:Zone1', 'Zone Infiltration',
+                                           'Air Exchange Flow Rate')]),
+            # A window that the EMS of the model opens in full air-conditioning, which accim leaves to it
+            (dict(script_type='vrf_ac'), _actuator('MyOpening', WINDOW, *OPENING)),
+            # One that nothing sets, before those of accim
+            (dict(script_type='vrf_mm'), [(ACTUATOR, 'MyOpening', WINDOW, *OPENING)])):
+        assert not _said(add_accis_to_idf, _with(sample, *objects), **{**ADD_ACCIS, **call})
+
+
+@needs_idd
+def test_the_variables_of_a_model_that_only_a_script_can_use(sample):
+    from accim.sim.accis import add_accis_to_idf, modify_accis
+
+    model = _with(sample, (GLOBAL, 'mine', 'm', 'ACST'), (GLOBAL, 'n'), *_mine('set n = 1', 'set x = n'))
+    assert _said(add_accis_to_idf, model, **ADD_ACCIS) == [
+        "The model declares the EMS global variables ['m', 'ACST'], which none of its EMS objects uses and accim uses "
+        "too: a Python script that reads or sets them through the API of EnergyPlus would read or change those of "
+        "accim. Give them other names, in the model and in the script."]
+    # They are of accim from then on
+    assert not _said(modify_accis, model, max_wind_speed=5)
+
+
+@needs_idd
+def test_the_objects_with_the_names_of_local_variables_of_accim_added_to_its_models(sample, accis):
+    objects = [(SENSOR, 'slope', *WIND), *_mine('set x = slope')]
+    # Its programs run after those of accim, which set slope in the models in mixed mode
+    for function in (_add_accis, lambda model: _modify(model, max_wind_speed=5)):
+        _refused(function, _with(accis, *objects), 'the sensor slope (used in Mine), which the programs of accim set')
+        _refused(function, _with(accis, (GLOBAL, 'Slope'), *_counter('slope')),
+                 'the global variable Slope (used in Mine), which the programs of accim set')
+        # To see the slope of accim
+        function(_with(accis, (GLOBAL, 'slope', 'seen'), *_mine('set seen = slope'), (OUTPUT, 'Slope', 'slope')))
+    # In a model that has them before those of accim they run before, in the later calls too
+    _add_accis(_modify(_add_accis(_with(sample, *objects)), max_wind_speed=5))
+
+
 @needs_idd
 def test_the_copy_writes_no_files(sample, tmp_path):
     from accim.sim.schedule_files import write_schedule_file
@@ -551,6 +792,21 @@ def test_add_accis_leaves_out_the_models_with_names_of_the_accis(tmp_path, monke
     [message] = [message for message in messages if message.startswith('model: ')]
     assert message.startswith(f'model: {MESSAGE}the sensor OutT. EnergyPlus') and message.endswith(LEFT_OUT)
     assert (tmp_path / 'work' / 'model.idf').read_bytes() == source.read_bytes()
+
+
+@needs_idd
+def test_add_accis_says_once_what_the_actuators_of_a_model_do(tmp_path, monkeypatch):
+    source = _file(tmp_path / 'mine.idf', *_actuator('MyOpening', WINDOW, *OPENING), (GLOBAL, 'ACST'))
+    # (the options of the output IDFs are tried in the copy too)
+    outputs, messages = _add(tmp_path / 'work', monkeypatch, source, SAMPLE_IDF, mixed_mode_control='rule',
+                             category=[1, 2])
+    assert len(outputs['model']) == len(outputs['model_2']) == 2
+    said = [message for message in messages if message.startswith('The model model')]
+    assert [message.partition(':')[0] for message in said] == [
+        'The model model has EMS actuators of its own on what accim controls',
+        "The model model declares the EMS global variables ['ACST'], which none of its EMS objects uses and accim uses "
+        "too"]
+    assert not [message for message in messages if 'The model model_2 ' in message and 'its own' in message]
 
 
 @needs_idd
@@ -605,6 +861,21 @@ def _simulate(folder):
     # (the outputs of each hour have no value in the other timesteps)
     return {name.strip(): [float(row[column]) for row in rows if row[column:] and row[column].strip()]
             for column, name in enumerate(names) if column}, errors
+
+
+def _simulate_days(model, folder, month, first, last):
+    """Run EnergyPlus with some days of a month of a model (:func:`_simulate`)."""
+    from accim.sim.accis import units_from_table
+
+    period, *others = model.idfobjects['RunPeriod']
+    for repeated in others:
+        model.removeidfobject(repeated)
+    period.Begin_Month = period.End_Month = month
+    period.Begin_Day_of_Month, period.End_Day_of_Month = first, last
+    folder.mkdir()
+    with units_from_table():
+        model.saveas(str(folder / 'in.idf'))
+    return _simulate(folder)
 
 
 def _report(name, variable):
@@ -685,11 +956,47 @@ def test_the_variables_of_the_programs_and_the_objects_with_their_names(tmp_path
 
 
 @needs_example
+@pytest.mark.parametrize('last, value, of_schedule', [
+    ('Accim', '2', 2), ('Model', '2', 1),
+    # An actuator that is Null gives the component back to its own control, whatever the other one is
+    ('Accim', 'Null', 5), ('Model', 'Null', 1),
+])
+def test_the_last_actuator_of_the_model_gives_the_value_of_a_component(last, value, of_schedule, tmp_path):
+    actuators = [(ACTUATOR, f'{name}_Act', 'Schedule 5', 'Schedule:Constant', 'Schedule Value')
+                 for name in sorted(('Accim', 'Model'), key=lambda name: name == last)]
+    programs = [(PROGRAM, 'Model', 'set Model_Act = 1'), (PROGRAM, 'Accim', f'set Accim_Act = {value}')]
+    managers = [(MANAGER, f'{name} manager', CALLING_POINT, name) for name in ('Model', 'Accim')]
+    for number, order in enumerate((managers, managers[::-1])):
+        # Whatever the order in which the programs run
+        results, errors = _run_example(tmp_path / f'run_{number}', *actuators, *programs, *order, (GLOBAL, 'result'),
+                                       _schedule_value('Now', 5), (PROGRAM, 'Read', 'set result = Now'),
+                                       (MANAGER, 'Reader', 'EndOfZoneTimestepAfterZoneReporting', 'Read'),
+                                       *_report('Result', 'result'))
+        assert not errors and results['RESULT'][-1] == of_schedule
+
+
+@needs_example
 def test_a_sensor_hides_the_variable_of_energyplus_with_its_name(tmp_path):
     objects = [(GLOBAL, 'result'), *_mine('set result = DayOfYear'), *_report('Result', 'result')]
     for name, value in (('MySensor', 1), ('DAYOFYEAR', 22)):
         results, errors = _run_example(tmp_path / name, _schedule_value(name, 22), *objects)
         assert not errors and set(results['RESULT']) == {value}
+
+
+@needs_idd
+def test_an_actuator_of_a_model_on_the_setpoint_of_a_zone_replaces_that_of_accim(sample, tmp_path):
+    model = _with(sample, (ACTUATOR, 'Mine_C', 'Block1:Zone1', 'Zone Temperature Control', 'Cooling Setpoint'),
+                  *_mine('set Mine_C = 30'))
+    _add_accis(model, script_type='vrf_ac')
+    variable = 'Zone Thermostat Cooling Setpoint Temperature'
+    model.newidfobject('Output:Variable', Key_Value='*', Variable_Name=variable, Reporting_Frequency='Hourly')
+    results, _ = _simulate_days(model, tmp_path / 'run', 7, 1, 1)
+    zones = {name.partition(f':{variable}')[0]: values for name, values in results.items() if variable in name}
+    schedules = [values for name, values in results.items() if name.startswith('ACST_SCH_')]
+    # The schedules of both zones have the setpoints of accim, but the thermostat of the first one has that of the model
+    assert len(schedules) == 2 and schedules[0] == schedules[1] and max(schedules[0]) < 28
+    assert set(zones) == {'BLOCK1:ZONE1', 'BLOCK1:ZONE2'} and zones['BLOCK1:ZONE1'] == pytest.approx([30] * 24)
+    assert zones['BLOCK1:ZONE2'] != pytest.approx([30] * 24)
 
 
 #: Models whose names of accim change results, and one whose names do not: their EMS objects by the name, the name of
@@ -722,14 +1029,8 @@ def test_the_results_with_the_names_of_accim(case, sample, tmp_path):
             _refused(_add_accis, model)
             with on.names_checked(model):
                 _add_accis(model, keep_existing_outputs=True)
-        period, *others = model.idfobjects['RunPeriod']
-        for repeated in others:
-            model.removeidfobject(repeated)
-        period.Begin_Month = period.End_Month = 7
-        period.Begin_Day_of_Month, period.End_Day_of_Month = 1, 3
-        (tmp_path / name).mkdir()
-        model.saveas(str(tmp_path / name / 'in.idf'))
-        results[name], errors = _simulate(tmp_path / name)
+        # The windows of the zones open in those days
+        results[name], errors = _simulate_days(model, tmp_path / name, 9, 20, 22)
         assert not errors
     shared, own = results[of_accim], results[other]
     assert set(shared) == set(own) and len(own) > 50

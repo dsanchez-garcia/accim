@@ -71,6 +71,7 @@ __all__ = [
     'PMV_INDEX_PARAMETERS',
     'PMV_INPUT_FIELDS',
     'PMV_MIXED_MODE_FIELDS',
+    'PMV_OPENING_FACTOR_FIELDS',
     'PMV_VENTILATION_CONTROLS',
     'PREDEFINED_MODEL_PARAMETERS',
     'RENAME_EPWS_DEFAULTS',
@@ -409,6 +410,8 @@ PMV_MIXED_MODE_FIELDS = {
     'opening_factor_min_temp_diff': ('Opening factor: minimum temperature difference (K)', '1'),
     'min_opening_factor': ('Opening factor above the maximum difference (0 to 1)', '0.25'),
 }
+#: The fields of them that ventilation control 2 uses (the other one, 4, the automatic opening, does not)
+PMV_OPENING_FACTOR_FIELDS = tuple(name for name in PMV_MIXED_MODE_FIELDS if name in OPENING_FACTOR_ARGUMENTS)
 #: How much the windows of that mixed mode open (accim.sim.pmv_mixed_mode.VENTILATION_CONTROLS): ventilation_control ->
 #: its label, that of the ACCIS
 PMV_VENTILATION_CONTROLS = {control: VENTILATION_CONTROLS[control] for control in (2, 4)}
@@ -444,7 +447,7 @@ APMV_DEFAULTS = {
     # Mixed mode, whose box is not checked, with the defaults of its fields
     'mixed_mode': False,
     'mixed_mode_control': 'default',
-    'ventilation_control': '2',
+    'ventilation_control': '4',
     **{name: default for name, (_, default) in PMV_MIXED_MODE_FIELDS.items()},
 }
 #: The setpoints that a hook of the backend of the Python API of EnergyPlus calculates in each timestep
@@ -941,12 +944,15 @@ def current_names(values: Mapping[str, Any]) -> Dict[str, Any]:
     """The values of a form (or of a session file) with the names of the arguments that accim 1.2.0 renamed during
     its development (``heating_setpoint_floor`` and ``cooling_setpoint_ceiling``,
     :data:`accim.sim.arguments.DEPRECATED_ARGUMENT_NAMES`) replaced by their names, unless the values have them
-    too."""
+    too. A form of the PMV-based setpoints with their mixed mode and without its ventilation control, saved before the
+    form had that field (from 2026-12-24 to 2026-12-28), gets 2, that of its windows, which is not the default."""
     current = dict(values)
     for old, new in DEPRECATED_ARGUMENT_NAMES.items():
         if old in current:
             value = current.pop(old)
             current.setdefault(new, value)
+    if current.get('mixed_mode'):
+        current.setdefault('ventilation_control', '2')
     return current
 
 
@@ -1947,12 +1953,14 @@ def pmv_mixed_mode_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     """The arguments of the mixed mode of the PMV-based setpoints (:mod:`accim.sim.pmv_mixed_mode`), which the
     functions of the three indices take (:data:`PMV_INDEX_FUNCTIONS`), from the values of their form: none if the box
     ``mixed_mode`` is not checked, whatever its other fields say, so that the function is called as before it had
-    mixed mode; otherwise ``mixed_mode=True``, ``mixed_mode_control`` if it is not 'default', ``ventilation_control`` if
-    it is not 2, and the numbers of the fields of the windows (:data:`PMV_MIXED_MODE_FIELDS`). A field that the form
-    does not have takes its default of :data:`APMV_DEFAULTS`.
+    mixed mode; otherwise ``mixed_mode=True``, ``mixed_mode_control`` if it is not 'default', ``ventilation_control``,
+    and the numbers of the fields of the windows (:data:`PMV_MIXED_MODE_FIELDS`), but those of the opening factor
+    (:data:`PMV_OPENING_FACTOR_FIELDS`) with the automatic opening, which does not use them: the window disables them.
+    A field that the form does not have takes its default of :data:`APMV_DEFAULTS`.
 
     :raises FormError: If a value is not valid (:func:`accim.sim.pmv_mixed_mode.check_arguments`).
     """
+    from accim.sim.ems.auto_opening import AUTOMATIC_OPENING
     from accim.sim.pmv_mixed_mode import check_arguments
 
     def text(name: str) -> str:
@@ -1965,9 +1973,10 @@ def pmv_mixed_mode_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
     arguments: Dict[str, Any] = {'mixed_mode': True}
     if text('mixed_mode_control') not in ('', 'default'):
         arguments['mixed_mode_control'] = text('mixed_mode_control')
-    if text('ventilation_control') not in ('', '2'):
-        arguments['ventilation_control'] = parse_number(text('ventilation_control'), 'ventilation_control')
-    arguments.update({name: parse_number(text(name), name) for name in PMV_MIXED_MODE_FIELDS})
+    control = parse_number(text('ventilation_control') or APMV_DEFAULTS['ventilation_control'], 'ventilation_control')
+    arguments['ventilation_control'] = control
+    unused = PMV_OPENING_FACTOR_FIELDS if control == AUTOMATIC_OPENING else ()
+    arguments.update({name: parse_number(text(name), name) for name in PMV_MIXED_MODE_FIELDS if name not in unused})
     try:
         check_arguments(arguments)
     except ValueError as error:
@@ -2516,8 +2525,8 @@ def parametric_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
 
 def parametric_simulation_count(arguments: Mapping[str, Any]) -> int:
     """The number of simulations of a parametric study (those of :func:`parametric_arguments`): at most, before the
-    invalid combinations of the predefined models are dropped (and, with the setpoints of a hook, those whose heating
-    setpoint is not lower than the cooling one)."""
+    invalid combinations and those that repeat a model are dropped (and, with the setpoints of a hook, those whose
+    heating setpoint is not lower than the cooling one)."""
     if arguments['sampling'] == 'full set':
         plans = 1
         for values in arguments['accis_params_dict'].values():

@@ -4,6 +4,14 @@ accim.data.postprocessing package
 Submodules
 ----------
 
+accim.data.postprocessing.figure\_texts module
+----------------------------------------------
+
+.. automodule:: accim.data.postprocessing.figure_texts
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.data.postprocessing.indoor\_adaptation module
 ---------------------------------------------------
 

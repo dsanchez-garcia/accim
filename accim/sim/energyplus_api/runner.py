@@ -15,7 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
-from accim.energyplus import csv_output_names, read_idf_version, remove_files_in_use
+from accim.energyplus import (FileNamesWarning, csv_output_names, file_names_message, folder_of_runs, read_idf_version,
+                              remove_files_in_use)
 from accim.sim.energyplus_api.controller import ErlController, Hook
 from accim.sim.energyplus_api.idf import prepare_for_api
 from accim.sim.energyplus_api.runtime import load_energyplus_api
@@ -139,7 +140,9 @@ def run_simulation(
     :param idf: The path of the IDF.
     :param epw: The path of the EPW (None to simulate the design days only).
     :param output_directory: The folder of the output files (by default, that of the IDF).
-    :param output_prefix: The prefix of the output files (by default, the name of the IDF).
+    :param output_prefix: The prefix of the output files (by default, the name of the IDF). On Windows, EnergyPlus gives
+        other names to the output files if it has characters that are not ASCII, and writes no CSV file of the outputs:
+        a warning tells it before the simulation (:class:`accim.energyplus.FileNamesWarning`, since accim 1.2.0).
     :param output_suffix: The style of the names of the output files: 'C' (prefix.csv, prefixMeter.csv...),
         'L' (prefixout.csv...) or 'D' (prefix-out.csv...).
     :param readvars: True to write the CSV files of the outputs.
@@ -205,6 +208,7 @@ def run_simulation(
     output_directory = Path(output_directory).resolve() if output_directory is not None else idf.parent
     output_directory.mkdir(parents=True, exist_ok=True)
     output_prefix = output_prefix if output_prefix is not None else idf.stem
+    _warn_of_file_names([(output_prefix, output_directory)], stacklevel=3)
 
     folder = _GIVEN_RUN_FOLDER or _new_run_folder(output_directory)
     try:
@@ -269,9 +273,23 @@ def run_simulation(
 
 
 def _new_run_folder(output_directory: Path) -> str:
-    """A new folder where a simulation runs: in that of the temporary files, or, if its path has characters that are
-    not ASCII, with which ReadVarsESO opens no file (the name of the user, for instance), in the output folder."""
-    return tempfile.mkdtemp(prefix='accim_api_', dir=None if tempfile.gettempdir().isascii() else output_directory)
+    """A new folder where a simulation runs, in that of :func:`accim.energyplus.folder_of_runs`."""
+    return tempfile.mkdtemp(prefix='accim_api_', dir=folder_of_runs(output_directory))
+
+
+def _warn_of_file_names(outputs: Sequence[Tuple[str, PathLike]], stacklevel: int) -> None:
+    """Warn, before some simulations, of the prefixes of their output files and of the folders with which EnergyPlus
+    does not write their results as it should (:func:`accim.energyplus.file_names_message`).
+
+    :param outputs: The prefix and the folder of the output files of each simulation.
+    :param stacklevel: That of the warning.
+    """
+    folders = dict.fromkeys(folder_of_runs(folder) for _, folder in outputs)
+    # They run in the folder of the temporary files, or each one in that of its results
+    folder = next((folder for folder in folders if not folder.isascii()), '')
+    message = file_names_message([prefix for prefix, _ in outputs], folder, prefixes=True)
+    if message:
+        warnings.warn(message, FileNamesWarning, stacklevel=stacklevel + 1)
 
 
 def _move_outputs(run_folder: Path, output_directory: Path, prefix: str, suffix: str, failed: bool) -> None:
@@ -337,6 +355,12 @@ def warn_without_setpoint_hook(idfs: Iterable[PathLike], before_programs: Sequen
         warnings.warn(missing_hook_message(prepared, 'api'), MissingHookWarning, stacklevel=stacklevel + 1)
 
 
+def _output_files(job: Tuple[str, Optional[str], Mapping]) -> Tuple[str, str]:
+    """The prefix and the folder of the output files of a simulation of :func:`run_simulations`."""
+    idf, _, kwargs = job
+    return str(kwargs.get('output_prefix') or Path(idf).stem), str(kwargs.get('output_directory') or Path(idf).parent)
+
+
 def _run_job(job: Tuple[str, Optional[str], Mapping]) -> SimulationResult:
     from accim.run._simulations import MissingCsvWarning
     from accim.sim.ems.hook_setpoints import MissingHookWarning
@@ -344,14 +368,15 @@ def _run_job(job: Tuple[str, Optional[str], Mapping]) -> SimulationResult:
     idf, epw, kwargs = job
     try:
         with warnings.catch_warnings():
-            # run_simulations warns of the models without their hook and of the simulations without their CSV files,
-            # once for all of them
+            # run_simulations warns of the models without their hook, of the names of the output files and of the
+            # simulations without their CSV files, once for all of them
             warnings.simplefilter('ignore', MissingHookWarning)
+            warnings.simplefilter('ignore', FileNamesWarning)
             warnings.simplefilter('ignore', MissingCsvWarning)
             return run_simulation(idf, epw, raise_errors=False, **kwargs)
     except Exception as error:  # noqa: BLE001 (the error is returned with the result)
-        directory = str(kwargs.get('output_directory') or Path(idf).parent)
-        prefix, suffix = str(kwargs.get('output_prefix') or Path(idf).stem), str(kwargs.get('output_suffix') or 'C')
+        prefix, directory = _output_files(job)
+        suffix = str(kwargs.get('output_suffix') or 'C')
         # As in _move_outputs: those of a simulation of before are not the results of this one
         remove_files_in_use(os.path.join(directory, name) for name in csv_output_names(prefix, suffix))
         return SimulationResult(str(idf), epw, directory, prefix, -1, error=f'{type(error).__name__}: {error}',
@@ -375,8 +400,8 @@ def _run_job_in_new_process(job: Tuple[str, Optional[str], Mapping]) -> Simulati
         script that started it.
     """
     idf, epw, kwargs = job
-    output_directory = Path(kwargs.get('output_directory') or Path(idf).parent).resolve()
-    prefix, suffix = str(kwargs.get('output_prefix') or Path(idf).stem), str(kwargs.get('output_suffix') or 'C')
+    prefix, directory = _output_files(job)
+    output_directory, suffix = Path(directory).resolve(), str(kwargs.get('output_suffix') or 'C')
     result = SimulationResult(idf, epw, str(output_directory), prefix, -1, output_suffix=suffix)
     try:
         output_directory.mkdir(parents=True, exist_ok=True)
@@ -452,6 +477,7 @@ def run_simulations(
     # self-audit of 2026-11-11), neither given nor that which they keep: one warning for all of them
     warn_without_setpoint_hook([idf for idf, _, arguments in prepared if not arguments.get('before_programs')
                                 and not (arguments.get('kept_hook') and keeps_a_hook(idf))], ())
+    _warn_of_file_names([_output_files(job) for job in prepared], stacklevel=2)
     if processes == 0:
         # The hooks that the models keep, all of them before the first simulation loads the library of the API of
         # EnergyPlus in this process (see prepare_hooks): each one once for each IDF file

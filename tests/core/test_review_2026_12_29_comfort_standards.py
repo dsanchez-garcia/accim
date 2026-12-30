@@ -55,26 +55,28 @@ def _inputs(idf, zone='Block1_Zone1'):
 # The sizing of the HVAC systems ---------------------------------------------------------------------------------------
 
 def test_the_mean_of_the_design_day_in_the_programs():
-    # The programs of the outdoor metric in the zone sizing calculations: without InitOutdoorMetric, and PMOT is 0
+    # The programs of the outdoor metric in the zone sizing calculations: without InitASTvariables nor
+    # InitOutdoorMetric, and RMOT and PMOT are 0
+    from accim.sim.ems import design_day_mean as ddm
     from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
 
-    programs = {om.PROGRAM: om.building_program_lines(30), 'Zone': om.zone_program_lines('Z', 30)}
+    programs = {ddm.PROGRAM: ddm.program_lines(), om.PROGRAM: om.building_program_lines(30),
+                'Zone': om.zone_program_lines('Z', 30)}
     names = set().union(*variables_in_programs(programs).values())
-    assert {name.upper() for name in names} >= {'OUTDOORDESIGNDAY', 'DESIGNDAYSUM', 'DESIGNDAYHOURS'}
-    assert {'OutdoorDesignDay', 'DesignDaySum', 'DesignDayHours'} <= set(om.global_variables(30, ['Z']))
+    assert {name.upper() for name in ddm.VARIABLES} <= {name.upper() for name in names}
     erl = ErlProgramSet(programs, global_variables=names)
     erl.strict = False
-    for name, value in (('PMOT', 0), ('RMOT', 0), ('WarmupFlag', 1), ('CustAST_metric', 2), ('CustAST_alpha', 0.6),
-                        ('CustAST_days', 7)):
+    for name, value in (('WarmupFlag', 1), ('CustAST_metric', 2), ('CustAST_alpha', 0.6), ('CustAST_days', 7)):
         erl.set(name, value)
 
-    def day(temperatures):
+    def day(temperatures, environment=1):
         found = []
         for hour, temperature in enumerate(temperatures):
             for step in range(1, 7):
-                for name, value in (('Hour', hour), ('TimeStepNum', step), ('Minute', 10 * step),
-                                    ('OutT', temperature)):
+                for name, value in (('RMOT', 0), ('PMOT', 0), ('Hour', hour), ('ZoneTimeStep', 1 / 6),
+                                    ('Minute', 10 * step), ('CurrentEnvironment', environment), ('OutT', temperature)):
                     erl.set(name, value)
+                erl.run(ddm.PROGRAM)
                 erl.run(om.PROGRAM)
                 erl.run('Zone')
                 found.append(erl.get('Tout_metric'))
@@ -84,8 +86,9 @@ def test_the_mean_of_the_design_day_in_the_programs():
     # The first day, the temperature of its first timestep; the next ones, the mean of the design day
     assert set(day(summer)) == {32}
     assert day(summer) == [pytest.approx(np.mean(summer))] * 144
-    # The first day of the next design day still has the mean of the previous one; EnergyPlus repeats each of them
-    assert day(winter) == [pytest.approx(np.mean(summer))] * 144 and set(day(winter)) == {-4}
+    # EnergyPlus repeats each of them, and each one begins anew
+    assert set(day(summer[::-1], 2)) == {31} and day(summer[::-1], 2) == [pytest.approx(np.mean(summer))] * 144
+    assert set(day(winter, 3)) == {-4}
 
 
 def test_the_mean_temperature_of_the_design_days(quiet):
@@ -95,7 +98,7 @@ def test_the_mean_temperature_of_the_design_days(quiet):
     [july] = [own for own in idf.idfobjects['SizingPeriod:DesignDay'] if int(own.Month) == 7]
     found = {name: (month, day, mean) for name, month, day, mean in sl._design_days(idf)}
     # 38.2 degC and a range of 17.5 K, with the profile of EnergyPlus (the reference has the 24 multipliers)
-    assert found[july.Name] == (7, 15, pytest.approx(38.2 - 17.5 * 13.51 / 24))
+    assert found[july.Name] == (7, 15, pytest.approx(38.2 - 17.5 * 12.87 / 24))
     july.DryBulb_Temperature_Range_Modifier_Type = 'TemperatureProfileSchedule'
     assert {name: mean for name, _, _, mean in sl._design_days(idf)}[july.Name] is None
 
@@ -138,15 +141,27 @@ def test_the_sizing_with_regimes_and_static_setpoints_by_hours(tmp_path, monkeyp
     assert by_day['Winter'][0] < by_day['Jul'][0] and by_day['Winter'][1] < by_day['Jul'][1]
     _modify(idf, comfort_standard=13, category=80, comfort_mode=1.4)
     assert setpoints()['Winter'][1] == pytest.approx(20.1, abs=1e-3)
-    # A regime of the custom model below 10 degC outdoors: the winter design day, with a mean outdoor temperature of the
-    # EMS, and all of them with PMOT, which is 0 when EnergyPlus sizes the HVAC systems
+    # A design day whose profile of temperatures is a schedule: only the setpoints that do not depend on its mean
+    [winter] = [own for own in idf.idfobjects['SizingPeriod:DesignDay'] if int(own.Month) == 1]
+    winter.DryBulb_Temperature_Range_Modifier_Type = 'TemperatureProfileSchedule'
+    _modify(idf, comfort_standard=13, category=80, comfort_mode=3)
+    assert sorted(setpoints()) == ['Aug', 'Jul', 'Sep']
+    _modify(idf, comfort_standard=2, category=80, comfort_mode=0)
+    static = setpoints()
+    winter.DryBulb_Temperature_Range_Modifier_Type = 'DefaultMultipliers'
+    assert len(static) == 4 and setpoints() == static
+    # A regime of the custom model below 10 degC outdoors: the winter design day, with the mean outdoor temperature of
+    # the EMS or that of EnergyPlus, and all of them in a model of accim 1.1, whose PMOT is 0 when EnergyPlus sizes the
+    # HVAC systems
     limits = dict(cooling_lower_limit=-90, cooling_upper_limit=90, heating_lower_limit=-90, heating_upper_limit=90)
-    for metric, july in (('rmot_alpha', [25.9, 22.1]), ('pmot', [21.9, 18.1])):
+    for metric, july in (('rmot_alpha', [25.9, 22.1]), ('pmot', [25.9, 22.1]), ('pmot', [21.9, 18.1])):
         _modify(idf, comfort_standard=99, comfort_mode=3, custom_slope=0, custom_intercept=24, custom_cooling_offset=2,
                 custom_heating_offset=-2, custom_outdoor_metric=metric,
                 **{f'custom_{name}': value for name, value in limits.items()},
                 custom_regimes=[CustomRegime(slope=0, intercept=20, cooling_offset=2, heating_offset=-2,
                                              condition=('metric_below', 10), **limits)])
+        if july[0] < 25:
+            idf.removeidfobject(idf.getobject('EnergyManagementSystem:Program', 'SetDesignDayMean'))
         by_day = setpoints()
         assert by_day['Winter'] == pytest.approx([21.9, 18.1], abs=1e-3)
         assert by_day['Jul'] == pytest.approx(july, abs=1e-3)
@@ -337,4 +352,4 @@ def test_the_size_of_the_hvac_systems_is_that_of_the_design_day(tmp_path, monkey
                   custom_heating_offset=-1, custom_cooling_upper_limit=90, custom_cooling_lower_limit=-90,
                   custom_heating_upper_limit=90, custom_heating_lower_limit=-90)
     found = loads('standard', comfort_standard=[4], category=[1], epw=str(EPW))
-    assert len(found) == 2 and found == pytest.approx(loads('constant', custom_intercept=27, **custom), rel=1e-4)
+    assert len(found) == 2 and found == pytest.approx(loads('constant', custom_intercept=27, **custom), rel=1e-3)

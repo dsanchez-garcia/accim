@@ -18,9 +18,9 @@ b25 nor b26: they were those of the trial and lock of mixed mode, which was in t
 2026-12-23 to 2026-12-28. b30 and b31 came with the automatic opening of the windows
 (``ventilation_control=4``, 2026-12-28, ``accim.sim.ems.auto_opening``), which accim 0.x does not have
 (``NOT_IN_LEGACY``). s10 and s11 came with the mixed mode of the setpoints based on the PMV (2026-12-24,
-``accim.sim.pmv_mixed_mode``), whose arguments ``runner.py write --legacy`` leaves out too: with accim 0.x they are the
-models of the aPMV setpoints without it. s12 came with the automatic opening in that mixed mode (2026-12-29,
-``NOT_IN_LEGACY`` too).
+``accim.sim.pmv_mixed_mode``) with ventilation control 2, its default until 2026-12-29, whose arguments ``runner.py
+write --legacy`` leaves out too: with accim 0.x they are the models of the aPMV setpoints without it. s12 came with the
+automatic opening in that mixed mode (2026-12-29, ``NOT_IN_LEGACY`` too).
 """
 
 ALL_CS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 99]
@@ -217,16 +217,18 @@ SINGLE = {
         ('add', dict(_ADD, script_type='vrf_mm')),
         ('modify', dict(comfort_standard=1, category=3, comfort_mode=3, hvac_mode=2, ventilation_control=0)),
     ]),
-    # The mixed mode of the setpoints based on the PMV (accim.sim.pmv_mixed_mode): the windows of an AirflowNetwork,
-    # with the rule in the first zone; and the natural ventilation objects of a model without one
+    # The mixed mode of the setpoints based on the PMV (accim.sim.pmv_mixed_mode) with the opening factor by the
+    # difference between the temperatures: the windows of an AirflowNetwork, with the rule in the first zone; and the
+    # natural ventilation objects of a model without one
     's10_apmv_mixed_mode': dict(model='vrf2zones', calls=[
         ('apmv_vrf', dict()),
         ('apmv', dict(output_frequencies=['hourly'], verbose=False, mixed_mode=True, min_outdoor_temp=12,
-                      mixed_mode_control={'*first*': 'rule'})),
+                      ventilation_control=2, mixed_mode_control={'*first*': 'rule'})),
     ]),
     's11_apmv_mixed_mode_scheduled_vent': dict(model='osmresschvent', calls=[
         ('apmv_vrf', dict()),
-        ('apmv', dict(output_frequencies=['hourly', 'timestep'], verbose=False, mixed_mode=True)),
+        ('apmv', dict(output_frequencies=['hourly', 'timestep'], verbose=False, mixed_mode=True,
+                      ventilation_control=2)),
     ]),
     # The automatic opening of the windows in that mixed mode (2026-12-29), at timestep frequency for its outputs: with
     # the rule in the first zone, and with 'default' in the other
@@ -254,6 +256,8 @@ NEW_ARGUMENTS = ('existing_hvac_operative_temperature_control', 'existing_hvac_a
                  # and those of the mixed mode of the setpoints based on the PMV (s10 and s11) whose names no argument
                  # of accim 0.x has
                  'mixed_mode', 'min_outdoor_temp')
+# Those of the setpoints of the aPMV: also the one of that mixed mode whose name accim 0.x only has in AddAccis
+NEW_APMV_ARGUMENTS = (*NEW_ARGUMENTS, 'ventilation_control')
 
 # The names of the arguments in accim 0.x (accim.sim.arguments.LEGACY_ARGUMENT_NAMES, reversed)
 LEGACY_NAMES = {

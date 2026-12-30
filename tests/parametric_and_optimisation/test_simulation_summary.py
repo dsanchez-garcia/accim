@@ -415,3 +415,16 @@ def test_run_optimisation_auto_exports_summary_json(tmp_path, monkeypatch):
     assert payload['summary_json_path'] == os.path.abspath(str(summary_json_path))
 
 
+
+
+def test_the_summary_leaves_out_the_time_series_of_a_reader(capsys):
+    """The lists that a reader returns raised ``unhashable type: 'list'``, and the study had no summary."""
+    sim = _make_summary_sim()
+    sim.outputs_param_simulation = pd.DataFrame({
+        'Heating:Electricity': [3.6e6, 7.2e6], 'Running mean_time series': [[11.9, 12.0], [21.3, 21.4]],
+        'glazing': ['double', 'triple'], 'epw': ['Seville', 'Sydney'], 'idf': ['a', 'a']})
+    sim._refresh_simulation_summary_after_results_change(df_source='parametric', context='a run')
+    assert 'simulation_summary updated for parametric after a run' in capsys.readouterr().out
+    assert sim.simulation_summary['detected_category_columns'] == ['glazing']
+    assert sim.simulation_summary['category_counts'] == {'glazing': {'double': 1, 'triple': 1}}
+    assert sim.simulation_summary['total_columns'] == 5 and sim.simulation_summary['n_unique'] == {'idf': 1, 'epw': 2}

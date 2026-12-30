@@ -272,7 +272,148 @@ def test_addaccis_prints_the_estimated_size_before_writing_the_output_idfs(tmp_p
     assert 'The estimated size of the results of each simulation of the output IDFs' in printed_before_asking[0]
     assert 'TestModel (2 output IDFs): 30.2 MB' in printed_before_asking[0]
     assert sorted(os.listdir(tmp_path)) == ['TestModel.idf']
-    row = addaccis.results_size.iloc[0]
-    assert (row['idf'], row['output_idfs']) == ('TestModel', 2)
+    [row] = addaccis.results_size.to_dict('records')
+    assert (row['idf'], row['output_idfs'], row['from_idf']) == (
+        'TestModel', 2, 'TestModel[CS_INT EN16798[CA_2[CM_2[HM_2[VC_0[VO_0.0[MT_50.0[MW_50.0[AT_0.1[NS_X.idf')
     assert row['simulation_mb'] == pytest.approx(30.2, abs=0.1)
     assert row['total_mb'] == pytest.approx(2 * row['simulation_mb'])
+
+
+def _addaccis(folder, monkeypatch, prepare=None, action='ignore', **arguments):
+    """AddAccis on the sample model in a folder, whose input IDF ``prepare`` changes first. ``action`` is what is done
+    with its warnings."""
+    from accim.sim.accis import AddAccis, load_idf
+
+    path = folder / 'TestModel.idf'
+    path.write_bytes(lzma.decompress((INPUTS / 'vrf2zones.idf.xz').read_bytes()))
+    if prepare is not None:
+        idf = load_idf(path)
+        prepare(idf)
+        idf.save()
+    monkeypatch.chdir(folder)
+    with warnings.catch_warnings(record=action == 'always') as caught:
+        warnings.simplefilter(action)
+        addaccis = AddAccis(**{**dict(
+            script_type='vrf_mm', supply_air_temp_input_method='temperature difference', output_type='standard',
+            output_frequencies=['hourly'], keep_existing_outputs=False, setpoint_type='temperature',
+            comfort_standard=[1], category=[2, 80], comfort_mode=[3], hvac_mode=[2], ventilation_control=[0],
+            verbose=False, confirm=True), **arguments})
+    return addaccis if action == 'ignore' else (addaccis, caught)
+
+
+#: The values that the outputs of AddAccis report every hour in the sample model: those of the ACCIS
+_VALUES = 110
+_REGIME = dict(slope=0.3, intercept=18, cooling_offset=3, heating_offset=-4, cooling_lower_limit=10,
+               cooling_upper_limit=30, heating_lower_limit=10, heating_upper_limit=30, condition='hvac_off')
+
+
+@needs_idd
+@pytest.mark.parametrize('arguments, groups', [
+    # The outdoor metric that the EMS calculates (of the building and of the two zones), in the output IDF of comfort
+    # standard 4 only, and the regimes of the custom model (an output IDF of each category), one value of each zone
+    (dict(comfort_standard=[1, 4, 99, 2], custom_slope=0.3, custom_intercept=18, custom_regimes=[_REGIME]),
+     [(2, 0), (1, 3), (2, 2)]),
+    # The limiter of the drift, six values of each zone in all the output IDFs
+    (dict(comfort_mode=[2, 3], drift_mode='rate'), [(2, 12)]),
+    # The automatic opening of the windows, four values of each zone, in mixed mode only
+    (dict(hvac_mode=[0, 1, 2], ventilation_control=[0, 4], output_frequencies=['timestep']), [(3, 0), (1, 8)]),
+    # The hook of comfort standard 24 (which a note left out until 2026-12-29)
+    (dict(comfort_standard=[1, 24], comfort_mode=[1]), [(1, 0), (1, 36)]),
+])
+def test_addaccis_counts_the_outputs_of_each_output_idf(arguments, groups, tmp_path, monkeypatch, capsys):
+    """The output IDFs with the outputs that their comfort standard and their options add to those of the ACCIS have
+    their own size, that of :func:`accim.run.estimate_results_size` with the files (until 2026-12-29, all of them had
+    that of the ACCIS)."""
+    if 'custom_regimes' in arguments:
+        from accim.sim.arguments import CustomRegime
+
+        arguments = {**arguments, 'custom_regimes': [CustomRegime(**regime) for regime in arguments['custom_regimes']]}
+    addaccis = _addaccis(tmp_path, monkeypatch, **arguments)
+    printed = capsys.readouterr().out
+    written = run_results_size.estimate_results_size(epws=[], verbose=False).set_index('idf')
+    of_each = {name: row for name, row in written.iterrows()}
+
+    rows = addaccis.results_size.to_dict('records')
+    assert [row['output_idfs'] for row in rows] == [count for count, _ in groups]
+    assert sum(count for count, _ in groups) == len(written) == len(addaccis.output_idfs.paths)
+    sizes = []
+    for row, (count, values) in zip(rows, groups):
+        size = of_each[row['from_idf']]
+        for column in ('eso_mb', 'csv_mb', 'mtr_mb', 'meter_csv_mb', 'other_mb', 'kept_mb', 'csv_memory_mb'):
+            assert row[column] == pytest.approx(size[column]), column
+        assert row['total_mb'] == pytest.approx(count * row['simulation_mb'])
+        every = 'timestep' if 'output_frequencies' in arguments else 'hour'
+        assert f'{_VALUES + values} values every {every}' in printed
+        # The line of the output IDFs of one size: the input IDF if they are all of them, and else the first of them
+        assert ('    TestModel (2 output IDFs): ' if len(groups) == 1 else f'    {row["from_idf"]}') in printed
+        sizes += [row['simulation_mb']] * count
+    assert sorted(sizes) == pytest.approx(sorted(written['simulation_mb']))
+    assert 'does not count' not in printed
+    total = results_size.format_size(sum(sizes) * 1e6)
+    assert f'With each EPW, the {len(written)} output IDFs: {total} (' in printed
+
+
+@needs_idd
+@needs_energyplus
+def test_the_estimate_of_addaccis_is_close_to_the_files_of_a_simulation(tmp_path, monkeypatch):
+    """With an outdoor metric and the limiter of the drift, whose outputs are 12 % of the values."""
+    def january(idf):
+        run_period = idf.idfobjects['RunPeriod'][0]
+        run_period.Begin_Month, run_period.Begin_Day_of_Month = 1, 1
+        run_period.End_Month, run_period.End_Day_of_Month = 1, 31
+
+    addaccis = _addaccis(tmp_path, monkeypatch, january, comfort_standard=[4], drift_mode='rate')
+    (tmp_path / 'Seville.epw').write_bytes(SAMPLE_EPW.read_bytes())
+    [estimate] = addaccis.results_size.to_dict('records')
+    [measured] = run_results_size.estimate_results_size(simulate=True, verbose=False).to_dict('records')
+
+    assert measured['source'] == 'simulation' and measured['idf'] == estimate['from_idf']
+    # (the values of the CSV file, one by one)
+    assert estimate['csv_memory_mb'] == measured['csv_memory_mb'] == pytest.approx((_VALUES + 15) * 31 * 24 * 8e-6)
+    for column in ('eso_mb', 'csv_mb', 'kept_mb'):
+        assert estimate[column] == pytest.approx(measured[column], rel=0.1), column
+
+
+@needs_idd
+def test_the_estimate_of_addaccis_writes_no_files(tmp_path, monkeypatch, capsys):
+    # The schedule of this outdoor metric has a CSV file, which goes with the output IDFs
+    arguments = dict(comfort_standard=[99], category=[80], custom_slope=0.3, custom_intercept=18,
+                     custom_outdoor_metric='te_ref_nl', epw=str(SAMPLE_EPW))
+    addaccis = _addaccis(tmp_path, monkeypatch, confirm=False, **arguments)
+    assert f'{_VALUES + 3} values every hour' in capsys.readouterr().out
+    assert len(addaccis.results_size) == 1 and os.listdir(tmp_path) == ['TestModel.idf']
+    _addaccis(tmp_path, monkeypatch, **arguments)
+    assert sorted(path.suffix for path in tmp_path.iterdir()) == ['.csv', '.idf', '.idf']
+
+
+@needs_idd
+def test_an_option_that_a_model_cannot_have_stops_addaccis_before_it_writes_or_asks(tmp_path, monkeypatch, capsys):
+    """The mean outdoor temperature of comfort standard 4 begins with the weather file in the first day of the
+    simulations, which this model has not. Before, the output IDFs of comfort standard 1 were written first."""
+    def without_run_periods(idf):
+        for run_period in list(idf.idfobjects['RunPeriod']):
+            idf.removeidfobject(run_period)
+
+    monkeypatch.setattr(builtins, 'input', lambda question: pytest.fail(question))
+    with pytest.raises(ValueError, match='^TestModel: The model has no RunPeriod'):
+        _addaccis(tmp_path, monkeypatch, without_run_periods, comfort_standard=[1, 4], epw=str(SAMPLE_EPW),
+                  confirm=None)
+    assert os.listdir(tmp_path) == ['TestModel.idf']
+
+
+@needs_idd
+def test_a_size_that_cannot_be_estimated_does_not_stop_addaccis(tmp_path, monkeypatch, capsys):
+    from accim.sim import accis
+
+    def fail(idf):
+        raise KeyError('RunPeriod')
+
+    monkeypatch.setattr(accis, 'estimate_simulation_size', fail)
+    addaccis, caught = _addaccis(tmp_path, monkeypatch, action='always', comfort_standard=[1, 4])
+    # One warning, in the line of the call
+    [warning] = [warning for warning in caught if 'could not be estimated' in str(warning.message)]
+    assert str(warning.message) == ("The size of the results of the output IDFs of TestModel could not be estimated: "
+                                    "KeyError: 'RunPeriod'")
+    assert Path(warning.filename) == Path(__file__)
+    assert len(addaccis.output_idfs.paths) == 2 and addaccis.results_size.empty
+    assert 'The estimated size' not in capsys.readouterr().out

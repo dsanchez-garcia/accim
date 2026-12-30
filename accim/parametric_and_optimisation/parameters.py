@@ -87,7 +87,7 @@ def accis_parameter(parameter_name, values):
         raise KeyError(f'The parameter {parameter_name!r} does not exist. '
                        f'You need to choose one of the following list: {list(params_dicts.all_params)}')
     else:
-        modifier = params_dicts.all_params[name]
+        modifier = params_dicts.study_modifier(name)
 
     from besos.parameters import Parameter, GenericSelector, CategoryParameter, RangeParameter
     import accim.parametric_and_optimisation.funcs_for_besos.param_accis as bf
@@ -149,9 +149,11 @@ def check_own_ems_names(buildings, parameters):
             continue
         for name, values in parameters.items():
             regime = params_dicts.custom_regime_parameter(name)
-            modifier = params_dicts.all_params.get(name) if regime is None else params_dicts.custom_regime_modifier(
-                f'custom_regime_{regime[0]}_{regime[1]}')
-            if modifier is None:
+            if regime is not None:
+                modifier = params_dicts.custom_regime_modifier(f'custom_regime_{regime[0]}_{regime[1]}')
+            elif name in params_dicts.all_params:
+                modifier = params_dicts.study_modifier(name)
+            else:
                 continue
             for value in values if isinstance(values, (list, tuple)) else [values]:
                 own.check(lambda model: modifier(model, value))
@@ -3381,10 +3383,10 @@ class PmvMixedModeControl:
 class PmvVentilationControl:
     """OO wrapper for the parameter ``pmv_ventilation_control``: how much the windows of a zone open in the mixed mode
     of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`; the inputs ``ventilation_control_<zone>``) of
-    all the zones in mixed mode, with the codes of the ACCIS: 2, by the difference between the indoor and outdoor
-    temperatures; 4, the automatic opening, what holds the zone at its ventilation setpoint. A parameter of the
-    parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets it first, with
-    the defaults of its arguments.
+    all the zones in mixed mode, with the codes of the ACCIS: 4 (the default), the automatic opening, what holds the
+    zone at its ventilation setpoint; 2, by the difference between the indoor and outdoor temperatures. A parameter of
+    the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets it first,
+    with the defaults of its arguments.
 
     Usage
     -----
@@ -3614,9 +3616,9 @@ class PmvOpeningFactorMaxTempDiff:
     zone and of the outdoor air from which its windows open by the minimum opening factor (K, 0 or more; 6 by default;
     it is not checked against ``opening_factor_min_temp_diff`` of the zones: below it, the opening factor is a step at
     this difference), of the mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`; the inputs
-    ``vof_max_temp_diff_<zone>``) of all the zones in mixed mode. A parameter of the parameters types ``'apmv
-    setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets it first, with the defaults of its
-    arguments.
+    ``vof_max_temp_diff_<zone>``) of all the zones in mixed mode; those with ``pmv_ventilation_control`` 2 use it. A
+    parameter of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets
+    it first, with the defaults of its arguments.
 
     Usage
     -----
@@ -3673,9 +3675,9 @@ class PmvOpeningFactorMinTempDiff:
     zone and of the outdoor air up to which its windows open fully (K, 0 or more; 1 by default; it is not checked
     against ``opening_factor_max_temp_diff`` of the zones: above it, the opening factor is a step at that difference),
     of the mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`; the inputs
-    ``vof_min_temp_diff_<zone>``) of all the zones in mixed mode. A parameter of the parameters types ``'apmv
-    setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets it first, with the defaults of its
-    arguments.
+    ``vof_min_temp_diff_<zone>``) of all the zones in mixed mode; those with ``pmv_ventilation_control`` 2 use it. A
+    parameter of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets
+    it first, with the defaults of its arguments.
 
     Usage
     -----
@@ -3731,8 +3733,9 @@ class PmvMinOpeningFactor:
     """OO wrapper for the parameter ``pmv_min_opening_factor``: the opening factor of the windows from the difference
     ``opening_factor_max_temp_diff`` between the temperatures of their zone and of the outdoor air (between 0 and 1;
     0.25 by default), of the mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`; the inputs
-    ``vof_min_<zone>``) of all the zones in mixed mode. A parameter of the parameters types ``'apmv setpoints'`` and
-    ``'epmv setpoints'``; a model without the mixed mode gets it first, with the defaults of its arguments.
+    ``vof_min_<zone>``) of all the zones in mixed mode; those with ``pmv_ventilation_control`` 2 use it. A parameter of
+    the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets it first,
+    with the defaults of its arguments.
 
     Usage
     -----

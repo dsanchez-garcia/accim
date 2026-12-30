@@ -548,6 +548,8 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 )
             if not bypass_add_accis:
                 for b in (buildings if isinstance(buildings, list) else [buildings]):
+                    # (add_accis_to_idf keeps the arguments of a model that already has the ACCIS)
+                    had_accis = bf_accim.has_accis(b)
                     accis.add_accis_to_idf(
                         b,
                         script_type=script_type,
@@ -573,6 +575,9 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                         report_long_term_discomfort=report_long_term_discomfort,
                         long_term_range=long_term_range,
                     )
+                    if not had_accis:
+                        # The arguments that the parameters do not vary have the defaults of AddAccis (2026-12-29)
+                        bf_accim.set_default_arguments(b)
             if is_hook_setpoints:
                 # The models with the ACCIS get the setpoints (those that already have them are left as they are)
                 set_setpoints.apply_setpoints(self.buildings, parameters_type, setpoints_arguments,
@@ -1376,8 +1381,9 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         :param additional_params: any other additional parameter, as it would be added in besos
         :param use_default_values: only used in accim custom models: True to give the coefficients of the custom
             model that are not parameters and are not set yet (their value is 0) the default values (those of
-            ASHRAE 55 with 80 % acceptability), False to ask whether to use them or to enter other values. (Its
-            name was use_dflt_values before accim 1.0.0.)
+            ASHRAE 55 with 80 % acceptability), False to ask whether to use them or to enter other values. The models
+            that had the custom model before the first call keep their coefficients. (Its name was use_dflt_values
+            before accim 1.0.0.)
         
         Usage
         -----
@@ -1454,6 +1460,10 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         from accim.sim.ems.mixed_mode_control import check_parameters as check_mixed_mode_parameters
         models = getattr(self, 'buildings', None) or [getattr(self, 'building', None)]
         check_mixed_mode_parameters(models, study)
+        # The opening factor of the windows of the mixed mode of the setpoints based on the PMV, without the ventilation
+        # control that uses it
+        from accim.sim.pmv_mixed_mode import check_parameters as check_pmv_mixed_mode_parameters
+        check_pmv_mixed_mode_parameters(models, study)
         # The options that do not exist, and the comfort standards without the category or the comfort mode of the model
         bf_accim.check_parameters(models, study)
         # The names of the EMS code of the parameters, which a model with EMS objects of its own could have
@@ -1462,23 +1472,30 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             # Every loaded IDF gets the baseline of the custom model: each IDF is simulated from
             # its own copy, so a value set only in the first one would not reach the others.
             custom_model_buildings = [b for b in (self.buildings or [self.building]) if b is not None]
+            if getattr(self, '_own_custom_models', None) is None:
+                # The models that have the custom model before the study gives it to them keep the coefficients that the
+                # user chose (until 2026-12-29, the defaults replaced those that the study does not vary)
+                self._own_custom_models = [b for b in custom_model_buildings if bf_accim.has_custom_model(b)]
             for building in custom_model_buildings:
                 bf_accim.modify_ComfStand(building, 99)
                 bf_accim.modify_ComfMod(building, 3)
                 bf_accim.modify_CAT(building, 80)
+                if any(building is own for own in self._own_custom_models):
+                    continue
                 bf_accim.modify_CustAST_m(building, 0)
                 bf_accim.modify_CustAST_n(building, 0)
                 bf_accim.modify_CustAST_ASToffset(building, 0)
                 bf_accim.modify_CustAST_ASTaul(building, 0)
                 bf_accim.modify_CustAST_ASTall(building, 0)
             # The coefficients of the custom model that are not parameters (the parameters that set the cooling and
-            # heating coefficients at once set both) and are not set yet (their value is 0)
-            custast_args = bf_accim.get_custom_model_arguments(self.building)
+            # heating coefficients at once set both) and are not set yet (their value is 0), of each model
             set_by_parameters = set(parameters)
             for combined, pair in _CUSTOM_MODEL_COMBINED_PARAMETERS.items():
                 if combined in parameters:
                     set_by_parameters.update(pair)
-            parameters_to_be_defined = [k for (k, v) in custast_args.items() if k not in set_by_parameters and v == 0]
+            not_set = [[k for k in bf_accim.custom_model_arguments_not_set(building) if k not in set_by_parameters]
+                       for building in custom_model_buildings]
+            parameters_to_be_defined = [k for k in _CUSTOM_MODEL_DEFAULTS if any(k in names for names in not_set)]
             if len(parameters_to_be_defined) > 0:
                 print(f'The following parameters are not included in the parameters to be set, and have not been '
                       f'defined yet (i.e. the value is 0): {parameters_to_be_defined}')
@@ -1515,8 +1532,8 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 }
 
                 def _apply_custast_values(values):
-                    for building in custom_model_buildings:
-                        for p in parameters_to_be_defined:
+                    for building, names in zip(custom_model_buildings, not_set):
+                        for p in names:
                             custast_setters[p](building, values[p])
 
                 if use_default_values:
@@ -2747,19 +2764,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         if getattr(self, 'epw_mapping_rules', {}) or getattr(self, 'idf_mapping_rules', {}):
             self.apply_category_mapping(df_types=['parametric'])
         # Re-apply epw_suffix_categories stored in attrs at add_epw_suffix_category time
-        _suffix_cats = self.outputs_param_simulation.attrs.get('epw_suffix_categories', {})
-        if _suffix_cats:
-            self.epw_suffix_categories = _suffix_cats
-            if 'epw' in self.outputs_param_simulation.columns:
-                for _col, _rule in _suffix_cats.items():
-                    _smap = _rule['suffix_map']
-                    _fb   = _rule.get('fallback', 'historical')
-                    self.outputs_param_simulation[_col] = (
-                        self.outputs_param_simulation['epw'].apply(
-                            lambda v: _smap.get(str(v).rsplit('_', 1)[-1], _fb)
-                        )
-                    )
-            print(f'  [info] epw_suffix_categories restored: {list(_suffix_cats.keys())}')
+        self._restore_epw_suffix_categories(self.outputs_param_simulation)
 
         self._refresh_simulation_summary_after_results_change(
             df_source='parametric',
@@ -3603,7 +3608,8 @@ class AccimPredefModelsParamSim(ParametricSimulation):
     `ParametricSimulation` with `parameters_type='accim predefined model'`.
     The baseline of each IDF is the custom comfort model (comfort_standard 99, category 80,
     comfort_mode 3) with the default coefficients of 'accim custom model' (those of
-    ASHRAE 55 with 80 % acceptability), which the parameters of the plan change.
+    ASHRAE 55 with 80 % acceptability), which the parameters of the plan change. An IDF that
+    already has the ACCIS keeps its arguments (since 2026-12-29).
 
     Usage
     -----
@@ -3696,6 +3702,8 @@ class AccimPredefModelsParamSim(ParametricSimulation):
         """
         if buildings is None and building is not None:
             buildings = building
+        with_accis = [b for b in (buildings if isinstance(buildings, list) else [buildings])
+                      if hasattr(b, 'idfobjects') and bf_accim.has_accis(b)]
         super().__init__(
             buildings=buildings,
             epws=epws,
@@ -3724,8 +3732,10 @@ class AccimPredefModelsParamSim(ParametricSimulation):
         )
         # The baseline is the custom model with the default coefficients of 'accim custom model'. Without them, its
         # heating setpoint was above the cooling one, so EnergyPlus stopped in the test simulations of the outputs
-        # and in the plans that do not set comfort_standard
+        # and in the plans that do not set comfort_standard. The models that had the ACCIS keep what their user chose
         for b in self.buildings:
+            if any(b is own for own in with_accis):
+                continue
             accis.modify_accis(b, comfort_standard=99, comfort_mode=3, category=80, hvac_mode=2, ventilation_control=0,
                                **_CUSTOM_MODEL_DEFAULTS)
 

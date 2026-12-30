@@ -29,9 +29,14 @@ from accim.parametric_and_optimisation import params_dicts, sampling_plans
 from accim.parametric_and_optimisation.hourly import _AVERAGED_WORDS, _HOURS_WORDS
 from accim.parametric_and_optimisation.utils import apply_data_filter, resolve_subplot_orders
 
-#: The words of energy proper, and those of the rates (in W), in the names of the outputs without a unit
+#: The words of the energy columns in the names of the outputs without a unit, and among them those of energy proper
+_ENERGY_COLUMN_WORDS = re.compile(r'heating|cooling|energy|electricity|gas|facility')
 _ENERGY_WORDS = re.compile(r'energy|electricity|gas(?![a-z])|consumption')
-_RATE_WORDS = re.compile(r'(?<![a-z])(?:flow)?rate(?![a-z])')
+#: Those of what is not energy, although its name has a word of energy proper: a rate (in W), a ratio or a cost
+_NOT_ENERGY_WORDS = re.compile(
+    r'(?<![a-z])(?:(?:flow)?rate|ratio|share|fraction|percentage|cost|price)(?![a-z])|efficiency')
+#: A unit that is not J, written in the name without square brackets
+_OTHER_UNITS = re.compile(r'[kmgt]wh|(?<![a-z])(?:wh|[kmgt]j|btu)(?![a-z])|%')
 
 
 def _floor_areas_of_rows(idf_labels: Optional[pd.Series], area_attr: Any, table_name: str):
@@ -1742,32 +1747,33 @@ class AnalysisMixin:
         )
 
     @staticmethod
-    def _is_energy_column(column: Any, energy_keywords: list) -> bool:
-        """Whether normalize_outputs() converts ``column`` from J to kWh/m2.
+    def _is_energy_column(column: Any) -> bool:
+        """Whether ``column`` is energy in J, which normalize_outputs() converts to kWh/m2 and the figures to kWh.
 
         A column with a unit in square brackets (an EnergyPlus output such as
         'Heating:Electricity [J](Hourly)') is energy only when its unit is J, never [C], [W],
         [%], etc. A column without unit (a meter or an objective such as 'Heating:Electricity',
-        in J) is energy when its name contains one of ``energy_keywords``, unless its words say
-        that it is another magnitude: a rate ('Cooling Coil Total Cooling Rate', in W), and, if the
+        in J) is energy when its name has the word heating, cooling, energy, electricity, gas or
+        facility, with capitals or without them ('HVAC energy', which until 2026-12-29 was not
+        converted), unless its words say that it is another magnitude or another unit: a rate
+        ('Cooling Coil Total Cooling Rate', in W), a ratio, a cost, a column in kWh, and, if the
         name has none of the words of energy proper (energy, electricity, gas, consumption), a
         temperature, a setpoint, a humidity, a number of hours... ('Zone Thermostat Cooling
-        Setpoint Temperature', 'Hours outside the heating season'), which until 2026-12-29 were
-        divided by the floor area and renamed to kWh/m2. Columns already in kWh/m2 are never
-        converted again.
+        Setpoint Temperature', 'Hours outside the heating season'). The words in capitals of a name
+        that is not all in capitals are those of its zone ('People Occupant Count_HEATING ROOM')
+        and do not count. Columns already in kWh/m2 are never converted again.
         """
         name = str(column)
-        if name.endswith('_kWh/m2'):
-            return False
         unit = re.search(r'\[([^\]]*)\]', name)
         if unit is not None:
             return unit.group(1) == 'J'
-        if not any(keyword in name for keyword in energy_keywords):
-            return False
         text = name.lower()
-        if _RATE_WORDS.search(text):
+        magnitude = text if name.isupper() else re.sub(r'[A-Z]{2,}(?![a-z])', ' ', name).lower()
+        if _OTHER_UNITS.search(text) or _NOT_ENERGY_WORDS.search(magnitude):
             return False
-        return bool(_ENERGY_WORDS.search(text)) or not (_HOURS_WORDS.search(text) or _AVERAGED_WORDS.search(text))
+        if not _ENERGY_COLUMN_WORDS.search(magnitude):
+            return False
+        return bool(_ENERGY_WORDS.search(magnitude)) or not (_HOURS_WORDS.search(text) or _AVERAGED_WORDS.search(text))
 
     @staticmethod
     def _normalised_name(column: Any) -> str:
@@ -1793,12 +1799,10 @@ class AnalysisMixin:
 
         The ValueError of ``_floor_areas_of_rows`` is raised here, before anything is converted.
         """
-        energy_keywords = ['Heating', 'Cooling', 'Energy', 'Electricity', 'Gas', 'Facility']
         parameters = params_dicts.study_parameter_names(self, df)
         energy_cols = [
             col for col in df.columns
-            if col not in parameters and self._is_energy_column(col, energy_keywords)
-            and pd.api.types.is_numeric_dtype(df[col])
+            if col not in parameters and self._is_energy_column(col) and pd.api.types.is_numeric_dtype(df[col])
         ]
         if not energy_cols:
             return None
@@ -1807,11 +1811,10 @@ class AnalysisMixin:
 
     def _warn_energy_columns_not_converted(self, df: pd.DataFrame, table_name: str) -> None:
         """Tell the energy columns of ``df`` that ``_energy_normalisation_plan`` leaves out, and why."""
-        energy_keywords = ['Heating', 'Cooling', 'Energy', 'Electricity', 'Gas', 'Facility']
         parameters = params_dicts.study_parameter_names(self, df)
         reasons = []
         for col in dict.fromkeys(df.columns):
-            if col in parameters or not self._is_energy_column(col, energy_keywords):
+            if col in parameters or not self._is_energy_column(col):
                 continue
             if list(df.columns).count(col) > 1:
                 reasons.append(f"'{col}' (several columns have this name)")
@@ -1852,9 +1855,10 @@ class AnalysisMixin:
 
         Energy columns are those in J (EnergyPlus outputs such as
         'Heating:Electricity [J](Hourly)') and those without unit whose name refers
-        to energy (meters and objectives such as 'Heating:Electricity'); the parameters of
-        the study, whatever their name, and the columns with another unit ([C], [W], [%], ...)
-        are left as they are. With one floor area
+        to energy, with capitals or without them (meters and objectives such as
+        'Heating:Electricity' or 'HVAC energy'); the parameters of
+        the study, whatever their name, and the columns with another unit ([C], [W], [%], ...,
+        or kWh in the name) are left as they are. With one floor area
         per IDF, each row is divided by the area of the IDF in its 'idf' column.
         The groups that ``split_by`` stored for these dataframes
         (``outputs_*_hourly_by_category`` and ``outputs_*_aggregated_by_category``)

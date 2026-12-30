@@ -702,7 +702,6 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
                     erl.set('DayOfYear', day + 1)
                     erl.set('Month', int(months[index]))
                     erl.set('Hour', hour - 1)
-                    erl.set('TimeStepNum', step)
                     # The end of the timestep, in minutes of the hour (60 at the end of the hour)
                     erl.set('Minute', step * 60 / n)
                     if mid_ranges is not None:

@@ -183,7 +183,9 @@ def test_the_ems_actuators_of_the_model_on_the_windows_get_a_warning(tmp_path):
     model, messages = _add(idf)
 
     assert 'Zn001:Wall001:Win001' in model.windows_orig
-    assert any("EMS actuators ['MyOpenFactor']" in m for m in messages)
+    # Those of accim are the last ones of the model, and EnergyPlus gives the window their value
+    assert any('has EMS actuators of its own on what accim controls: those of accim undo MyOpenFactor (Venting Opening '
+               'Factor of Zn001:Wall001:Win001)' in m for m in messages)
 
 
 def test_the_windows_are_freed_from_the_occupant_ventilation_controls(tmp_path):

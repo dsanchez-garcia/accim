@@ -1015,19 +1015,7 @@ class OptimisationMixin:
         if getattr(self, 'epw_mapping_rules', {}) or getattr(self, 'idf_mapping_rules', {}):
             self.apply_category_mapping(df_types=['optimisation'])
         # Re-apply epw_suffix_categories stored in attrs at add_epw_suffix_category time
-        _suffix_cats = self.outputs_optimisation.attrs.get('epw_suffix_categories', {})
-        if _suffix_cats:
-            self.epw_suffix_categories = _suffix_cats
-            if 'epw' in self.outputs_optimisation.columns:
-                for _col, _rule in _suffix_cats.items():
-                    _smap = _rule['suffix_map']
-                    _fb   = _rule.get('fallback', 'historical')
-                    self.outputs_optimisation[_col] = (
-                        self.outputs_optimisation['epw'].apply(
-                            lambda v: _smap.get(str(v).rsplit('_', 1)[-1], _fb)
-                        )
-                    )
-            print(f'  [info] epw_suffix_categories restored: {list(_suffix_cats.keys())}')
+        self._restore_epw_suffix_categories(self.outputs_optimisation)
 
         self._refresh_simulation_summary_after_results_change(
             df_source='optimisation',

@@ -11,7 +11,7 @@ import pytest
 matplotlib.use('Agg')
 
 import matplotlib.pyplot as plt
-from matplotlib.colors import to_hex
+from matplotlib.colors import to_hex, to_rgb
 from matplotlib.patches import PathPatch
 
 from accim.parametric_and_optimisation.main import OptimisationSimulation
@@ -250,6 +250,71 @@ def test_the_contour_is_that_of_the_mean_of_each_point(closed, tmp_path, capsys)
     assert [ax.get_title() for ax in _last_figure().axes[:2]] == ['epw=A', 'epw=B']
 
 
+def _two_climates():
+    """A grid of two parameters whose heating is 4 times higher in the first weather file (40 to 56, and 10 to 14)."""
+    return pd.DataFrame([{'x': x, 'y': y, 'epw': epw, 'idf': 'm', HEAT: scale * (10 + x + y) * KWH, 'one': 5.0}
+                         for epw, scale in (('Oslo', 4), ('Seville', 1)) for x in (0.0, 1.0, 2.0)
+                         for y in (0.0, 1.0, 2.0)])
+
+
+def _scale(ax):
+    """Lowest and highest value of the colours of a panel, and the colour that a value has in it."""
+    drawn = ax.collections[0]
+    return (drawn.norm.vmin, drawn.norm.vmax), to_hex(drawn.to_rgba(12.0))
+
+
+@pytest.mark.parametrize('method', ['plot_parametric_heatmap', 'plot_parametric_contour'])
+def test_the_facets_have_one_colour_scale(method, closed, tmp_path):
+    """Each facet had its own: the heating of Seville had the colours of that of Oslo, 4 times higher."""
+    plot = getattr(_Session(_two_climates()), method)
+    common = dict(x='x', y='y', z=HEAT, out_dir=str(tmp_path))
+
+    plot(col='epw', **common)
+    (oslo, seville, colour_bar) = _last_figure().axes
+    assert (oslo.get_title(), seville.get_title()) == ('epw=Oslo', 'epw=Seville')
+    assert _scale(oslo) == _scale(seville)
+    ((low, high), _) = _scale(oslo)
+    assert 5 <= low <= 10 and 56 <= high <= 60
+    assert colour_bar.get_ylabel() == f'{HEAT} (kWh)' and colour_bar.get_ylim() == (low, high)
+    # The bar is at the right of the panels, over none of them
+    assert colour_bar.get_position().x0 > seville.get_position().x1
+
+    plot(col='epw', share_color_scale=False, **common)
+    figure = _last_figure()
+    ranges = {ax.get_title(): _scale(ax)[0] for ax in figure.axes if 'epw=' in ax.get_title()}
+    assert len(figure.axes) == 4  # each panel with its bar
+    assert ranges['epw=Oslo'][0] >= 38 and ranges['epw=Seville'][1] <= 15
+
+    # A panel without data (Oslo in the second row) does not count, and one panel only is drawn as with its own scale
+    results = pd.concat([_two_climates(), _two_climates().query("epw == 'Seville'").assign(idf='n')])
+    session = _Session(results)
+    getattr(session, method)(col='epw', row='idf', **common)
+    figure = _last_figure()
+    assert len(figure.axes) == 5 and len({_scale(ax) for ax in figure.axes[:4] if ax.collections}) == 1
+    getattr(session, method)(data_filter={'include': {'epw': 'Seville'}}, **common)
+    assert len(_last_figure().axes) == 2 and _scale(_last_figure().axes[0])[0][1] <= 15
+
+
+@pytest.mark.parametrize('method', ['plot_parametric_heatmap', 'plot_parametric_contour'])
+def test_one_value_has_one_colour_in_all_the_facets(method, closed, tmp_path):
+    getattr(_Session(_two_climates()), method)(x='x', y='y', z='one', col='epw', out_dir=str(tmp_path))
+    figure = _last_figure()
+    figure.canvas.draw()
+    colours = {to_hex(colour) for ax in figure.axes[:2] for colour in ax.collections[0].to_rgba([5.0])}
+    assert len(figure.axes) == 3 and len(colours) == 1
+    (low, high) = figure.axes[2].get_ylim()
+    assert low < 5 < high and high - low == pytest.approx(1.0, abs=0.2)
+
+
+def test_the_limits_of_the_colours_given_by_the_user(closed, tmp_path):
+    session = _Session(_two_climates())
+    session.plot_parametric_heatmap(x='x', y='y', z=HEAT, col='epw', vmin=0, vmax=100, out_dir=str(tmp_path))
+    assert [_scale(ax)[0] for ax in _last_figure().axes[:2]] == [(0, 100)] * 2
+    assert _last_figure().axes[2].get_ylim() == (0, 100)
+    session.plot_parametric_contour(x='x', y='y', z=HEAT, col='epw', levels=[0, 20, 40, 60], out_dir=str(tmp_path))
+    assert [_scale(ax)[0] for ax in _last_figure().axes[:2]] == [(0, 60)] * 2
+
+
 def test_the_density_of_the_same_group_and_of_a_single_value(closed, tmp_path):
     rng = np.random.default_rng(0)
     frames = [pd.DataFrame({'x': rng.normal(k, 1, 40), 'y': rng.normal(k, 1, 40), 'group': group, 'epw': epw})
@@ -271,6 +336,46 @@ def test_the_radar_with_more_groups_than_colours(closed, tmp_path):
     results = pd.DataFrame(rng.random((13, 3)), columns=['a', 'b', 'c']).assign(epw=[f'w{k}' for k in range(13)])
     _Session(results).plot_parametric_radar(metrics=['a', 'b', 'c'], out_dir=str(tmp_path))
     assert len({to_hex(line.get_color()) for line in _last_figure().axes[0].lines}) == 13
+
+
+def test_the_radar_leaves_out_the_metrics_that_do_not_tell_the_groups_apart(closed, tmp_path, capsys):
+    """Those without values were drawn as 0, and those with the same value in all the groups as 0.5."""
+    results = pd.DataFrame({'epw': ['A', 'B', 'C'], 'heating': [1.0, 2.0, 3.0], 'cooling': [3.0, 1.0, 2.0],
+                            'hours': [10.0, 30.0, np.nan], 'gas': np.nan, 'slope': [0.3, 0.1 + 0.2, 0.3]})
+    session = _Session(results)
+
+    table = session.plot_parametric_radar(metrics=['heating', 'gas', 'cooling', 'slope', 'hours'],
+                                          out_dir=str(tmp_path))
+
+    ax = _last_figure().axes[0]
+    assert [text.get_text() for text in ax.get_xticklabels()] == ['heating\n(kWh)', 'cooling\n(kWh)', 'hours']
+    np.testing.assert_allclose([line.get_ydata() for line in ax.lines],
+                               [[0, 1, 0, 0], [0.5, 0, 1, 0.5], [1, 0.5, np.nan, 1]])
+    assert "'gas' (without values), 'slope' (0.3 in all the groups)" in capsys.readouterr().out
+    # They stay in the table that the method returns
+    assert list(table.columns) == ['epw', 'heating', 'gas', 'cooling', 'slope', 'hours']
+    with pytest.raises(ValueError, match=r"at least 3 metrics .* 'slope' \(0.3 in all the groups\)"):
+        session.plot_parametric_radar(metrics=['heating', 'cooling', 'slope'], out_dir=str(tmp_path))
+    session.outputs_param_simulation = results.iloc[:1]
+    with pytest.raises(ValueError, match=r"in the groups of 'epw' \(1\)"):
+        session.plot_parametric_radar(metrics=['heating', 'cooling', 'hours'], out_dir=str(tmp_path))
+
+
+@pytest.mark.parametrize('number', [3, 4, 5, 8])
+def test_the_names_of_the_metrics_of_the_radar_are_outside_the_circle(number, closed, tmp_path):
+    names = [f'Hours outside the comfort zone {k}' for k in range(number)]
+    results = pd.DataFrame(np.random.default_rng(1).random((3, number)), columns=names).assign(epw=['A', 'B', 'C'])
+    _Session(results).plot_parametric_radar(metrics=names, out_dir=str(tmp_path))
+    figure = _last_figure()
+    figure.canvas.draw()
+    ax = figure.axes[0]
+    (centre, edge) = ax.transData.transform([(0, 0), (0, 1)])
+    title = ax.title.get_window_extent()
+    for label in ax.get_xticklabels():
+        box = label.get_window_extent()
+        nearest = np.clip(centre, box.min, box.max)
+        assert np.hypot(*(nearest - centre)) > np.hypot(*(edge - centre))
+        assert not box.overlaps(title)
 
 
 # ------------------------------------------------------------------------------------ the optimisation
@@ -307,6 +412,64 @@ def test_the_front_does_not_announce_columns_that_it_does_not_use(closed, tmp_pa
     assert '\n' not in _last_figure().axes[0].get_title()
     assert [path.name for path in tmp_path.iterdir()] == ['plot_pareto_front_Seville.png']
     assert capsys.readouterr().out.count('ignored, it is not a numeric column') == 2
+
+
+def _luminance(colour, alpha=1.0):
+    """Relative luminance of a colour drawn on white (WCAG)."""
+    rgb = alpha * np.array(to_rgb(colour)) + (1 - alpha)
+    return np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4) @ [0.2126, 0.7152, 0.0722]
+
+
+@pytest.mark.parametrize('method', ['plot_pareto_front', 'plot_best_compromise_solutions'])
+def test_the_dominated_solutions_are_seen_behind_the_front(method, closed, tmp_path):
+    """Their contrast with the white of the figure was 1.1 to 1."""
+    getattr(_optimisation(_front()), method)(out_dir=str(tmp_path))
+    ax = _last_figure().axes[0]
+    (dominated, front) = ax.collections[:2]
+    assert dominated.get_offsets().tolist() == [[4, 40]] and len(front.get_offsets()) == 3
+    ((*colour, alpha),) = dominated.get_facecolors()
+    assert 1.05 / (_luminance(colour, alpha) + 0.05) >= 3
+    # The front is larger and over them, and it is not grey
+    assert front.get_sizes().min() > 2 * dominated.get_sizes().max() and front.get_zorder() > dominated.get_zorder()
+    assert np.ptp(front.get_facecolors()[0][:3]) > 0.3 > np.ptp(colour)
+    legend = dict(zip([text.get_text() for text in ax.get_legend().get_texts()], ax.get_legend().legend_handles))
+    handle = legend['Dominated']
+    drawn = handle.get_markerfacecolor() if hasattr(handle, 'get_markerfacecolor') else handle.get_facecolor()[0]
+    assert to_hex(drawn) == to_hex(colour) and 'Pareto-optimal' in legend
+
+
+def test_the_dominated_lines_of_the_parallel_coordinates_are_seen_behind_the_front(closed, tmp_path):
+    """The front is over them whatever the order of the rows, and the legend is not on the lines."""
+    _optimisation(_front().iloc[::-1]).plot_parallel_coordinates(out_dir=str(tmp_path))
+    figure = _last_figure()
+    ax = figure.axes[0]
+    (dominated, *front) = ax.lines
+    assert 1.05 / (_luminance(dominated.get_color(), dominated.get_alpha()) + 0.05) >= 1.5
+    assert all(line.get_zorder() > dominated.get_zorder() and line.get_linewidth() > dominated.get_linewidth()
+               for line in front)
+    figure.canvas.draw()
+    assert not ax.get_legend().get_window_extent().overlaps(ax.get_window_extent())
+
+
+def test_the_colours_of_the_front_do_not_depend_on_red_and_green(closed, tmp_path):
+    """The red and the green of the ends of the former scale have the same luminance: one colour for many readers."""
+    _optimisation(_front()).plot_pareto_front(color_by='Comfort hours', out_dir=str(tmp_path))
+    cmap = _last_figure().axes[0].collections[1].get_cmap()
+    luminance = [_luminance(cmap(value)[:3]) for value in np.linspace(0, 1, 11)]
+    assert luminance == sorted(luminance) and luminance[-1] - luminance[0] > 0.5
+
+
+def test_the_methods_that_choose_the_same_solution_share_a_marker(closed, tmp_path):
+    """The star of the first one was under the diamond of the second one."""
+    front = _front().iloc[:3].assign(**{HEAT: np.array([1.0, 1.5, 9.0]) * KWH, COOL: np.array([9.0, 1.5, 1.0]) * KWH})
+    configs = [{'method': 'knee_point'}, {'method': 'topsis'}, {'method': 'topsis', 'weights': [0.0, 1.0]}]
+    _optimisation(front).plot_best_compromise_solutions(mcdm_configs=configs, out_dir=str(tmp_path))
+    ax = _last_figure().axes[0]
+    chosen = [c.get_offsets().tolist() for c in ax.collections[2:]]
+    assert chosen == [[[1.5, 1.5]], [[9.0, 1.0]]]
+    # No solution is dominated, and the legend does not say so
+    assert [text.get_text() for text in ax.get_legend().get_texts()] == [
+        'Pareto-optimal', 'knee_point, topsis', 'topsis_2']
 
 
 def test_the_line_of_the_front_goes_from_left_to_right(closed, tmp_path):

@@ -16,7 +16,6 @@ import pandas as pd
 import pytest
 
 import accim
-import accim.lists
 from accim._deprecation import accepts_legacy_kwargs, deprecated_alias, rename_legacy_kwargs
 from accim.constants import ENERGYPLUS_VERSIONS_WITH_SPACES, SUPPORTED_ENERGYPLUS_VERSIONS
 from accim.sim import accis, accis_single_idf, accis_single_idf_funcs, apmv
@@ -47,9 +46,36 @@ def test_importing_accim_has_no_side_effects():
     assert result.stdout.strip() == '[]'
 
 
-def test_lists_of_accim_0x():
-    assert accim.lists.fullEPversionsList == list(SUPPORTED_ENERGYPLUS_VERSIONS) + ['auto']
-    assert accim.lists.epvers_space_objs == list(ENERGYPLUS_VERSIONS_WITH_SPACES)
+@pytest.mark.parametrize('name, values, new', [
+    ('fullEPversionsList', [*SUPPORTED_ENERGYPLUS_VERSIONS, 'auto'], 'SUPPORTED_ENERGYPLUS_VERSIONS'),
+    ('epvers_space_objs', [*ENERGYPLUS_VERSIONS_WITH_SPACES], 'ENERGYPLUS_VERSIONS_WITH_SPACES'),
+])
+def test_the_lists_of_accim_0x_are_deprecated(name, values, new):
+    """``accim.lists``, which accim 1.0.0 replaced with ``accim.constants``, gave them without a warning until
+    2026-12-29."""
+    imported = {}
+    with pytest.warns(DeprecationWarning) as record:
+        assert getattr(accim.lists, name) == values
+        exec(f'from accim.lists import {name}', imported)
+
+    assert imported[name] == values
+    assert [str(warning.message) for warning in record] == [
+        f'accim.lists.{name} is deprecated since accim 1.0.0 and will be removed in a future version; use '
+        f'accim.constants.{new} instead.'] * 2
+    # The line that uses it, so that Python shows the warning by default in the script of the user
+    assert [warning.filename for warning in record] == [__file__, '<string>']
+
+
+def test_accim_does_not_use_its_deprecated_lists():
+    script = ('import sys, accim, accim.data.postprocessing.main, accim.energyplus, accim.gui.tasks, accim.run, '
+              'accim.sim.accis, accim.sim.apmv, accim.utils; '
+              'print("accim.lists" in sys.modules); '
+              'import accim.lists; print(hasattr(accim.lists, "other"))')
+    result = subprocess.run([sys.executable, '-W', 'error:accim.lists:DeprecationWarning', '-c', script],
+                            capture_output=True, text=True, cwd=REPO, timeout=120)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ['False', 'False']
 
 
 def test_addaccis_class_accepts_the_old_argument_names(monkeypatch):

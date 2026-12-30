@@ -296,6 +296,59 @@ def test_the_windows_do_not_cool_the_zone_too_much_when_they_open():
     assert -1.5 < min(found) and max(map(abs, found[3:])) < 0.1, found
 
 
+@pytest.mark.parametrize('band', [0.9, 1.4, 2.9])
+@pytest.mark.parametrize('steps', [4, 6, 12])
+def test_the_windows_and_the_coil_do_not_take_turns(band, steps):
+    # A zone that its coil keeps at its cooling setpoint, with the outdoor air at 15 °C, and that setpoint 0.9 K above
+    # the ventilation one (static setpoints 2 K from each other, with their tolerance) or more. The first timestep of
+    # the opening counts on three times the flow that the windows have, so the zone goes above the cooling setpoint.
+    # Until 2026-12-29 that closed them, with a band of 0.9 K, and the coil and the windows took turns, a timestep each
+    high = VST + band
+    room = _Room(_zone('rule', steps=steps), changes=40.0, radiant=26.0, steps=steps)
+    room.air, room.operative, cooling, openings, found = 2 * high - 26.0, high, 900.0, [], []
+    room.surfaces = room.film * VOLUME * (room.radiant - room.air)
+    for _ in range(4 * steps):
+        openings.append(room.step(cooling=cooling, high=high))
+        cooling = 0.0
+        if not openings[-1] and room.operative > high:
+            # The coil, in the timesteps with the windows closed
+            room.air, room.operative, cooling = 2 * high - 26.0, high, 900.0
+            room.surfaces = room.film * VOLUME * (room.radiant - room.air)
+        found.append(room.operative - VST)
+    assert all(openings) and openings[1] > 2 * openings[0], openings
+    assert (max(found[:2]) > band) == (band < 1), found
+    assert max(map(abs, found[steps:])) < 0.02, found
+
+
+def test_the_windows_close_when_they_go_on_giving_less_than_the_zone_needs():
+    # What the zone is at does not close them, but what is expected of them becomes that: a zone whose windows hold it
+    # at its ventilation setpoint, with a cooling one 0.9 K above, and a wind that falls to a fifteenth while the zone
+    # gets more heat. The opening counts on a tenth of the largest flow of late, so the windows open less than a half
+    high = VST + 0.9
+    for gains, more in ((900.0, 1500.0), (2000.0, 1500.0), (900.0, 600.0)):
+        room = _Room(_zone('rule'), gains=gains, changes=150.0, radiant=25.5, outdoor=12.0)
+        for _ in range(12):
+            room.step(high=high)
+        assert 0 < room.opening < 0.2 and room.operative == pytest.approx(VST, abs=0.02)
+        room.changes, room.gains = 10.0, gains + more
+        found = []
+        while room.opening and len(found) < 36:
+            room.step(high=high)
+            found.append((room.opening, room.operative - high))
+        openings, above = zip(*found)
+        assert room.erl.get('WinReason_Z') == 5 and len(found) <= 4 and max(openings) < 0.5, found
+        assert max(above) > 0.9, found
+    # If what they give holds the zone below its cooling setpoint, they stay open, and what the EMS expects is what the
+    # zone is at
+    room = _Room(_zone('rule'), gains=900.0, changes=150.0, radiant=25.5, outdoor=12.0)
+    for changes in (150.0, 10.0):
+        room.changes = changes
+        for _ in range(24):
+            room.step()
+    assert 0 < room.opening < 0.2 and 1 < room.operative - VST < 2
+    assert room.erl.get('OpTIfOpen_Z') == pytest.approx(room.operative, abs=0.01)
+
+
 @pytest.mark.parametrize('mode', ['default', 'rule'])
 @pytest.mark.parametrize('existing_hvac', [False, True])
 def test_the_opening_holds_the_zone_at_its_ventilation_setpoint(mode, existing_hvac):
@@ -464,9 +517,18 @@ def test_the_conditions_of_the_rule(existing_hvac):
     # ... 0.1 K below it to open them: at 27.96 °C they stay open, and do not open
     assert reason(heat=9250.0, **hot) == 5 and reason.if_open == pytest.approx((31 + 20 + 8800 / 1790) / 2)
     assert reason(heat=9250.0, state=dict(AutoOpenPrev=0.05, AutoOutTPrev=19.0), **hot) == 1
-    # ... although the coil was cooling it, which 'default' does not allow; with the windows open, also what it is
+    # ... although the coil was cooling it, which 'default' does not allow; and whatever it is at, also with the windows
+    # open
     assert reason(cooling=500.0) == 1 and reason(28.5, cooling=500.0) == 1
-    assert reason(28.0, state=was_open) == 5 and reason(27.9, state=was_open) == 1
+    assert reason(28.5, state=was_open) == 1
+    # In a calm, with 268 W for each kelvin and an opening that counts on 402, a tenth of the largest flow: with 3,000
+    # W to remove, the windows open 3000/3618 of the whole and take away 2,000 W, and not the 2,412 that they would in
+    # full
+    calm = dict(AutoOpenPrev=0.5, AutoOutTPrev=24.0, AutoMost=FIRST, AutoFlow=268.0, AutoUsual=268.0)
+    assert reason(heat=3000.0, state=calm) == 1 and reason.if_open == pytest.approx(
+        VST + 1000 / (2 * (450 + 268 * 3000 / 3618)))
+    # ... and with more than they can take away open in full, what they take away so
+    assert reason(heat=4500.0, state=calm) == 1 and reason.if_open == pytest.approx(VST + (4500 - 2412) / (2 * 718))
     # [6] Heated, the minimum outdoor temperature and the wind
     assert reason(heating=500.0) == 6
     assert reason(outdoor=10.0) == 6 and reason(outdoor=10.1) == 1

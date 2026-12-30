@@ -12,10 +12,12 @@ import pytest
 matplotlib.use('Agg')
 
 import matplotlib.dates as mdates
+from matplotlib.cbook import is_math_text
 from matplotlib.colors import to_hex
+from matplotlib.text import Text
 
 from accim.parametric_and_optimisation import hourly_plotting
-from accim.parametric_and_optimisation.hourly_plotting import _colours, _match_label, _match_rows
+from accim.parametric_and_optimisation.hourly_plotting import _colours, _match_label, _match_rows, _ordered
 from accim.parametric_and_optimisation.plotting import PlottingMixin
 
 T = 'ZONE:Zone Operative Temperature [C](Hourly)'
@@ -86,6 +88,138 @@ def test_every_case_has_its_own_colour():
     given = _colours(['a', 'b', 'c'], {'a': hourly_plotting.OKABE_ITO[1]})
     assert len({to_hex(c) for c in given.values()}) == 3 and given['a'] == hourly_plotting.OKABE_ITO[1]
     assert _colours(['0', '1'], {0: 'red', 1: 'blue'}) == {'0': 'red', '1': 'blue'}
+
+
+# ------------------------------------------------------------------------------------ the orders
+
+ORDERS = [('plot_hourly_heatmaps', {'variables': {'T': T}}, 'case'),
+          ('plot_hourly_period', {'variables': {'T': T}, 'start': 1, 'days': 2}, 'case'),
+          ('plot_hourly_period', {'variables': {'T': T}, 'start': 1, 'days': 2}, 'col'),
+          ('plot_hourly_binned_response', {'x': RM, 'y': E}, 'hue'),
+          ('plot_hourly_binned_response', {'x': RM, 'y': E}, 'col'),
+          ('plot_load_duration_curves', {}, 'panel'),
+          ('plot_load_duration_curves', {}, 'hue'),
+          ('plot_adaptive_comfort_chart', {}, 'row'),
+          ('plot_adaptive_comfort_chart', {}, 'col'),
+          ('plot_hourly_scatter_matrix', {'variables': {'T': T, 'rm': RM}}, 'hue'),
+          ('plot_monthly_distributions', {}, 'panel'),
+          ('plot_monthly_distributions', {}, 'compare'),
+          ('plot_results_scatter_matrix', {'columns': ['x', 'y']}, 'hue'),
+          ('plot_comfort_screening', {'x': 'x', 'y': 'y', 'color': None}, 'row'),
+          ('plot_comfort_screening', {'x': 'x', 'y': 'y', 'color': None}, 'col')]
+
+
+def _of_kinds(method, kinds):
+    """The table that a figure needs, with the values of a column 'kind'."""
+    if method in ('plot_results_scatter_matrix', 'plot_comfort_screening'):
+        return pd.DataFrame({'x': np.arange(6.0), 'y': np.arange(6.0) + 2, 'kind': list(kinds) * 2, 'epw': 'X'})
+    return _table([{'kind': kind, 'epw': 'X'} for kind in kinds],
+                  lambda case, t: {T: 20.0 + np.arange(48) % 24, RM: 15.0 + np.arange(48) % 9, E: KWH * (t.hour + 1)},
+                  n=48)
+
+
+@pytest.mark.parametrize('method, given, group', ORDERS, ids=[f'{method}-{group}' for method, _, group in ORDERS])
+def test_a_misspelt_name_in_an_order_is_told(method, given, group, out):
+    """Its group was left out of the figure without a message."""
+    data = _of_kinds(method, 'abc')
+    given = {**given, 'compare_by' if group == 'compare' else group: 'kind'}
+    draw = getattr(_Session(), method)
+
+    with pytest.warns(UserWarning) as caught:
+        draw(df=data, **given, **{f'{group}_order': ['c', 'A', 'b']}, **out)
+    assert [str(w.message) for w in caught if 'names that' in str(w.message)] == [
+        f"{method}: {group}_order has names that the data do not have: ['A']. The figure is drawn without ['a'], which "
+        f'the order does not have.']
+    # An order without a misspelt name leaves out the others, as before, and one without any of the groups is an error
+    with warnings.catch_warnings():
+        warnings.filterwarnings('error', message='.*names that')
+        draw(df=data, **given, **{f'{group}_order': ['c', 'b']}, **out)
+    with pytest.raises(ValueError, match=rf"{method}: {group}_order=\['A'\] has none of the groups of the data: \['a'"):
+        draw(df=data, **given, **{f'{group}_order': ['A']}, **out)
+
+
+def test_the_names_of_an_order_are_the_labels_or_the_values_of_the_groups():
+    labels = {'meets': 'Meets', 'warm': 'Too warm', 'cool': 'Too cool'}
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        # An outcome that no evaluation has is not a misspelt name: it has a label, and nothing is left out
+        assert _ordered(['Meets', 'Too warm'], list(labels.values()), labels, 'hue_order') == ['Meets', 'Too warm']
+        assert _ordered(['Meets', 'Too warm'], ['warm', 'meets'], labels, 'hue_order') == ['Too warm', 'Meets']
+        # The numbers whatever their type, and the paths by the names of their files
+        assert _ordered(['2.0', '3.5'], [3.5, 2], None, 'row_order') == ['3.5', '2.0']
+        assert _ordered(['A', 'B'], ['D:/x/B.epw', 'A.epw'], None, 'col_order') == ['B', 'A']
+    # The labels do not have that key, so the group has another name than that of the order
+    with pytest.warns(UserWarning, match=r"names that the data do not have: \['Too cool'\].* without \['cold'\]"):
+        assert _ordered(['Meets', 'cold'], ['Meets', 'Too cool'], labels, 'hue_order') == ['Meets']
+
+
+# ------------------------------------------------------------------------------------ the texts
+
+KINDS = ['_annex', 'cost $1 and $2', 'plain']
+OTHER_NAMES = [
+    ('plot_results_scatter_matrix', {'columns': ['x', 'y'], 'marker_by': 'kind'}),
+    ('plot_comfort_screening', {'x': 'x', 'y': 'y', 'color': None, 'marker_by': 'kind'}),
+    ('plot_hourly_scatter_matrix', {'variables': [T, RM], 'weather_variables': [RM], 'weather_by': 'kind'}),
+    ('plot_adaptive_comfort_chart', {'annotate_by': 'kind'}),
+    ('plot_load_duration_curves', {'peak_df': pd.DataFrame({'kind': KINDS, 'x': [1, 2, 3], 'y': [1, 2, 3]}),
+                                   'peak_x': 'x', 'peak_y': 'y', 'peak_hue': 'kind', 'peak_marker_by': 'kind'}),
+]
+
+
+@pytest.mark.parametrize('method, given', [
+    *((method, {**given, 'compare_by' if group == 'compare' else group: 'kind'}) for method, given, group in ORDERS),
+    *OTHER_NAMES], ids=[*(f'{method}-{group}' for method, _, group in ORDERS), *(f'{m}-other' for m, _ in OTHER_NAMES)])
+def test_the_names_of_the_groups_are_written_as_they_are(method, given, out):
+    """The groups whose names begin with '_' were left out of the legend, and the text between two '$' was a formula."""
+    figure = getattr(_Session(), method)(df=_of_kinds(method, KINDS), **given, **out)
+    texts = [text.get_text() for text in figure.findobj(Text)]
+    assert [text for text in texts if is_math_text(text)] == []
+    for name in ('_annex', r'cost \$1 and \$2', 'plain'):
+        assert any(name in text for text in texts), name
+    assert not any(text.startswith(' ') for text in texts)
+
+
+@pytest.mark.parametrize('method, given', [
+    ('plot_results_scatter_matrix', {'columns': ['$x$', '$y$'], 'color_by': '$z$', 'upper': 'scatter'}),
+    ('plot_comfort_screening', {'x': '$x$', 'y': '$y$', 'color': '$z$', 'y_as_percent': False}),
+    ('plot_load_duration_curves', {'peak_x': '$x$', 'peak_y': '$y$'})],
+    ids=lambda given: given if isinstance(given, str) else '')
+def test_the_names_of_the_columns_are_written_as_they_are(method, given, out):
+    results = pd.DataFrame({'$x$': np.arange(6.0), '$y$': np.arange(6.0) + 2, '$z$': np.arange(6.0) + 9, 'epw': 'X'})
+    results.attrs['units'] = {'$x$': 'kWh', '$z$': 'K'}
+    data = _of_kinds(method, 'a') if 'peak_x' in given else results
+    figure = getattr(_Session(), method)(df=data, **given, **({'peak_df': results} if 'peak_x' in given else {}), **out)
+    texts = {text.get_text() for text in figure.findobj(Text)}
+    assert [text for text in texts if is_math_text(text)] == []
+    assert {r'\$x\$ (kWh)', r'\$y\$'} <= texts
+    if 'peak_x' in given:
+        assert r'(b) \$y\$ against \$x\$' in texts
+    else:
+        assert (r'Upper panels: \$z\$' if 'color_by' in given else r'\$z\$ (K)') in texts
+
+
+def test_the_labels_that_the_user_writes_may_have_formulas(out):
+    figure = _Session().plot_hourly_binned_response(
+        x=RM, y=E, df=_of_kinds('', KINDS), hue='kind', hue_labels={'_annex': '$T_{a}$'}, col='kind',
+        col_labels={'plain': '$x^2$'}, **out)
+    assert _legend(figure.axes[0]) == ['$T_{a}$', r'cost \$1 and \$2', 'plain']
+    assert [ax.get_title(loc='left') for ax in figure.axes] == ['(a) _annex', r'(b) cost \$1 and \$2', '(c) $x^2$']
+
+
+@pytest.mark.parametrize('kinds, middle, x', [(KINDS, 1, 0.5), (KINDS[:2], 0, 1.04), (KINDS[:1], 0, 0.5)])
+def test_the_label_of_the_monthly_distributions_is_written_once_if_it_is_wide(kinds, middle, x, out):
+    """The labels of the panels ran into one another."""
+    data = _of_kinds('', kinds)
+    figure = _Session().plot_monthly_distributions(df=data, panel='kind', **out)
+    wide = ['Zone Operative Temperature (°C)' if k == middle else '' for k in range(len(kinds))]
+    assert [ax.get_xlabel() for ax in figure.axes] == wide
+    label, first, last = figure.axes[middle].xaxis.label, figure.axes[0].bbox, figure.axes[-1].bbox
+    assert label.get_position()[0] == x
+    figure.canvas.draw()
+    extent = label.get_window_extent()
+    assert (extent.x0 + extent.x1) / 2 == pytest.approx((first.x0 + last.x1) / 2, abs=1)
+    figure = _Session().plot_monthly_distributions(df=data, panel='kind', xlabel='Top (°C)', **out)
+    assert [ax.get_xlabel() for ax in figure.axes] == ['Top (°C)'] * len(kinds)
 
 
 # ------------------------------------------------------------------------------------ the dates

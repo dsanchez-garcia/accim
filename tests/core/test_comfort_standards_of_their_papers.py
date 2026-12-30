@@ -27,7 +27,7 @@ from .test_setpoints_of_every_standard import setpoints  # noqa: F401 (a fixture
 
 #: The comfort standards whose EMS always calculates their mean outdoor temperature, and those with its value
 MEAN_OF_THE_PAPER = {4: ('rmot_7day', 0.8), 5: ('rmot_7day', 0.8), 6: ('rmot_7day', 0.8), 13: ('rmot_alpha', 0.65),
-                     14: ('rmot_7day', 0.8), 15: ('rmot_alpha', 0.6), 16: ('rmot_alpha', 0.6), 21: ('rmot_7day', 0.8)}
+                     14: ('rmot_alpha', 0.6), 15: ('rmot_alpha', 0.6), 16: ('rmot_alpha', 0.6), 21: ('rmot_7day', 0.8)}
 ZONE_1, ZONE_2 = 'Block1:Zone1', 'Block1:Zone2'
 
 

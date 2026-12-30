@@ -168,6 +168,11 @@ def test_what_the_ems_reads_and_the_opening_factors_are_averaged():
         'EMS:Operative Temperature Read by the EMS_Block1_Zone1 [C](Hourly)': 'mean',
         'BLOCK1:ZONE1:Zone Outdoor Air Wind Speed [m/s](Hourly)': 'mean',
         'Environment:Site Wind Speed [m/s](Hourly)': 'mean',
+        # ... and until 2026-12-29 (the first one was a sum over the timesteps in the models of before)
+        'EMS:People Occupant Count_Block1_Zone1 [](Hourly)': 'mean',
+        'EMS:Window Decision_Block1_Zone1 [](Hourly)': 'mean',
+        'EMS:CustomRegime_Block1_Zone1 [](Hourly)': 'mean',
+        'EMS:z_test_ComfStand_Block1_Zone1 [](Hourly)': 'mean',
         'EMS:Zone Air Volume_Block1_Zone1 [m3](Hourly)': 'mean',
         'EMS:Zone Floor Area_Block1_Zone1 [m2](Hourly)': 'mean',
         'EMS:aPMV Ventilation Setpoint_Block1_Zone1 [](Hourly)': 'mean',

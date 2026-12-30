@@ -36,24 +36,43 @@ of it without its own EMS objects, and what it writes there is compared with the
 without EMS objects of their own (and those that only have those of accim) have nothing to compare: no copy is made.
 
 An object of the model that is the same as that of accim (the sensor of the same output, a program with the same
-lines) can be shared, and so can a global variable that nothing of the model uses. In a model that has the ACCIS, or the
-setpoints based on the PMV, the programs of accim are known by their names (:data:`ACCIM_PROGRAMS`), and the variables
-that they use are of accim: the functions of accim can be called again on it, and its user can add programs that read
-or set the variables of accim. So an EMS object with the name of a local variable of accim, added to such a model, is
-not found. Neither are an EMS actuator of the model that sets the same component as one of accim with another name, nor
-the global variables that a Python script uses through the API of EnergyPlus.
+lines) can be shared. In a model that has the ACCIS, or the setpoints based on the PMV, the programs of accim are known
+by their names (:data:`ACCIM_PROGRAMS`), and the variables that they use are of accim: the functions of accim can be
+called again on it, and its user can add programs that read or set the variables of accim. An object that declares a
+local variable of those programs (:data:`ACCIM_LOCAL_VARIABLES`) is of its user, who has added it: its programs, at the
+end of the model, run after those of accim, so what they read in it is what accim has set. With ``slope``, a sensor of
+the wind speed gave -0.16 to them instead of 2.7 m/s on average, and a counter, 1 instead of 144 (the results of accim
+did not change).
+
+Two things are said in a warning, since the models with them work and what EnergyPlus does with them is known:
+
+- **EMS actuators of the model on what accim controls**, with other names. EnergyPlus gives a component the value of the
+  last actuator that it has in the IDF, whatever the order of the programs that set them, and its own control if that
+  value is Null (measured with EnergyPlus 9.4, 9.6, 25.1, 25.2 and 26.2). So accim undoes those of the windows that it
+  opens, since it adds its actuators at the end, unless the user has added them after those of accim. But accim gives
+  the setpoints of the zones, and the opening of the ``ZoneVentilation`` objects, with schedules, and an actuator of the
+  model on the setpoints of a zone (``Zone Temperature Control``, ``Zone Comfort Control``) or on the flow of one of
+  those objects (``Zone Ventilation``) replaces them.
+- **Global variables of the model that none of its EMS objects uses**, and that accim uses. A Python script or plugin
+  can read and set them through the API of EnergyPlus (``get_ems_global_handle``), which finds by its name any variable
+  of the EMS, also the sensors and the local variables of the programs. What is in the scripts, accim cannot see:
+  neither the names that they use nor the components that they actuate. The variables of ``PythonPlugin:Variables``
+  objects are others, whatever their names.
 """
 
 import contextlib
 import copy
+import functools
 import io
 import re
+import sys
 import warnings
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from accim.sim.ems.erl import BUILT_IN_VARIABLES
 
-__all__ = ['ACCIM_PROGRAMS', 'OwnEmsObjects', 'check_own_ems_names', 'is_trial', 'names_checked', 'taken_names']
+__all__ = ['ACCIM_LOCAL_VARIABLES', 'ACCIM_PROGRAMS', 'OwnEmsObjects', 'check_own_ems_names', 'is_trial',
+           'names_checked', 'taken_names', 'trial_copy']
 
 #: The names of the EMS programs that accim writes: those of the ACCIS (of accim 0.x, 1.0 and 1.1 too), those of the
 #: setpoints of the hooks and those of the setpoints based on the PMV. Only the models that have them are looked at with
@@ -61,7 +80,8 @@ __all__ = ['ACCIM_PROGRAMS', 'OwnEmsObjects', 'check_own_ems_names', 'is_trial',
 #: the constants of the modules or the models of its tests have a program of accim that is not here)
 ACCIM_PROGRAMS = re.compile('|'.join((
     'SetComfTemp', 'SetAppLimits', 'ApplyCAT', 'SetAST', r'SetAST_(Master|CS\d+_\d+)', 'SetASTnoTol',
-    'InitASTvariables', 'SetVST', r'SetInputData(_\w+)?', r'SetGeoVar\w+', r'CountHours(NoApp|Below)?_\w+',
+    'SetDesignDayMean', 'InitASTvariables', 'SetVST', r'SetInputData(_\w+)?', r'SetGeoVar\w+',
+    r'CountHours(NoApp|Below)?_\w+',
     r'(ApplyAST|RunACCIS|SetMyVOF|SetWindowOperation|ApplyWindowRule|SetAutoOpening|ApplyAutoOpening|ApplyHVACoff)_\w+',
     r'(ApplySetpointLimits|ApplyDriftLimiter|CountLongTermDiscomfort|SelectCustomRegime|SetOutdoorMetric)_\w+',
     'InitWindowRule', 'InitAutoOpening', 'InitDriftLimiter', 'InitOutdoorMetric', 'SetOutdoorMetric',
@@ -69,6 +89,17 @@ ACCIM_PROGRAMS = re.compile('|'.join((
     r'(ApplyHookSetpoints|ApplyHookVST|SetSETFeedback)_\w+', 'InitHookSetpoints', 'WarnMissingHook', 'HookArguments',
     'set_cooling_season(_input_data)?', r'(set_zone_input_data|average_PMV|apply_mixed_mode)_\w+', 'init_mixed_mode',
     r'(apply|monitor|count)_(aPMV|ePMV|PMV)_\w+', r'count_ppd_weighted_hours_\w+', r'correct_activity_\w+',
+)), re.IGNORECASE)
+#: The local variables of those programs: the names that they set and that accim does not declare in any model. Only the
+#: objects that a model with those programs declares are looked at with this list, to know those that its user has added
+#: (the same tests fail if a program of accim has one that is not here)
+ACCIM_LOCAL_VARIABLES = re.compile('|'.join((
+    r'(ACST|AHST)(roundedUp|x2)', r'rounded(ACST|AHST)x2', r'estimate(ACST|AHST)', 'meets_base_reqs', 'NoH_NoC_reqs',
+    r'ventilates_HVACmode[12]_\w+', r'\w+_TempDiffVOF', 'slope', 'HVACoffOpening', 'MixedModeCtrl', r'HookArg_\w+',
+    r'\w+BuildAvg(Num|Den)', r'auto(Calm|Forget|LeakNow|Left|Takes|Total|Vent|Wanted)', 'airOverNow', 'coldIfOpen',
+    'hotIfOpen', 'optNext', 'outTwith', 'radTopen', 'winEffNow', 'winOpening', r'outdoor(DaysSum|MidRange)',
+    'mm_(cooler|drop|high|index|low|mid|open|outdoor|part|span|t_span|vent|vof|vsp)', r'metabolic_PMV_\w+',
+    r'ppd_(exp|limit|lower|pmv[24]?|upper)_\w+',
 )), re.IGNORECASE)
 #: The programs with which a model has the ACCIS or the setpoints based on the PMV
 _INPUT_PROGRAMS = re.compile(r'SetInputData(_\w+)?|set_zone_input_data_\w+', re.IGNORECASE)
@@ -107,6 +138,12 @@ _VARIABLES = {
     'ExternalInterface:FunctionalMockupUnitExport:To:Actuator': 'actuator of the FMU',
 }
 _GLOBAL_KIND = 'global variable'
+#: The components of the EMS actuators that replace what accim gives with schedules, in upper case: the type of those of
+#: the setpoints of a zone, by the type of its thermostat, and the type and the control of the ventilation objects
+_THERMOSTATS = {'ZoneControl:Thermostat': 'ZONE TEMPERATURE CONTROL',
+                'ZoneControl:Thermostat:ThermalComfort': 'ZONE COMFORT CONTROL'}
+_VENTILATION = ('ZONE VENTILATION', 'AIR EXCHANGE FLOW RATE')
+_SETPOINT = re.compile('HEATING|COOLING')
 #: The attributes of the copy of a model on which a call is tried: that it is one, and the names of the EMS variables
 #: of the model, which it has not
 _TRIAL = '_accim_names_trial'
@@ -119,11 +156,12 @@ _SHOWN = 12
 
 class _Variable(NamedTuple):
     """A variable that an EMS object declares: its kind in the messages, its name and the other fields of the object
-    (none in the global variables)."""
+    (none in the global variables), as they are compared and as they are in the model."""
 
     kind: str
     name: str
     definition: Tuple[str, ...]
+    fields: Tuple[str, ...] = ()
 
 
 class _Program(NamedTuple):
@@ -182,7 +220,8 @@ class _EmsObjects:
             for obj in _objects(idf, object_type):
                 fields = _fields(obj)
                 if fields:
-                    found.variables[_text(fields[0])] = _Variable(kind, fields[0], tuple(map(_text, fields[1:])))
+                    found.variables[_text(fields[0])] = _Variable(kind, fields[0], tuple(map(_text, fields[1:])),
+                                                                  tuple(fields[1:]))
         for obj in _objects(idf, _GLOBAL):
             for name in filter(None, _fields(obj)):
                 found.variables.setdefault(_text(name), _Variable(_GLOBAL_KIND, name, ()))
@@ -203,6 +242,15 @@ class _EmsObjects:
         for obj in _objects(idf, _TREND):
             found.logged.update(map(_text, _fields(obj)[1:2]))
         return found
+
+    @functools.cached_property
+    def flow(self) -> '_Flow':
+        """What its programs do with their variables."""
+        return _Flow(self.programs)
+
+    def reported(self) -> Set[str]:
+        """The variables that its output variables and trend variables take."""
+        return {output.variable for output in self.outputs.values()} | self.logged
 
     def __bool__(self) -> bool:
         return bool(self.variables or self.programs or self.managers or self.outputs)
@@ -297,15 +345,16 @@ class _Flow:
         """The variables that the programs set."""
         return set().union(*self.sets.values()) if self.sets else set()
 
-    def _sets_in_run(self, key: str) -> Set[str]:
-        """The variables that a program sets, with those of the programs that it runs."""
+    def in_run(self, key: str, of: Dict[str, Set[str]]) -> Set[str]:
+        """The variables that a program reads or sets (``of``, :attr:`reads` or :attr:`sets`), with those of the
+        programs that it runs. None if it is not one of these programs."""
         found: Set[str] = set()
         pending, seen = [key], set()
         while pending:
             program = pending.pop()
-            if program not in seen and program in self.sets:
+            if program not in seen and program in of:
                 seen.add(program)
-                found |= self.sets[program]
+                found |= of[program]
                 pending.extend(self._runs[program])
         return found
 
@@ -347,7 +396,7 @@ class _Flow:
                 state = state | {statement[1]}
             elif kind == 'run':
                 if running is None:
-                    state = state - (self._sets_in_run(statement[1]) if statement[1] in self.sets else state)
+                    state = state - (self.in_run(statement[1], self.sets) if statement[1] in self.sets else state)
                 else:
                     state = self._run(statement[1], state, found, running)
             elif kind == 'return':
@@ -374,8 +423,8 @@ class _Flow:
 # ----------------------------------------------------------------------------------------------------------
 
 def is_trial(idf: Any) -> bool:
-    """True if a model is the copy on which accim tries what a call writes (:func:`check_own_ems_names`), which is
-    thrown away: nothing is written on the disk for it."""
+    """True if a model is the copy on which accim tries what a call writes (:func:`check_own_ems_names`,
+    :func:`trial_copy`), which is thrown away: nothing is written on the disk for it."""
     return bool(getattr(idf, _TRIAL, False))
 
 
@@ -412,23 +461,33 @@ def _is_of_accim(program: _Program, key: str, with_accim: bool) -> bool:
 def _own_objects(every: _EmsObjects) -> _EmsObjects:
     """The EMS objects of a model that are not those of accim (see the module): in a model without programs of accim,
     all of them; in the others, its programs, the variables that they use (or that its outputs report) and the programs
-    of accim do not, its outputs and the calling managers of its programs."""
+    of accim do not, its outputs, the calling managers of its programs, its actuators and the objects that declare a
+    variable of the programs of accim that accim does not declare."""
     with_accim = any(_INPUT_PROGRAMS.fullmatch(program.name) for program in every.programs.values())
     of_accim = {key: program for key, program in every.programs.items() if _is_of_accim(program, key, with_accim)}
     if not of_accim:
         return every
     own = _EmsObjects()
     own.programs = {key: program for key, program in every.programs.items() if key not in of_accim}
-    if with_accim and not own.programs:
-        return own
     used_by_accim = _Flow(of_accim).all_used()
     if with_accim:
-        used = _Flow(own.programs).all_used()
-        own.outputs = {key: output for key, output in every.outputs.items() if output.program in own.programs or (
-            output.variable not in used_by_accim and output.variable in used)}
+        used, set_by_model = own.flow.all_used(), own.flow.all_set()
+
+        def added(key: str, variable: _Variable) -> bool:
+            """True if the user of accim has added an object to its model, although the programs of the user do not use
+            it, or those of accim do."""
+            if ACCIM_LOCAL_VARIABLES.fullmatch(key):
+                # (a global variable that the programs of the user do not set is there to read or report that of accim)
+                return variable.kind != _GLOBAL_KIND or key in set_by_model
+            return 'actuator' in variable.kind and key not in used_by_accim
+
+        of_user = {key for key, variable in every.variables.items() if added(key, variable)}
+        own.outputs = {key: output for key, output in every.outputs.items()
+                       if output.program in own.programs or output.variable in of_user or (
+                           output.variable not in used_by_accim and output.variable in used)}
         used |= {output.variable for output in own.outputs.values()}
         own.variables = {key: variable for key, variable in every.variables.items()
-                         if key in used and key not in used_by_accim}
+                         if key in of_user or (key in used and key not in used_by_accim)}
     else:
         own.outputs = dict(every.outputs)
         own.variables = {key: variable for key, variable in every.variables.items() if key not in used_by_accim}
@@ -471,6 +530,12 @@ def _copy_without(idf: Any, own: _EmsObjects, taken: Iterable[str]) -> Any:
     return trial
 
 
+def trial_copy(idf: Any) -> Any:
+    """A copy of a model on which what a call writes can be tried (:func:`is_trial`): its changes do not change the
+    model. It takes some hundredths of a second, and reading the model again with eppy, more than one second."""
+    return _copy_without(idf, _EmsObjects(), ())
+
+
 # ----------------------------------------------------------------------------------------------------------
 # The comparison
 # ----------------------------------------------------------------------------------------------------------
@@ -489,12 +554,28 @@ def _is_same(own: _Variable, of_accim: _Variable) -> bool:
     return all(a == b or (own.kind == 'sensor' and {a, b} <= weather) for a, b in pairs)
 
 
-def _clashes(own: _EmsObjects, accim: _EmsObjects, declared: Set[str]) -> List[str]:
+def _read_after_accim(own: _EmsObjects, accim: _EmsObjects, model: _EmsObjects) -> Set[str]:
+    """The variables that a program of a model reads after one of accim has set them in the same call to the EMS:
+    EnergyPlus runs the program calling managers of a calling point in the order of the model, where those that accim
+    adds are the last ones. The parameters are those of :func:`_clashes`."""
+    found: Set[str] = set()
+    written: Dict[str, Set[str]] = {}
+    for name in dict.fromkeys((*model.managers, *accim.managers)):
+        # (those of accim can run more programs after the call)
+        fields = [*map(_text, accim.managers.get(name) or model.managers[name])]
+        of_accim = written.setdefault(''.join(fields[1:2]), set())
+        for program in fields[2:]:
+            found |= of_accim & own.flow.in_run(program, own.flow.reads)
+            of_accim |= accim.flow.in_run(program, accim.flow.sets)
+    return found
+
+
+def _clashes(own: _EmsObjects, accim: _EmsObjects, model: _EmsObjects) -> List[str]:
     """What the EMS objects of a model and those of accim cannot share (see the module), as the message names it.
 
     :param own: The EMS objects of the model that are not those of accim.
     :param accim: Those that accim writes in the model, with those that it has written before.
-    :param declared: The variables that the model declares, with those that accim has declared before.
+    :param model: Those that the model has before the call, of its own and of accim.
     """
     def lines_of(program: _Program) -> Tuple[str, ...]:
         return (program.kind, *map(_text, program.lines))
@@ -502,7 +583,7 @@ def _clashes(own: _EmsObjects, accim: _EmsObjects, declared: Set[str]) -> List[s
     # (a program of the model that is the same as that of accim does what that of accim does)
     programs = {name: program for name, program in own.programs.items()
                 if name not in accim.programs or lines_of(program) != lines_of(accim.programs[name])}
-    own_flow, accim_flow = _Flow(programs), _Flow(accim.programs)
+    own_flow, accim_flow = _Flow(programs), accim.flow
     used, set_by_model = own_flow.all_used(), own_flow.all_set()
     used_by_accim, set_by_accim = accim_flow.all_used(), accim_flow.all_set()
     # The variables whose value the programs of accim take from before, or its outputs report
@@ -513,12 +594,14 @@ def _clashes(own: _EmsObjects, accim: _EmsObjects, declared: Set[str]) -> List[s
     for fields in accim.managers.values():
         kept_by_accim |= accim_flow.kept_in_chain(map(_text, fields[2:]))
     # Those of the programs of the model: the global ones, that they share, and the local ones, that each one has
-    reported = {output.variable for output in own.outputs.values()} | own.logged
+    reported = own.reported()
     kept_global, kept_local = set(reported), set(reported)
     for fields in own.managers.values():
         kept_global |= own_flow.kept_in_chain(map(_text, fields[2:]))
     for name in programs:
         kept_local |= own_flow.kept(name)
+    # The sensors get their values again each time that EnergyPlus calls the EMS
+    read_after_accim = _read_after_accim(own, accim, model)
 
     def changes_accim(name: str) -> bool:
         """True if what the programs of the model set in a variable of accim is what those of accim read."""
@@ -543,12 +626,12 @@ def _clashes(own: _EmsObjects, accim: _EmsObjects, declared: Set[str]) -> List[s
             if name in used_by_accim:
                 found.append(f'{text}, which hides a variable of EnergyPlus that the programs of accim read')
         elif name in set_by_accim and (variable.kind.startswith('actuator') or name in (
-                kept_global if variable.kind == _GLOBAL_KIND else reported if variable.kind == 'sensor'
-                else used | reported)):
+                kept_global if variable.kind == _GLOBAL_KIND else reported | read_after_accim
+                if variable.kind == 'sensor' else used | reported)):
             found.append(f'{text}, which the programs of accim set')
     # The variables that its programs set and do not declare, and accim does. (If they only read one, it is of accim:
     # EnergyPlus stops with a variable that nothing sets)
-    for name in sorted(set_by_model - declared):
+    for name in sorted(set_by_model - set(model.variables)):
         if name in accim.variables and name not in does_nothing and (name in kept_local or changes_accim(name)):
             of_accim = accim.variables[name]
             found.append(f'the variable {of_accim.name} that {where(name)} uses without declaring it, which is '
@@ -568,19 +651,106 @@ def _clashes(own: _EmsObjects, accim: _EmsObjects, declared: Set[str]) -> List[s
     return found
 
 
+def _set_by_schedules(idf: Any, schedules: Set[str]) -> Set[Tuple[str, ...]]:
+    """What a model takes from some schedules and the EMS actuators of other components replace, by the component, its
+    type and its control, in upper case: the setpoints of the zones whose thermostats follow them, and the flow rate of
+    the ventilation objects that open with them."""
+    from accim.sim.hvac.thermostats import zone_lists, zones_of
+
+    found: Set[Tuple[str, ...]] = set()
+    setpoints: Dict[str, Set[str]] = {}
+    for key, objects in idf.idfobjects.items():
+        object_type = _text(key)
+        if object_type.startswith('ZONEVENTILATION:'):
+            found.update((_text(obj.Name), *_VENTILATION) for obj in objects
+                         if schedules & set(map(_text, obj.fieldvalues[2:])))
+        elif object_type.startswith('THERMOSTATSETPOINT:'):
+            for obj in objects:
+                for field, value in zip(obj.fieldnames[2:], obj.fieldvalues[2:]):
+                    if _text(value) in schedules:
+                        # Which setpoint it is, by its field or, in the objects that have only one, by their type
+                        which = _SETPOINT.findall(_text(field)) or _SETPOINT.findall(object_type)
+                        setpoints.setdefault(_text(obj.Name), set()).update(f'{name} SETPOINT' for name in which)
+    lists = zone_lists(idf)
+    for object_type, component_type in _THERMOSTATS.items():
+        for thermostat in _objects(idf, object_type):
+            controls = set().union(*(setpoints.get(_text(value), ()) for value in thermostat.fieldvalues[3:]))
+            found.update((_text(zone), component_type, control) for zone in zones_of(thermostat, lists)
+                         for control in controls)
+    return found
+
+
+def _same_components(own: _EmsObjects, accim: _EmsObjects, model: _EmsObjects, idf: Any) -> str:
+    """The EMS actuators of a model on what accim controls (see the module), as the warning says them, or ''.
+
+    The first parameters are those of :func:`_clashes`, and ``idf`` is the model in which accim has written."""
+    actuators = {name: variable for name, variable in own.variables.items() if 'actuator' in variable.kind}
+    if not actuators:
+        return ''
+    # (the program of the design days leaves out the windows that the EMS of the model opens: accim.sim.ems.design_days)
+    of_programs = set().union(*(names for program, names in accim.flow.sets.items() if program != _DESIGN_DAY_PROGRAM))
+    of_accim = {variable.definition[:3]: name for name, variable in accim.variables.items()
+                if name in of_programs and variable.kind == 'actuator'}
+    scheduled = _set_by_schedules(idf, {component for component, kind, _ in of_accim if kind.startswith('SCHEDULE:')})
+    order = list(model.variables)
+    set_by_model = own.flow.all_set()
+    undone, undo, replace, both = [], [], [], []
+    for name, variable in actuators.items():
+        component, same = variable.definition[:3], of_accim.get(variable.definition[:3])
+        found = None
+        if same is not None and same != name:
+            if variable.kind != 'actuator':
+                found = both
+            elif same in order and order.index(same) < order.index(name):
+                # (one that nothing sets is Null, which gives the component back to its own control)
+                found = undo
+            elif name in set_by_model:
+                found = undone
+        elif component in scheduled and (name in set_by_model or variable.kind != 'actuator'):
+            found = replace
+        if found is not None:
+            found.append(f'{variable.name} ({variable.fields[2]} of {variable.fields[0]})')
+    last = 'EnergyPlus gives a component the value of its last actuator in the IDF'
+    return '; '.join(text for names, text in (
+        (undone, f'those of accim undo {", ".join(undone)}, since {last}'),
+        (undo, f'{", ".join(undo)} undo{"es" if len(undo) == 1 else ""} those of accim, since {last}'),
+        (both, f'{", ".join(both)} and those of accim undo each other'),
+        (replace, f'{", ".join(replace)} replace{"s" if len(replace) == 1 else ""} the setpoints or the openings that '
+                  f'accim gives with schedules')) if names)
+
+
+def _only_for_scripts(own: _EmsObjects, accim: _EmsObjects) -> List[str]:
+    """The global variables that a model declares and none of its EMS objects uses, and that accim uses (see the
+    module). The parameters are those of :func:`_clashes`."""
+    used = own.flow.all_used() | own.reported()
+    used_by_accim = accim.flow.all_used() | accim.reported()
+    return [variable.name for name, variable in own.variables.items()
+            if variable.kind == _GLOBAL_KIND and name not in used and name in used_by_accim]
+
+
+def _level_out_of_accim() -> int:
+    """The stack level, for a warning of the function that calls this one, of the first line that is not of accim."""
+    level, frame = 1, sys._getframe(1)
+    while frame.f_back is not None and frame.f_globals.get('__name__', '').partition('.')[0] == 'accim':
+        level, frame = level + 1, frame.f_back
+    return level
+
+
 class OwnEmsObjects:
     """The EMS objects of a model that are not those of accim, and a copy of the model without them, in which accim
     tries what it is going to write in the model (see the module). It is false if the model has none.
 
     :param idf: The model (eppy), which does not change.
+    :param name: The name of the model in the warnings, if there are several.
     """
 
-    def __init__(self, idf: Any) -> None:
+    def __init__(self, idf: Any, name: str = '') -> None:
         checked = is_trial(idf) or getattr(idf, _CHECKED, False)
-        every = _EmsObjects() if checked else _EmsObjects.of(idf)
-        self._declared = set(every.variables)
-        self._own = _own_objects(every)
+        self._model = _EmsObjects() if checked else _EmsObjects.of(idf)
+        self._own = _own_objects(self._model)
         self._trial = _copy_without(idf, self._own, self._own.variables) if self._own else None
+        self._name = f'The model {name}'.strip()
+        self._said: Set[str] = set()
 
     def __bool__(self) -> bool:
         return bool(self._own)
@@ -588,8 +758,9 @@ class OwnEmsObjects:
     def check(self, write: Callable[[Any], Any], keep: bool = True) -> None:
         """Try in the copy what a call writes, and compare it with the EMS objects of the model.
 
-        Nothing is printed, and no warning is given. If the call stops in the copy, nothing is compared: it stops in
-        the model too, with its own message.
+        What the call prints and its warnings are not given for the copy. If the call stops in the copy, nothing is
+        compared: it stops in the model too, with its own message. The warnings of the comparison (see the module) are
+        given once.
 
         :param write: The function that writes, which takes the copy.
         :param keep: True to leave what it writes in the copy, for the next call; False to throw it away.
@@ -604,7 +775,8 @@ class OwnEmsObjects:
                 write(trial)
         except Exception:  # noqa: BLE001 (that of the call, which the model gives again)
             return
-        clashes = _clashes(self._own, _EmsObjects.of(trial), self._declared)
+        accim = _EmsObjects.of(trial)
+        clashes = _clashes(self._own, accim, self._model)
         if clashes:
             more = f'; and {len(clashes) - _SHOWN} more' if len(clashes) > _SHOWN else ''
             raise ValueError(f'The model has EMS objects of its own with the names of those of accim: '
@@ -612,6 +784,18 @@ class OwnEmsObjects:
                              f'whatever their capitals, so the model and accim would share them, and the results of '
                              f'one of them could be wrong. Give those of the model other names, in its EMS objects '
                              f'and in the lines of its EMS programs, before calling accim. The model has not changed.')
+        actuators = _same_components(self._own, accim, self._model, trial)
+        names = _only_for_scripts(self._own, accim)
+        for message in (
+                actuators and f'{self._name} has EMS actuators of its own on what accim controls: {actuators}. Remove '
+                              f'them, or the lines of the EMS programs that set them, for accim to control it alone.',
+                names and f'{self._name} declares the EMS global variables {names}, which none of its EMS objects uses '
+                          f'and accim uses too: a Python script that reads or sets them through the API of EnergyPlus '
+                          f'would read or change those of accim. Give them other names, in the model and in the '
+                          f'script.'):
+            if message and message not in self._said:
+                self._said.add(message)
+                warnings.warn(message, UserWarning, stacklevel=_level_out_of_accim())
 
 
 def check_own_ems_names(idf: Any, write: Callable[[Any], Any]) -> None:

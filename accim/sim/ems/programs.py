@@ -75,8 +75,9 @@ ZONE_RESULT_VARIABLES = ('ACSTnoTol', 'AHSTnoTol', 'roundedACST', 'roundedAHST',
 #: The number of ZONE_RESULT_VARIABLES of the models with full air-conditioning.
 _AIR_CONDITIONED_RESULTS = 4
 #: The programs of ACCIS with a calling manager at BeginTimestepBeforePredictor, in their order (as prefixes); the
-#: other programs are run by RunACCIS_<zone>.
-_CALLED_PREFIXES = ('SetGeoVar', RUN_PROGRAM_PREFIX)
+#: other programs are run by RunACCIS_<zone>. The first one is that of accim.sim.ems.design_day_mean, which the others
+#: need.
+_CALLED_PREFIXES = ('SetDesignDayMean', 'SetGeoVar', RUN_PROGRAM_PREFIX)
 #: Programs that initialise variables once, at the beginning of each environment.
 _NEW_ENVIRONMENT_PROGRAMS = ('InitASTvariables',)
 _WINDOW_PROGRAM_PREFIXES = ('SetMyVOF_', 'SetWindowOperation_')
@@ -230,7 +231,8 @@ def set_comfort_standard_code(idf, comfort_standards: Optional[Iterable[int]] = 
 def _set_vst_registered_branches(idf, outdoor_metric: bool, comfort_standards: Optional[Set[int]]) -> None:
     """Write the program SetVST of a model in mixed mode with the branches of the registered comfort standards
     (:mod:`accim.sim.standards`) of the model only (of all of them with None), if its lines are those of accim (of this
-    version, or of 1.0 and 1.1: its ventilation setpoint goes with the code of the comfort standards)."""
+    version, or of an earlier one, :func:`_earlier_vst_lines`: its ventilation setpoint goes with the code of the
+    comfort standards)."""
     program = idf.getobject('EnergyManagementSystem:Program', 'SetVST')
     if program is None:
         return
@@ -238,13 +240,18 @@ def _set_vst_registered_branches(idf, outdoor_metric: bool, comfort_standards: O
     # The condition of the automatic opening of the windows stays, if a zone has it (accim.sim.ems.auto_opening)
     automatic = pl.VST_AT_THE_CENTRE_AUTOMATIC in lines
     present = pl.registered_standards_in(lines)
-    if pl.with_automatic_opening(lines, False) not in (list(pl.set_vst_lines(False, present)),
-                                                       list(pl.set_vst_lines(True, present)),
-                                                       list(pl.SET_VST_OF_EARLIER_VERSIONS)):
+    if pl.with_automatic_opening(lines, False) not in [list(pl.set_vst_lines(metric, present))
+                                                       for metric in (False, True)] + _earlier_vst_lines(present):
         return
     target = pl.with_automatic_opening(pl.set_vst_lines(outdoor_metric, comfort_standards), automatic)
     if target != lines:
         set_program_lines(program, target)
+
+
+def _earlier_vst_lines(comfort_standards: Set[int]) -> List[List[str]]:
+    """SetVST as earlier versions of accim write it: 1.0 and 1.1, and the development of 1.2.0 until 2026-12-29 (without
+    and with the outdoor metric of the custom model, and with the branches of some registered comfort standards)."""
+    return [lines for metric in (False, True) for lines in pl.vst_lines_of_earlier_versions(metric, comfort_standards)]
 
 
 def add_comfort_standard_code(idf, comfort_standards: Iterable[int], epw=None) -> None:
@@ -360,18 +367,22 @@ def standards_with_other_setpoints(idf, comfort_modes: Mapping[int, Iterable[flo
 
 def standards_with_other_ventilation_setpoint(idf, comfort_modes: Mapping[int, Iterable[float]]) -> Set[int]:
     """The comfort standards of ``comfort_modes`` (the comfort modes that matter of each one) whose ventilation setpoint
-    of mixed mode, in a model with the program SetVST of accim 1.0 and 1.1, is not that of this version with the
-    ventilation controls that take the comfort temperature or the middle of the setpoints (0 and 2): the static
-    setpoints (comfort mode 0) and CHN GBT50785 and CYM (4 to 6) have the middle of both, and other comfort standards
-    compare another outdoor temperature with their limits. SetVST is written again with the code of the comfort
-    standards (:func:`set_comfort_standard_code`). The custom model and those of the registry are never among them."""
+    of mixed mode, in a model with the program SetVST of an earlier version (:func:`_earlier_vst_lines`), is not that of
+    this one with the ventilation controls that take the comfort temperature or the middle of the setpoints (0 and 2):
+    the static setpoints (comfort mode 0) and CHN GBT50785 and CYM (4 to 6) have the middle of both, the comfort mode 1
+    of INT EN16798 and INT ASHRAE55 has 22.5 °C from 7 to 15 h out of their limits, and other comfort standards compare
+    another outdoor temperature with their limits. SetVST is written again with the code of the comfort standards
+    (:func:`set_comfort_standard_code`). The custom model and those of the registry are never among them."""
     program = idf.getobject('EnergyManagementSystem:Program', 'SetVST')
-    if program is None or get_program_lines(program) != list(pl.SET_VST_OF_EARLIER_VERSIONS):
+    if program is None:
+        return set()
+    lines = pl.with_automatic_opening(get_program_lines(program), False)
+    if lines not in _earlier_vst_lines(pl.registered_standards_in(lines)):
         return set()
     found = set()
     for number in {int(number) for number in comfort_modes if int(number) < CUSTOM_COMFORT_STANDARD}:
         of_this_version = pl.set_vst_lines(True, {number})
-        if any(pl.ventilation_setpoint_lines(pl.SET_VST_OF_EARLIER_VERSIONS, number, mode)
+        if any(pl.ventilation_setpoint_lines(lines, number, mode)
                != pl.ventilation_setpoint_lines(of_this_version, number, mode) for mode in comfort_modes[number]):
             found.add(number)
     return found
@@ -399,8 +410,9 @@ def changes_of_the_code(idf, comfort_modes: Mapping[int, Iterable[float]],
     ventilation = standards_with_other_ventilation_setpoint(idf, ventilated)
     if ventilation:
         text += (f' The ventilation setpoint of the zones of {names(ventilation)} is not the same either: with the '
-                 f'static setpoints, it is now the middle of both, and no longer the comfort temperature (or another '
-                 f'mean outdoor temperature decides it), so their windows can open at other hours.')
+                 f'static setpoints, it is now the middle of both, and no longer the comfort temperature; with the '
+                 f'comfort mode 1 out of the limits, 22.5 °C from 7 to 15 h (or another mean outdoor temperature '
+                 f'decides it), so their windows can open at other hours.')
     return text
 
 
@@ -497,8 +509,12 @@ def _run_program_lines(zone: str, windows: List[str], mixed_mode: bool) -> List[
 
 
 def _init_program_lines(zones: List[str]) -> List[str]:
-    """Lines of InitASTvariables, which initialises the variables that each zone keeps, at each new environment."""
-    return [f'set {variable}_{zone} = {value}' for zone in zones for variable, value in ZONE_STATE_VARIABLES.items()]
+    """Lines of InitASTvariables, which initialises the variables that each zone keeps, at each new environment, and
+    tells that EnergyPlus has sized the zones (:mod:`accim.sim.ems.design_day_mean`)."""
+    from accim.sim.ems.design_day_mean import INIT_LINE
+
+    return [INIT_LINE] + [f'set {variable}_{zone} = {value}' for zone in zones
+                          for variable, value in ZONE_STATE_VARIABLES.items()]
 
 
 def accis_programs(model: AccimModel) -> List[Tuple[str, List[str]]]:
@@ -508,9 +524,14 @@ def accis_programs(model: AccimModel) -> List[Tuple[str, List[str]]]:
     The programs SetAST_Master and SetAST_CS<n>_<chunk> are subprograms, which SetAST runs. SetInputData_<zone> has
     the default arguments of :func:`accim.sim.accis.add_accis_to_idf`.
     """
+    from accim.sim.ems import design_day_mean
+
     zones = model.ems_names
     mixed_mode = model.is_mixed_mode
-    programs = [('SetComfTemp', list(pl.set_comf_temp_lines()))]
+    idf = getattr(model, 'idf', None)
+    design_days = idf is None or design_day_mean.sized_with_the_design_days(idf)
+    programs = [(design_day_mean.PROGRAM, design_day_mean.program_lines(design_days))]
+    programs += [('SetComfTemp', list(pl.set_comf_temp_lines()))]
     programs += [(f'CountHours_{z}', pl.format_lines(pl.count_hours_lines(), zone=z)) for z in zones]
     programs += [('SetAppLimits', list(pl.set_app_limits_lines())), ('ApplyCAT', list(pl.apply_cat_lines()))]
     programs += [('SetAST_Master', master_program_lines())]
@@ -546,10 +567,16 @@ def accis_programs(model: AccimModel) -> List[Tuple[str, List[str]]]:
 
 def add_programs(model: AccimModel) -> None:
     """Add the EMS programs of ACCIS that the model does not have yet. Those that it has are not written again, but for
-    what its existing HVAC systems changed (:func:`_follow_equipment`)."""
+    what its existing HVAC systems changed (:func:`_follow_equipment`) and the line of InitASTvariables without which
+    the program of the mean of the design day (:mod:`accim.sim.ems.design_day_mean`) would stop EnergyPlus: a model with
+    the ACCIS of the development of accim 1.2.0 until 2026-12-29 does not have either."""
+    from accim.sim.ems.design_day_mean import add_design_day_mean
+
     idf = model.idf
     # SetAST, its master program and subprograms are added together
     master_existed = idf.getobject('EnergyManagementSystem:Program', 'SetAST_Master') is not None
+    if idf.getobject('EnergyManagementSystem:Program', 'InitASTvariables') is not None:
+        add_design_day_mean(idf)
     for name, lines in accis_programs(model):
         is_setast = name in ('SetAST', 'SetAST_Master') or name.startswith('SetAST_CS')
         if (is_setast and master_existed) or idf.getobject('EnergyManagementSystem:Program', name) is not None:
@@ -599,9 +626,12 @@ def _priority(name: str) -> int:
 
 
 def _called_programs(model: AccimModel) -> set:
-    """The names (in upper case) of the programs of ACCIS that have calling managers: SetGeoVar<zone>,
+    """The names (in upper case) of the programs of ACCIS that have calling managers: SetDesignDayMean, SetGeoVar<zone>,
     RunACCIS_<zone>, InitASTvariables and the programs of the windows that are not in an occupied zone."""
+    from accim.sim.ems.design_day_mean import PROGRAM
+
     names = {name for zone in model.ems_names for name in (f'SetGeoVar{zone}', f'{RUN_PROGRAM_PREFIX}{zone}')}
+    names.add(PROGRAM)
     names.update(_NEW_ENVIRONMENT_PROGRAMS)
     if model.is_mixed_mode:
         names.update(f'{prefix}{window}' for window in windows_by_zone(model).get(None, [])
@@ -612,9 +642,9 @@ def _called_programs(model: AccimModel) -> set:
 def add_program_calling_managers(model: AccimModel) -> None:
     """Add a program calling manager for each program of ACCIS that is run by EnergyPlus and has none.
 
-    EnergyPlus runs SetGeoVar<zone> and then RunACCIS_<zone> of each zone at the beginning of each timestep, and
-    InitASTvariables at the beginning of each environment; RunACCIS_<zone> runs the other programs. The programs of
-    the model are not changed: those that have calling managers keep them, whatever their names. The calling
+    EnergyPlus runs SetDesignDayMean, SetGeoVar<zone> and then RunACCIS_<zone> of each zone at the beginning of each
+    timestep, and InitASTvariables at the beginning of each environment; RunACCIS_<zone> runs the other programs. The
+    programs of the model are not changed: those that have calling managers keep them, whatever their names. The calling
     managers of the same calling point run in the order of the IDF.
     """
     idf = model.idf

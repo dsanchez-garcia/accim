@@ -112,12 +112,13 @@ def test_the_mixed_mode_on_a_model_of_the_accis_keeps_what_is_of_the_accis(tmp_p
 
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        # With 'default', with the rule in one zone, and with 'default' again
+        # With 'default', with the rule in one zone, and with 'default' again, now without the automatic opening, which
+        # has an EMS internal variable of the air volume of each zone too
         apmv.apply_apmv_setpoints(building, mixed_mode=True, **SETPOINTS)
         assert _air_volume_of_the_accis(building) == before and len(mm.mixed_mode_zones(building)) == 2
         mm.add_mixed_mode(building, mixed_mode_control={'Block1:Zone1': 'rule'}, verbose=False)
         assert _air_volume_of_the_accis(building) == before
-        mm.add_mixed_mode(building, verbose=False)
+        mm.add_mixed_mode(building, ventilation_control=2, verbose=False)
         assert _air_volume_of_the_accis(building) == before
     # Every EMS internal variable that a program of the model reads is in the model
     internals = {str(variable.Name).upper()

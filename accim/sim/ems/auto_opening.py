@@ -48,7 +48,8 @@ between them, 0.56 with three and less than 0.2 with twelve). So each zone remem
   (:data:`_VALID`), and then the usual one, a third of the largest (:data:`_LARGEST`), as it is in those two models.
 
 With the windows open, the opening counts on a tenth of the largest flow or more (:data:`_CALM`): in a calm they would
-be open in full, and when the wind came back they would cool the zone some kelvins in a timestep.
+be open in full, and when the wind came back they would cool the zone some kelvins in a timestep. They open less than
+what the zone needs then, and 'rule' has it in what it expects of them (:mod:`accim.sim.ems.window_rule`).
 
 The only assumption is the flow until the first opening of each environment: that of 40 air changes per hour with the
 windows open in full (:data:`INITIAL_FLOW`), and three times that for the first opening. The first flow measured says
@@ -82,14 +83,14 @@ The opening is one for all the windows of a zone. It counts on a flow of air pro
 the openings of the AirflowNetwork whose width factor goes from 0 to 1 and whose discharge coefficient is constant, and
 that of the ``ZoneVentilation`` objects. With another curve it goes to the same opening in more timesteps.
 
-Measured (2026-12-28; a year of the sample model with permanent occupancy in Seville, London, Chicago and Tampa, EN
-16798-1 category II, 6 timesteps per hour): while the windows were open a part, the zones were 0.04 to 0.07 K from VST
-on average, and less than 0.2 K 94 to 97 % of the time; with the windows open, 0.8 K below it at most, the first
-timestep of each opening included. In Seville, 8,041 kWh of electricity of the HVAC system with 'default' and 7,549 with
-'rule', against 10,549 and 7,693 with ventilation control 0, and 712 and 741 openings of its two zones, against 10,970
-and 1,872. With 'rule', the HVAC system never cooled with less than 18 °C outdoors in the four climates (in 143 to 836
+Measured (2026-12-29; a year of the sample model with permanent occupancy in Seville, London, Chicago and Tampa, EN
+16798-1 category II, 6 timesteps per hour): while the windows were open a part, the zones were 0.04 to 0.06 K from VST
+on average, and less than 0.2 K 94 to 97 % of the time; with the windows open, 1.0 K below it at most, the first
+timestep of each opening included. In Seville, 6,917 kWh of electricity of the HVAC system with 'default' and 6,490 with
+'rule', against 9,355 and 6,640 with ventilation control 0, and 726 and 748 openings of its two zones, against 11,095
+and 1,900. With 'rule', the HVAC system never cooled with less than 18 °C outdoors in the four climates (in 140 to 822
 hours of each zone with ventilation control 0). In a sample house whose windows get nearly no wind in a quarter of the
-time, 0.13 to 0.16 K on average, and once 1.6 K below VST. In a week of April, with 2 timesteps per hour, 0.16 to 0.19 K
+time, 0.12 to 0.15 K on average, and once 1.6 K below VST. In a week of April, with 2 timesteps per hour, 0.15 to 0.18 K
 on average; with 4, 0.07 to 0.10; and with 12 to 60, 0.01 to 0.04.
 
 The mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`, its ``ventilation_control=4``) opens

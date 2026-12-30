@@ -76,6 +76,8 @@ import re
 import warnings
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
+from accim.sim.ems.design_day_mean import (FIRST_TIMESTEP, INIT_LINE, SIZING_DONE, VARIABLE as DESIGN_DAY_MEAN,
+                                           add_design_day_mean)
 from accim.sim.ems.erl import format_number
 
 __all__ = [
@@ -159,11 +161,9 @@ _ATG_WEIGHTS = (1, 0.8, 0.4, 0.2)
 _ATG_DIVISOR = 2.4
 #: The first of the global variables of the programs, which identifies their EnergyManagementSystem:GlobalVariable
 _FIRST_GLOBAL_VARIABLE = 'Tout_metric'
-#: The EMS variable that InitOutdoorMetric sets to 1 at the beginning of each environment: the zone sizing
-#: calculations run before it, so the variables of the programs have no value in them
-_STARTED_VARIABLE = 'OutdoorStarted'
-#: The mean outdoor temperature of the design day, which SetOutdoorMetric calculates in the zone sizing calculations
-_DESIGN_DAY_VARIABLE = 'OutdoorDesignDay'
+#: A variable of the programs of the development of accim 1.2.0 until 2026-12-29 (the mean of the design day was
+#: theirs), which the model does not declare any more: those programs are written again
+_FORMER_VARIABLE = 'OutdoorStarted'
 #: The EMS output variable of the metric of the zone that runs last (as the comfort temperature of the whole model)
 _OUTPUT = 'Tout_metric'
 #: The metrics whose programs begin with the values of the weather file, or with PMOT without it: rmot_alpha,
@@ -241,18 +241,7 @@ def building_program_lines(ring: int, initial: Optional[Mapping[str, Any]] = Non
     :param ring: The number of daily means kept (:func:`ring_days`).
     :param initial: The values of the weather file (:func:`initial_values`); None without a weather file.
     """
-    lines = [# In the zone sizing calculations, in which the variables of InitOutdoorMetric have no value (the condition
-             # is not true without it, and the lines of ELSE run) and PMOT is 0: the mean of the previous day, that is,
-             # of the design day, which EnergyPlus repeats in its warm-up (on the first day of all, the temperature of
-             # its first timestep)
-             f'if {_STARTED_VARIABLE} == 1', f'set {_STARTED_VARIABLE} = 1', 'else',
-             'if (Hour == 0) && (TimeStepNum == 1)',
-             'if DesignDayHours == 24', f'set {_DESIGN_DAY_VARIABLE} = DesignDaySum/24',
-             'else', f'set {_DESIGN_DAY_VARIABLE} = OutT', 'endif',
-             'set DesignDaySum = 0', 'set DesignDayHours = 0', 'endif',
-             'if Minute > 59.5', 'set DesignDaySum = DesignDaySum+OutT', 'set DesignDayHours = DesignDayHours+1',
-             'endif', 'endif',
-             'set OutdoorDayClosed = 0',
+    lines = ['set OutdoorDayClosed = 0',
              # The first timestep of the environment: the values of the days before the run period
              'if OutdoorInit == -1']
     if initial is not None:
@@ -271,7 +260,7 @@ def building_program_lines(ring: int, initial: Optional[Mapping[str, Any]] = Non
               # The days of the simulation, not those of the warm-up
               'if WarmupFlag == 0',
               # The first timestep of a day: the daily values of the previous day, if it was simulated
-              'if (Hour == 0) && (TimeStepNum == 1)',
+              f'if {FIRST_TIMESTEP}',
               'if OutdoorHours == 24']
     lines += [f'set Tday_{k} = Tday_{k - 1}' for k in range(ring, 1, -1)]
     lines += ['set Tday_1 = OutdoorSum/24']
@@ -355,10 +344,10 @@ def zone_program_lines(zone: str, ring: int, initial_running_mean: Optional[floa
               'else', 'set Tout_metric = PMOT', 'endif',
               # In the zone sizing calculations, EnergyPlus runs the programs before InitOutdoorMetric, and the daily
               # means have no value (finding RES-14 of the review of 2026-12-22: the systems were sized without
-              # setpoints): the mean of the design day, with which all the daily means of a design day would be. Not
-              # PMOT, which is 0 in them: the systems were sized with the setpoints of 0 °C outdoors (2026-12-29)
-              f'if {_STARTED_VARIABLE} == 1', f'set {_STARTED_VARIABLE} = 1',
-              'elseif (CustAST_metric > 1) && (CustAST_metric <> 6)', f'set Tout_metric = {_DESIGN_DAY_VARIABLE}',
+              # setpoints): the mean of the design day, which all the daily means of a design day would be, as RMOT and
+              # PMOT are then (accim.sim.ems.design_day_mean)
+              f'if {SIZING_DONE} == 1', f'set {SIZING_DONE} = 1',
+              'elseif (CustAST_metric > 1) && (CustAST_metric <> 6)', f'set Tout_metric = {DESIGN_DAY_MEAN}',
               'endif',
               f'set {OUTPUT_PREFIX}{zone} = Tout_metric']
     # The outdoor metric of the regimes with their own (accim.sim.ems.custom_regimes)
@@ -368,8 +357,8 @@ def zone_program_lines(zone: str, ring: int, initial_running_mean: Optional[floa
                   if code in _NEEDS_INITIAL_VALUES]
     if calculated:
         # As that of the zone, in the zone sizing calculations
-        lines += [f'if {_STARTED_VARIABLE} == 1', f'set {_STARTED_VARIABLE} = 1', 'else']
-        lines += [f'set {regime_metric_variable(number, zone)} = {_DESIGN_DAY_VARIABLE}' for number in calculated]
+        lines += [f'if {SIZING_DONE} == 1', f'set {SIZING_DONE} = 1', 'else']
+        lines += [f'set {regime_metric_variable(number, zone)} = {DESIGN_DAY_MEAN}' for number in calculated]
         lines.append('endif')
     return lines
 
@@ -463,14 +452,16 @@ def _regime_metric_lines(number: int, zone: str, spec: tuple, ring: int, monthly
 def init_program_lines(zones: Sequence[str], ring: int = _MIN_RING_DAYS,
                        regime_metrics: Optional[Mapping[str, Mapping[int, tuple]]] = None) -> List[str]:
     """The lines of the program InitOutdoorMetric, at the beginning of each environment: the daily values and the
-    running means are 0 (the value of PMOT before EnergyPlus calculates it) until SetOutdoorMetric begins them.
+    running means are 0 (the value of PMOT before EnergyPlus calculates it) until SetOutdoorMetric begins them, and
+    EnergyPlus has sized the systems (as InitASTvariables tells the other programs).
 
     :param zones: The names of the zones in the EMS objects.
     :param ring: The number of daily means kept (:func:`ring_days`).
     :param regime_metrics: The outdoor metrics of the regimes of each zone with their own (see
         :func:`zone_program_lines`), ``{zone: {regime: (code, alpha, days)}}``; None for none.
     """
-    lines = ([f'set {_STARTED_VARIABLE} = 1', 'set OutdoorInit = -1', 'set OutdoorDayClosed = 0', 'set OutdoorSum = 0', 'set OutdoorHours = 0']
+    lines = ([INIT_LINE, 'set OutdoorInit = -1', 'set OutdoorDayClosed = 0', 'set OutdoorSum = 0',
+              'set OutdoorHours = 0']
              + [f'set Tday_{k} = 0' for k in range(1, ring + 1)]
              + [f'set Tmid_{k} = 0' for k in range(1, len(_ATG_WEIGHTS))])
     for zone in zones:
@@ -484,8 +475,8 @@ def global_variables(ring: int, zones: Sequence[str],
                      regime_metrics: Optional[Mapping[str, Mapping[int, tuple]]] = None) -> List[str]:
     """The EMS global variables of the programs (the inputs of the zones included, and the outdoor metrics of the
     regimes with their own, ``{zone: {regime: (code, alpha, days)}}``)."""
-    names = [_FIRST_GLOBAL_VARIABLE, *INPUTS, _STARTED_VARIABLE, 'OutdoorInit', 'OutdoorDayClosed', 'OutdoorSum', 'OutdoorHours',
-             'OutdoorMax', 'OutdoorMin', 'OutdoorMonthlyMean', 'DesignDaySum', 'DesignDayHours', _DESIGN_DAY_VARIABLE]
+    names = [_FIRST_GLOBAL_VARIABLE, *INPUTS, 'OutdoorInit', 'OutdoorDayClosed', 'OutdoorSum', 'OutdoorHours',
+             'OutdoorMax', 'OutdoorMin', 'OutdoorMonthlyMean']
     names += [f'Tday_{k}' for k in range(1, ring + 1)] + [f'Tmid_{k}' for k in range(1, len(_ATG_WEIGHTS))]
     for zone in zones:
         names += [f'RMOTa_{zone}', f'OutdoorMetricInit_{zone}', f'{OUTPUT_PREFIX}{zone}']
@@ -919,7 +910,8 @@ def _set_custom_model_lines(idf, enabled: bool) -> None:
     the comfort temperature (SetComfTemp), the subprograms of its setpoints (SetAST_CS99_<chunk>), the hour counters
     (CountHours_<zone>, where it gets a branch of its own), the ventilation setpoint (SetVST, in mixed mode) and the
     conditions of its regimes (SelectCustomRegime_<zone>, :mod:`accim.sim.ems.custom_regimes`). The programs whose
-    lines are not those of accim (of the comfort standards of the model) do not change."""
+    lines are not those of accim (of the comfort standards of the model) do not change. Those of an earlier version keep
+    what they do for the other comfort standards: they only get the branch of the custom model."""
     from accim.sim.ems import program_lines as pl
     from accim.sim.ems.custom_regimes import PROGRAM_PREFIX as REGIME_PROGRAM_PREFIX
     from accim.sim.ems.programs import set_program_lines
@@ -944,9 +936,13 @@ def _set_custom_model_lines(idf, enabled: bool) -> None:
         elif name.upper().startswith(_COUNT_HOURS_PREFIX.upper()):
             zone = name[len(_COUNT_HOURS_PREFIX):]
             lines = _program_lines(program)
-            # Those of the built-in comfort standards, or with the branches of the registered ones (accim.sim.standards)
-            for base_lines, variant_lines in ((pl.COUNT_HOURS, pl.COUNT_HOURS_OUTDOOR_METRIC),
-                                              (pl.count_hours_lines(False), pl.count_hours_lines(True))):
+            # Those of the built-in comfort standards, or with the branches of the registered ones
+            # (accim.sim.standards), and those of accim 1.0 and 1.1
+            for base_lines, variant_lines in (
+                    (pl.COUNT_HOURS, pl.COUNT_HOURS_OUTDOOR_METRIC),
+                    (pl.count_hours_lines(False), pl.count_hours_lines(True)),
+                    [(pl.COUNT_HOURS_CONDITION_OF_EARLIER_VERSIONS, *own[1:])
+                     for own in (pl.COUNT_HOURS, pl.COUNT_HOURS_OUTDOOR_METRIC)]):
                 base, variant = (pl.format_lines(base_lines, zone=zone), pl.format_lines(variant_lines, zone=zone))
                 source, target = (base, variant) if enabled else (variant, base)
                 if lines == source:
@@ -969,8 +965,13 @@ def _set_custom_model_lines(idf, enabled: bool) -> None:
             # The condition of the automatic opening of the windows stays (accim.sim.ems.auto_opening)
             automatic = pl.VST_AT_THE_CENTRE_AUTOMATIC in lines
             present = pl.registered_standards_in(lines)
-            if pl.with_automatic_opening(lines, False) == list(pl.set_vst_lines(not enabled, present)):
-                replace(program, pl.with_automatic_opening(pl.set_vst_lines(enabled, present), automatic))
+            # As this version writes them, or an earlier one
+            sources, targets = (
+                [list(pl.set_vst_lines(metric, present)), *pl.vst_lines_of_earlier_versions(metric, present)]
+                for metric in (not enabled, enabled))
+            own = pl.with_automatic_opening(lines, False)
+            if own in sources:
+                replace(program, pl.with_automatic_opening(targets[sources.index(own)], automatic))
 
 
 def _remove_outdoor_metric_code(idf, zone_programs: Mapping[str, Any]) -> None:
@@ -1114,6 +1115,7 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
     # The lines of the programs depend on the outdoor metrics of the regimes, so they stay if they calculate them
     keep = (epw is None and not rewrite and _regime_lines_match(idf, zones, regime_metrics)
             and existing is not None and _ring_of(existing) >= ring
+            and not any(_FORMER_VARIABLE in line for line in _program_lines(existing))
             and (not monthly or _has_monthly_means(existing))
             and not (te_ref and begins_with_weather_file(idf) and not reads_mid_range(idf))
             and all(idf.getobject('EnergyManagementSystem:Program', f'{ZONE_PROGRAM_PREFIX}{zone}') is not None
@@ -1197,7 +1199,8 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
             index = next((n + 1 for n, line in enumerate(lines) if line.lower().startswith('run setinputdata_')), 0)
             set_program_lines(run_program, lines[:index] + [run_line] + lines[index:])
 
-    # 4. The program calling managers: SetOutdoorMetric before the programs of the zones
+    # 4. The program calling managers: SetOutdoorMetric before the programs of the zones, and SetDesignDayMean, which a
+    # model of accim 1.0 or 1.1 does not have, before all of them
     managers = idf.idfobjects['EnergyManagementSystem:ProgramCallingManager']
     names = {m.Name.upper() for m in managers}
     if PROGRAM.upper() not in names:
@@ -1212,6 +1215,7 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
     if INIT_PROGRAM.upper() not in names:
         idf.newidfobject('EnergyManagementSystem:ProgramCallingManager', Name=INIT_PROGRAM,
                          EnergyPlus_Model_Calling_Point='BeginNewEnvironment', Program_Name_1=INIT_PROGRAM)
+    add_design_day_mean(idf)
 
     # 5. The global variables, in one object
     _remove(idf, [g for g in idf.idfobjects['EnergyManagementSystem:GlobalVariable']

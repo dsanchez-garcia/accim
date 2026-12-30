@@ -84,6 +84,18 @@ def test_the_configurations_that_accim_0_x_cannot_run_are_not_run_with_it():
     assert runner.names_to_write(['b24_vrf_mm_sun2026_arguments'], legacy=False) == ['b24_vrf_mm_sun2026_arguments']
 
 
+def test_the_arguments_that_accim_0_x_does_not_have_are_left_out():
+    # The mixed mode of the setpoints of the aPMV (s10 and s11): with accim 0.x, those setpoints without it
+    for name, frequencies in (('s10_apmv_mixed_mode', ['hourly']),
+                              ('s11_apmv_mixed_mode_scheduled_vent', ['hourly', 'timestep'])):
+        [_, (call, kwargs)] = configs.SINGLE[name]['calls']
+        assert call == 'apmv' and kwargs['mixed_mode'] and kwargs['ventilation_control'] == 2
+        assert runner._arguments(kwargs, True, True) == {'outputs_freq': frequencies, 'verbose_mode': False}
+        assert runner._arguments(kwargs, False, True) == kwargs
+    # The ventilation control of AddAccis is in accim 0.x
+    assert runner._arguments({'ventilation_control': [1], 'mixed_mode_control': 'rule'}, True) == {'VentCtrl': [1]}
+
+
 def test_the_canonical_text_keeps_the_objects_and_their_order_but_not_the_comments_or_the_spaces():
     text = ('Version,25.1;  ! a comment\r\n'
             'Schedule:Compact,\n    On,   !- Name\n    Any Number,\n    Through: 12/31,\n'

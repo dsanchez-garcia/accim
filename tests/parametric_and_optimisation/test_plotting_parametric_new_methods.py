@@ -269,7 +269,7 @@ def test_plot_parametric_radar_generates_png_and_returns_df(tmp_path):
     sim = _DummyPlotSession()
     agg_df = sim.plot_parametric_radar(
         metrics=['Heating:Electricity [J]', 'Cooling:Electricity [J]', 'comfort_standard'],
-        group_by='epw',
+        group_by='performance',
         df_source='parametric',
         normalize_per_m2=True,
         out_dir=str(tmp_path),

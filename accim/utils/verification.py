@@ -1903,19 +1903,22 @@ def _automatic_ventilates(values: Mapping[str, Any], calm: np.ndarray, was_open:
     :func:`_automatic_opening`, ``radiant`` and ``heating_setpoint``), ``automatic`` (that opening) and ``if_open`` (the
     operative temperature that the EMS expects with it) among them, whether they were open in the previous timestep and
     what the HVAC system of the zone heated in it (W). In the mixed mode of the setpoints based on the PMV, also from
-    ``just_open`` (whether they had just opened, 1 or 0, or NaN if it is not known: :func:`_just_open`).
+    ``just_open`` (whether they had just opened, 1 or 0, or NaN if it is not known: :func:`_just_open`): once they have
+    been open for some time, what the zone is at closes them too.
 
     :return: As :func:`_rule_ventilates`.
     """
     from accim.sim.ems.window_rule import AUTOMATIC_MARGIN
 
     operative, outdoor, opening = values['operative'], values['outdoor'], values['automatic']
-    just_open = values.get('just_open', np.zeros(len(opening)))
+    pmv = 'just_open' in values
+    just_open = values['just_open'] if pmv else np.zeros(len(opening))
     known = np.isfinite(opening + values['if_open'] + values['radiant'] + just_open)
     with np.errstate(invalid='ignore'):
         # The outdoor air takes no heat from the zone if the air of the zone would not be warmer than it
         not_cooler = values['if_open'] <= (values['radiant'] + outdoor) / 2
-        warmest = np.where(was_open & ~(just_open > 0), np.maximum(values['if_open'], operative),
+        warmest = np.where(was_open & ~(just_open > 0),
+                           np.maximum(values['if_open'], operative) if pmv else values['if_open'],
                            values['if_open'] + AUTOMATIC_MARGIN)
         # (the program of a zone that nothing cools does not ask it)
         hot = (warmest >= values['cooling_setpoint']) & (not values.get('without_cooling'))
@@ -2671,16 +2674,19 @@ def _pmv_setpoint_temperatures(values: Mapping[str, Any], ventilation_setpoint: 
                                ) -> Tuple[np.ndarray, Dict[str, np.ndarray]]:
     """What the program ``apply_mixed_mode_<zone>`` of a zone with ``mixed_mode_control='rule'``, or with the automatic
     opening, calculates of the setpoints of its index before them, from the values of :func:`_pmv_mixed_mode_opening`,
-    ``growth`` (what the index grows for each kelvin, as the EMS reports it) and ``thermostat`` (the heating and cooling
-    setpoints of the air temperature that its thermostat followed in each timestep, or None).
+    ``growth`` (what the index grows for each kelvin, as the EMS reports it), ``thermostat`` (the heating and cooling
+    setpoints of the air temperature that its thermostat followed in each timestep, or None) and, in the models of
+    EnergyPlus before 9.6, ``of_index`` (the operative temperature with which the index was calculated:
+    :func:`accim.sim.pmv_mixed_mode.program_with_older_air`).
 
     :return: What the index grows for each kelvin, in the timesteps in which it is measured (nan in the others): if the
         thermostat had the setpoints in the previous timestep; and the three setpoints as operative temperatures (in a
         zone that nothing cools, the heating one is that of its thermostat after those timesteps).
     """
     low, high = np.minimum(values['low'], 0.0), np.maximum(values['high'], 0.0)
+    of_index = values.get('of_index', values['operative'])
     with np.errstate(invalid='ignore', divide='ignore'):
-        temperatures = {name: values['operative'] + (level - values['index']) / values['growth']
+        temperatures = {name: of_index + (level - values['index']) / values['growth']
                         for name, level in (('low_temperature', low), ('high_temperature', high),
                                             ('ventilation_temperature', ventilation_setpoint))}
         growth = np.full(len(low), np.nan)
@@ -2769,6 +2775,8 @@ def _pmv_window_mismatches(building, data: Mapping[str, pd.DataFrame],
                           high_temperature=f'Cooling Setpoint as an Operative Temperature_{zone}',
                           ventilation_temperature=f'Ventilation Setpoint as an Operative Temperature_{zone}',
                           growth=f'Growth of the Index per Kelvin_{zone}')
+            if mm.program_with_older_air(building, zone):
+                wanted['of_index'] = f'Operative Temperature of the Index_{zone}'
         if rule:
             wanted['decision'] = f'Window Decision_{zone}'
             wanted.update({'if_open': f'Operative Temperature with the Windows Open_{zone}'} if automatic

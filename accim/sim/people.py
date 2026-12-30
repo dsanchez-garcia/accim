@@ -108,12 +108,7 @@ def set_comfort_models(model: AccimModel) -> None:
     definitions = []
     # The People:Instance objects exist since EnergyPlus 26.2 (the keys of idfobjects are in capitals)
     for instance in idf.idfobjects.get('PEOPLE:INSTANCE', []):
-        definition = get_people_definition(idf, instance)
-        if definition is None:
-            raise ValueError(
-                f'The People:Instance object "{instance.Name}" references the People:Definition object '
-                f'"{instance.People_Definition_Name}", which is not in the model.'
-            )
+        definition = get_people_definition(idf, instance, required=True)
         if all(definition is not d for d in definitions):
             definitions.append(definition)
     fields = [f'Thermal_Comfort_Model_{n}_Type' for n in range(1, 8)]
@@ -155,10 +150,7 @@ def _comfort_model_targets(building: Any, zones: Optional[Sequence[str]] = None)
     for instance in building.idfobjects.get('PEOPLE:INSTANCE', []):
         if not chosen(instance):
             continue
-        definition = get_people_definition(building, instance)
-        if definition is None:
-            raise ValueError(f'The People:Instance object "{instance.Name}" references the People:Definition object '
-                             f'"{instance.People_Definition_Name}", which is not in the model.')
+        definition = get_people_definition(building, instance, required=True)
         if all(definition is not target for target in targets):
             targets.append(definition)
     return targets

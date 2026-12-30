@@ -67,7 +67,7 @@ us_version=EnergyPlus_version, verboseMode=verboseMode)
 TypeError: unsupported operand type(s) for //: 'int' and 'NoneType'
 ```
 
-If you get an error similar to the one above (that of accim 0.x), you are probably trying to run `AddAccis()` with an IDF whose EnergyPlus version is 8.9 or older. Since accim 1.0.0, the error says so: `EnergyPlus 8.9 is not supported. accim only works with the versions between EnergyPlus 9.1 (enter 9.1) and EnergyPlus 26.2 (enter 26.2).` To solve this problem, you need to update the IDF’s EnergyPlus version to 9.1 or later; it is recommended to update it to the latest version supported by accim (26.2). To do so, you need to run EP-Launch, go to the Utilities tab, look for and select IDFversionUpdater; run IDFVersionUpdater; then choose the file to update, select the new version and finally update file.
+If you get an error similar to the one above (that of accim 0.x), you are probably trying to run `AddAccis()` with an IDF whose EnergyPlus version is 8.9 or older. Since accim 1.0.0, the error says so: `EnergyPlus 8.9 is not supported. accim only works with the versions between EnergyPlus 9.1 (enter 9.1) and EnergyPlus 26.2 (enter 26.2).` (With several IDFs, it is a warning of `AddAccis`, which leaves that one out.) To solve this problem, you need to update the IDF’s EnergyPlus version to 9.1 or later; it is recommended to update it to the latest version supported by accim (26.2). To do so, you need to run EP-Launch, go to the Utilities tab, look for and select IDFversionUpdater; run IDFVersionUpdater; then choose the file to update, select the new version and finally update file.
 
 ![Troubleshooting_IDFversion_01](images/accim_troubleshooting_02_idf_version.png)
 
@@ -98,7 +98,7 @@ update_idf_version(
 
 `ValueError: eppy is already using the IDD C:/EnergyPlusV25-1-0/Energy+.idd in this Python session, and it cannot read model.idf, a model of EnergyPlus 26.2 (...)`
 
-accim reads the models with eppy, which reads all the models of a Python session with the IDD of the first one. Run the models of each EnergyPlus version in their own Python session (in a Jupyter notebook, restart the kernel), or update all of them to the same version, as explained above.
+(With several IDFs, a warning of `AddAccis`, which leaves that one out.) accim reads the models with eppy, which reads all the models of a Python session with the IDD of the first one. Run the models of each EnergyPlus version in their own Python session (in a Jupyter notebook, restart the kernel), or update all of them to the same version, as explained above.
 
 ---
 
@@ -114,9 +114,33 @@ EnergyPlus crashed in this way with operative temperature thermostats, which acc
 
 ---
 
+`DualSetPointWithDeadBand: Effective heating set-point higher than effective cooling set-point - increase deadband if using unmixed air model`
+
+EnergyPlus stops with this error in the `.err` file when the heating setpoint of a zone is above its cooling setpoint. With the setpoints of accim, it most often comes from a minimum or a maximum of the setpoints: a `heating_setpoint_minimum` above the cooling setpoint of the comfort standard in cold weather, or a `cooling_setpoint_maximum` below its heating setpoint in hot weather. It can happen while EnergyPlus sizes the HVAC systems, although the run period has no such weather: since accim 1.2.0, the setpoints are then those of the mean outdoor temperature of each design day in the models with the VRF systems of accim of a temperature difference, and those of 0 °C in the others ({ref}`section 4.2 <sizing-mean>`). `AddAccis` and `modify_accis` warn of it, and also of the run period if they get the weather file (`epw`). Change the limit, or the comfort standard (section {ref}`setpoint-limits`).
+
+---
+
 `ValueError: The model has EMS objects of its own with the names of those of accim: the sensor OutT (used in My_Program). (...)`
 
 (A warning of `AddAccis`, which leaves that input IDF out.) The model has EMS sensors, actuators, variables, programs or outputs with names that the EMS code of accim has too: EnergyPlus does not take two with the same name, and sharing them would change the results of the model or those of accim. Give those of the model other names (`My_OutT`, for instance) in its EMS objects and in the lines of its EMS programs, and call accim again. Section 4.1.6 says which names cannot be shared.
+
+---
+
+`UserWarning: The model has EMS actuators of its own on what accim controls: (...)`
+
+The EMS programs of the model and those of accim give values to the same windows, ventilation objects or setpoints, and EnergyPlus only takes those of one of them: the warning says which. Remove the actuators that it names from the model, or the lines of the EMS programs that set them, for accim to control the zones alone; section 4.1.6 explains it.
+
+---
+
+`ValueError: The model has no People objects or People:Instance objects (EnergyPlus 26.2 and later). (...)`
+
+(With several IDFs, a warning of `AddAccis`, which leaves that one out.) accim gives the setpoints to the occupied zones, those of the `People` objects of the model, so it needs at least one. Add a `People` object for each zone that must have the setpoints. If the file is there for something else, take it out of the folder, or give the others in the argument `idfs`.
+
+---
+
+`UserWarning: 1 of 2 simulations ended without errors but wrote no CSV file of their outputs: Cádiz[Seville. (...)`
+
+The name of the IDF or of the EPW, or the path of the working folder, has an accent or another character that is not ASCII. On Windows, EnergyPlus 25.1 and later write the other files with other names in the first case (`CÃ¡diz[Seville.eso`), and its program ReadVarsESO, which makes the CSV files, does not find them in any of the two. Rename the files, or use another folder, and run the simulations again. Since 2026-12-29, `run_ep()` warns of it before running them (section 4.6).
 
 ---
 

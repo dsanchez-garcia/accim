@@ -37,7 +37,6 @@ _AVERAGED_OUTPUTS = [
     'EMS:Multiplier for Ventilation Opening Factor',
     'EMS:Automatic Opening Factor_',
     'EMS:Window Decision_',
-    'EMS:HookPMV_',
     'EMS:z_test_',
     # 'Zone Thermostat Operative Temperature',
     # 'Zone Operative Temperature',

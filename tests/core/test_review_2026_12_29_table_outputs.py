@@ -50,9 +50,11 @@ def test_the_outputs_without_units_are_averaged_and_the_counters_are_added_up(tm
     table = _table(tmp_path, monkeypatch, stamps=[f' 01/01  {hour:02d}:00:00' for hour in range(1, 25)],
                    columns=columns, frequency='daily', standard_outputs=False)
 
-    # Table writes the zones of some outputs of the EMS as in the other outputs
-    found = {column.replace('_BLOCK1:ZONE1', '_BLOCK1_ZONE1'): column for column in table.df.columns}
-    assert {name: table.df[found[name.upper()]].tolist() for name in A_DAY} == {
+    # Table writes the zones of some outputs of the EMS as in the other outputs, and names those of the hook of the PMV
+    found = {column.upper().replace('_BLOCK1:ZONE1', '_BLOCK1_ZONE1'): column for column in table.df.columns}
+    names = {'EMS:HookPMV_Block1_Zone1 [](Hourly)': 'Block1:Zone1_Hook_PMV',
+             'EMS:HookPMVsaturated_Block1_Zone1 [H](Hourly)': 'Block1:Zone1_Hook_saturated (h)'}
+    assert {name: table.df[found[names.get(name, name).upper()]].tolist() for name in A_DAY} == {
         name: [of_the_day] for name, (_, of_the_day) in A_DAY.items()}
 
 
@@ -71,7 +73,8 @@ def _outputs_of_the_ems() -> dict:
     without = [comfort_hooks._OUTPUTS, comfort_hooks._SET_OUTPUTS, comfort_hooks._SUN2026_OUTPUTS,
                comfort_hooks._PMV_HOOK_OUTPUTS, {custom_regimes.OUTPUT_PREFIX[:-1]: ''},
                *({name: units for name, (_, units) in of.items()} for of in mixed_mode_control._OUTPUTS_OF.values()),
-               {name: value[1] for name, value in pmv_mixed_mode.RULE_OUTPUTS.items()}]
+               *({name: value[1] for name, value in of.items()}
+                 for of in (pmv_mixed_mode.RULE_OUTPUTS, pmv_mixed_mode.OLDER_AIR_OUTPUTS))]
     outputs.update({(f'{name}_Block1_Zone1', units): 'averaged' for of in without for name, units in of.items()})
     outputs.update({(f'{name}_Block1_Zone1', units): 'summed'
                     for name, (_, units) in long_term_discomfort.OUTPUTS.items()})
@@ -89,8 +92,8 @@ def test_the_outputs_of_the_programs_of_accim_are_aggregated_as_they_are_declare
             continue  # areas and volumes, which keep their value, and W, of which Table gives the energy
         if simulation_csv.is_averaged(column, _averaged_outputs()) != (kind == 'averaged'):
             different.add(name.partition('_')[0])
-    # The occupants of a zone are declared as something to add up over the timesteps
-    assert different == {'People Occupant Count'}
+    # (the occupants of a zone were declared as something to add up over the timesteps until that day)
+    assert different == set()
 
 
 #: The outputs to which EnergyPlus gives, in some version, another type than that of their units: energy as an average,

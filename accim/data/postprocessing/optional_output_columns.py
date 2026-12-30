@@ -31,6 +31,8 @@ of the ATHB add EMS outputs to the zones (``<output>_<zone>``, with the EMS suff
   Radiant Temperature_<zone>`` (°C), ``SET Input Air Speed_<zone>`` (m/s), ``SET Input Relative Humidity_<zone>`` (%),
   ``SET Input Metabolic Rate_<zone>`` (met), ``SET Input Clothing Insulation_<zone>`` (clo) and ``SET Input
   Posture_<zone>`` (1, sitting; 2, standing);
+- :func:`accim.sim.comfort_hooks.apply_pmv_hook_setpoints`: the PMV of each zone, ``HookPMV_<zone>``, averaged, and
+  the hours in which a setpoint was at a limit of its range, ``HookPMVsaturated_<zone>`` (h), summed (since 2026-12-29);
 - :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints` (comfort standard 24, task F1): also the causal TSV of each
   zone, ``TSV_causal_<zone>``, averaged, and its occupied hours with the SET within the band of TSV,
   ``HoursInCausalBand_<zone>`` (h), summed;
@@ -83,6 +85,9 @@ ZONE_OUTPUTS = {
     'SET Input Metabolic Rate': ('SET Input Metabolic Rate (met)', True, True),
     'SET Input Clothing Insulation': ('SET Input Clothing Insulation (clo)', True, True),
     'SET Input Posture': ('SET Input Posture', True, False),
+    # Those of the hook of the PMV, as those of the ATHB: with their EMS names, the second would contain the first
+    'HookPMV': ('Hook_PMV', True, True),
+    'HookPMVsaturated': ('Hook_saturated (h)', False, True),
     'TSV_causal': ('TSV_causal', True, True),
     'HoursInCausalBand': ('HoursInCausalBand (h)', False, True),
     'T_rm_in': ('T_rm_in (°C)', True, True),

@@ -20,7 +20,7 @@ from accim.sim.windows import (
     simulates_air_distribution_with_windows,
     uses_airflow_network,
 )
-from accim.utils.people import get_people_objects
+from accim.utils.people import get_people_definition, get_people_objects
 
 __all__ = ['AccimModel', 'ThermostatGroup']
 
@@ -106,8 +106,9 @@ class AccimModel:
     :param ems_names_begin_with_zone: Whether the names of some EMS variables that the model gets begin with that of
         their zone (or of their window), as those of the ACCIS (the default); False for the setpoints based on the PMV
         (:mod:`accim.sim.apmv`) and their mixed mode (:mod:`accim.sim.pmv_mixed_mode`).
-    :raises ValueError: If the model has no People or People:Instance objects, or its occupied zones cannot name their
-        EMS objects (:meth:`_check_ems_names`).
+    :raises ValueError: If the model has no People or People:Instance objects, a People:Instance object names a
+        People:Definition object that is not in the model, or its occupied zones cannot name their EMS objects
+        (:meth:`_check_ems_names`).
     :ivar targets: The targets of the EMS (one per occupied zone).
     :ivar occupied_zones_orig: The names of the occupied zones.
     :ivar occupied_zones: The same names with '_' instead of ' ' and ':'.
@@ -190,6 +191,9 @@ class AccimModel:
                 '(to the People:Definition objects of the People:Instance objects), so the model '
                 f'{"" if self.name == str(self.idf) else f"{self.name} "}needs at least one.'
             )
+        # The People:Instance objects exist since EnergyPlus 26.2 (the keys of idfobjects are in capitals)
+        for instance in self.idf.idfobjects.get('PEOPLE:INSTANCE', []):
+            get_people_definition(self.idf, instance, required=True)
         self.targets: List[Target] = resolve_targets(self.idf)
         # In the order of the targets, so that the output IDFs are the same in every run
         self.occupied_zones_orig = list(dict.fromkeys(t.zone_name for t in self.targets))
@@ -270,19 +274,7 @@ class AccimModel:
             if released:
                 self.log(f'The windows of mixed mode are no longer closed by CloseWindowsOnDesignDays: the EMS '
                          f'actuators {released} have been removed.')
-            # The EMS actuators of the model on the same windows: the last program that runs gives their opening (but
-            # those of the ACCIS that the model already has, which it goes on using)
-            names = {window.upper() for window in self.windows_orig}
-            own = {f'{window}_VentOpenFact'.upper() for window in self.windows}
-            actuators = [str(a.Name) for a in idf.idfobjects['EnergyManagementSystem:Actuator']
-                         if str(a.Actuated_Component_Unique_Name).strip().upper() in names
-                         and str(a.Actuated_Component_Type).strip().upper() == 'AIRFLOW NETWORK WINDOW/DOOR OPENING'
-                         and str(a.Name).strip().upper() not in own]
-            if actuators:
-                warnings.warn(f'The EMS actuators {actuators} of the model {self.name} also give the opening factors '
-                              f'of windows that accim opens and closes: in each timestep, the opening is that of the '
-                              f'last EMS program that sets it. Remove them, or their programs, for the mixed mode of '
-                              f'accim.', stacklevel=4)
+            # (accim.sim.ems.own_names warns of the EMS actuators of the model on the same windows)
         else:
             # Without an AirflowNetwork, the ventilation objects of each zone open through a new schedule,
             # as a virtual window '<zone>_Win'

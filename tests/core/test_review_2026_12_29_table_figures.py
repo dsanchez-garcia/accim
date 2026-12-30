@@ -5,6 +5,7 @@ each row is the number of its day plus 100 for the second city, and that of Y, 1
 comfort mode and the number of the day.
 """
 import copy
+import warnings
 
 import matplotlib
 matplotlib.use('Agg')
@@ -13,6 +14,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
+from matplotlib.cbook import is_math_text
 
 from accim.data.postprocessing.main import Table
 
@@ -131,6 +133,112 @@ def test_a_name_that_the_table_does_not_have_is_an_error(draw):
         draw(_table(), y='Heatin Energy')
 
 
+# The order of the categories ------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('draw', [_scatter, _time])
+def test_a_misspelt_name_in_the_order_of_the_categories_is_told(draw):
+    """Its category was left out of the figure without a message."""
+    table = _table(('Lima', 'Oslo', 'Seville'))
+
+    with pytest.warns(UserWarning) as caught:
+        figure = draw(table, custom_cols_order=['Seville', 'Olso', 'Lima'], custom_rows_order=['CM_3', 'CM3', 'CM_0'])
+
+    assert [str(warning.message) for warning in caught] == [
+        "custom_rows_order has names that the table does not have: ['CM3'].",
+        "custom_cols_order has names that the table does not have: ['Olso']. The figure is drawn without ['Oslo'], "
+        'which the order does not have.']
+    assert {warning.filename for warning in caught} == {__file__}  # the line that draws the figure
+    assert [ax.get_title() for ax in figure.axes[:2]] == ['Seville', 'Lima']
+    assert [ax.get_ylabel() for ax in figure.axes[::2]] == ['CM_3', 'CM_0']
+
+
+def test_the_orders_without_misspelt_names_give_no_warning():
+    table = _table(('Lima', 'Oslo', 'Seville'), modes=('CM_0', 'CM_3', 'CM_4'))
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        # Some of the categories only, those that another argument leaves out of the figure, and the baseline
+        _scatter(table, custom_cols_order=['Seville', 'Oslo'])
+        _scatter(table, detailed_cols=['Seville', 'Oslo'], custom_cols_order=['Seville', 'Lima', 'Oslo'])
+        figure = _baseline(table, custom_cols_order=['CM_4', 'CM_0', 'CM_3'])
+    assert [ax.get_title() for ax in figure.axes[:2]] == ['CM_4', 'CM_3']
+
+    with pytest.raises(ValueError, match=r"custom_cols_order=\['Olso'\] has none of the names of the figure: \['Lima'"):
+        _scatter(table, custom_cols_order=['Olso'])
+
+
+# The texts of the figures --------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('draw', [_scatter, _time])
+@pytest.mark.parametrize('modes', [('CM_3',), ('CM_0', 'CM_3'), ('CM_0', 'CM_3', 'CM_4')],
+                         ids=['a row', 'two rows', 'three rows'])
+def test_the_secondary_axes_are_side_by_side(draw, modes):
+    """In narrow subplots, the numbers of each axis were over the label of the one before; and in short ones, the labels
+    of an axis, one in each row, ran into one another."""
+    names = ['Occupied hours (h)', 'Air renovation (ach)', 'Operative temperature of the building (°C)']
+
+    figure = draw(_table(modes=modes), data_on_y_sec_axis=[[name, [Z]] for name in names],
+                  colorlist_y_sec_axis=[[name, ['g']] for name in names], figsize=2)
+    figure.canvas.draw()
+
+    rows, cols, count = len(modes), 2, len(names)
+    subplots, others = figure.axes[:rows * cols], figure.axes[rows * cols:]
+    last = [others[(row * cols + cols - 1) * count:][:count] for row in range(rows)]
+    for row in last:
+        for axis, following in zip(row, row[1:]):
+            assert axis.yaxis.get_tightbbox().x1 < following.spines['right'].get_window_extent().x0
+        assert row[0].spines['right'].get_window_extent().x0 == pytest.approx(row[0].bbox.x1)
+    # One label for each axis, in the middle of the rows and within the figure
+    assert [[ax.get_ylabel() for ax in axis if ax.get_ylabel()] for axis in zip(*last)] == [[name] for name in names]
+    middle = (subplots[0].bbox.y1 + subplots[-1].bbox.y0) / 2
+    labels = [ax.yaxis.label.get_window_extent() for row in last for ax in row if ax.get_ylabel()]
+    assert [(label.y0 + label.y1) / 2 for label in labels] == pytest.approx([middle] * count, abs=10)
+    assert labels[-1].x1 <= figure.bbox.x1
+    # The figure is wider by the room of the axes after the first one, so that the subplots keep their width
+    assert figure.bbox.width == pytest.approx(2 * cols * figure.dpi + labels[-1].x1 - labels[0].x1, abs=2)
+
+
+def test_the_labels_of_the_axes():
+    """The y axis had only the first of several names, and the x axis none if it was not given."""
+    def labels(figure):
+        return [text.get_text() for text in figure.texts]
+
+    table = _table(modes=('CM_0', 'CM_3', 'CM_4'))
+    two = dict(data_on_y_main_axis=[['Heating', [Y]], ['Cooling', [Z]]],
+               colorlist_y_main_axis=[['Heating', ['r']], ['Cooling', ['b']]])
+    assert labels(_scatter(table, **two)) == [X, 'Heating\nCooling']
+    assert labels(_time(table, **two)) == ['Time', 'Heating\nCooling']
+    # The name of the column that has the text given in it, the label given, and none
+    assert labels(_scatter(table, x='outdoor')) == [X, 'Energy']
+    assert labels(_scatter(table, supxlabel='Outdoors')) == ['Outdoors', 'Energy']
+    assert labels(_scatter(table, supxlabel='')) == ['', 'Energy']
+    assert labels(_baseline(table)) == ['Baseline (CM_0)', 'Combination of each column']
+    assert labels(_baseline(table, supxlabel='Static', supylabel='')) == ['Static', '']
+
+
+@pytest.mark.parametrize('draw', [_scatter, _time, _baseline])
+def test_the_names_of_the_data_are_written_as_they_are(draw):
+    """The data whose names begin with '_' were left out of the legend, and the text between two '$' was a formula."""
+    annex, office = '_Annex:Office_Temperature (°C)', 'Office $1 and $2_Temperature (°C)'
+    table = _table(('Seville', 'Quai $1$'), ('CM_0', 'a$b$'), values=lambda city, mode, day: {
+        X: day, annex: day + mode, office: day - mode})
+    columns = [annex, office]
+    chosen = dict(data_on_y_axis_baseline_plot=columns, colorlist_baseline_plot_data=['r', 'b']) if draw is _baseline \
+        else dict(data_on_y_main_axis=[['$T_{op}$ (°C)', columns]], colorlist_y_main_axis=[['', ['r', 'b']]])
+
+    figure = draw(table, **chosen)
+
+    names = [text.get_text() for text in figure.legends[0].get_texts()]
+    assert [name.strip().replace('\\$', '$') for name in names] == columns
+    texts = [*names, *(ax.get_title() for ax in figure.axes), *(ax.get_ylabel() for ax in figure.axes)]
+    assert [text for text in texts if is_math_text(text)] == []
+    assert {'Seville', 'Quai \\$1\\$', 'a\\$b\\$'} <= set(texts)
+    if draw is not _baseline:
+        # The texts that the user writes may have formulas
+        assert figure.texts[1].get_text() == '$T_{op}$ (°C)'
+        figure = draw(table, **chosen, cols_renaming_dict={'Seville': '$T_{2}$'}, rows_renaming_dict={'a$b$': 'a$b$'})
+        assert [ax.get_title() for ax in figure.axes[:2]] == ['Quai \\$1\\$', '$T_{2}$']
+
+
 # The rows without a value --------------------------------------------------------------------------------------------
 
 def _without_the_third_day(city, mode, day):
@@ -173,6 +281,17 @@ def test_the_scatter_plot_of_a_table_in_a_custom_order():
     table.df['EPW'] = pd.Categorical(table.df['EPW'], ['Seville', 'Oslo'], ordered=True)
 
     assert _points(_scatter(table).axes[0]) == [[0, 0], [1, 1], [3, 3]]
+
+
+def test_the_figures_leave_out_the_rows_that_a_custom_order_leaves_without_a_value():
+    """Their categories could not be sorted: TypeError."""
+    table = _table(('Lima', 'Oslo', 'Seville'))
+    # A column of the user without a value in the rows of Oslo: no order left them out
+    table.df['Season'] = pd.Categorical(table.df['EPW'].map({'Lima': 'warm', 'Seville': 'warm'}))
+    with pytest.warns(UserWarning, match=r"does not have \['Lima'\]"):
+        table.custom_order(['Seville', 'Oslo'], 'EPW')
+
+    assert [ax.get_title() for ax in _scatter(table).axes[:2]] == ['Oslo', 'Seville']
 
 
 # The best fit lines --------------------------------------------------------------------------------------------------

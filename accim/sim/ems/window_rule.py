@@ -72,25 +72,32 @@ that opening is calculated. The windows open, and stay open, if all of this is t
 - [3] The zone needs an opening to be held at its ventilation setpoint.
 - [4] With the windows open, OpT > AHST.
 - [5] The operative temperature that the zone would have with that opening (the output ``Operative Temperature with the
-  Windows Open_<zone>``) is below ACST; and, with the windows open, OpT too. It is VST, or what is left if the windows
-  open in full take away less than what it needs, with the flow of air to expect of them (see that module). To open
-  them, it has to be 0.1 K below ACST (:data:`AUTOMATIC_MARGIN`): otherwise, when it is about ACST, the windows and the
-  cooling would take turns. (In the mixed mode of the setpoints based on the PMV, :mod:`accim.sim.pmv_mixed_mode`, whose
-  setpoints are closer to each other, OpT does not count in the first half an hour.)
+  Windows Open_<zone>``) is below ACST. It is VST, or what is left if the windows take away less than what the zone
+  needs, with the flow of air to expect of them (see that module): open in full, or open a part in a calm, when that
+  flow is less than the tenth of the largest one of late on which the opening counts. To open them, it has to be 0.1 K
+  below ACST (:data:`AUTOMATIC_MARGIN`): otherwise, when it is about ACST, the windows and the cooling would take turns.
 - [6] It was not being heated, and the wind speed and the minimum outdoor temperature allow it.
+
+What the zone is at, OpT, is not in [5] (since 2026-12-29). The first timestep of an opening counts on the largest flow
+of late, so the windows open about a third of what the zone needs, and one that its coil kept at ACST goes above it
+until the next timestep has measured the flow. If OpT closed them, the windows and the coil would take turns, a timestep
+each, where VST is about 1 K below ACST (setpoints 2 K from each other), or where the zone is above ACST when its
+occupants arrive. And [5] does not need it: if the windows go on giving less than what the zone needs, what is expected
+of them becomes what the zone is at (with a steady balance they are the same), and they close. In the mixed mode of the
+setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`), what the zone is at counts after the first half an hour.
 
 **In the zones that nothing cools** (with the existing HVAC systems, 'ex_mm', those whose equipment only heats and those
 that have none: :func:`accim.sim.hvac.existing.zones_without_cooling`), neither program has [5], nor what only [5]
-needs, the effect and the excess: the windows open, and stay open, however warm the zone is expected to be with them,
+needs (the effect, the excess and the calms): the windows open, and stay open, however warm the zone is expected to be,
 because it would be warmer with them closed (since 2026-12-29, accepted by the author). The other conditions are the
 same, [4] too: with ventilation controls 0 to 3, whose openings do not look at how much air the zone needs, the windows
 of a zone above its cooling setpoint stay closed if it would be cold with all of its air from outdoors.
 
-Measured (2026-12-28; a year of the sample model in Seville, EN 16798-1 category II, electricity of the HVAC system
-of ventilation controls 0 and 2): 6,258 and 6,936 kWh, against 9,522 and 8,865 kWh with 'default' and 10,771 kWh
+Measured (2026-12-29; a year of the sample model in Seville, EN 16798-1 category II, electricity of the HVAC system
+of ventilation controls 0 and 2): 5,328 and 5,908 kWh, against 8,251 and 7,596 kWh with 'default' and 9,311 kWh
 without opening the windows; no occupied hour was outside the setpoints by more than 0.2 K once the first half an hour
-of each arrival had passed, and one of the 685 changes from the cooling to the windows took a zone above its cooling
-setpoint, by 0.02 K. In six climates, 24 of its 3,566 changes did, by 0.39 K at most.
+of each arrival had passed, and one of the 686 changes from the cooling to the windows took a zone above its cooling
+setpoint, by 0.01 K. In six climates, 21 of its 3,544 changes did, by 0.30 K at most.
 
 It does not stop the equipment that does not follow the thermostat of the zone, and it has not been tried in buildings
 whose zones are connected by doors that accim opens.
@@ -390,16 +397,28 @@ def automatic_rule_lines(names: RuleNames, opened: Sequence[str], closed: Sequen
         opening for the next timestep, in ``AutoOpenPrev_<zone>``.
     :param closed: And with them closed, with an opening of 0.
     :param just_open: The condition that the windows, which are open, opened so little ago that the zone is not yet at
-        what they do to it: they stay open then with the condition to open them, whatever the zone is at. '' (the
-        ACCIS) for none: that of the first timesteps is that of the others.
+        what they do to it. With one, they stay open then with the condition to open them, and afterwards if the zone is
+        below its cooling setpoint too. '' (the ACCIS) for none: what the zone is at does not close them, and what is
+        expected of them counts on how little they open in a calm.
     """
+    from accim.sim.ems.auto_opening import _CALM
+
     n, z, vst = names, names.zone, names.ventilation_setpoint
-    # The warmest that the zone is expected to be: with the windows open, also what it is; to open them, a margin
-    is_now, margin = (f'set HotIfOpen = @Max OpTIfOpen_{z} {n.operative}',
-                      f'set HotIfOpen = OpTIfOpen_{z} + {AUTOMATIC_MARGIN}')
-    warmest = [f'if AutoOpenPrev_{z} > 0', is_now, 'else', margin, 'endif']
+    # With a flow below a tenth of the largest one of late (a calm), the opening counts on that tenth. Unless the zone
+    # needs more than that, the windows then open only a part, and take away that part of what they would open in full
+    calm = [
+        f'set AutoCalm = (AutoMost_{z}/{_CALM})*(2*{vst} - ({n.radiant} + {n.outdoor}))',
+        f'if (AutoTakes < AutoMost_{z}/{_CALM}) && (AutoHeat_{z} < AutoCalm)',
+        f'set AutoTakes = AutoTakes*AutoHeat_{z}/AutoCalm',
+        'endif',
+    ] if n.cooled and not just_open else []
+    # The warmest that the zone is expected to be, with a margin to open the windows
+    margin = f'set HotIfOpen = OpTIfOpen_{z} + {AUTOMATIC_MARGIN}'
+    warmest = [f'if AutoOpenPrev_{z} > 0', f'set HotIfOpen = OpTIfOpen_{z}', 'else', margin, 'endif']
     if just_open:
-        warmest = [f'if AutoOpenPrev_{z} <= 0', margin, f'elseif {just_open}', margin, 'else', is_now, 'endif']
+        # ... and, once they have been open for some time, also what it is
+        warmest = [f'if AutoOpenPrev_{z} <= 0', margin, f'elseif {just_open}', margin, 'else',
+                   f'set HotIfOpen = @Max OpTIfOpen_{z} {n.operative}', 'endif']
     too_warm = [f'elseif HotIfOpen >= {n.cooling_setpoint}', f'set WinReason_{z} = 5']
     return [
         # The operative temperature with the windows open as much as the zone needs: the ventilation setpoint, and what
@@ -409,6 +428,7 @@ def automatic_rule_lines(names: RuleNames, opened: Sequence[str], closed: Sequen
         'set AutoTakes = 0',
         f'if AutoOpening_{z} > 0',
         f'set AutoTakes = AutoUsual_{z}',
+        *calm,
         f'set AutoLeft = @Max 0 (AutoHeat_{z} - AutoTakes*(2*{vst} - ({n.radiant} + {n.outdoor})))',
         'endif',
         f'set OpTIfOpen_{z} = {vst} + AutoLeft/(2*(AutoPerK_{z} + AutoLeak_{z} + AutoTakes))',

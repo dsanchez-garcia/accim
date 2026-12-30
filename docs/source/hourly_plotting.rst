@@ -38,7 +38,12 @@ Variables, groups and filters
   list of columns whose combinations define the groups. The ``*_labels``
   dictionaries map values, or tuples of values, to labels; string keys may be
   substrings, so ``{'Present': 'Present', 'ssp585_2080': 'SSP5-8.5 2080'}``
-  labels full EPW paths. ``*_order`` lists the groups to draw and their order.
+  labels full EPW paths. ``*_order`` lists the groups to draw and their order,
+  by their labels or their values. A warning gives the names of the order that
+  the data do not have (a misspelt one, for example) and the groups that are
+  left out; an order without any of the groups is an error. The names of the
+  data are written as they are, also those with ``$`` or that begin with ``_``;
+  the labels that you give can have formulas (``'$T_{op}$ (°C)'``).
 - **Filters**: every method accepts ``data_filter`` with the same rules as the
   rest of the plotting API (``include``, ``exclude``, ``query``).
 - **Output**: each plotting method saves a PNG in ``out_dir`` (``filename`` or

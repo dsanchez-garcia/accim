@@ -1098,7 +1098,7 @@ class AddAccisTab(_Tab):
 
         def done(zones):
             self.zone_table.set_zones(zones)
-            self.app.log_text(f'The occupied zones of {idfs[0]} are: {", ".join(zones)}\n')
+            self.app.log_text(f'{tasks.occupied_zones_text(idfs[0], zones)}\n')
 
         return self.app.run_task('Find the occupied zones', self.folder.get(),
                                  lambda: tasks.occupied_zones(idfs[0], version), on_done=done)
@@ -1275,6 +1275,7 @@ class ApmvTab(_Tab):
         for name in ('add_vrf_system', 'always_occupied', 'other_pmv_related_outputs', 'report_ppd_weighted_hours',
                      *forms.EPMV_OPTIONS, 'mixed_mode'):
             self.vars[name] = tk.BooleanVar(value=defaults[name])
+        self.vars['ventilation_control'].trace_add('write', lambda *args: self.update_state())
         self.frequencies = {f: tk.BooleanVar(value=f in defaults['output_frequencies'])
                             for f in forms.OUTPUT_FREQUENCIES}
         self._folder_row(0, 'Working folder (input IDFs):', refresh=True)
@@ -1357,7 +1358,8 @@ class ApmvTab(_Tab):
             'zone_setpoints', hint, what='setpoints')
 
         # Mixed mode (accim.sim.pmv_mixed_mode): what decides when the windows open and how much they open, and the
-        # fields of the outdoor air and, beside them, those of the opening factor, all enabled with its box
+        # fields of the outdoor air and, beside them, those of the opening factor, all enabled with its box (the last
+        # ones, with ventilation control 2 only)
         mixed = ttk.LabelFrame(body, text='Mixed mode (air-conditioning and natural ventilation)', padding=6)
         mixed.grid(row=4, column=0, columnspan=2, sticky='ew', pady=4)
         self.mixed_mode_check = ttk.Checkbutton(
@@ -1369,12 +1371,14 @@ class ApmvTab(_Tab):
             tuple(forms.MIXED_MODE_CONTROLS), width=8), _grid_combo(
             mixed, 2, 'How much they open (ventilation_control):', self.vars['ventilation_control'],
             tuple(str(control) for control in forms.PMV_VENTILATION_CONTROLS), width=8)]
+        self.opening_factor_widgets: List[Any] = []
         fields = list(forms.PMV_MIXED_MODE_FIELDS.items())
         rows = (len(fields) + 1)//2
         for index, (name, (label, _)) in enumerate(fields):
             row, column = 3 + index % rows, 2*(index//rows)
-            self.mixed_mode_widgets.append(_grid_entry(mixed, row, f'{label}:', self.vars[name], width=8,
-                                                       column=column))
+            widgets = (self.opening_factor_widgets if name in forms.PMV_OPENING_FACTOR_FIELDS
+                       else self.mixed_mode_widgets)
+            widgets.append(_grid_entry(mixed, row, f'{label}:', self.vars[name], width=8, column=column))
             if column:
                 # Some room between the two columns of fields
                 mixed.grid_slaves(row=row, column=column)[0].grid_configure(padx=(16, 6))
@@ -1386,10 +1390,10 @@ class ApmvTab(_Tab):
                               'limits). In a zone that nothing cools, only the heating counts, and the index can be '
                               'above the cooling setpoint. rule: also while the zone is cooled, if the temperatures of '
                               'the zone and of the outdoor air say that it would stay within its setpoints with the '
-                              'windows open. Ventilation control 2: the opening factor of the windows depends on how '
-                              'much cooler than the zone the outdoor air is; 4: it is what holds the zone at its '
-                              'ventilation setpoint, from its heat balance, and the three fields of the opening factor '
-                              'are not used. The windows are closed on the design days. While those of a zone are '
+                              'windows open. Ventilation control 4 (the default): the windows open as much as holds '
+                              'the zone at its ventilation setpoint, from its heat balance; 2: as much as the three '
+                              'fields of the opening factor say, by how much cooler than the zone the outdoor air is. '
+                              'The windows are closed on the design days. While those of a zone are '
                               'open, its thermostat has no setpoints: neither heating nor cooling. A zone without '
                               'windows that the EMS can open stays air-conditioned, with a warning. Without mixed '
                               'mode, the model keeps the control of its windows, which are closed on the design days.',
@@ -1419,9 +1423,11 @@ class ApmvTab(_Tab):
 
     def update_state(self) -> None:
         """Enable the fields of the index of the setpoints only (and the supply air temperature with the VRF systems,
-        and the fields of mixed mode with its box)."""
+        and the fields of mixed mode with its box, those of the opening factor with ventilation control 2)."""
         _set_state([self.supply_air], self.vars['add_vrf_system'].get())
-        _set_state(self.mixed_mode_widgets, self.vars['mixed_mode'].get())
+        mixed_mode = self.vars['mixed_mode'].get()
+        _set_state(self.mixed_mode_widgets, mixed_mode)
+        _set_state(self.opening_factor_widgets, mixed_mode and self.vars['ventilation_control'].get() == '2')
         index = self.vars['index'].get()
         others = {name for key, names in forms.PMV_INDEX_PARAMETERS.items() if key != index for name in names}
         for name, entry in self.setpoint_entries.items():
@@ -1461,7 +1467,7 @@ class ApmvTab(_Tab):
 
         def done(zones):
             self.zone_table.set_zones(zones)
-            self.app.log_text(f'The occupied zones of {idf} are: {", ".join(zones)}\n')
+            self.app.log_text(f'{tasks.occupied_zones_text(idf, zones)}\n')
 
         return self.app.run_task('Find the occupied zones', self.folder.get(),
                                  lambda: tasks.occupied_zones(idf, version), on_done=done)
@@ -1843,7 +1849,9 @@ class RunTab(_Tab):
         if not pairs:
             self.app.show_error('Run the simulations', 'The folder has no IDFs or no EPWs to simulate.')
             return False
-        if not self.app.ask_yes_no('Run the simulations', f'Run {len(pairs)} simulations in {self.folder.get()}?'):
+        names = tasks.file_names_warning(self.folder.get(), pairs, arguments['backend'])
+        if not self.app.ask_yes_no('Run the simulations', (f'{names}\n\n' if names else '')
+                                   + f'Run {len(pairs)} simulations in {self.folder.get()}?'):
             return False
 
         def done(messages):

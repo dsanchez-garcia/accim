@@ -19,12 +19,13 @@ import sys
 import threading
 import time
 import warnings
-from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 __all__ = ['SESSION_FORMS', 'TaskProcesses', 'TaskStopped', 'apmv_target_keys', 'apply_apmv',
-           'apply_hook_setpoints', 'load_comfort_standards', 'make_figure', 'make_table', 'occupied_zones',
-           'open_session', 'open_table', 'parametric_study', 'rename_epws', 'results_size',
-           'run_simulations', 'save_session', 'save_table', 'setpoint_ems_code', 'stop_thread', 'table_format']
+           'apply_hook_setpoints', 'file_names_warning', 'load_comfort_standards', 'make_figure', 'make_table',
+           'occupied_zones', 'occupied_zones_text', 'open_session', 'open_table', 'parametric_study', 'rename_epws',
+           'results_size', 'run_simulations', 'save_session', 'save_table', 'setpoint_ems_code', 'stop_thread',
+           'table_format']
 
 #: The beginning of the names of the programs that the tasks launch: EnergyPlus and its programs, and the Python
 #: processes of the simulations
@@ -287,6 +288,13 @@ def occupied_zones(idf: str, energyplus_version: str = 'auto') -> List[str]:
     return list(dict.fromkeys(target.zone_name for target in resolve_targets(building)))
 
 
+def occupied_zones_text(idf: str, zones: Sequence[str]) -> str:
+    """What the window says of the occupied zones of an IDF, those that :func:`occupied_zones` gives."""
+    if not zones:
+        return f'{idf} has no occupied zones (those of People objects), so accim cannot add setpoints to it.'
+    return f'The occupied zones of {idf} are: {", ".join(zones)}'
+
+
 def setpoint_ems_code(calls) -> str:
     """The EMS code of the setpoints of some comfort standards, categories and comfort modes
     (:func:`accim.utils.get_setpoint_ems_code`), one after the other under a title; a combination that gives no
@@ -323,21 +331,47 @@ def load_comfort_standards(paths) -> List[str]:
     return titles
 
 
+def file_names_warning(folder: str, pairs: Sequence[Tuple[str, str]], backend: str) -> str:
+    """The warning of :func:`accim.run.run_ep` for the names of the files and the folder with which EnergyPlus does not
+    write the results of some simulations as it should (:func:`accim.energyplus.file_names_message`), for the question
+    of the window before they run; '' if there is nothing to tell.
+
+    :param folder: The folder of the simulations.
+    :param pairs: The names of their IDF and EPW files (:func:`accim.gui.forms.simulations`).
+    :param backend: That of run_ep.
+    """
+    from accim.energyplus import file_names_message, folder_of_runs, read_idf_version
+
+    names = [name for pair in pairs for name in pair]
+    if backend == 'api':
+        return file_names_message(names, folder_of_runs(folder))
+    try:
+        version = read_idf_version(os.path.join(folder, pairs[0][0]))
+    except (OSError, ValueError):
+        # run_ep tells what the IDF has
+        return ''
+    return file_names_message(names, os.path.abspath(folder), version)
+
+
 def run_simulations(arguments: Mapping[str, Any]) -> List[str]:
     """Run the simulations of the folder with :func:`accim.run.run_ep` (the arguments of
     :func:`accim.gui.forms.run_ep_arguments`).
 
     :return: The warnings, which say what the simulations lack although run_ep raises no error: those that wrote no
-        CSV file and, with the backend of the API, those that failed. They are also printed.
+        CSV file and, with the backend of the API, those that failed. They are also printed. The warning that run_ep
+        gives before them, for the names of their files, is only printed: the window tells it before running them
+        (:func:`file_names_warning`).
     :raises RuntimeError: With the EMS backend, if a simulation fails, once all of them have run.
     """
+    from accim.energyplus import FileNamesWarning
     from accim.run import run_ep
 
     messages: List[str] = []
     show = warnings.showwarning
 
     def showwarning(message, category, *args, **kwargs):
-        if issubclass(category, (UserWarning, RuntimeWarning)) and str(message) not in messages:
+        if (issubclass(category, (UserWarning, RuntimeWarning)) and not issubclass(category, FileNamesWarning)
+                and str(message) not in messages):
             messages.append(str(message))
         show(message, category, *args, **kwargs)
 

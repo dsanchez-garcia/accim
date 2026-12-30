@@ -222,7 +222,7 @@ The whole chain in one script, to run in a folder with the IDF and the EPW files
     print(table.df[['ComfMod', 'Building_Total_Cooling Energy Demand (kWh/m2) (summed)',
                     'Building_Total_Heating Energy Demand (kWh/m2) (summed)']])
 
-With the sample model `TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf` and the weather file of Seville of the sample files, named `Spain_Seville_Present.epw`, it takes about a minute with EnergyPlus 25.1 and prints a cooling and a heating demand of 218.0 and 24.8 kWh/m2 with the static setpoints (`CM_0`), and of 92.6 and 12.2 kWh/m2 with the adaptive ones (`CM_3`).
+With the sample model `TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf` and the weather file of Seville of the sample files, named `Spain_Seville_Present.epw`, it takes about a minute with EnergyPlus 25.1 and prints a cooling and a heating demand of 218.0 and 24.8 kWh/m2 with the static setpoints (`CM_0`), and of 90.1 and 12.1 kWh/m2 with the adaptive ones (`CM_3`).
 
 You can also see a Jupyter Notebook in the link below:  
 https://github.com/dsanchez-garcia/accim/blob/master/accim/sample_files/jupyter_notebooks/full_example_IBPSA/full_example_IBPSA.ipynb

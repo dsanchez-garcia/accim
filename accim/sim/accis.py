@@ -23,7 +23,7 @@ import warnings
 from contextlib import contextmanager
 from io import StringIO
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 import pandas as pd
 
@@ -113,7 +113,7 @@ from accim.sim.ems.outdoor_metric import (
     standards_of_earlier_versions,
     weather_file_zones,
 )
-from accim.sim.ems.own_names import OwnEmsObjects, check_own_ems_names, names_checked
+from accim.sim.ems.own_names import OwnEmsObjects, check_own_ems_names, names_checked, trial_copy
 from accim.sim.ems.previous_accis import check_previous_accis, remove_options
 from accim.sim.ems.program_lines import OUTDOOR_METRIC_VARIABLE
 from accim.sim.ems.programs import (
@@ -791,8 +791,17 @@ def _to_confirmation(value: Any) -> bool:
     return bool(value)
 
 
-#: The columns of ``AddAccis.results_size``: a row for each input IDF.
-_RESULTS_SIZE_COLUMNS = ['idf', 'output_idfs'] + SIZE_COLUMNS + ['total_mb', 'total_kept_mb']
+#: The columns of ``AddAccis.results_size``: a row for each :class:`_SizeOfOutputIdfs`.
+_RESULTS_SIZE_COLUMNS = ['idf', 'output_idfs'] + SIZE_COLUMNS + ['total_mb', 'total_kept_mb', 'from_idf']
+
+
+class _SizeOfOutputIdfs(NamedTuple):
+    """The output IDFs of an input IDF whose simulations write results of the same size: the name of the input IDF,
+    theirs, and the estimated size of the results of a simulation of each one."""
+
+    idf: str
+    output_idfs: List[str]
+    size: SimulationSize
 
 
 def _asks_generation_arguments(script_type: str, arguments: Mapping[str, Any]) -> bool:
@@ -815,50 +824,41 @@ def _estimate_results_size(idf, stem: str) -> Optional[SimulationSize]:
         return estimate_simulation_size(idf)
     except Exception as error:  # noqa: BLE001 (an estimate must not stop the generation of the output IDFs)
         warnings.warn(f'The size of the results of the output IDFs of {stem} could not be estimated: '
-                      f'{type(error).__name__}: {error}', stacklevel=3)
+                      f'{type(error).__name__}: {error}', stacklevel=6)
         return None
 
 
-def _results_size_table(sizes: Dict[str, Optional[SimulationSize]], output_idfs: int) -> pd.DataFrame:
-    """A row for each input IDF: the estimated size of the results of a simulation of one of its output IDFs, and
-    of all of them with one EPW."""
+def _results_size_table(sizes: Sequence[_SizeOfOutputIdfs]) -> pd.DataFrame:
+    """A row for each group of output IDFs: the estimated size of the results of a simulation of one of them, and of
+    all of them with one EPW."""
     rows = []
-    for stem, size in sizes.items():
-        if size is None:
-            continue
+    for stem, output_idfs, size in sizes:
         megabytes = size.megabytes()
-        rows.append({'idf': stem, 'output_idfs': output_idfs, **megabytes,
-                     'total_mb': megabytes['simulation_mb'] * output_idfs,
-                     'total_kept_mb': megabytes['kept_mb'] * output_idfs})
+        rows.append({'idf': stem, 'output_idfs': len(output_idfs), **megabytes,
+                     'total_mb': megabytes['simulation_mb'] * len(output_idfs),
+                     'total_kept_mb': megabytes['kept_mb'] * len(output_idfs), 'from_idf': output_idfs[0]})
     return pd.DataFrame(rows, columns=_RESULTS_SIZE_COLUMNS)
 
 
-def _results_size_message(sizes: Dict[str, Optional[SimulationSize]], output_idfs: int, hook_idfs: int = 0) -> str:
-    """The estimated size of the results of the output IDFs, to choose the outputs before writing them.
-    ``hook_idfs`` are the output IDFs of each input IDF of comfort standard 24 (INT Sun2026 SET), which also have the
-    outputs of its hook, with a note (the estimate is that of the model with the ACCIS)."""
+def _results_size_message(sizes: Sequence[_SizeOfOutputIdfs]) -> str:
+    """The estimated size of the results of the output IDFs, to choose the outputs before writing them."""
     lines = ['The estimated size of the results of each simulation of the output IDFs, from their outputs (without '
              'simulating them):']
-    total = kept = 0.0
-    notes = []
-    for stem, size in sizes.items():
-        if size is None:
-            continue
+    groups = [stem for stem, _, _ in sizes]
+    for stem, output_idfs, size in sizes:
+        name = f'{stem} ({_plural(len(output_idfs), "output IDF")})'
+        if groups.count(stem) > 1:
+            # Its output IDFs have not all the same outputs: the name of the first one tells which they are
+            others = f' and {_plural(len(output_idfs) - 1, "other output IDF")} with the same outputs'
+            name = output_idfs[0] + (others if len(output_idfs) > 1 else '')
         series = size.describe_series()
-        lines.append(f'    {stem} ({_plural(output_idfs, "output IDF")}): {size.describe()}'
-                     f'{f"; {series}" if series else ""}')
-        notes += [f'{stem}: {note}' for note in size.notes]
-        total += size.total * output_idfs
-        kept += size.kept * output_idfs
-    count = output_idfs * sum(size is not None for size in sizes.values())
+        lines.append(f'    {name}: {size.describe()}{f"; {series}" if series else ""}')
+    count = sum(len(output_idfs) for _, output_idfs, _ in sizes)
+    total, kept = (sum(getattr(size, name) * len(output_idfs) for _, output_idfs, size in sizes)
+                   for name in ('total', 'kept'))
     lines.append(f'With each EPW, {"the " if count > 1 else ""}{_plural(count, "output IDF")}: {format_size(total)} '
                  f'({format_size(kept)} after accim.run.remove_files(), which keeps the ESO and CSV files).')
-    lines += [f'Note, {note}.' for note in notes]
-    if hook_idfs:
-        lines.append(f'Note, the {_plural(hook_idfs, "output IDF")} of comfort standard 24 (INT Sun2026 SET) of each '
-                     f'input IDF also report{"s" if hook_idfs == 1 else ""} the outputs of its hook and of the '
-                     f'feedback of the EMS (the SET, the causal TSV and the conditions of each zone), which this '
-                     f'estimate does not count.')
+    lines += dict.fromkeys(f'Note, {stem}: {note}.' for stem, _, size in sizes for note in size.notes)
     lines.append('The outputs decide it (output_type, output_frequencies, outputs_dataframe); '
                  'accim.run.estimate_results_size(simulate=True) measures it in a simulation of an output IDF.')
     return '\n'.join(lines)
@@ -1231,6 +1231,14 @@ class AddAccis:
     are, since 2026-12-29, those with EMS objects of their own whose names they cannot share with the EMS code of the
     output IDFs (:mod:`accim.sim.ems.own_names`), with a warning that names them.
 
+    Since that day too, an input IDF that accim cannot read or work with does not stop the others: it is left out with
+    such a warning, and AddAccis stops, with the reasons, only if no input IDF is left. It is one without occupants
+    (People objects); with zones or windows whose names the EMS does not take; of an EnergyPlus version that accim does
+    not support, that is not installed or that is not that of the other models (eppy reads those of one version in a
+    Python session); with lines that eppy misreads or does not read; or whose HVACTemplate objects ExpandObjects does
+    not expand. What an argument of the call asks and a model cannot have is an error for all of them, as the zones of
+    ``zone_arguments`` that are in no model or a schedule of ``existing_hvac_availability_schedule`` that one has not.
+
     :param idfs: The IDF files. By default, those in the working folder.
     :param script_type: 'vrf_ac' (a new VRF system in each occupied zone, full air-conditioning), 'vrf_mm' (VRF
         system, mixed mode), 'ex_ac' (the existing HVAC systems, full air-conditioning) or 'ex_mm' (existing HVAC
@@ -1274,9 +1282,9 @@ class AddAccis:
         RMOT of EnergyPlus; 3 and 23, that of EN 16798-1 with ``epw``). 2, 7, 8, 10 and 12, the mean of the 30 previous
         days of EnergyPlus (PMOT), and so do 11 and 17 to 20, whose papers do not define a mean. And the others, one
         that the EMS calculates (their zones get the EMS code of the outdoor metric, which begins with the values of
-        ``epw``, or with PMOT without it, with a warning): 4, 5, 6, 14 and 21, the weighted mean of the 7 previous days
-        of EN 16798-1 ('rmot_7day'); 9, the arithmetic mean of those days ('ndrm' with 7 days); 13, the running mean
-        with α = 0.65; and 15 and 16, with α = 0.6 ('rmot_alpha'). Until accim 1.2.0, 3 to 6, 9, 13 to 16 and 21 read
+        ``epw``, or with PMOT without it, with a warning): 4, 5, 6 and 21, the weighted mean of the 7 previous days of
+        EN 16798-1 ('rmot_7day'); 9, the arithmetic mean of those days ('ndrm' with 7 days); 13, the running mean with
+        α = 0.65; and 14, 15 and 16, with α = 0.6 ('rmot_alpha'). Until accim 1.2.0, 3 to 6, 9, 13 to 16 and 21 read
         PMOT, and the setpoints of 10 read RMOT: their results differ from those of accim 1.1.0.
     :param category: The categories (a list): 1, 2 or 3 (CAT I, II, III), or 80, 85 or 90 (% of acceptability). Those
         of INT Sun2026 SET (24), 80 and 90, both give the band of TSV of the paper, ±0.5 (``tsv_limit`` gives another).
@@ -1555,16 +1563,17 @@ class AddAccis:
     :ivar df_outputs: The DataFrame of Output:Variable objects (argument ``make_outputs_dataframe``).
     :ivar results_size: The size of the results of the simulations of the output IDFs, estimated from their outputs
         without simulating them (:func:`accim.sim.results_size.estimate_simulation_size`), which AddAccis prints
-        before writing the output IDFs, so that other outputs can be chosen: a row for each input IDF, with the size of
-        each file of a simulation of one of its output IDFs in MB ('eso_mb', 'csv_mb', 'mtr_mb', 'meter_csv_mb',
-        'sql_mb', 'other_mb'), that of the whole simulation ('simulation_mb'), that of the files that
+        before writing the output IDFs, so that other outputs can be chosen: a row for the output IDFs of an input IDF
+        whose results have the same size ('idf', the input IDF; 'output_idfs', their number; 'from_idf', the first of
+        them), with the size of each file of a simulation of one of them in MB ('eso_mb', 'csv_mb', 'mtr_mb',
+        'meter_csv_mb', 'sql_mb', 'other_mb'), that of the whole simulation ('simulation_mb'), that of the files that
         :func:`accim.run.remove_files` keeps ('kept_mb'), the memory to read the values of its CSV file
-        ('csv_memory_mb') and the size of the simulations of all its output IDFs with one EPW ('total_mb',
-        'total_kept_mb'). :func:`accim.run.estimate_results_size` estimates or measures the size of the results of the
-        output IDFs and EPWs of a folder. The estimate is that of the model with the ACCIS: the output IDFs of comfort
-        standard 24 (INT Sun2026 SET) also report the outputs of its hook, which it does not count (a note says so). It
-        does not count either those of the outdoor metric, the regimes of the custom model and the limiter of the drift
-        (with the standard outputs of the sample model, 3 % of the size for the first ones and 10 % for the limiter).
+        ('csv_memory_mb') and the size of the simulations of all of them with one EPW ('total_mb', 'total_kept_mb').
+        :func:`accim.run.estimate_results_size` estimates or measures the size of the results of the output IDFs and
+        EPWs of a folder. Since 2026-12-29, the estimate counts the outputs that some output IDFs have besides those of
+        the others, those of the outdoor metric of their comfort standard, the regimes, the limiter of the drift, the
+        mixed mode controls and the hook of comfort standard 24 (INT Sun2026 SET), so an input IDF can have several
+        rows.
     """
 
     # heating_setpoint_floor and cooling_setpoint_ceiling, the names of the development of 1.2.0
@@ -1788,6 +1797,9 @@ class AddAccis:
 
         models = []
         not_working = []
+        # Why each input IDF that is left out has no output IDFs, and those whose reason stops AddAccis if none is left
+        reasons: Dict[str, str] = {}
+        stopping: List[str] = []
         dataframes = []
         found_zones = set()
         # The models with EMS objects of their own, for the names of the options of the output IDFs
@@ -1812,26 +1824,46 @@ class AddAccis:
                 report_long_term_discomfort=report_long_term_discomfort, long_term_range=long_term_range)
             set_hours_below_code(model, hours_below)
 
+        def leave_out(stem: str, error: Exception, stops: bool = True) -> None:
+            """Go on without an input IDF that accim cannot read or take, with a warning that says why. With ``stops``,
+            AddAccis stops with the reasons if no input IDF is left. (What an argument of the call asks and a model
+            cannot have is an error that stops the call, below.)"""
+            reason = str(error).strip()
+            if type(error) not in (ValueError, RuntimeError, FileNotFoundError):
+                # Not one of the messages of accim
+                reason = f'{type(error).__name__}: {reason}'
+            reasons[stem] = reason if reason.endswith('.') else f'{reason}.'
+            # (the line of the call of AddAccis, whose __init__ has a wrapper: accim._deprecation)
+            warnings.warn(f'{stem}: {reasons[stem]} No output IDFs are generated from it.', UserWarning, stacklevel=4)
+            not_working.append(stem)
+            if stops:
+                stopping.append(stem)
+
         # The comfort standards given whose setpoints a hook sets (24), for which each model is checked
         hook_standards = _hook_comfort_standards(comfort_standard) if setpoint_type == 'temperature' else []
-        sizes: Dict[str, Optional[SimulationSize]] = {}
         for file in files:
             stem = file[:-len('.idf')]
             self._log(_START_MODEL, 'Starting with file:', stem)
-            # eppy reads the file twice: the input model, which does not change, and the model with the ACCIS
-            self.input_idfs[stem] = load_idf(file, energyplus_version)
-            version = _idf_version(self.input_idfs[stem])
-            _check_version(version)
-            templates = hvac_template_types(self.input_idfs[stem])
-            if templates:
-                # The thermostats and HVAC objects of the HVACTemplate objects exist only once they are expanded
-                with tempfile.TemporaryDirectory() as folder:
-                    expanded = expand_objects(file, os.path.join(folder, 'expanded.idf'), version=version)
-                    idf = load_idf(expanded, energyplus_version)
-                self._log(f'The HVACTemplate objects of {stem} ({", ".join(templates)}) have been expanded with '
-                          f'ExpandObjects: the output IDFs have the HVAC objects they stand for.')
-            else:
-                idf = load_idf(file, energyplus_version)
+            try:
+                # eppy reads the file twice: the input model, which does not change, and the model with the ACCIS
+                self.input_idfs[stem] = load_idf(file, energyplus_version)
+                version = _idf_version(self.input_idfs[stem])
+                _check_version(version)
+                templates = hvac_template_types(self.input_idfs[stem])
+                if templates:
+                    # The thermostats and HVAC objects of the HVACTemplate objects exist only once they are expanded
+                    with tempfile.TemporaryDirectory() as folder:
+                        expanded = expand_objects(file, os.path.join(folder, 'expanded.idf'), version=version)
+                        idf = load_idf(expanded, energyplus_version)
+                    self._log(f'The HVACTemplate objects of {stem} ({", ".join(templates)}) have been expanded with '
+                              f'ExpandObjects: the output IDFs have the HVAC objects they stand for.')
+                else:
+                    idf = load_idf(file, energyplus_version)
+            except Exception as error:  # noqa: BLE001 (eppy raises errors of any type with a file that is not right)
+                if len(files) == 1 or not os.path.isfile(file):
+                    raise
+                leave_out(stem, error)
+                continue
             self._log(f'IDD location is: {idf.iddname}')
             if self.arguments['energyplus_version'] == 'auto':
                 self.arguments['energyplus_version'] = version
@@ -1843,17 +1875,23 @@ class AddAccis:
                     self._log(f'{stem} already has the ACCIS: its arguments are those of this call.',
                               *(f'{argument} has been taken away from it.' for argument in remove_options(idf)))
                 check_pmv_setpoints(idf, script_type, setpoint_type)
-                own_ems = OwnEmsObjects(idf)
+                own_ems = OwnEmsObjects(idf, stem)
                 own_ems.check(write_in_copy)
             except ValueError as error:
-                # One model of the folder that the ACCIS cannot take (one that has the setpoints based on the PMV,
-                # as those that the interface writes beside the input IDF, the ACCIS of another script type, or EMS
-                # objects of its own with the names of those of the ACCIS) does not stop the others
-                warnings.warn(f'{stem}: {error} No output IDFs are generated from it.', UserWarning, stacklevel=2)
-                not_working.append(stem)
+                # A model that the ACCIS cannot take because of what it has: the setpoints based on the PMV, as those
+                # that the interface writes beside the input IDF, the ACCIS of another script type, or EMS objects of
+                # its own with the names of those of the ACCIS. AddAccis goes on also if no input IDF is left
+                leave_out(stem, error, stops=False)
                 continue
-            model = AccimModel(idf, script_type, setpoint_type, verbose=verbose,
-                               hvac_zone_map=hvac_zone_map, name=stem)
+            try:
+                model = AccimModel(idf, script_type, setpoint_type, verbose=verbose,
+                                   hvac_zone_map=hvac_zone_map, name=stem)
+            except ValueError as error:
+                # One without occupants, or with zones or windows that cannot name the EMS objects
+                if len(files) == 1:
+                    raise
+                leave_out(stem, error)
+                continue
             self.occupied_zones[stem] = model.occupied_zones
             self.occupied_zones_original_name[stem] = model.occupied_zones_orig
             if model.is_mixed_mode:
@@ -1896,8 +1934,14 @@ class AddAccis:
                 _check_sun2026_model(idf, stem)
             # The occupied hours below some temperatures, before the outputs (the standard outputs have them)
             set_hours_below_code(idf, hours_below)
-            long_term_outputs = (sum(set_long_term_discomfort_code(idf, long_term_range=long_term_range).values(), [])
-                                 if report_long_term_discomfort else [])
+            long_term_outputs: List[str] = []
+            if report_long_term_discomfort:
+                try:
+                    outputs_of_zones = set_long_term_discomfort_code(idf, long_term_range=long_term_range)
+                except ValueError as error:
+                    # The call asks it for all the models: an error, which names this one
+                    raise ValueError(f'{stem}: {error}') from error
+                long_term_outputs = sum(outputs_of_zones.values(), [])
             add_outputs(model, output_type, output_frequencies, keep_existing_outputs, outputs_dataframe, file=stem)
             if hours_below and output_type == 'simplified':
                 _add_hours_below_outputs(idf, output_frequencies)
@@ -1906,7 +1950,6 @@ class AddAccis:
             if make_outputs_dataframe:
                 dataframes.append(output_variables_dataframe(idf, file=stem))
             enable_sizing_calculations(model)
-            sizes[stem] = _estimate_results_size(idf, stem)
             # The text of the model (as eppy writes it) is kept instead of the model, which needs much more memory
             # With all the digits of the numbers of the model (since accim 1.2.0; eppy wrote those wider than 18
             # characters with 7 significant digits), and with the units of the fields read from a table (idf_writer)
@@ -1916,10 +1959,14 @@ class AddAccis:
                 own_ems_objects[stem] = own_ems
             self._log('Ending with file:', stem, _END_MODEL)
 
+        if stopping and not models:
+            raise ValueError('accim cannot take any of the input IDFs, so there are no output IDFs:\n'
+                             + '\n'.join(f'{stem}: {reason}' for stem, reason in reasons.items()))
         missing_zones = [key for key in checked_zone_arguments if key not in found_zones]
         if missing_zones:
+            left_out = f' (without those of {not_working}, which are left out)' if not_working else ''
             raise ValueError(f'The zones {missing_zones} of zone_arguments are not occupied zones of the input IDFs. '
-                             f'Their occupied zones are {self.occupied_zones_original_name}.')
+                             f'Their occupied zones are {self.occupied_zones_original_name}{left_out}.')
         if make_outputs_dataframe:
             self.df_outputs = (pd.concat(dataframes) if dataframes
                                else pd.DataFrame(columns=['file'] + OUTPUT_DATAFRAME_COLUMNS))
@@ -1977,8 +2024,8 @@ class AddAccis:
         if epw is None and setpoint_type == 'temperature' and rmot_standards:
             _warn_rmot_start(rmot_standards)
 
-        paths = self._write_output_idfs(models, generation, setpoint_type, confirm, is_mixed_mode(script_type), sizes,
-                                        epw, regimes, idf_writer, own_ems_objects)
+        paths = self._write_output_idfs(models, generation, setpoint_type, confirm, is_mixed_mode(script_type), epw,
+                                        regimes, idf_writer, own_ems_objects)
         from eppy.modeleditor import IDF
         self.output_idfs = OutputIdfs(paths, IDF)
         self._log(_END_OUTPUTS)
@@ -2022,8 +2069,7 @@ class AddAccis:
                              'standard, category and comfort mode of each of these zones):\n' + '\n'.join(errors))
 
     def _write_output_idfs(self, models, generation: GenerationArguments, setpoint_type: str, confirm,
-                           mixed_mode: bool, sizes: Dict[str, Optional[SimulationSize]],
-                           epw: Optional[str] = None, regimes: Sequence[CustomRegime] = (),
+                           mixed_mode: bool, epw: Optional[str] = None, regimes: Sequence[CustomRegime] = (),
                            idf_writer: str = 'eppy_units_table',
                            own_ems_objects: Optional[Dict[str, OwnEmsObjects]] = None) -> Dict[str, str]:
         """Write the output IDFs: for each combination, eppy saves the model with the arguments of the combination
@@ -2041,7 +2087,7 @@ class AddAccis:
         one model that eppy saves with the arguments of each combination."""
         from eppy.modeleditor import IDF
 
-        def read_model():
+        def read_model(text):
             # The numbers that eppy would write with fewer digits keep their text, such as the coefficients of the
             # curves of the VRF systems of accim (since accim 1.2.0; numbers_as_text)
             with numbers_as_text(only_wide=True):
@@ -2067,6 +2113,40 @@ class AddAccis:
                 with names_checked(idf):
                     apply_sun2026_setpoints(idf, **hook_arguments)
 
+        def estimate_sizes(stem, model) -> List[_SizeOfOutputIdfs]:
+            """The output IDFs of an input IDF by the size of their results. What decides the outputs that an output
+            IDF has besides those of the model with the ACCIS is its comfort standard (the outdoor metric, the regimes,
+            the hook), its HVAC mode and its ventilation control: an output IDF of each kind is made in a copy of the
+            model, which is thrown away.
+
+            :raises ValueError: If the model cannot take the options of an output IDF, before any of them is written.
+            """
+            sizes: Dict[Tuple[Optional[int], ...], SimulationSize] = {}
+            groups: List[_SizeOfOutputIdfs] = []
+            shared = trial_copy(model)
+            for combination in combos:
+                kind = (combination.comfort_standard, combination.hvac_mode, combination.ventilation_control)
+                if kind not in sizes:
+                    with_hook = hook_setpoints_arguments(generation, combination) is not None
+                    trial = trial_copy(model) if with_hook else shared
+                    try:
+                        with warnings.catch_warnings():
+                            # Those that the options give when the output IDFs are written
+                            warnings.simplefilter('ignore')
+                            set_options(trial, stem, combination)
+                    except ValueError as error:
+                        raise ValueError(f'{stem}: {error}') from error
+                    size = _estimate_results_size(trial, stem)
+                    if size is None:
+                        return []
+                    sizes[kind] = size
+                group = next((group for group in groups if group.size == sizes[kind]), None)
+                if group is None:
+                    group = _SizeOfOutputIdfs(stem, [], sizes[kind])
+                    groups.append(group)
+                group.output_idfs.append(output_name(stem, combination, generation.name_suffix))
+            return groups
+
         combos = list(combinations(generation, setpoint_type))
         check_combinations(generation, combos, setpoint_type)
         self._check_zone_arguments(models, generation, combos, mixed_mode)
@@ -2079,34 +2159,40 @@ class AddAccis:
                     own_ems.check(lambda model: set_options(model, stem, combination),
                                   keep=hook_setpoints_arguments(generation, combination) is None)
             except ValueError as error:
-                warnings.warn(f'{stem}: {error} No output IDFs are generated from it.', UserWarning, stacklevel=3)
+                warnings.warn(f'{stem}: {error} No output IDFs are generated from it.', UserWarning, stacklevel=4)
                 models = [(name, text) for name, text in models if name != stem]
-                sizes = {name: size for name, size in sizes.items() if name != stem}
         names = [output_name(stem, c, generation.name_suffix) for stem, _ in models for c in combos]
         self._log('The list of output IDFs is going to be:', *names,
                   f'And the total number of output IDFs is going to be {len(names)}')
         # Before the confirmation, so that other outputs can be chosen
-        self.results_size = _results_size_table(sizes, len(combos))
-        if combos and any(size is not None for size in sizes.values()):
-            hook_idfs = sum(hook_setpoints_arguments(generation, combination) is not None for combination in combos)
-            print(_results_size_message(sizes, len(combos), hook_idfs))
+        first_model = None
+        sizes: List[_SizeOfOutputIdfs] = []
+        for stem, text in models if combos else ():
+            model = read_model(text)
+            sizes += estimate_sizes(stem, model)
+            if first_model is None:
+                # The output IDFs of the first input IDF are written from it: eppy takes more than a second to read one
+                first_model = model
+        self.results_size = _results_size_table(sizes)
+        if sizes:
+            print(_results_size_message(sizes))
         paths: Dict[str, str] = {}
         if not _to_confirmation(confirm):
             self._log('IDF generation has been shut down')
             return paths
         self._log('Generating the following output IDF files:')
         for stem, text in models:
-            shared = None
+            shared, first_model = first_model, None
             texts: Dict[Tuple[str, int], str] = {}
             for combination in combos:
                 path = output_name(stem, combination, generation.name_suffix)
                 self._log(path)
                 if hook_setpoints_arguments(generation, combination) is not None:
                     # Comfort standard 24: the objects of its hook are not those of the other output IDFs
-                    idf = read_model()
+                    idf = read_model(text)
                 else:
                     if shared is None:
-                        shared = read_model()
+                        shared = read_model(text)
                     idf = shared
                 set_options(idf, stem, combination)
                 if has_setpoint_limits(idf):

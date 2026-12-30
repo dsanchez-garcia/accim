@@ -238,7 +238,7 @@ def _run_single_evaluation_worker(
     # In multiprocessing mode we reconstruct a lightweight EPProblem in the worker;
     # applying setters here guarantees custom ACCIS parameters are not lost.
     _register_comfort_standards(comfort_standards)
-    available_setters = {k.lower(): v for (k, v) in params_dicts.all_params.items()}
+    available_setters = {name.lower(): params_dicts.study_modifier(name) for name in params_dicts.all_params}
     for (param_name, param_value) in row_dict.items():
         setter = available_setters.get(str(param_name).lower())
         if setter is not None:

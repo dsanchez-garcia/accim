@@ -6,7 +6,7 @@ the mean radiant temperature of each zone. With it, the model also runs with Ene
 
 The unit tests use the Erl interpreter of accim and the sample model with the ACCIS; the last tests simulate it with
 EnergyPlus 25.1 and compare the setpoints of the fallback with those of the hook (the differences measured on
-2026-12-10 are in :mod:`accim.sim.ems.set_feedback`; the tests reproduce them), and with EnergyPlus 9.6, whose Python
+2026-12-29 are in :mod:`accim.sim.ems.set_feedback`; the tests reproduce them), and with EnergyPlus 9.6, whose Python
 API cannot run the hooks.
 """
 import shutil
@@ -438,20 +438,23 @@ def _setpoints(frame, zone, kind):
 
 @needs_energyplus
 def test_the_fallback_of_the_ems_of_the_set_in_energyplus(tmp_path, monkeypatch):
-    # Measured on 2026-12-10 (EnergyPlus 25.1, pythermalcomfort 4.8.1; the sample model in Seville, 15 to 17 July,
+    # Measured on 2026-12-29 (EnergyPlus 25.1, pythermalcomfort 4.8.1; the sample model in Seville, 15 to 17 July,
     # setpoints of the SET of 21 and 27 °C, the People objects of the model: 1.06 met, 0.5 clo, 0.137 m/s): the model
     # with the fallback runs with the EMS backend, which gives the results of the backend of the API without the hook,
     # exactly; with the hook that the model keeps, the backend of the API gives those of the model without the
     # fallback, exactly (the hook gives the setpoints first, and the feedback does nothing); and the setpoints of the
-    # feedback follow those of the hook: on 16 and 17 July, its cooling setpoints are 0.11 and 0.12 K above them on
-    # average (0.26 and 0.27 K in absolute value), its heating setpoints 0.07 and 0.05 K below (0.11 and 0.14 K in
-    # absolute value), the operative temperatures within 0.82 K of those of the hook, and the electricity for cooling
-    # of the three days 1.0 % above (486.7 against 481.8 MJ). In the timesteps with the cooling coil of a zone on in
-    # both simulations, its cooling setpoint is 0.12 K below that of the hook on average (0.22 and 0.26 K at most):
-    # the SET of EnergyPlus is that much above that of the hook
-    measured = {('Block1_Zone1', 'Cooling'): 0.112, ('Block1_Zone1', 'Heating'): -0.069,
-                ('Block1_Zone2', 'Cooling'): 0.115, ('Block1_Zone2', 'Heating'): -0.055}
-    while_cooled = {'Block1_Zone1': -0.115, 'Block1_Zone2': -0.124}
+    # feedback follow those of the hook: on 16 and 17 July, its cooling setpoints are 0.15 K above them on average
+    # (0.22 and 0.23 K in absolute value), its heating setpoints 0.03 and 0.02 K below (0.08 and 0.16 K in absolute
+    # value), the operative temperatures within 0.80 K of those of the hook, and the electricity for cooling of the
+    # three days 8.8 % below (439.5 against 481.8 MJ), because EnergyPlus sizes the model with the setpoints of the
+    # comfort standard of its zones, with cooling loads 10 % smaller than with the hook (with those of the hook, 2.6 %
+    # below). In the timesteps with the cooling coil of a zone on in both simulations, its cooling setpoint is 0.06 K
+    # below that of the hook on average (0.14 and 0.15 K at most): the SET of EnergyPlus is above that of the hook.
+    # Until that day, with the systems sized with an outdoor mean of 0 °C (accim.sim.ems.design_day_mean), they were
+    # 0.11 and 0.12 K above, 0.07 and 0.05 K below, 0.12 K below while cooled and 1.0 % above
+    measured = {('Block1_Zone1', 'Cooling'): 0.147, ('Block1_Zone1', 'Heating'): -0.034,
+                ('Block1_Zone2', 'Cooling'): 0.154, ('Block1_Zone2', 'Heating'): -0.016}
+    while_cooled = {'Block1_Zone1': -0.061, 'Block1_Zone2': -0.059}
     from accim.run import run_ep
     from accim.sim.ems.hook_setpoints import MissingHookWarning
     from accim.sim.energyplus_api import run_simulations
@@ -516,20 +519,20 @@ def test_the_fallback_of_the_ems_of_the_set_in_energyplus(tmp_path, monkeypatch)
             for name, value in (('SET Heating Setpoint', 21.0), ('SET Cooling Setpoint', 27.0)):
                 assert set(frame[next(c for c in frame.columns if c.startswith(f'EMS:{name}_{zone} [C]'))]) == {value}
     cooling = next(c for c in ems.columns if c.startswith('Cooling:Electricity'))
-    assert ems[cooling].sum() / hook[cooling].sum() == pytest.approx(1.010, abs=0.005)
+    assert ems[cooling].sum() / hook[cooling].sum() == pytest.approx(0.912, abs=0.005)
 
 
 @needs_energyplus
 def test_the_slope_of_the_fallback_of_the_set_in_winter(tmp_path):
-    # Measured on 2026-12-10 (as above, 8 to 10 January, with the 1.0 clo of the People objects of the model in
+    # Measured on 2026-12-29 (as above, 8 to 10 January, with the 1.0 clo of the People objects of the model in
     # winter): the zones float between the setpoints most of the time, far from the heating one, which is then an
     # extrapolation with the slope. With the default slope (1.0), on 9 and 10 January the heating setpoints of the
     # feedback are 1.0 K above those of the hook on average, and its cooling setpoints 0.6 K below; with a slope of
-    # 0.78 K per K (ems_slope), 0.09 K below and 0.01 to 0.03 K below
-    measured = {(1.0, 'Block1_Zone1', 'Cooling'): -0.607, (1.0, 'Block1_Zone1', 'Heating'): 1.002,
-                (1.0, 'Block1_Zone2', 'Cooling'): -0.606, (1.0, 'Block1_Zone2', 'Heating'): 1.026,
-                (0.78, 'Block1_Zone1', 'Cooling'): -0.010, (0.78, 'Block1_Zone1', 'Heating'): -0.094,
-                (0.78, 'Block1_Zone2', 'Cooling'): -0.030, (0.78, 'Block1_Zone2', 'Heating'): -0.091}
+    # 0.78 K per K (ems_slope), 0.08 and 0.07 K below and within 0.01 K
+    measured = {(1.0, 'Block1_Zone1', 'Cooling'): -0.620, (1.0, 'Block1_Zone1', 'Heating'): 0.989,
+                (1.0, 'Block1_Zone2', 'Cooling'): -0.613, (1.0, 'Block1_Zone2', 'Heating'): 1.019,
+                (0.78, 'Block1_Zone1', 'Cooling'): 0.003, (0.78, 'Block1_Zone1', 'Heating'): -0.081,
+                (0.78, 'Block1_Zone2', 'Cooling'): -0.011, (0.78, 'Block1_Zone2', 'Heating'): -0.072}
     from accim.sim.energyplus_api import run_simulations
 
     pythermalcomfort_models()
@@ -585,12 +588,12 @@ with warnings.catch_warnings():
 
 def test_the_fallback_of_the_set_with_an_energyplus_version_before_24_2(tmp_path):
     # The Python API of the EnergyPlus versions before 24.2 cannot run the hooks, so their models had no setpoints of
-    # the SET; with the fallback, EnergyPlus runs them alone. Tried on 2026-12-10 with the sample model of EnergyPlus
+    # the SET; with the fallback, EnergyPlus runs them alone. Tried on 2026-12-29 with the sample model of EnergyPlus
     # 9.6 (15 and 16 July in Seville, setpoints of the SET of 21 and 27 °C): EnergyPlus 9.6 runs it with the EMS backend
-    # of run_ep; the cooling setpoints of 16 July go from 26.5 to 27.5 °C and from 26.4 to 27.5 °C; and with the
+    # of run_ep; the cooling setpoints of 16 July go from 26.6 to 27.5 °C and from 26.4 to 27.5 °C; and with the
     # cooling coils on, the feedback stays at its fixed point, where the SET of the occupants at the cooling setpoint
     # (that of EnergyPlus of the timestep, plus the slope times the distance of the operative temperature to the
-    # setpoint) is the setpoint of the SET, within 0.13 K. In a new Python session: eppy reads all the models of a
+    # setpoint) is the setpoint of the SET, within 0.11 K. In a new Python session: eppy reads all the models of a
     # session with one IDD
     import os
     import subprocess

@@ -694,15 +694,18 @@ def test_no_warning_without_crossed_setpoints_and_that_of_the_sizing_without_the
     assert _caught_crossings(caught) == []
     assert sl.warn_crossed_setpoint_limits(idf, EPW) == []
     assert sl.warn_crossed_setpoint_limits(idf) == []
-    # The limits that cross, without the weather file: the running mean of EnergyPlus is 0 when it sizes the HVAC
-    # systems, whatever the climate is, so the cooling setpoint of the comfort model is its lowest one (24 degC)
+    # The limits that cross, without the weather file: EnergyPlus sizes the VRF systems with the mean outdoor
+    # temperature of the design days of the model, whatever the climate is. The cooling setpoint of the comfort model is
+    # its lowest one (24 degC) on that of winter, and its heating setpoint is 25.41 degC on that of July
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         modify_accis(idf, heating_setpoint_minimum=24.5, cooling_setpoint_maximum=25.5)
     messages = sorted(_caught_crossings(caught))
     assert len(messages) == 2 and all(
         message.startswith(_sizing_warning(zone, 24.5, 24.6, 23.9999)) and message.endswith(f': {CROSSED}')
-        and 'maximum' not in message for zone, message in zip(ZONES, messages))
+        and 'its maximum cooling setpoint (25.5 °C, 25.4 °C in its thermostat with the tolerance) is at or below the '
+            'heating setpoint of its comfort model (25.4092 °C) on the design day ' in message
+        for zone, message in zip(ZONES, messages))
     # (not in a model without the zone sizing calculations)
     [control] = idf.idfobjects['SimulationControl']
     control.Do_Zone_Sizing_Calculation = 'No'
@@ -968,9 +971,10 @@ def test_the_minimum_maximum_and_hours_below_in_energyplus(tmp_path, monkeypatch
 def test_the_ems_and_api_backends_give_the_same_minimum_maximum_and_hours_below(tmp_path, monkeypatch):
     from accim.sim.energyplus_api import run_simulations
 
-    # 10 days of January, the minimum of each zone and the maximum of zone 2, hourly
+    # 10 days of January, the minimum of each zone and the maximum of zone 2, hourly (the maximum is above the heating
+    # setpoint of the summer design day, 24.4 degC, with which EnergyPlus sizes the systems)
     model = _output_idf(tmp_path / 'model', monkeypatch, (1, 1), (1, 10), 'hourly', heating_setpoint_minimum=21,
-                        zone_arguments={'Block1:Zone2': {'cooling_setpoint_maximum': 24}},
+                        zone_arguments={'Block1:Zone2': {'cooling_setpoint_maximum': 25}},
                         report_hours_below=THRESHOLDS)
     ems_results = _run_energyplus(model, tmp_path / 'ems')
     results = run_simulations([(model, EPW, {'output_directory': tmp_path / 'api', 'output_prefix': 'run'})],
@@ -987,6 +991,6 @@ def test_the_ems_and_api_backends_give_the_same_minimum_maximum_and_hours_below(
     cooling = ems_results['EMS:Adaptive Cooling Setpoint Temperature_Block1_Zone2 [C](Hourly)']
     cooling_no_tolerance = ems_results[
         'EMS:Adaptive Cooling Setpoint Temperature_No Tolerance_Block1_Zone2 [C](Hourly)']
-    assert (cooling <= 23.9 + 1e-9).all() and np.isclose(cooling, 23.9, rtol=0, atol=1e-9).any()
-    assert (cooling_no_tolerance <= 24).all() and (cooling_no_tolerance == 24).any()
+    assert (cooling <= 24.9 + 1e-9).all() and np.isclose(cooling, 24.9, rtol=0, atol=1e-9).any()
+    assert (cooling_no_tolerance <= 25).all() and (cooling_no_tolerance == 25).any()
     pd.testing.assert_frame_equal(api_results, ems_results, check_exact=True)

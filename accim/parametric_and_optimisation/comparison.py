@@ -12,6 +12,7 @@ import difflib
 import numpy as np
 import pandas as pd
 import accim.parametric_and_optimisation.sampling_plans as sampling_plans
+from accim.parametric_and_optimisation import params_dicts
 
 
 def compare_simulation_instances(
@@ -72,7 +73,12 @@ def compare_simulation_instances(
     :param max_examples: maximum number of mismatch examples to return.
     :param prefer_pickle_from_instances: when ``True``, and an instance has a saved
         file path, the corresponding pickle is loaded first to compare persisted data.
-    :return: dictionary report with schema, input-set and output-difference details.
+    :return: dictionary report with schema, input-set and output-difference details. ``report['equal']`` is ``True``
+        if the results are equal and ``False`` if something differs. It is ``None`` if nothing differs but no output
+        could be compared (two sources with other outputs, with outputs without values or without rows): the results
+        may differ, and ``report['messages']`` says why they could not be compared (until 2026-12-29, ``equal`` was
+        ``True`` then). ``None`` is not true in an ``if``; a code that has to tell it from different results compares
+        it with ``None``. The same goes for ``equal_strict`` and ``equal_relaxed``.
     
     Usage
     -----
@@ -615,6 +621,22 @@ def compare_simulation_instances(
             if c not in input_columns_used and c != 'pareto-optimal'
         ]
 
+    # The outputs among the columns that are compared: those that the caller or the results name, and, if the results
+    # do not name them (those of a CSV file) or their columns have other names (those in kWh/m2), the columns with
+    # numbers that are not parameters. Only with values in both sources: without them nothing is compared
+    not_outputs = {'epw', 'idf', 'pareto-optimal'}.union(
+        params_dicts.study_parameter_names(None, left_df), params_dicts.study_parameter_names(None, right_df))
+
+    def _is_an_output_with_values(column: str) -> bool:
+        if column in inferred_output_columns:
+            return bool(left_work[column].notna().any() and right_work[column].notna().any())
+        if output_columns is not None or column in not_outputs:
+            return False
+        return all(pd.to_numeric(df[column], errors='coerce').notna().any() for df in (left_work, right_work))
+
+    outputs_with_values = [c for c in dict.fromkeys(input_columns_used + output_columns_used)
+                           if _is_an_output_with_values(c)]
+
     left_input_keys = _build_key_tuples(left_work, input_columns_used)
     right_input_keys = _build_key_tuples(right_work, input_columns_used)
 
@@ -945,14 +967,18 @@ def compare_simulation_instances(
             and len(different_values) == 0
         )
 
+    simulations_compared = len(common_input_keys) + reference_report['pairs_compared']
+    outputs_compared = len(outputs_with_values) > 0 and simulations_compared > 0
+    output_report['compared'] = outputs_compared
+
     messages = []
     if len(columns_only_left) > 0 or len(columns_only_right) > 0:
         messages.append(
             'Schemas differ between sources (see schema.columns_only_left / columns_only_right).'
         )
-    if len(output_columns_used) == 0:
+    if outputs_compared and len(output_columns_used) == 0:
         messages.append(
-            'No output columns were inferred; only input-set consistency was checked.'
+            'The names of the outputs are not known; all the common columns were compared as inputs.'
         )
     if left_duplicate_input_rows > 0 or right_duplicate_input_rows > 0:
         messages.append(
@@ -964,12 +990,16 @@ def compare_simulation_instances(
             f"Fallback reference comparison executed using strategy '{reference_report.get('strategy_used')}'."
         )
 
-    equal_strict = bool(
+    def _said(same: bool) -> Optional[bool]:
+        # What differs is different; what does not is equal only if some output was compared
+        return None if same and not outputs_compared else same
+
+    equal_strict = _said(
         same_input_set
         and output_report['same_for_common_inputs']
         and (attrs_report['equal'] if compare_attrs else True)
     )
-    equal_relaxed = bool(
+    equal_relaxed = _said(
         output_report['mismatched_rows_count'] == 0
         and (
             same_input_set
@@ -981,6 +1011,13 @@ def compare_simulation_instances(
         and (attrs_report['equal'] if compare_attrs else True)
     )
     equal = equal_relaxed if equal_mode == 'relaxed' else equal_strict
+    output_report['same_for_common_inputs'] = _said(output_report['same_for_common_inputs'])
+    if not outputs_compared:
+        why = ('no simulation is in both sources' if simulations_compared == 0
+               else f'none of {output_columns} is in both sources with values' if output_columns is not None
+               else 'no output is in both sources with values')
+        messages.append(f'No output could be compared: {why}.'
+                        + (' Whether the results are equal is not known, and equal is None.' if equal is None else ''))
 
     return {
         'equal': equal,
@@ -1310,7 +1347,7 @@ def compare_latest_pickles_in_folders(
     )
 
     return {
-        'equal': bool(comparison.get('equal', False)),
+        'equal': comparison['equal'],
         'left_dir': os.path.abspath(os.fspath(left_dir)),
         'right_dir': os.path.abspath(os.fspath(right_dir)),
         'glob_pattern': glob_pattern,
@@ -1361,6 +1398,11 @@ def compare_multiple_pickles_with_reference(
     Flexible mismatch/reference behaviour can be controlled with
     ``inputs_mismatch_strategy``, ``reference_columns``, ``reference_max_distance``
     and ``equal_mode``.
+
+    The report counts the files that are equal to the reference (``equal_count``), those that are different
+    (``different_count``) and those of which it is not known, because no output could be compared
+    (``unknown_count``; see ``equal`` in :func:`compare_simulation_instances`). ``equal_all`` is ``True`` if all of
+    them are equal, ``False`` if any is different, and ``None`` otherwise.
     
     Parameters
     ----------
@@ -1441,13 +1483,16 @@ def compare_multiple_pickles_with_reference(
             {
                 'index': idx,
                 'pickle': candidate_pickle,
-                'equal': bool(comparison.get('equal', False)),
+                'equal': comparison['equal'],
                 'comparison': comparison,
             }
         )
 
-    equal_count = int(sum(1 for item in comparisons if item['equal']))
-    different_count = int(len(comparisons) - equal_count)
+    equal_count = sum(1 for item in comparisons if item['equal'] is True)
+    different_count = sum(1 for item in comparisons if item['equal'] is False)
+    # Those of which it is not known, because no output could be compared
+    unknown_count = len(comparisons) - equal_count - different_count
+    equal_all = False if different_count else None if unknown_count or not comparisons else True
 
     return {
         'reference_pickle': reference_pickle,
@@ -1457,7 +1502,8 @@ def compare_multiple_pickles_with_reference(
         'compared_pickles_count': int(len(comparisons)),
         'equal_count': equal_count,
         'different_count': different_count,
-        'equal_all': different_count == 0,
+        'unknown_count': unknown_count,
+        'equal_all': equal_all,
         'order_by': order_by,
         'descending': descending,
         'comparisons': comparisons,
@@ -1563,7 +1609,7 @@ class ComparisonSessionMixin:
         self.history.append(
             {
                 'operation': operation,
-                'equal': bool(comparison.get('equal')) if isinstance(comparison, dict) else None,
+                'equal': comparison.get('equal') if isinstance(comparison, dict) else None,
                 'report': report,
             }
         )
@@ -1592,7 +1638,8 @@ class ComparisonSessionMixin:
         Returns
         -------
         dict
-            Comparison report with equality flags and mismatch details.
+            Comparison report with equality flags and mismatch details. Its ``equal`` is ``None``, and not ``True``,
+            if no output could be compared (see :func:`compare_simulation_instances`).
 
         Usage
         -----
@@ -1737,7 +1784,7 @@ class ComparisonSessionMixin:
         )
 
         report = {
-            'equal': bool(comparison.get('equal', False)),
+            'equal': comparison['equal'],
             'left_dir': os.path.abspath(os.fspath(left_dir)),
             'right_dir': os.path.abspath(os.fspath(right_dir)),
             'glob_pattern': glob_pattern,
@@ -2317,7 +2364,8 @@ class ComparisonSessionMixin:
         Returns
         -------
         dict
-            Summary dictionary with key equality and matching indicators.
+            Summary dictionary with key equality and matching indicators, and the messages of the comparison, which
+            say why ``equal`` is ``None`` when no output could be compared.
 
         Usage
         -----
@@ -2342,6 +2390,7 @@ class ComparisonSessionMixin:
             'same_input_set': self.last_inputs.get('same_input_set') if isinstance(self.last_inputs, dict) else None,
             'mismatched_rows_count': self.last_outputs.get('mismatched_rows_count') if isinstance(self.last_outputs, dict) else None,
             'reference_strategy': self.last_reference.get('strategy_used') if isinstance(self.last_reference, dict) else None,
+            'messages': list(self.last_comparison.get('messages') or []),
         }
 
 
@@ -2409,6 +2458,12 @@ class ComparisonMixin:
         prefer_pickle_from_instances : Any
             If True (default), the results of an instance are read from its pickle file when it exists, instead of
             from memory.
+
+        Returns
+        -------
+        dict
+            The report of the comparison. Its ``equal`` is ``True``, ``False`` or, if nothing differs but no output
+            could be compared, ``None`` (see :func:`compare_simulation_instances`).
         
         Usage
         -----

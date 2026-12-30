@@ -378,9 +378,10 @@ def test_the_full_sets_leave_out_the_setpoints_of_the_athb_and_of_the_pmv_that_c
         assert kept.index.tolist() == [0, 3] and list(kept.columns) == list(plan.columns)
         # One of the setpoints only: there is nothing to compare
         assert len(param_accis.drop_invalid_param_combinations(plan[[heating]])) == 4
-        # The rules of the windows of mixed mode are those of the accim predefined models
-        mixed = pd.DataFrame({cooling: [0.5, 0.5], 'hvac_mode': [0, 2], 'ventilation_control': [1, 1]})
-        assert param_accis.drop_invalid_param_combinations(mixed).index.tolist() == [1]
+        # The windows of mixed mode, as in the accim predefined models: they are closed with hvac_mode 0, so of the two
+        # rows of the same model one stays (until 2026-12-29, only the one of ventilation_control 0 could)
+        mixed = pd.DataFrame({cooling: [0.5] * 3, 'hvac_mode': [0, 0, 2], 'ventilation_control': [1, 0, 1]})
+        assert param_accis.drop_invalid_param_combinations(mixed).index.tolist() == [0, 2]
 
 
 def test_the_plan_of_the_setpoints_of_the_athb_and_of_the_pmv_is_checked(tmp_path, monkeypatch):

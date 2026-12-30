@@ -625,10 +625,10 @@ def table_indicators(df: pd.DataFrame, zones: Sequence[str], tsv_limit: Optional
       2026-11-12), they are those of the People objects of each zone in each row, as E-F1 took them and as the hook of
       comfort standard 24 reads them in each timestep (:func:`accim.sim.comfort_hooks.set_of_results`). With the same
       inputs, in a year in Seville, E-F1 measured the SET of pythermalcomfort below that of EnergyPlus by 0.031 K on
-      average (at most 0.19 K in the hourly means) standing and by 0.095 K (at most 0.33 K) sitting with 1.06 met,
+      average (at most 0.18 K in the hourly means) standing and by 0.094 K (at most 0.33 K) sitting with 1.06 met,
       which moves the hours near the limits of the band, and by 0.31 to 0.38 K with 1.1 met and 0.94 to 1.01 K with
       1.2 met, since the code of EnergyPlus has no term of the activity in the convective coefficient of the real
-      environment (``notes/decisions.md``, E-F1 measured again on 2026-11-12 and on 2026-11-19).
+      environment (``notes/decisions.md``, E-F1 measured again on 2026-11-12, 2026-11-19 and 2026-12-29).
 
     The building adds up the hours of its zones and weights their means by their hours, of the zones that have each
     output. With hourly rows (and timestep outputs aggregated by Table with ``frequency_agg_func='sum'``), the

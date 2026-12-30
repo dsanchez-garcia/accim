@@ -27,6 +27,7 @@ from accim.sim import standards as st
 from accim.sim.ems import hook_arguments as ha
 from accim.sim.ems.hook_setpoints import hook_zones
 from accim.sim.ems.set_feedback import feedback_zones
+from accim.sim.results_size import estimate_simulation_size
 
 from ._optional import pythermalcomfort_models
 from .golden_master import runner
@@ -251,10 +252,12 @@ def test_add_accis_with_comfort_standard_24_in_full_air_conditioning(tmp_path, m
     assert re.fullmatch(WITHOUT_OFFSET, message)
     assert list(written) == [NAME.format('INT Sun2026 SET', 80, 1)]
     output = capsys.readouterr().out
-    assert ('Note, the 1 output IDF of comfort standard 24 (INT Sun2026 SET) of each input IDF also reports the '
-            'outputs of its hook and of the feedback of the EMS (the SET, the causal TSV and the conditions of each '
-            'zone), which this estimate does not count.') in output
     idf = load_idf(written[NAME.format('INT Sun2026 SET', 80, 1)])
+    # The size of the results counts the outputs of the hook and of the feedback of the EMS (the SET, the causal TSV and
+    # the conditions of each zone): since 2026-12-29, before which a note said that it did not
+    size = estimate_simulation_size(idf)
+    assert f'    TestModel (1 output IDF): {size.describe()}; {size.describe_series()}' in output
+    assert 'does not count' not in output
     # The inputs of the zones: the comfort standard, the category and the comfort mode of the hook, and the static
     # setpoints of the timesteps without its setpoints
     inputs = _inputs(idf)
@@ -289,9 +292,9 @@ def test_add_accis_with_comfort_standard_24_in_full_air_conditioning(tmp_path, m
     assert isinstance(hook, ch.Sun2026SetpointHook) and sorted(hook.zones) == ZONES
     assert (hook.comfort_standard, hook.comfort_mode, hook.category, hook.tsv_limit, hook.set_offset, hook.tr_mode) \
         == (24, 1, 80, 0.5, None, 'zone')
-    # Without comfort standard 24, the size of the results has no note
-    _add_accis(tmp_path / 'european', monkeypatch, comfort_standard=[1], category=[1])
-    assert 'comfort standard 24' not in capsys.readouterr().out
+    # Without comfort standard 24, the size of the results has not those outputs
+    [european] = _add_accis(tmp_path / 'european', monkeypatch, comfort_standard=[1], category=[1]).values()
+    assert size.series['hourly'] - estimate_simulation_size(load_idf(european)).series['hourly'] == 36
 
 
 @needs_idd

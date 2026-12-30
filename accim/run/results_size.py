@@ -25,8 +25,8 @@ from typing import Dict, List, Optional, Sequence
 
 import pandas as pd
 
-from accim.energyplus import find_energyplus, read_idf_version
-from accim.run.run import _idf_names, get_iddfile_from_idfs, simulation_name
+from accim.energyplus import file_names_message, find_energyplus, folder_of_runs, read_idf_version
+from accim.run.run import _idf_names, get_iddfile_from_idfs
 from accim.sim.results_size import SIZE_COLUMNS, SimulationSize, estimate_simulation_size, format_size
 
 __all__ = ['RESULTS_SIZE_COLUMNS', 'estimate_results_size']
@@ -74,12 +74,21 @@ def _csv_values(path: Path) -> int:
 
 
 def _simulate(idf: str, epw: str, version: str) -> SimulationSize:
-    """Run a simulation as run_ep runs it (EnergyPlus with ReadVarsESO and ExpandObjects, the output files named
-    'IDF name[EPW name'), in a temporary folder, and measure its output files."""
+    """Run a simulation as run_ep runs it (EnergyPlus with ReadVarsESO and ExpandObjects), in a temporary folder, and
+    measure its output files.
+
+    :raises RuntimeError: If the simulation fails, or if EnergyPlus would write no CSV file for the characters of the
+        name of the IDF or of its folder (:func:`accim.energyplus.file_names_message`), without telling it.
+    """
     folder = find_energyplus(version)
     program = folder / ('energyplus.exe' if platform.system() == 'Windows' else 'energyplus')
-    prefix = simulation_name(idf, epw)
-    with tempfile.TemporaryDirectory(prefix='accim_results_size_') as work:
+    idf_folder = os.path.dirname(os.path.abspath(idf))
+    without_csv = file_names_message([os.path.basename(idf)], idf_folder, version)
+    if without_csv:
+        raise RuntimeError(without_csv)
+    # The names of the output files, which are not kept, are in ASCII whatever that of the EPW is
+    prefix = 'simulation'
+    with tempfile.TemporaryDirectory(prefix='accim_results_size_', dir=folder_of_runs(idf_folder)) as work:
         # ReadVarsESO also writes files with fixed names in the working folder
         arguments = ['-w', os.path.abspath(epw), '-d', work, '-p', prefix, '-s', 'C', '-r', '-x', os.path.abspath(idf)]
         result = subprocess.run([str(program)] + arguments, cwd=work, capture_output=True, text=True, errors='replace')
@@ -160,7 +169,8 @@ def estimate_results_size(
     simulation of the IDF with the first EPW, run as run_ep runs it, in a temporary folder: it takes as long as that
     simulation, but the size is that of the files. Only one IDF of each group of IDFs with the same output objects
     (and objects of each type) is read or simulated, since their results are of the same size: one for all the output
-    IDFs of a model of AddAccis. The other EPWs give files of about the same size.
+    IDFs of a model of AddAccis, unless some of them have more outputs than the others (those of an outdoor metric, for
+    instance). The other EPWs give files of about the same size.
 
     :param simulate: False to estimate the sizes from the outputs of the IDFs; True to measure them in a simulation.
     :param only_accim_idfs: As in :func:`accim.run.run_ep`: True for the output IDFs of accim only (those with '[' in

@@ -172,7 +172,8 @@ def test_the_ventilation_setpoint_is_between_the_setpoints(setpoints):
     # With the ventilation controls 0 and 2, the comfort temperature of the adaptive model within its limits, and the
     # middle of the setpoints out of them and with the static setpoints, which do not follow the comfort temperature:
     # until 2026-12-28 it was the comfort temperature with these too, so in summer it was above the cooling setpoint and
-    # the windows never opened
+    # the windows never opened. In the hours without cooling of ESP CTE (0) and of the comfort mode 1 of 1 and 2 out of
+    # their limits, 22.5 °C (:func:`test_the_ventilation_setpoint_of_the_hours_without_cooling`)
     static, beyond = set(), set()
     for number, category, mode in _combinations():
         for metric, day, hour in itertools.product(METRICS, (15, 180), (3.0, 9.0, 18.0)):
@@ -181,7 +182,8 @@ def test_the_ventilation_setpoint_is_between_the_setpoints(setpoints):
             applicable = get('AHSTall') <= metric <= get('ACSTaul')
             # CHN GBT50785 and CHN Yang have a line for each setpoint, and no comfort temperature
             adaptive = mode >= 1 and applicable and number not in (4, 5, 6)
-            assert get('VST') == pytest.approx((comfort if adaptive else (cooling + heating) / 2) + 0.3, abs=2e-4), (
+            middle = 22.5 if cooling > 45 else (cooling + heating) / 2
+            assert get('VST') == pytest.approx((comfort if adaptive else middle) + 0.3, abs=2e-4), (
                 number, category, mode, metric, day, hour)
             assert heating < get('VST') - 0.3 < cooling
             if mode < 1:
@@ -193,3 +195,27 @@ def test_the_ventilation_setpoint_is_between_the_setpoints(setpoints):
             assert get('VST') == get('roundedAHST') + 0.3
     # The comfort temperature leaves the static setpoints in most of the comfort standards that have both
     assert {(1, 2, 0), (2, 80, 0), (3, 90, 0), (12, 80, 0), (13, 80, 0.1)} <= beyond and len(static) > 40
+
+
+@pytest.mark.parametrize('number, category', [(1, 1), (1, 3), (2, 80), (2, 90)])
+def test_the_ventilation_setpoint_of_the_hours_without_cooling(setpoints, number, category):
+    # Comfort mode 1 has the setpoints of ESP CTE out of the applicability limits, which do not cool from 7 to 15 h
+    # (50 °C). The ventilation setpoint is that of ESP CTE too: until 2026-12-29 it was the middle of 20 and 50 °C,
+    # so the windows stayed closed up to 35 °C
+    hours = (1 / 6, 6 + 5 / 6, 7, 12, 14 + 5 / 6, 15, 22 + 5 / 6, 23, 23 + 5 / 6)
+    expected = (22, 22, 22.5, 22.5, 22.5, 22.5, 22.5, 22, 22)
+    for control in (0, 2):
+        for metric in (5, 40):
+            found = [setpoints(number, category, 1, metric, hour=hour, VSToffset=0.5, VentCtrl=control)
+                     ('VST') for hour in hours]
+            assert found == pytest.approx([value + 0.5 for value in expected], abs=2e-4), (control, metric)
+            assert found == pytest.approx([setpoints(0, 1, 0, metric, hour=hour, VSToffset=0.5, VentCtrl=control)
+                                           ('VST') for hour in hours], abs=2e-4)
+        # Within the limits, the comfort temperature; and the other comfort modes and the ventilation controls 1 and 3
+        # do not have those hours
+        get = setpoints(number, category, 1, 20, hour=12, VSToffset=0.5, VentCtrl=control)
+        assert get('VST') == get('ComfTemp') + 0.5
+        for mode in (0, 2, 3):
+            get = setpoints(number, category, mode, 5, hour=12, VSToffset=0.5, VentCtrl=control)
+            assert get('VST') == pytest.approx((get('roundedACST') + get('roundedAHST')) / 2 + 0.5, abs=2e-4)
+    assert setpoints(number, category, 1, 5, hour=12, VSToffset=0.5, VentCtrl=1)('VST') == 20.5

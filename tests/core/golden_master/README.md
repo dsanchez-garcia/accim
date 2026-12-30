@@ -38,7 +38,10 @@ Rupp NV and AC (`SetAST_CS15_0` and `SetAST_CS16_0`) in the nine that have their
 programs of the mixed mode of the setpoints based on the PMV in `s10`, one of whose zones has the rule instead of a
 changeover from the cooling to the windows, and in `s11`. `s12` came on 2026-12-29 with the automatic opening of the
 windows in that mixed mode (`ventilation_control=4`), which `s10` and `s11` do not have: their golden files did not
-change. That day, some comfort standards got the outdoor mean, the limits and the hours of their papers
+change. They did when that opening became the default of that mixed mode, also that day: `s10` and `s11` give
+`ventilation_control=2`, which they had by default, and the models say the one of each zone since then, so these files
+got a line in the inputs of each zone (`set ventilation_control_<zone> = 2`) and its EMS global variable, and nothing
+else. That day, some comfort standards got the outdoor mean, the limits and the hours of their papers
 (`notes/comfort-standards-check-2026-12-22.md`), and IND Dhaka its comfort mode 0: the golden files of 27
 configurations were written again, after checking, program by program, that only this changed. The output IDFs of comfort
 standards 4, 5, 6, 13, 14, 15, 16 and 21 (in `b01`, `b02`, `b03` and `b09`) have the EMS code of their outdoor metric

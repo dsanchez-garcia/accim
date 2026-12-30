@@ -45,21 +45,23 @@ version of this module, a gain of 0.5 on the estimate itself, put the setpoint f
 before 2026-11-19, sized with its windows open on its winter design day).
 
 The setpoint near which the zone is converges to that of the SET; the other one is an extrapolation, as good as the
-slope: measured on 2026-11-19 with the model of the measurement of section 4.9.3 of the detailed use (the output IDF of
+slope: measured on 2026-12-29 with the model of the measurement of section 4.9.3 of the detailed use (the output IDF of
 AddAccis of the sample model in Seville, INT EN16798, category II, comfort mode 3, with a minimum heating setpoint of
 18 °C in Block1:Zone1; EnergyPlus 25.1, the defaults, the People objects of the sample model, 1.06 met, 0.137 m/s, 0.5
 clo in July and 1.0 clo in January), against the setpoints of the hook (without the tolerance, every timestep of a
-week): in July, the cooling setpoints 0.17 and 0.19 K above them on average (0.40 and 0.41 K in absolute value, 1.1 K
-at the 95th percentile) and the heating setpoints 0.37 K above; in January, with the zones floating between the
-setpoints (the SET grows by about 0.65 K per K with 1.0 clo), the cooling setpoints 0.92 and 0.89 K below and the
-heating setpoints of Block1:Zone2 1.5 K above (those of Block1:Zone1 at its minimum, as those of the hook); the
-operative temperatures of the zones 0.18 and 0.17 K below those of the hook in July (1.8 K at most, in the first
-timesteps of the week, and 1.1 and 1.3 K after its first day) and 0.26 and 0.36 K above them in January (at most 6.0
-and 5.4 K, mostly in timesteps in which the windows of the model, which open above 24 °C, were open in one of the
-two simulations only); and the occupied hours within the band 52.2 and 44.2 h against 53.5 and 46.0 h in July, and
-all of them (60 h) in January, as with the hook. The measurement of 2026-11-18 (the cooling setpoints 0.00 and 0.02 K
-above those of the hook in July, the heating setpoints of Block1:Zone2 2.2 K above in January) was made with the VRF
-systems of the sample model about 100 times too big, sized with its windows open on its winter design day (before
+week): in July, the cooling setpoints 0.18 and 0.20 K above them on average (0.38 and 0.39 K in absolute value, 1.1 K
+at the 95th percentile) and the heating setpoints 0.38 and 0.39 K above; in January, with the zones floating between
+the setpoints (the SET grows by about 0.65 K per K with 1.0 clo), the cooling setpoints 0.93 and 0.92 K below and the
+heating setpoints of Block1:Zone2 1.4 K above (those of Block1:Zone1 at its minimum, as those of the hook); the
+operative temperatures of the zones 0.15 K below those of the hook in July (1.9 and 1.8 K at most, in the first
+timesteps of the week, and 1.3 and 1.5 K after its first day) and 0.09 and 0.11 K above them in January (at most 6.1
+and 5.9 K, mostly in timesteps in which the windows of the model, which open above 24 °C, were open in one of the
+two simulations only); and the occupied hours within the band 53.7 and 46.7 h against 53.5 and 46.0 h in July, and
+all of them (60 h) in January, as with the hook. Without the hook, EnergyPlus sizes the HVAC systems with the setpoints
+of the comfort standard of the zones, so they are not those of the model with its hook: in this one, the cooling loads
+of the zones are 9.5 % smaller. The measurement of 2026-11-18 (the cooling setpoints 0.00 and 0.02 K above those of the
+hook in July, the heating setpoints of Block1:Zone2 2.2 K above in January) was made with the VRF systems of the sample
+model about 100 times too big, sized with its windows open on its winter design day (before
 :mod:`accim.sim.ems.design_days`), whose fans kept the zones warm; its first measurement, with category III and without
 the minimum, was not that of section 4.9.3 (the review of 2026-11-18 found it).
 
@@ -85,21 +87,22 @@ setpoints have no causal TSV (:func:`program_lines` with ``band`` None). Its SET
 schedules the Pierce model of EnergyPlus takes: so the fallback is for the hooks that read the metabolic rate, the
 clothing insulation and the air speed from them (``met``, ``clo`` and ``air_speed`` None, with ``method='bisection'``
 and ``tr_mode='zone'``), and not for those with numbers of them, whose setpoints the SET of EnergyPlus would not follow.
-Measured on 2026-12-10 against that hook (the sample model with the ACCIS in Seville, full air-conditioning, EnergyPlus
+Measured on 2026-12-29 against that hook (the sample model with the ACCIS in Seville, full air-conditioning, EnergyPlus
 25.1, pythermalcomfort 4.8.1, setpoints of the SET of 21 and 27 °C, the People objects of the model: 1.06 met, 0.137
 m/s, 0.5 clo in summer and 1.0 clo in winter; every timestep after the first day, in its two zones;
 ``tests/core/test_set_fallback.py`` reproduces the runs of three days): from 15 to 17 July, the cooling setpoints of the
-timesteps with the cooling coil on in both simulations 0.12 K below those of the hook on average (0.22 and 0.26 K at
-most), those of all the timesteps 0.11 and 0.12 K above (0.26 and 0.27 K in absolute value) and the heating setpoints
-0.07 and 0.05 K below, the operative temperatures 0.11 and 0.12 K below, and the electricity for cooling 1.0 % above;
-from 8 to 10 January, with the zones floating between the setpoints, the cooling setpoints 0.61 K below and the heating
-setpoints 1.00 and 1.03 K above with the default slope, and 0.01 and 0.03 K below and 0.09 K below with a slope of 0.78
-K per K, which fits the 1.0 clo of winter as 1.0 fits the 0.5 clo of summer. With the windows of the model closed all
-the time, the electricity for cooling of a week was 0.7 % above that of the hook in July and 4.9 % above in January;
-with them, which open above 24 °C with a control of their own, the two simulations open them in different timesteps, and
-the energies of the week of January are far apart (423 against 243 MJ of electricity for cooling). With 1.2 met in the
-People objects, the cooling setpoints were 0.9 K below those of the hook in July (the SET of EnergyPlus, above). Section
-4.9.2 of the detailed use has all the numbers.
+timesteps with the cooling coil on in both simulations 0.06 K below those of the hook on average (0.14 and 0.15 K at
+most), those of all the timesteps 0.15 K above (0.22 and 0.23 K in absolute value) and the heating setpoints 0.03 and
+0.02 K below, the operative temperatures 0.08 K below, and the electricity for cooling 8.8 % below, since the cooling
+loads of the zones with which EnergyPlus sizes the systems are 10 % smaller without the hook (2.6 % below with those of
+the hook); from 8 to 10 January, with the zones floating between the setpoints, the cooling setpoints 0.62 and 0.61 K
+below and the heating setpoints 0.99 and 1.02 K above with the default slope, and within 0.01 K and 0.08 and 0.07 K
+below with a slope of 0.78 K per K, which fits the 1.0 clo of winter as 1.0 fits the 0.5 clo of summer. With the
+windows of the model closed all the time, the electricity for cooling of a week was 9.0 % below that of the hook in July
+and 5.4 % below in January; with them, which open above 24 °C with a control of their own, the two simulations open them
+in different timesteps, and the energies of the week of January are far apart (385 against 243 MJ of electricity for
+cooling). With 1.2 met in the People objects, the cooling setpoints were 0.9 K below those of the hook in July (the SET
+of EnergyPlus, above). Section 4.9.2 of the detailed use has all the numbers.
 """
 
 import os

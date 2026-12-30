@@ -23,11 +23,16 @@ def _session(results, last_run_type='parametric', outputs=('Heating:Electricity'
 def test_only_the_energy_is_divided_by_the_floor_area():
     energy = ['Heating:Electricity', 'Electricity:Facility', 'NaturalGas:Facility', 'HVAC Energy Demand',
               'Cooling Coil Total Cooling Energy', 'Heating consumption', 'Cooling',
-              'Cooling energy in the occupied hours', 'Electricity with a setpoint of 26']
+              'Cooling energy in the occupied hours', 'Electricity with a setpoint of 26',
+              # In small letters they were left in J, beside the others in kWh/m2
+              'HVAC energy', 'heating', 'cooling demand', 'natural gas of the boiler', 'HVAC ENERGY']
     others = ['Zone Thermostat Cooling Setpoint Temperature', 'Adaptive Cooling Setpoint_No Tolerance_Block1_Zone1',
               'Cooling Coil Total Cooling Rate', 'Facility Total HVAC Electricity Demand Rate',
               'Hours outside Heating season', 'SET Heating Setpoint_Block1_Zone1', 'Occupied Hours (Cooling season)',
-              'Facility Heating Setpoint Not Met Time', 'Heating Coil Runtime Fraction', 'Cooling SEER']
+              'Facility Heating Setpoint Not Met Time', 'Heating Coil Runtime Fraction', 'Cooling SEER',
+              'cooling setpoint', 'heating hours', 'Total energy (kWh)', 'heating_kwh', 'energy ratio',
+              # The zone of an output, in capitals, is not its magnitude
+              'People Occupant Count_HEATING ROOM', 'Air Changes per Hour_LAS VEGAS SUITE']
     results = pd.DataFrame({'x': [1.0, 2.0], 'epw': 'Seville', **{name: [1.8e8, 3.6e8] for name in energy + others}})
     session = _session(results)
 

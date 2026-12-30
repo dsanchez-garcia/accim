@@ -7,6 +7,7 @@
 import re
 from typing import Iterable
 
+from accim.sim.ems.design_day_mean import VARIABLES as DESIGN_DAY_MEAN_VARIABLES
 from accim.sim.ems.own_names import taken_names
 from accim.sim.ems.programs import add_program, zone_variables
 from accim.sim.ems.static_setpoints import set_static_setpoint_variables
@@ -58,7 +59,9 @@ _AVERAGED_OUTPUT_VARIABLES_MIXED_MODE = {
     'Maximum Outdoor Temperature Difference for ventilation': ('MaxTempDiffVOF', 'C'),
     'Multiplier for Ventilation Opening Factor': ('MultiplierVOF', ''),
 }
-#: EMS output variables of each zone: name prefix -> (EMS variable prefix, units, type of data).
+#: EMS output variables of each zone: name prefix -> (EMS variable prefix, units, type of data). EnergyPlus gives the
+#: Summed ones the sum of the timesteps of each hour, day... (the hours that the programs count), and the Averaged ones
+#: their mean (the occupants, since 2026-12-29: their hourly sum was that of the timesteps of the hour).
 ZONE_OUTPUT_VARIABLES = {
     'Comfortable Hours_No Applicability': ('ComfHoursNoApp', 'H', 'Summed'),
     'Comfortable Hours_Applicability': ('ComfHours', 'H', 'Summed'),
@@ -71,7 +74,7 @@ ZONE_OUTPUT_VARIABLES = {
     'Discomfortable Non Applicable Cold Hours': ('DiscomfNonAppColdHours', 'H', 'Summed'),
     'Zone Floor Area': ('ZoneFloorArea', 'm2', 'Averaged'),
     'Zone Air Volume': ('ZoneAirVolume', 'm3', 'Averaged'),
-    'People Occupant Count': ('Occ_count', '', 'Summed'),
+    'People Occupant Count': ('Occ_count', '', 'Averaged'),
 }
 #: The setpoints of each zone, which can have its own arguments: name prefix -> (EMS variable prefix, units). The
 #: outputs of the whole model with the same names (without '_<zone>') have the values of the last zone, the same as
@@ -96,6 +99,8 @@ _GLOBAL_VARIABLES = (
     # Inputs of each zone (SetInputData_<zone>) read by ApplyCAT and SetAppLimits
     'CATcoolOffset', 'CATheatOffset', 'CustAST_ACSToffset', 'CustAST_AHSToffset', 'CustAST_ACSTaul', 'CustAST_ACSTall',
     'CustAST_AHSTaul', 'CustAST_AHSTall',
+    # The mean outdoor temperature with which EnergyPlus sizes the systems (SetDesignDayMean)
+    *DESIGN_DAY_MEAN_VARIABLES,
 )
 _ZONE_GLOBAL_VARIABLES = (
     'ComfHours', 'DiscomfAppHotHours', 'DiscomfAppColdHours', 'DiscomfNonAppHotHours', 'DiscomfNonAppColdHours',
@@ -121,8 +126,18 @@ _OUTPUTS_TO_AVERAGE = {
 
 
 def _add_output_variable(model: AccimModel, name: str, variable: str, data_type: str, units: str) -> None:
-    """Add an EMS output variable unless the model has one with that name."""
-    if model.idf.getobject('EnergyManagementSystem:OutputVariable', name) is not None:
+    """Add an EMS output variable unless the model has one with that name.
+
+    If the one that the model has reports the same EMS variable with another type of data, it gets that of this
+    version: People Occupant Count_<zone> is Summed in the models of the development versions of accim 1.2.0 before
+    2026-12-29, which can get the ACCIS again."""
+    output = model.idf.getobject('EnergyManagementSystem:OutputVariable', name)
+    if output is not None:
+        if (str(output.EMS_Variable_Name).strip().upper() == variable.upper()
+                and str(output.Type_of_Data_in_Variable).strip().upper() != data_type.upper()):
+            output.Type_of_Data_in_Variable = data_type
+            model.log(f'Changed - {name} Output Variable is {data_type}')
+            return
         model.log(f'Not added - {name} Output Variable')
         return
     model.idf.newidfobject('EnergyManagementSystem:OutputVariable', Name=name, EMS_Variable_Name=variable,

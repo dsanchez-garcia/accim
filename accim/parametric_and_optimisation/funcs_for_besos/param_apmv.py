@@ -48,7 +48,9 @@ They are the modifiers of the parameters ``pmv_mixed_mode``,
 gets it from any of them, with the defaults of its arguments
 (:func:`accim.sim.pmv_mixed_mode.add_mixed_mode`), before its input is set, so
 the model that a modifier leaves does not depend on whether it had the mixed
-mode. The parameters of a simulation are applied one after the other, and
+mode. The windows have then the automatic opening, so the three parameters of
+their opening factor need ``pmv_ventilation_control`` 2 (since 2026-12-29).
+The parameters of a simulation are applied one after the other, and
 these can come in any order: each of the two temperature differences of the
 opening factor is set without checking it against the other one, which another
 parameter can change afterwards (with the maximum difference below the minimum
@@ -1011,10 +1013,10 @@ def change_pmv_ventilation_control_all_zones(idf: besos.IDF_class, value: int):
         IDF object with the setpoints of an index derived from the PMV. A model without the mixed mode gets it first,
         with the defaults of its arguments (:func:`accim.sim.pmv_mixed_mode.add_mixed_mode`).
     value : int
-        With the codes of the ACCIS: 2 (the opening factor by the difference between the indoor and outdoor
-        temperatures, with ``pmv_opening_factor_max_temp_diff``, ``pmv_opening_factor_min_temp_diff`` and
-        ``pmv_min_opening_factor``), or 4 (the automatic opening, that which holds the zone at its ventilation setpoint,
-        :mod:`accim.sim.ems.auto_opening`, which does not use those three).
+        With the codes of the ACCIS: 4 (the default: the automatic opening, that which holds the zone at its
+        ventilation setpoint, :mod:`accim.sim.ems.auto_opening`), or 2 (the opening factor by the difference between
+        the indoor and outdoor temperatures, with ``pmv_opening_factor_max_temp_diff``,
+        ``pmv_opening_factor_min_temp_diff`` and ``pmv_min_opening_factor``, which 4 does not use).
 
     Returns
     -------
@@ -1151,7 +1153,9 @@ def change_pmv_max_wind_speed_all_zones(idf: besos.IDF_class, value: float):
 def change_pmv_opening_factor_max_temp_diff_all_zones(idf: besos.IDF_class, value: float):
     """Set the difference between the temperatures of a zone and of the outdoor air from which its windows open by the
     minimum opening factor, of the mixed mode of the setpoints based on the PMV (``opening_factor_max_temp_diff``, the
-    inputs ``vof_max_temp_diff_<zone>`` of :mod:`accim.sim.pmv_mixed_mode`), of all the zones in mixed mode.
+    inputs ``vof_max_temp_diff_<zone>`` of :mod:`accim.sim.pmv_mixed_mode`), of all the zones in mixed mode. Those with
+    ventilation control 2 use it (:func:`change_pmv_ventilation_control_all_zones`), and not those with the automatic
+    opening, which is the default.
 
     Parameters
     ----------
@@ -1190,7 +1194,9 @@ def change_pmv_opening_factor_max_temp_diff_all_zones(idf: besos.IDF_class, valu
 def change_pmv_opening_factor_min_temp_diff_all_zones(idf: besos.IDF_class, value: float):
     """Set the difference between the temperatures of a zone and of the outdoor air up to which its windows open fully,
     of the mixed mode of the setpoints based on the PMV (``opening_factor_min_temp_diff``, the inputs
-    ``vof_min_temp_diff_<zone>`` of :mod:`accim.sim.pmv_mixed_mode`), of all the zones in mixed mode.
+    ``vof_min_temp_diff_<zone>`` of :mod:`accim.sim.pmv_mixed_mode`), of all the zones in mixed mode. Those with
+    ventilation control 2 use it (:func:`change_pmv_ventilation_control_all_zones`), and not those with the automatic
+    opening, which is the default.
 
     Parameters
     ----------
@@ -1230,7 +1236,8 @@ def change_pmv_min_opening_factor_all_zones(idf: besos.IDF_class, value: float):
     """Set the opening factor of the windows from the difference ``opening_factor_max_temp_diff`` between the
     temperatures of their zone and of the outdoor air, of the mixed mode of the setpoints based on the PMV
     (``min_opening_factor``, the inputs ``vof_min_<zone>`` of :mod:`accim.sim.pmv_mixed_mode`), of all the zones in
-    mixed mode.
+    mixed mode. Those with ventilation control 2 use it (:func:`change_pmv_ventilation_control_all_zones`), and not
+    those with the automatic opening, which is the default.
 
     Parameters
     ----------

@@ -220,33 +220,37 @@ def apply_apmv_setpoints(
     :param mixed_mode: True for mixed mode (since accim 1.2.0, :mod:`accim.sim.pmv_mixed_mode`): the EMS opens and
         closes the windows of the occupied zones, and the thermostat of a zone has no setpoints (neither heating nor
         cooling) while its windows have an opening. The windows of an occupied zone open if its HVAC system neither
-        heated nor cooled in the previous timestep, its index is above its ventilation setpoint and below its cooling
-        setpoint, the outdoor air is cooler than the zone and warmer than ``min_outdoor_temp``, and the wind speed is
-        not above ``max_wind_speed``; on the design days they are closed. False (the default) for the models of
-        before: fully air-conditioned, with the windows under the control of the model. Each of the arguments below,
-        which are those of the mixed mode, is a value for all the zones or a dict {zone: value} whose missing zones
-        take the default of the argument.
+        heated nor cooled in the previous timestep, the zone needs an opening to be held at its ventilation setpoint
+        (with ``ventilation_control=2``, its index is above it), its index is below its cooling setpoint, the outdoor
+        air is cooler than the zone and warmer than ``min_outdoor_temp``, and the wind speed is not above
+        ``max_wind_speed``; on the design days they are closed. False (the default) for the models of before: fully
+        air-conditioned, with the windows under the control of the model. Each of the arguments below, which are those
+        of the mixed mode, is a value for all the zones or a dict {zone: value} whose missing zones take the default of
+        the argument.
     :param mixed_mode_control: What decides when the windows open, as in :class:`accim.sim.accis.AddAccis`:
         ``'default'`` (the default), the conditions above; or ``'rule'``, the rule of the ACCIS
         (:mod:`accim.sim.ems.window_rule`), which compares the temperatures of the zone and of the outdoor air in every
         timestep, also while the zone is cooled, with the setpoints of the index turned into operative temperatures. Or
         their codes, 0 and 1. ``'rule'`` needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
-    :param ventilation_control: How much the windows open, with the codes of :class:`accim.sim.accis.AddAccis`: 2 (the
-        default), the opening factor that depends on the difference between the indoor and outdoor temperatures (the
-        last three arguments); or 4, the automatic opening (:mod:`accim.sim.ems.auto_opening`): in every timestep, the
-        opening factor that holds the zone at its ventilation setpoint, calculated from the heat balance of its air (the
-        last three arguments are not used). 4 needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
+    :param ventilation_control: How much the windows open, with the codes of :class:`accim.sim.accis.AddAccis`: 4 (the
+        default), the automatic opening (:mod:`accim.sim.ems.auto_opening`): in every timestep, the opening factor that
+        holds the zone at its ventilation setpoint, calculated from the heat balance of its air; or 2, the opening
+        factor that depends on the difference between the indoor and outdoor temperatures (the last three arguments,
+        which 4 does not use: other values than their defaults give a warning with it). 2 needs ``mixed_mode=True`` (a
+        ``ValueError`` otherwise).
     :param ventilation_setpoint_offset: What is added to the middle of the heating and cooling setpoints (with their
         tolerances) for the ventilation setpoint, above which the windows open; on the scale of the index. Default is
         0: with setpoints of -0.5 and 0.5, the windows open above neutral.
     :param min_outdoor_temp: The outdoor air temperature (°C) at or below which the windows stay closed. The default,
         -50, is no limit.
     :param max_wind_speed: The wind speed (m/s) above which the windows stay closed. The default, 50, is no limit.
-    :param opening_factor_max_temp_diff: The difference between the temperatures of the zone and of the outdoor air
-        (K) from which the windows open by ``min_opening_factor``. Default is 6.
-    :param opening_factor_min_temp_diff: The difference (K) up to which the windows open fully. Default is 1.
-    :param min_opening_factor: The opening factor of the windows from ``opening_factor_max_temp_diff``, between 0 and
-        1 (1 opens them fully in every case; with 0 they are shut from that difference). Default is 0.25.
+    :param opening_factor_max_temp_diff: With ``ventilation_control=2``, the difference between the temperatures of the
+        zone and of the outdoor air (K) from which the windows open by ``min_opening_factor``. Default is 6.
+    :param opening_factor_min_temp_diff: With ``ventilation_control=2``, the difference (K) up to which the windows
+        open fully. Default is 1.
+    :param min_opening_factor: With ``ventilation_control=2``, the opening factor of the windows from
+        ``opening_factor_max_temp_diff``, between 0 and 1 (1 opens them fully in every case; with 0 they are shut from
+        that difference). Default is 0.25.
     :return: The modified BESOS IDF object with EMS controls added.
 
     The arguments had other names before accim 1.0.0 (outputs_freq, other_PMV_related_outputs, adap_coeff_cooling,
@@ -386,33 +390,37 @@ def apply_epmv_setpoints(
     :param mixed_mode: True for mixed mode (since accim 1.2.0, :mod:`accim.sim.pmv_mixed_mode`): the EMS opens and
         closes the windows of the occupied zones, and the thermostat of a zone has no setpoints (neither heating nor
         cooling) while its windows have an opening. The windows of an occupied zone open if its HVAC system neither
-        heated nor cooled in the previous timestep, its index is above its ventilation setpoint and below its cooling
-        setpoint, the outdoor air is cooler than the zone and warmer than ``min_outdoor_temp``, and the wind speed is
-        not above ``max_wind_speed``; on the design days they are closed. False (the default) for the models of
-        before: fully air-conditioned, with the windows under the control of the model. Each of the arguments below,
-        which are those of the mixed mode, is a value for all the zones or a dict {zone: value} whose missing zones
-        take the default of the argument.
+        heated nor cooled in the previous timestep, the zone needs an opening to be held at its ventilation setpoint
+        (with ``ventilation_control=2``, its index is above it), its index is below its cooling setpoint, the outdoor
+        air is cooler than the zone and warmer than ``min_outdoor_temp``, and the wind speed is not above
+        ``max_wind_speed``; on the design days they are closed. False (the default) for the models of before: fully
+        air-conditioned, with the windows under the control of the model. Each of the arguments below, which are those
+        of the mixed mode, is a value for all the zones or a dict {zone: value} whose missing zones take the default of
+        the argument.
     :param mixed_mode_control: What decides when the windows open, as in :class:`accim.sim.accis.AddAccis`:
         ``'default'`` (the default), the conditions above; or ``'rule'``, the rule of the ACCIS
         (:mod:`accim.sim.ems.window_rule`), which compares the temperatures of the zone and of the outdoor air in every
         timestep, also while the zone is cooled, with the setpoints of the index turned into operative temperatures. Or
         their codes, 0 and 1. ``'rule'`` needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
-    :param ventilation_control: How much the windows open, with the codes of :class:`accim.sim.accis.AddAccis`: 2 (the
-        default), the opening factor that depends on the difference between the indoor and outdoor temperatures (the
-        last three arguments); or 4, the automatic opening (:mod:`accim.sim.ems.auto_opening`): in every timestep, the
-        opening factor that holds the zone at its ventilation setpoint, calculated from the heat balance of its air (the
-        last three arguments are not used). 4 needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
+    :param ventilation_control: How much the windows open, with the codes of :class:`accim.sim.accis.AddAccis`: 4 (the
+        default), the automatic opening (:mod:`accim.sim.ems.auto_opening`): in every timestep, the opening factor that
+        holds the zone at its ventilation setpoint, calculated from the heat balance of its air; or 2, the opening
+        factor that depends on the difference between the indoor and outdoor temperatures (the last three arguments,
+        which 4 does not use: other values than their defaults give a warning with it). 2 needs ``mixed_mode=True`` (a
+        ``ValueError`` otherwise).
     :param ventilation_setpoint_offset: What is added to the middle of the heating and cooling setpoints (with their
         tolerances) for the ventilation setpoint, above which the windows open; on the scale of the index. Default is
         0: with setpoints of -0.5 and 0.5, the windows open above neutral.
     :param min_outdoor_temp: The outdoor air temperature (°C) at or below which the windows stay closed. The default,
         -50, is no limit.
     :param max_wind_speed: The wind speed (m/s) above which the windows stay closed. The default, 50, is no limit.
-    :param opening_factor_max_temp_diff: The difference between the temperatures of the zone and of the outdoor air
-        (K) from which the windows open by ``min_opening_factor``. Default is 6.
-    :param opening_factor_min_temp_diff: The difference (K) up to which the windows open fully. Default is 1.
-    :param min_opening_factor: The opening factor of the windows from ``opening_factor_max_temp_diff``, between 0 and
-        1 (1 opens them fully in every case; with 0 they are shut from that difference). Default is 0.25.
+    :param opening_factor_max_temp_diff: With ``ventilation_control=2``, the difference between the temperatures of the
+        zone and of the outdoor air (K) from which the windows open by ``min_opening_factor``. Default is 6.
+    :param opening_factor_min_temp_diff: With ``ventilation_control=2``, the difference (K) up to which the windows
+        open fully. Default is 1.
+    :param min_opening_factor: With ``ventilation_control=2``, the opening factor of the windows from
+        ``opening_factor_max_temp_diff``, between 0 and 1 (1 opens them fully in every case; with 0 they are shut from
+        that difference). Default is 0.25.
     :return: The modified IDF object.
     :raises ValueError: If an expectancy factor is not between 0.5 and 1.
     """
@@ -518,33 +526,37 @@ def apply_pmv_setpoints(
     :param mixed_mode: True for mixed mode (since accim 1.2.0, :mod:`accim.sim.pmv_mixed_mode`): the EMS opens and
         closes the windows of the occupied zones, and the thermostat of a zone has no setpoints (neither heating nor
         cooling) while its windows have an opening. The windows of an occupied zone open if its HVAC system neither
-        heated nor cooled in the previous timestep, its index is above its ventilation setpoint and below its cooling
-        setpoint, the outdoor air is cooler than the zone and warmer than ``min_outdoor_temp``, and the wind speed is
-        not above ``max_wind_speed``; on the design days they are closed. False (the default) for the models of
-        before: fully air-conditioned, with the windows under the control of the model. Each of the arguments below,
-        which are those of the mixed mode, is a value for all the zones or a dict {zone: value} whose missing zones
-        take the default of the argument.
+        heated nor cooled in the previous timestep, the zone needs an opening to be held at its ventilation setpoint
+        (with ``ventilation_control=2``, its index is above it), its index is below its cooling setpoint, the outdoor
+        air is cooler than the zone and warmer than ``min_outdoor_temp``, and the wind speed is not above
+        ``max_wind_speed``; on the design days they are closed. False (the default) for the models of before: fully
+        air-conditioned, with the windows under the control of the model. Each of the arguments below, which are those
+        of the mixed mode, is a value for all the zones or a dict {zone: value} whose missing zones take the default of
+        the argument.
     :param mixed_mode_control: What decides when the windows open, as in :class:`accim.sim.accis.AddAccis`:
         ``'default'`` (the default), the conditions above; or ``'rule'``, the rule of the ACCIS
         (:mod:`accim.sim.ems.window_rule`), which compares the temperatures of the zone and of the outdoor air in every
         timestep, also while the zone is cooled, with the setpoints of the index turned into operative temperatures. Or
         their codes, 0 and 1. ``'rule'`` needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
-    :param ventilation_control: How much the windows open, with the codes of :class:`accim.sim.accis.AddAccis`: 2 (the
-        default), the opening factor that depends on the difference between the indoor and outdoor temperatures (the
-        last three arguments); or 4, the automatic opening (:mod:`accim.sim.ems.auto_opening`): in every timestep, the
-        opening factor that holds the zone at its ventilation setpoint, calculated from the heat balance of its air (the
-        last three arguments are not used). 4 needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
+    :param ventilation_control: How much the windows open, with the codes of :class:`accim.sim.accis.AddAccis`: 4 (the
+        default), the automatic opening (:mod:`accim.sim.ems.auto_opening`): in every timestep, the opening factor that
+        holds the zone at its ventilation setpoint, calculated from the heat balance of its air; or 2, the opening
+        factor that depends on the difference between the indoor and outdoor temperatures (the last three arguments,
+        which 4 does not use: other values than their defaults give a warning with it). 2 needs ``mixed_mode=True`` (a
+        ``ValueError`` otherwise).
     :param ventilation_setpoint_offset: What is added to the middle of the heating and cooling setpoints (with their
         tolerances) for the ventilation setpoint, above which the windows open; on the scale of the index. Default is
         0: with setpoints of -0.5 and 0.5, the windows open above neutral.
     :param min_outdoor_temp: The outdoor air temperature (°C) at or below which the windows stay closed. The default,
         -50, is no limit.
     :param max_wind_speed: The wind speed (m/s) above which the windows stay closed. The default, 50, is no limit.
-    :param opening_factor_max_temp_diff: The difference between the temperatures of the zone and of the outdoor air
-        (K) from which the windows open by ``min_opening_factor``. Default is 6.
-    :param opening_factor_min_temp_diff: The difference (K) up to which the windows open fully. Default is 1.
-    :param min_opening_factor: The opening factor of the windows from ``opening_factor_max_temp_diff``, between 0 and
-        1 (1 opens them fully in every case; with 0 they are shut from that difference). Default is 0.25.
+    :param opening_factor_max_temp_diff: With ``ventilation_control=2``, the difference between the temperatures of the
+        zone and of the outdoor air (K) from which the windows open by ``min_opening_factor``. Default is 6.
+    :param opening_factor_min_temp_diff: With ``ventilation_control=2``, the difference (K) up to which the windows
+        open fully. Default is 1.
+    :param min_opening_factor: With ``ventilation_control=2``, the opening factor of the windows from
+        ``opening_factor_max_temp_diff``, between 0 and 1 (1 opens them fully in every case; with 0 they are shut from
+        that difference). Default is 0.25.
     :return: The modified IDF object.
     """
     return apply_pmv_index_setpoints(

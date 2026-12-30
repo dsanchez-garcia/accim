@@ -913,7 +913,8 @@ def test_the_model_of_the_pmv(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         apmv.set_pmv_input_parameters(idf, clothing_insulation=0.6, activity_level=120, air_velocity=0.1, verbose=False)
-        apmv.apply_apmv_setpoints(idf, output_frequencies=['timestep'], mixed_mode=True, verbose=False)
+        apmv.apply_apmv_setpoints(idf, output_frequencies=['timestep'], mixed_mode=True, ventilation_control=2,
+                                  verbose=False)
     for mode in ('default', 'rule', 'default'):
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
@@ -998,7 +999,8 @@ def test_the_equipment_that_comes_after_the_setpoints_of_the_pmv(tmp_path):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         apmv.set_pmv_input_parameters(idf, clothing_insulation=0.6, activity_level=120, air_velocity=0.1, verbose=False)
-        apmv.apply_apmv_setpoints(idf, output_frequencies=['timestep'], mixed_mode=True, verbose=False)
+        apmv.apply_apmv_setpoints(idf, output_frequencies=['timestep'], mixed_mode=True, ventilation_control=2,
+                                  verbose=False)
     assert [str(warning.message) for warning in caught if 'have no HVAC systems' in str(warning.message)
             and KEYS[1] in str(warning.message) and KEYS[0] not in str(warning.message)]
     for rule in (False, True):

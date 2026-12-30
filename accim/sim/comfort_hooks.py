@@ -145,6 +145,7 @@ import warnings
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from accim.constants import PMV_BODY_SURFACE_AREA, PMV_INPUT_RANGES, PMV_MET_RANGE
+from accim.sim.ems.design_day_mean import SIZING_DONE, VARIABLE as DESIGN_DAY_MEAN
 from accim.sim.ems.hook_setpoints import HUMIDITY_PREFIX
 from accim.sim.ems.own_names import check_own_ems_names
 
@@ -560,9 +561,10 @@ class AthbSetpointHook:
 
     It runs at the beginning of each timestep before the EMS programs (``before_programs`` of
     :func:`accim.sim.energyplus_api.run_simulation`; :func:`accim.run.run_ep` passes it so, since
-    :attr:`runs_before_programs` is True): for each zone, it reads the running mean outdoor temperature (``RMOT``) and
-    the mean air temperature, mean radiant temperature and relative humidity of the zone (the sensors
-    ``ATHB_MAT_<zone>``, ``ATHB_MRT_<zone>`` and ``ATHB_RH_<zone>``), finds by bisection the operative temperatures
+    :attr:`runs_before_programs` is True): for each zone, it reads the running mean outdoor temperature (``RMOT``;
+    while EnergyPlus sizes the systems, that of :mod:`accim.sim.ems.design_day_mean`) and the mean air temperature, mean
+    radiant temperature and relative humidity of the zone (the sensors ``ATHB_MAT_<zone>``, ``ATHB_MRT_<zone>`` and
+    ``ATHB_RH_<zone>``), finds by bisection the operative temperatures
     whose ATHB_PMV is ``athb_heating_setpoint`` and ``athb_cooling_setpoint`` (the ATHB_PMV grows with the operative
     temperature), within ``temperature_range`` and to ``tolerance_k``, gives them to the ACCIS as the limits of the
     comfort band (the variables of :mod:`accim.sim.ems.hook_setpoints`: the program ``ApplyHookSetpoints_<zone>``, run
@@ -795,6 +797,10 @@ class AthbSetpointHook:
             return
         _check_before_programs(self, controller)
         t_running_mean = controller.get('RMOT')
+        if controller.get(SIZING_DONE) is None:
+            # While EnergyPlus sizes the systems, its running mean is 0: that of the EMS, which calculates it in each
+            # timestep after the hook, the mean of the design day or 0 (accim.sim.ems.design_day_mean)
+            t_running_mean = controller.get(DESIGN_DAY_MEAN) or t_running_mean
         for zone in self.zones:
             air, radiant, humidity = (controller.get(f'{prefix}_{zone}') for prefix in _SENSORS)
             known = None not in (t_running_mean, air, radiant, humidity)

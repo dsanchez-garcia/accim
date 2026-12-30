@@ -27,8 +27,8 @@ velocity (0.137 m/s) schedules of the People object, in each timestep:
 The differences measured on 2026-11-10 and 2026-11-12 are in ``notes/decisions.md`` (E-F1): they were those of the
 VRF systems of the sample model about 100 times too big, which EnergyPlus sized with its windows open on its winter
 design day (their venting setpoint is 0 °C on that day) and whose fans kept the zones warm in winter. The tests
-reproduce those measured again on 2026-11-19, with the windows closed on the design days, so they fail if EnergyPlus,
-pythermalcomfort or the model change them.
+reproduce those measured again on 2026-12-29, with the windows closed on the design days and the HVAC systems sized with
+the outdoor mean of the design day, so they fail if EnergyPlus, pythermalcomfort or the model change them.
 """
 import importlib
 import os
@@ -68,45 +68,47 @@ ACTIVITIES = (SAMPLE_ACTIVITY, 115.0, 126.0)
 BODY_SURFACE_AREAS = {'accim': 1.8, 'pierce': 1.8258}
 #: The hourly differences (SET of pythermalcomfort minus SET of EnergyPlus, K): the mean, the mean of the absolute
 #: values and the maximum absolute value, of all the hours of the year, by activity level (W/person), zone, body surface
-#: area of the metabolic rate and posture, measured again on 2026-11-19 with the windows of the sample model closed on
-#: its design days (:mod:`accim.sim.ems.design_days`). Those of 2026-11-10 (110.7 W/person with 1.8 m², task E-F1) and
-#: 2026-11-12 (``notes/decisions.md``), with its VRF systems about 100 times too big (sized with its windows open on its
-#: winter design day, their fans kept the zones warm in winter), were (-0.0454, 0.0565, 0.1805) for the first one, and
-#: means of -0.3248 and -0.9431 K for those of 115 and 126 W/person
+#: area of the metabolic rate and posture, measured again on 2026-12-29 with the HVAC systems sized with the outdoor
+#: mean of the design day (:mod:`accim.sim.ems.design_day_mean`). Those of 2026-11-19, sized with an outdoor mean of
+#: 0 °C and with the windows of the sample model closed on its design days (:mod:`accim.sim.ems.design_days`), were the
+#: same within 0.001 K in the means and 0.02 K in the maximum values. Those of 2026-11-10 (110.7 W/person with 1.8 m²,
+#: task E-F1) and 2026-11-12 (``notes/decisions.md``), with its VRF systems about 100 times too big (sized with its
+#: windows open on its winter design day, their fans kept the zones warm in winter), were (-0.0454, 0.0565, 0.1805) for
+#: the first one, and means of -0.3248 and -0.9431 K for those of 115 and 126 W/person
 MEASURED = {
-    (110.7, 'Block1:Zone1', 'accim', 'standing'): (-0.0315, 0.0533, 0.1705),
-    (110.7, 'Block1:Zone1', 'accim', 'sitting'): (-0.0947, 0.1020, 0.3079),
-    (110.7, 'Block1:Zone1', 'pierce', 'standing'): (-0.0506, 0.0508, 0.1251),
-    (110.7, 'Block1:Zone1', 'pierce', 'sitting'): (-0.1126, 0.1126, 0.2612),
-    (110.7, 'Block1:Zone2', 'accim', 'standing'): (-0.0315, 0.0528, 0.1853),
-    (110.7, 'Block1:Zone2', 'accim', 'sitting'): (-0.0945, 0.1013, 0.3306),
-    (110.7, 'Block1:Zone2', 'pierce', 'standing'): (-0.0506, 0.0508, 0.1382),
-    (110.7, 'Block1:Zone2', 'pierce', 'sitting'): (-0.1124, 0.1124, 0.2799),
-    (115.0, 'Block1:Zone1', 'accim', 'standing'): (-0.3116, 0.3116, 0.5882),
-    (115.0, 'Block1:Zone1', 'accim', 'sitting'): (-0.3774, 0.3774, 0.7098),
-    (115.0, 'Block1:Zone1', 'pierce', 'standing'): (-0.3242, 0.3242, 0.5327),
-    (115.0, 'Block1:Zone1', 'pierce', 'sitting'): (-0.3890, 0.3890, 0.6524),
-    (115.0, 'Block1:Zone2', 'accim', 'standing'): (-0.3115, 0.3115, 0.6244),
-    (115.0, 'Block1:Zone2', 'accim', 'sitting'): (-0.3772, 0.3772, 0.7605),
-    (115.0, 'Block1:Zone2', 'pierce', 'standing'): (-0.3242, 0.3242, 0.5600),
-    (115.0, 'Block1:Zone2', 'pierce', 'sitting'): (-0.3889, 0.3889, 0.6962),
-    (126.0, 'Block1:Zone1', 'accim', 'standing'): (-0.9368, 0.9368, 1.4792),
-    (126.0, 'Block1:Zone1', 'accim', 'sitting'): (-1.0083, 1.0083, 1.5972),
-    (126.0, 'Block1:Zone1', 'pierce', 'standing'): (-0.9651, 0.9651, 1.4599),
-    (126.0, 'Block1:Zone1', 'pierce', 'sitting'): (-1.0357, 1.0357, 1.5779),
-    (126.0, 'Block1:Zone2', 'accim', 'standing'): (-0.9366, 0.9366, 1.5317),
-    (126.0, 'Block1:Zone2', 'accim', 'sitting'): (-1.0079, 1.0079, 1.6664),
-    (126.0, 'Block1:Zone2', 'pierce', 'standing'): (-0.9649, 0.9649, 1.5034),
-    (126.0, 'Block1:Zone2', 'pierce', 'sitting'): (-1.0354, 1.0354, 1.6382),
+    (110.7, 'Block1:Zone1', 'accim', 'standing'): (-0.0308, 0.0532, 0.1702),
+    (110.7, 'Block1:Zone1', 'accim', 'sitting'): (-0.0937, 0.1013, 0.3075),
+    (110.7, 'Block1:Zone1', 'pierce', 'standing'): (-0.0503, 0.0504, 0.1248),
+    (110.7, 'Block1:Zone1', 'pierce', 'sitting'): (-0.1118, 0.1119, 0.2609),
+    (110.7, 'Block1:Zone2', 'accim', 'standing'): (-0.0310, 0.0527, 0.1846),
+    (110.7, 'Block1:Zone2', 'accim', 'sitting'): (-0.0938, 0.1009, 0.3296),
+    (110.7, 'Block1:Zone2', 'pierce', 'standing'): (-0.0504, 0.0505, 0.1379),
+    (110.7, 'Block1:Zone2', 'pierce', 'sitting'): (-0.1119, 0.1120, 0.2792),
+    (115.0, 'Block1:Zone1', 'accim', 'standing'): (-0.3110, 0.3110, 0.5883),
+    (115.0, 'Block1:Zone1', 'accim', 'sitting'): (-0.3764, 0.3764, 0.7100),
+    (115.0, 'Block1:Zone1', 'pierce', 'standing'): (-0.3239, 0.3239, 0.5313),
+    (115.0, 'Block1:Zone1', 'pierce', 'sitting'): (-0.3884, 0.3884, 0.6527),
+    (115.0, 'Block1:Zone2', 'accim', 'standing'): (-0.3110, 0.3110, 0.6209),
+    (115.0, 'Block1:Zone2', 'accim', 'sitting'): (-0.3764, 0.3764, 0.7579),
+    (115.0, 'Block1:Zone2', 'pierce', 'standing'): (-0.3240, 0.3240, 0.5564),
+    (115.0, 'Block1:Zone2', 'pierce', 'sitting'): (-0.3884, 0.3884, 0.6935),
+    (126.0, 'Block1:Zone1', 'accim', 'standing'): (-0.9368, 0.9368, 1.4600),
+    (126.0, 'Block1:Zone1', 'accim', 'sitting'): (-1.0079, 1.0079, 1.5800),
+    (126.0, 'Block1:Zone1', 'pierce', 'standing'): (-0.9654, 0.9654, 1.4395),
+    (126.0, 'Block1:Zone1', 'pierce', 'sitting'): (-1.0357, 1.0357, 1.5595),
+    (126.0, 'Block1:Zone2', 'accim', 'standing'): (-0.9370, 0.9370, 1.5134),
+    (126.0, 'Block1:Zone2', 'accim', 'sitting'): (-1.0082, 1.0082, 1.6496),
+    (126.0, 'Block1:Zone2', 'pierce', 'standing'): (-0.9655, 0.9655, 1.4845),
+    (126.0, 'Block1:Zone2', 'pierce', 'sitting'): (-1.0358, 1.0358, 1.6203),
 }
 #: The same differences (the metabolic rate of the Pierce model, standing) without the term of the activity in the
 #: convective coefficient of the real environment of the two-node model of pythermalcomfort, by activity level and zone
-#: (measured again on 2026-11-19, as :data:`MEASURED`; the means were -0.0583, -0.0561 and -0.0514 K in Block1:Zone1
-#: until then)
+#: (measured again on 2026-12-29, as :data:`MEASURED`; the means were -0.0583, -0.0561 and -0.0514 K in Block1:Zone1
+#: until 2026-11-19)
 MEASURED_WITHOUT_THE_ACTIVITY_TERM = {
-    (110.7, 'Block1:Zone1'): (-0.0506, 0.0508, 0.1251), (110.7, 'Block1:Zone2'): (-0.0506, 0.0508, 0.1382),
-    (115.0, 'Block1:Zone1'): (-0.0481, 0.0485, 0.1222), (115.0, 'Block1:Zone2'): (-0.0482, 0.0485, 0.1351),
-    (126.0, 'Block1:Zone1'): (-0.0431, 0.0440, 0.1153), (126.0, 'Block1:Zone2'): (-0.0431, 0.0440, 0.1278),
+    (110.7, 'Block1:Zone1'): (-0.0503, 0.0504, 0.1248), (110.7, 'Block1:Zone2'): (-0.0504, 0.0505, 0.1379),
+    (115.0, 'Block1:Zone1'): (-0.0476, 0.0480, 0.1218), (115.0, 'Block1:Zone2'): (-0.0478, 0.0482, 0.1348),
+    (126.0, 'Block1:Zone1'): (-0.0426, 0.0436, 0.1148), (126.0, 'Block1:Zone2'): (-0.0428, 0.0438, 0.1274),
 }
 #: The condition of the term of the activity of the convective coefficients of pythermalcomfort 4.8.1
 #: (``two_nodes_gagge.py``): the first one is that of the real environment, the second one that of the standard one
@@ -307,8 +309,8 @@ def test_the_difference_grows_with_the_activity_level():
     # met, pythermalcomfort is 0.31 to 0.32 K and 0.94 to 0.97 K lower on average (finding A2 of the self-audit of
     # 2026-11-11). The ranges, 0.02, 0.02 and 0.03 K wide, are those of each body surface area of the metabolic rate
     # since the measurement of 2026-11-19 (see MEASURED), in which the conversion of the activity level changes the mean
-    # difference by up to 0.028 K: no range of those widths with limits on the 0.01 K grid of these ranges holds both
-    # (-0.031 and -0.051 K at 110.7 W/person, -0.937 and -0.965 K at 126 W/person). Until then, one range of each
+    # difference by up to 0.029 K: no range of those widths with limits on the 0.01 K grid of these ranges holds both
+    # (-0.031 and -0.050 K at 110.7 W/person, -0.937 and -0.965 K at 126 W/person). Until then, one range of each
     # activity level held both: those of the metabolic rate of the Pierce model, which still hold them
     ranges = {'accim': ((-0.04, -0.02), (-0.32, -0.30), (-0.95, -0.92)),
               'pierce': ((-0.06, -0.04), (-0.34, -0.32), (-0.97, -0.94))}
@@ -318,8 +320,8 @@ def test_the_difference_grows_with_the_activity_level():
             for mean, (low, high) in zip(means, ranges[label]):
                 assert low < mean < high
         # The body surface area of the conversion of the activity level (1.8 m² in accim, 1.8258 m² in the Pierce model
-        # of EnergyPlus: finding A1) changes the mean difference by 0.01 to 0.03 K (0.012 to 0.028 K, measured again on
-        # 2026-11-19; 0.006 to 0.023 K, from 0 to 0.025 K, until then)
+        # of EnergyPlus: finding A1) changes the mean difference by 0.01 to 0.03 K (0.012 to 0.029 K, measured again on
+        # 2026-12-29; 0.006 to 0.023 K, from 0 to 0.025 K, until 2026-11-19)
         for activity in ACTIVITIES:
             for position in ('standing', 'sitting'):
                 accim, pierce = (MEASURED[(activity, zone, label, position)][0] for label in BODY_SURFACE_AREAS)
@@ -347,10 +349,10 @@ def _two_nodes_without_the_activity_term():
 
 def test_the_term_of_the_activity_of_the_convective_coefficient_is_the_difference(simulations, capsys):
     # Finding A2 of the self-audit of 2026-11-11: with the same inputs (the metabolic rate of the Pierce model,
-    # standing), the SET of pythermalcomfort without that term in the real environment is 0.043 to 0.051 K below that
+    # standing), the SET of pythermalcomfort without that term in the real environment is 0.043 to 0.050 K below that
     # of EnergyPlus at the three activity levels, within a range of 0.01 K, instead of 0.05, 0.32 and 0.97 K (measured
-    # again on 2026-11-19, see MEASURED; 0.051 to 0.058 K, from -0.06 to -0.05 K, instead of 0.06, 0.33 and 0.97 K,
-    # until then)
+    # again on 2026-12-29, see MEASURED; 0.051 to 0.058 K, from -0.06 to -0.05 K, instead of 0.06, 0.33 and 0.97 K,
+    # until 2026-11-19)
     two_nodes = _two_nodes_without_the_activity_term()
     means = {}
     for activity in ACTIVITIES:

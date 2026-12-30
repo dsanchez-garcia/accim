@@ -2,7 +2,9 @@
 on 2026-12-24): its arguments; the lines of the program of a zone in the Erl interpreter of accim, step by step, with
 the coils of the VRF systems of accim and with the load to the setpoints, with ``mixed_mode_control`` 'default' and
 'rule' (since 2026-12-28); the models that the functions of the setpoints write; and, with EnergyPlus, that no timestep
-has a window open and a coil with load, with both backends."""
+has a window open and a coil with load, with both backends. Their windows have the opening factor by the difference
+between the temperatures (``ventilation_control=2``); the automatic opening, the default since 2026-12-29, is that of
+``test_pmv_auto_opening.py``."""
 import itertools
 import shutil
 import subprocess
@@ -19,6 +21,8 @@ from ._mixed_mode import erl_of
 from .test_pmv_index import SAMPLE_EPW, SAMPLE_IDF, ZONES, _energyplus_with_api, _erl, _model, _programs
 
 STEP = 1 / 6
+#: The mixed mode of the models: its default is the automatic opening
+BY_TEMPERATURES = dict(mixed_mode=True, ventilation_control=2)
 WINDOWS = ['VentOpenFact_W1', 'VentOpenFact_W2']
 #: The setpoints of the index of the zone of the programs (with their tolerances), as apply_<index>_<zone> sets them,
 #: and the PMV setpoints that it gives to the thermostat
@@ -33,13 +37,13 @@ def _opened(factor=1.0):
     return (factor, factor, -100.0, 100.0, -100.0, 100.0, STEP)
 
 
-def _zone(load=False, rule=False, index='aPMV', cooling=True, automatic=False, step=STEP):
+def _zone(load=False, rule=False, index='aPMV', cooling=True, automatic=False, step=STEP, older_air=False):
     """The interpreter of the program of a zone 'Z' with two windows and, with the rule or the automatic opening (in a
-    zone of 100 m³), with the state that init_mixed_mode gives to it."""
+    zone of 100 m³), with the state that init_mixed_mode gives to it. ``older_air``: that of EnergyPlus before 9.6."""
     from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
 
     programs = {'Zone': mm.program_lines(index, 'Z', WINDOWS, load=load, rule=rule, cooling=cooling,
-                                         automatic=automatic)}
+                                         automatic=automatic, older_air=older_air)}
     if rule or automatic:
         programs[mm.INIT_PROGRAM] = mm.init_program_lines(['Z'], ['Z'] if automatic else [])
     names = set().union(*variables_in_programs(programs).values())
@@ -58,7 +62,7 @@ def _timestep(erl, index, operative=25.0, outdoor=20.0, cooling=0.0, heating=0.0
               design_day=0.0, mode=1.0, low=LOW, high=HIGH, offset=0.0, minimum_outdoor=-50.0, maximum_wind=50.0,
               widest=6.0, narrowest=1.0, minimum_factor=0.25, step=STEP, air=None, radiant=None,
               thermostat=(20.0, 26.4), name='aPMV', coefficient=0.293, gains=0.0,
-              surfaces=0.0, zones=0.0, out=0.0, system=(0.0, 0.0)):
+              surfaces=0.0, zones=0.0, out=0.0, system=(0.0, 0.0), people=None):
     """Run the program of the zone for a timestep, after apply_<index>_<zone> gave the thermostat its PMV setpoints.
     The cooling and the heating are those of the coils of the VRF system, and the load to the setpoints of the
     thermostat of another HVAC system. The air of the zone and its surfaces are 1 K cooler and 1 K warmer than its
@@ -67,8 +71,11 @@ def _timestep(erl, index, operative=25.0, outdoor=20.0, cooling=0.0, heating=0.0
     for each kelvin of the operative temperature with the default ones. ``gains``, ``surfaces``, ``zones``, ``out`` and
     ``system``, for the automatic opening, are the heat (W) that the air got in the previous timestep from the people
     and the equipment, the surfaces, the other zones, the outdoor air and the HVAC system (with its air, and by
-    convection)."""
+    convection). ``people``, for EnergyPlus before 9.6, are the air and radiant temperatures of the People object, with
+    which its PMV was calculated (those of the zone, if it does not say them)."""
     air = operative - 1 if air is None else air
+    radiant = operative + 1 if radiant is None else radiant
+    of_people = people or (air, radiant)
     values = {
         'CoolCoil_Z': cooling, 'HeatCoil_Z': heating, 'LoadToSetpoint_Z': heating - cooling, 'OpT_Z': operative,
         'OutT_Z': outdoor, 'WindSpeed_Z': wind, 'People_Occupant_Count_Z': occupants, 'DesignDay': design_day,
@@ -76,7 +83,8 @@ def _timestep(erl, index, operative=25.0, outdoor=20.0, cooling=0.0, heating=0.0
         'vent_sp_offset_Z': offset, 'min_outdoor_temp_Z': minimum_outdoor, 'max_wind_speed_Z': maximum_wind,
         'vof_max_temp_diff_Z': widest, 'vof_min_temp_diff_Z': narrowest, 'vof_min_Z': minimum_factor,
         'adap_coeff_Z': coefficient, 'ZoneTimeStep': step, 'AirT_Z': air, 'AirEnd_Z': air,
-        'RadT_Z': operative + 1 if radiant is None else radiant, 'ThermostatHeating_Z': thermostat[0],
+        'RadT_Z': radiant, 'PmvOpT_Z': sum(of_people) / 2, 'PmvRadT_Z': of_people[1],
+        'ThermostatHeating_Z': thermostat[0],
         'ThermostatCooling_Z': thermostat[1], 'HeatGains_Z': gains, 'HeatSurf_Z': surfaces, 'HeatZones_Z': zones,
         'HeatOut_Z': out, 'HeatSysAir_Z': system[0], 'HeatSysConv_Z': system[1],
         'PMV_H_SP_act_Z': PMV_LOW, 'PMV_C_SP_act_Z': PMV_HIGH, 'Air_H_SP_act_Z': 7.0, 'Air_C_SP_act_Z': 7.0,
@@ -93,10 +101,10 @@ def test_the_arguments_of_the_mixed_mode():
     assert mm.ARGUMENTS == ('mixed_mode_control', 'ventilation_control', 'ventilation_setpoint_offset',
                             'min_outdoor_temp', 'max_wind_speed', 'opening_factor_max_temp_diff',
                             'opening_factor_min_temp_diff', 'min_opening_factor')
-    # That of accim 'default', as AddAccis, with no limit of the outdoor temperature nor of the wind speed, and the
-    # opening factor of its ventilation control 2
+    # That of accim 'default', as AddAccis, with the automatic opening (since 2026-12-29), with no limit of the outdoor
+    # temperature nor of the wind speed, and the opening factor of the ventilation control 2 of AddAccis
     assert mm.DEFAULTS == dict(
-        mixed_mode_control='default', ventilation_control=2, ventilation_setpoint_offset=0, min_outdoor_temp=-50,
+        mixed_mode_control='default', ventilation_control=4, ventilation_setpoint_offset=0, min_outdoor_temp=-50,
         max_wind_speed=50, opening_factor_max_temp_diff=6, opening_factor_min_temp_diff=1, min_opening_factor=0.25)
     assert [item.variable for item in mm.INPUTS] == [
         'mixed_mode', 'mixed_mode_control', 'ventilation_control', 'vent_sp_offset', 'min_outdoor_temp',
@@ -158,10 +166,12 @@ def test_the_arguments_of_a_call():
     assert (by_zone['A']['min_outdoor_temp'], by_zone['B']['min_outdoor_temp']) == (12, -50)
     assert (by_zone['A']['mixed_mode_control'], by_zone['B']['mixed_mode_control']) == ('default', 'rule')
     assert mm._input_lines('A', by_zone['A']) == [
-        'set mixed_mode_A = 1', 'set vent_sp_offset_A = 0', 'set min_outdoor_temp_A = 12', 'set max_wind_speed_A = 50',
-        'set vof_max_temp_diff_A = 6', 'set vof_min_temp_diff_A = 1', 'set vof_min_A = 0.25']
-    assert mm._input_lines('B', dict(by_zone['B'], mixed_mode=0))[:3] == [
-        'set mixed_mode_B = 0', 'set mixed_mode_control_B = 1', 'set vent_sp_offset_B = 0']
+        'set mixed_mode_A = 1', 'set ventilation_control_A = 4', 'set vent_sp_offset_A = 0',
+        'set min_outdoor_temp_A = 12', 'set max_wind_speed_A = 50', 'set vof_max_temp_diff_A = 6',
+        'set vof_min_temp_diff_A = 1', 'set vof_min_A = 0.25']
+    assert mm._input_lines('B', dict(by_zone['B'], mixed_mode=0))[:4] == [
+        'set mixed_mode_B = 0', 'set mixed_mode_control_B = 1', 'set ventilation_control_B = 4',
+        'set vent_sp_offset_B = 0']
 
 
 @pytest.mark.parametrize('load, rule', list(itertools.product([False, True], repeat=2)))
@@ -500,7 +510,7 @@ def test_the_models_without_mixed_mode_are_those_of_before(tmp_path):
                                          ('apply_pmv_setpoints', 'PMV')])
 def test_the_model_in_mixed_mode(tmp_path, apply, name):
     plain = _mixed_mode_model(tmp_path / 'a', apply)
-    building = _mixed_mode_model(tmp_path / 'b', apply, mixed_mode=True)
+    building = _mixed_mode_model(tmp_path / 'b', apply, **BY_TEMPERATURES)
     assert mm.has_mixed_mode(building) and sorted(mm.mixed_mode_zones(building)) == sorted(ZONES)
     programs, plain_programs = _programs(building), _programs(plain)
     for zone in ZONES:
@@ -508,7 +518,7 @@ def test_the_model_in_mixed_mode(tmp_path, apply, name):
         inputs = programs[f'set_zone_input_data_{zone}']
         assert inputs[:len(plain_programs[f'set_zone_input_data_{zone}'])] == plain_programs[
             f'set_zone_input_data_{zone}']
-        assert inputs[-7:] == mm._input_lines(zone, dict(mm.DEFAULTS, mixed_mode=1))
+        assert inputs[-8:] == mm._input_lines(zone, dict(mm.DEFAULTS, mixed_mode=1, ventilation_control=2))
         program = programs[f'apply_mixed_mode_{zone}']
         windows = [line.split()[1] for line in program if line.startswith('set VentOpenFact_')]
         assert len(windows) == 3 and all(zone in window for window in windows)
@@ -573,10 +583,9 @@ def test_the_model_in_mixed_mode(tmp_path, apply, name):
 
 
 def test_the_programs_of_the_model_run_in_the_interpreter(tmp_path):
-    building = _mixed_mode_model(tmp_path, mixed_mode=True, mixed_mode_control={'Block1:Zone1': 'rule'})
+    building = _mixed_mode_model(tmp_path, **BY_TEMPERATURES, mixed_mode_control={'Block1:Zone1': 'rule'})
     assert mm.mixed_mode_zones(building)['Block1_Zone1']['mixed_mode_control'] == 1
-    # (that of the automatic opening is only in the zones with it: test_pmv_auto_opening.py)
-    inputs = {item.argument for item in mm.INPUTS} - {'ventilation_control'}
+    inputs = {item.argument for item in mm.INPUTS}
     assert set(mm.mixed_mode_zones(building)['Block1_Zone1']) == inputs
     assert set(mm.mixed_mode_zones(building)['Block1_Zone2']) == inputs - {'mixed_mode_control'}
     programs = _programs(building)
@@ -645,16 +654,17 @@ def test_the_model_can_get_the_mixed_mode_afterwards_and_again(tmp_path):
     building = _mixed_mode_model(tmp_path)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        assert sorted(mm.add_mixed_mode(building, min_outdoor_temp=12, verbose=False)) == sorted(ZONES)
-    direct = _mixed_mode_model(tmp_path / 'direct', mixed_mode=True, min_outdoor_temp=12)
+        assert sorted(mm.add_mixed_mode(building, ventilation_control=2, min_outdoor_temp=12,
+                                        verbose=False)) == sorted(ZONES)
+    direct = _mixed_mode_model(tmp_path / 'direct', **BY_TEMPERATURES, min_outdoor_temp=12)
     assert _objects(building) == _objects(direct)
     # Again, with other arguments: only its inputs change, without a warning
     before = _objects(building)
     with warnings.catch_warnings():
         warnings.simplefilter('error')
-        mm.add_mixed_mode(building, min_outdoor_temp=12, verbose=False)
+        mm.add_mixed_mode(building, ventilation_control=2, min_outdoor_temp=12, verbose=False)
         assert _objects(building) == before
-        mm.add_mixed_mode(building, max_wind_speed={'Block1:Zone2': 8}, verbose=False)
+        mm.add_mixed_mode(building, ventilation_control=2, max_wind_speed={'Block1:Zone2': 8}, verbose=False)
     zones = mm.mixed_mode_zones(building)
     assert (zones['Block1_Zone1']['max_wind_speed'], zones['Block1_Zone2']['max_wind_speed']) == (50, 8)
     assert zones['Block1_Zone1']['min_outdoor_temp'] == -50
@@ -685,9 +695,9 @@ def test_the_model_can_get_the_mixed_mode_afterwards_and_again(tmp_path):
     # ... and with mixed_mode=True, its inputs are those of that call: the model of the mixed mode given so at first
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        apmv.apply_apmv_setpoints(building, output_frequencies=['timestep'], mixed_mode=True, max_wind_speed=9,
+        apmv.apply_apmv_setpoints(building, output_frequencies=['timestep'], **BY_TEMPERATURES, max_wind_speed=9,
                                   verbose=False)
-    direct = _mixed_mode_model(tmp_path / 'again', mixed_mode=True, max_wind_speed=9)
+    direct = _mixed_mode_model(tmp_path / 'again', **BY_TEMPERATURES, max_wind_speed=9)
     assert {key: sorted(objects) for key, objects in _objects(building).items()} == {
         key: sorted(objects) for key, objects in _objects(direct).items()}
 
@@ -734,7 +744,7 @@ def test_a_second_call_requests_the_outputs_of_the_rule_at_timestep_frequency_on
     # the second call: until 2026-12-29 they requested them at the other frequencies too, whose averages say nothing
     from accim.sim import apmv
 
-    rule = dict(mixed_mode=True, mixed_mode_control='rule')
+    rule = dict(BY_TEMPERATURES, mixed_mode_control='rule')
     building = _mixed_mode_model(tmp_path, **rule)
 
     def requested(frequency):
@@ -759,32 +769,32 @@ def _sorted_objects(building):
 def test_what_a_zone_no_longer_has_goes_with_it(tmp_path):
     # The mixed mode given again with 'default' to zones that had the rule: the model is that of the mixed mode without
     # it (no output of its decision, which no program would set; no sensor of its own, no variable of its state)
-    plain = _mixed_mode_model(tmp_path / 'plain', mixed_mode=True, min_outdoor_temp=12)
-    building = _mixed_mode_model(tmp_path / 'a', mixed_mode=True, min_outdoor_temp=12, mixed_mode_control='rule')
+    plain = _mixed_mode_model(tmp_path / 'plain', **BY_TEMPERATURES, min_outdoor_temp=12)
+    building = _mixed_mode_model(tmp_path / 'a', **BY_TEMPERATURES, min_outdoor_temp=12, mixed_mode_control='rule')
     assert [o for o in building.idfobjects['Output:Variable'] if o.Variable_Name.startswith('Window Decision_')]
     assert 'RadT_Block1_Zone1' in _names(building, 'EnergyManagementSystem:Sensor')
-    mm.add_mixed_mode(building, min_outdoor_temp=12, verbose=False)
+    mm.add_mixed_mode(building, ventilation_control=2, min_outdoor_temp=12, verbose=False)
     assert _sorted_objects(building) == _sorted_objects(plain)
     assert all('mixed_mode_control' not in inputs for inputs in mm.mixed_mode_zones(building).values())
     # ... and in one zone only: the other keeps the rule, and the program of its state
-    building = _mixed_mode_model(tmp_path / 'b', mixed_mode=True, mixed_mode_control='rule')
-    one = _mixed_mode_model(tmp_path / 'c', mixed_mode=True, mixed_mode_control={'Block1:Zone1': 'rule'})
-    mm.add_mixed_mode(building, mixed_mode_control={'Block1:Zone1': 'rule'}, verbose=False)
+    building = _mixed_mode_model(tmp_path / 'b', **BY_TEMPERATURES, mixed_mode_control='rule')
+    one = _mixed_mode_model(tmp_path / 'c', **BY_TEMPERATURES, mixed_mode_control={'Block1:Zone1': 'rule'})
+    mm.add_mixed_mode(building, mixed_mode_control={'Block1:Zone1': 'rule'}, ventilation_control=2, verbose=False)
     assert _sorted_objects(building) == _sorted_objects(one)
     assert _programs(building)[mm.INIT_PROGRAM] == mm.init_program_lines(['Block1_Zone1'])
     # A sensor of another program of the model with one of those names stays (here, one that reads that of the air)
-    building = _mixed_mode_model(tmp_path / 'f', mixed_mode=True, mixed_mode_control='rule')
+    building = _mixed_mode_model(tmp_path / 'f', **BY_TEMPERATURES, mixed_mode_control='rule')
     building.newidfobject('EnergyManagementSystem:Program', Name='Own', Program_Line_1='set OwnValue = AirT_Block1_Zone1')
-    mm.add_mixed_mode(building, verbose=False)
+    mm.add_mixed_mode(building, ventilation_control=2, verbose=False)
     sensors = _names(building, 'EnergyManagementSystem:Sensor')
     assert 'AirT_Block1_Zone1' in sensors and 'AirT_Block1_Zone2' not in sensors and 'RadT_Block1_Zone1' not in sensors
     # The load to the setpoints of the thermostats in place of the coils, in a model in mixed mode that reads them:
     # the model is that of the mixed mode given with hvac_sensors='load' from the beginning
     load = _mixed_mode_model(tmp_path / 'd')
-    mm.add_mixed_mode(load, hvac_sensors='load', verbose=False)
-    building = _mixed_mode_model(tmp_path / 'e', mixed_mode=True)
+    mm.add_mixed_mode(load, ventilation_control=2, hvac_sensors='load', verbose=False)
+    building = _mixed_mode_model(tmp_path / 'e', **BY_TEMPERATURES)
     assert 'CoolCoil_Block1_Zone1' in _names(building, 'EnergyManagementSystem:Sensor')
-    mm.add_mixed_mode(building, hvac_sensors='load', verbose=False)
+    mm.add_mixed_mode(building, ventilation_control=2, hvac_sensors='load', verbose=False)
     assert _sorted_objects(building) == _sorted_objects(load)
     sensors = _names(building, 'EnergyManagementSystem:Sensor')
     assert 'LoadToSetpoint_Block1_Zone1' in sensors and 'CoolCoil_Block1_Zone1' not in sensors
@@ -794,21 +804,21 @@ def test_what_a_zone_no_longer_has_goes_with_it(tmp_path):
         assert _programs(building)[f'apply_mixed_mode_{zone}'] == mm.program_lines('aPMV', zone, windows, load=True)
     # (None keeps what the programs of a model in mixed mode read)
     before = _objects(building)
-    mm.add_mixed_mode(building, verbose=False)
+    mm.add_mixed_mode(building, ventilation_control=2, verbose=False)
     assert _objects(building) == before
 
 
 def test_the_inputs_can_be_given_one_after_the_other_in_any_order(tmp_path):
     # The parameters of a simulation of the parametric module come one after the other
-    building = _mixed_mode_model(tmp_path / 'a', mixed_mode=True)
+    building = _mixed_mode_model(tmp_path / 'a', **BY_TEMPERATURES)
     # 1. The rule before the other inputs, and after them: the same objects (those of the rule, added later than the
     # others, are in another place among those of their type; the programs run in the same order)
     mm.set_mixed_mode_inputs(building, mixed_mode_control=1)
     mm.set_mixed_mode_inputs(building, max_wind_speed=9)
-    after = _mixed_mode_model(tmp_path / 'c', mixed_mode=True)
+    after = _mixed_mode_model(tmp_path / 'c', **BY_TEMPERATURES)
     mm.set_mixed_mode_inputs(after, max_wind_speed=9)
     mm.set_mixed_mode_inputs(after, mixed_mode_control='rule')
-    direct = _mixed_mode_model(tmp_path / 'b', mixed_mode=True, max_wind_speed=9, mixed_mode_control='rule')
+    direct = _mixed_mode_model(tmp_path / 'b', **BY_TEMPERATURES, max_wind_speed=9, mixed_mode_control='rule')
     first, second, third = _objects(building), _objects(after), _objects(direct)
     assert {key: sorted(objects) for key, objects in first.items()} == {
         key: sorted(objects) for key, objects in second.items()} == {
@@ -817,7 +827,7 @@ def test_the_inputs_can_be_given_one_after_the_other_in_any_order(tmp_path):
         assert first[key] == second[key] == third[key]
     # 2. 'default' takes the rule from the zones, with what is its own, and keeps the other inputs
     mm.set_mixed_mode_inputs(after, mixed_mode_control=0)
-    default = _mixed_mode_model(tmp_path / 'd', mixed_mode=True, max_wind_speed=9)
+    default = _mixed_mode_model(tmp_path / 'd', **BY_TEMPERATURES, max_wind_speed=9)
     assert _sorted_objects(after) == _sorted_objects(default)
     # 3. The two differences of the opening factor are checked against each other only if both are given: one of them
     # alone can cross that of the model, whatever the order in which a valid pair comes
@@ -861,6 +871,7 @@ def test_the_models_that_cannot_have_it(tmp_path):
     before = _objects(building)
     for arguments, message in ((dict(mixed_mode='yes'), 'mixed_mode must be True or False'),
                                (dict(mixed_mode_control='rule'), 'needs mixed_mode=True'),
+                               (dict(ventilation_control=2), 'ventilation_control=2 needs mixed_mode=True'),
                                (dict(mixed_mode=True, min_opening_factor=2), 'min_opening_factor must be 1 or less'),
                                (dict(mixed_mode=True, mixed_mode_control='trial_and_lock'),
                                 "mixed_mode_control must be 'default' or 'rule'")):
@@ -1083,7 +1094,7 @@ WIDE = dict(pmv_cooling_setpoint=0.7, pmv_heating_setpoint=-0.7)
     # The rule, which opens them while the zone is cooled: four days of November
     (dict(WIDE, mixed_mode_control='rule'), (11, 13), (11, 16), 200)])
 def test_no_window_is_open_with_a_coil_with_load_in_energyplus(tmp_path, arguments, begin, end, least):
-    building = _mixed_mode_model(tmp_path, mixed_mode=True, **arguments)
+    building = _mixed_mode_model(tmp_path, **BY_TEMPERATURES, **arguments)
     results, _ = _simulate(tmp_path, building, begin, end)
     opened = after_the_cooling = 0
     for zone in ZONES:
@@ -1140,7 +1151,7 @@ def test_check_2_tells_of_a_coil_with_load_with_the_windows_open(tmp_path, capsy
             heated += int((open_ & (heating > 0)).sum())
         return found, heated, capsys.readouterr().out
 
-    found, heated, summary = verify(tmp_path / 'a', _mixed_mode_model(tmp_path / 'a', mixed_mode=True))
+    found, heated, summary = verify(tmp_path / 'a', _mixed_mode_model(tmp_path / 'a', **BY_TEMPERATURES))
     assert found.empty and found.attrs['compared'] and not found.attrs['not_checked'] and heated == 0
     thermostat = 'the heating setpoint of the air temperature of its thermostat (°C)'
     for zone in ZONES:
@@ -1153,7 +1164,7 @@ def test_check_2_tells_of_a_coil_with_load_with_the_windows_open(tmp_path, capsy
             [text] = [text for text in summary.splitlines() if line in text]
             assert ': 0 mismatch(es) in ' in text and not text.endswith(' in 0 timesteps')
 
-    building = _mixed_mode_model(tmp_path / 'b', mixed_mode=True)
+    building = _mixed_mode_model(tmp_path / 'b', **BY_TEMPERATURES)
     for zone in ZONES:
         lines = _programs(building)[f'apply_mixed_mode_{zone}']
         kept = [line for line in lines if not line.startswith(('set Air_H_SP_act_', 'set Air_C_SP_act_'))]
@@ -1170,7 +1181,7 @@ def test_check_2_tells_of_a_coil_with_load_with_the_windows_open(tmp_path, capsy
     # Null taken out): after the first opening it has none, the HVAC system stays off, and check 2 tells of the
     # timesteps without an opening in which its air temperature setpoints are still -100 and 100 °C (the second review
     # of 2026-12-24: only the timesteps with an opening were looked at)
-    building = _mixed_mode_model(tmp_path / 'c', mixed_mode=True)
+    building = _mixed_mode_model(tmp_path / 'c', **BY_TEMPERATURES)
     for zone in ZONES:
         lines = _programs(building)[f'apply_mixed_mode_{zone}']
         kept = [line for line in lines if line not in (f'set Air_H_SP_act_{zone} = Null',
@@ -1204,7 +1215,8 @@ def test_the_epmv_with_natural_ventilation_objects_and_the_load_in_energyplus(tm
         apmv.set_pmv_input_parameters(building, clothing_insulation=0.6, activity_level=120, air_velocity=0.1,
                                       work_efficiency=0, verbose=False)
         apmv.apply_epmv_setpoints(building, output_frequencies=['timestep'], verbose=False, **WIDE)
-        zones = mm.add_mixed_mode(building, hvac_sensors='load', mixed_mode_control='rule', verbose=False)
+        zones = mm.add_mixed_mode(building, hvac_sensors='load', mixed_mode_control='rule', ventilation_control=2,
+                                  verbose=False)
     assert len(zones) == 2
     results, model = _simulate(tmp_path, building, (9, 25), (9, 28))
     opened = 0
@@ -1248,8 +1260,8 @@ def test_the_mixed_mode_with_another_hvac_system_in_energyplus(tmp_path, capsys)
         warnings.simplefilter('ignore')
         apmv.set_pmv_input_parameters(building, clothing_insulation=0.6, activity_level=120, air_velocity=0.1,
                                       verbose=False)
-        apmv.apply_pmv_setpoints(building, output_frequencies=['timestep'], mixed_mode=True, mixed_mode_control='rule',
-                                 verbose=False, **WIDE)
+        apmv.apply_pmv_setpoints(building, output_frequencies=['timestep'], mixed_mode_control='rule', verbose=False,
+                                 **BY_TEMPERATURES, **WIDE)
     zones = mm.mixed_mode_zones(building)
     assert sorted(zones) == sorted(ZONES)
     assert all(f'LoadToSetpoint_{zone}' in _names(building, 'EnergyManagementSystem:Sensor') for zone in zones)
@@ -1287,7 +1299,7 @@ def test_the_mixed_mode_gives_the_same_results_with_both_backends(tmp_path):
     # Three days of November with the rule in one zone: the EMS of EnergyPlus and the programs run in Python through its
     # API, Null of the actuators of the thermostat included
     def building(folder):
-        return _mixed_mode_model(folder, mixed_mode=True, mixed_mode_control={'Block1:Zone1': 'rule'}, **WIDE)
+        return _mixed_mode_model(folder, mixed_mode_control={'Block1:Zone1': 'rule'}, **BY_TEMPERATURES, **WIDE)
 
     ems, _ = _simulate(tmp_path / 'a', building(tmp_path / 'a'), (11, 13), (11, 15))
     api, _ = _simulate(tmp_path / 'b', building(tmp_path / 'b'), (11, 13), (11, 15), backend='api')
@@ -1303,7 +1315,7 @@ def test_verify_accim_simulation_of_the_mixed_mode(tmp_path):
     # outputs against a model whose inputs were changed after the simulation
     from accim.utils.verification import verify_accim_simulation
 
-    building = _mixed_mode_model(tmp_path, mixed_mode=True, mixed_mode_control={'Block1:Zone1': 'rule'}, **WIDE)
+    building = _mixed_mode_model(tmp_path, mixed_mode_control={'Block1:Zone1': 'rule'}, **BY_TEMPERATURES, **WIDE)
     run_period = building.idfobjects['RunPeriod'][0]
     run_period.Begin_Month, run_period.Begin_Day_of_Month, run_period.Begin_Year = 11, 13, 2002
     run_period.End_Month, run_period.End_Day_of_Month, run_period.End_Year = 11, 16, 2002

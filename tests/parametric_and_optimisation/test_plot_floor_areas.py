@@ -38,6 +38,12 @@ class _HourlyPlotSession(HourlyPlottingMixin):
     ('Zone Air System Sensible Cooling Rate [W](Hourly)', False),
     ('EMS:Ventilation Hours [H](Hourly)', False),
     ('Operative temperature FLOOR_1_ZONE', False),
+    # Without a unit, those that normalize_outputs converts: these ones were divided by 3.6e6 and labelled kWh
+    ('HVAC energy', True),
+    ('Zone Thermostat Cooling Setpoint Temperature', False),
+    ('Cooling Coil Total Cooling Rate', False),
+    ('Hours outside the heating season', False),
+    ('Heating_kWh', False),
 ])
 def test_energy_columns_are_identified_by_their_unit_or_by_their_name_without_unit(column, expected):
     assert PlottingMixin._is_energy_like_column(column) is expected

@@ -108,8 +108,9 @@ def test_version_lists_include_the_latest_versions(version):
     assert version in SUPPORTED_ENERGYPLUS_VERSIONS
     assert version in ENERGYPLUS_VERSIONS_WITH_SPACES
     # The lists of accim 0.x
-    assert version in accim.lists.fullEPversionsList
-    assert version in accim.lists.epvers_space_objs
+    with pytest.warns(DeprecationWarning, match='use accim.constants'):
+        assert version in accim.lists.fullEPversionsList
+        assert version in accim.lists.epvers_space_objs
 
 
 @pytest.mark.parametrize('version', SUPPORTED_ENERGYPLUS_VERSIONS)
@@ -538,9 +539,9 @@ def test_addaccis_on_an_idf_updated_to_26_2(idf_26_2, tmp_path):
     assert 'SetInputData' not in programs and 'SetVOFinputData' not in programs
     assert any(p.startswith('ApplyAST_') for p in programs)
     assert any(p.startswith('SetWindowOperation_') for p in programs)
-    assert programs['InitASTvariables'][:4] == [
-        'set ACST_Block1_Zone2 = Null', 'set AHST_Block1_Zone2 = Null', 'set ComfTemp_Block1_Zone2 = Null',
-        'set CoolingSeason_Block1_Zone2 = 0']
+    assert programs['InitASTvariables'][:5] == [
+        'set SizingDone = 1', 'set ACST_Block1_Zone2 = Null', 'set AHST_Block1_Zone2 = Null',
+        'set ComfTemp_Block1_Zone2 = Null', 'set CoolingSeason_Block1_Zone2 = 0']
     pcms = {fields[0]: fields[1] for fields in _ems_objects(text, 'EnergyManagementSystem:ProgramCallingManager')}
     assert pcms['InitASTvariables'] == 'BeginNewEnvironment'
     assert pcms['RunACCIS_Block1_Zone1'] == 'BeginTimestepBeforePredictor'

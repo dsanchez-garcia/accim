@@ -213,6 +213,9 @@ class SummaryMixin:
             non_na = df[column].dropna()
             if len(non_na) == 0:
                 continue
+            # The lists of the readers that return a time series are not categories, and cannot be counted
+            if non_na.map(pd.api.types.is_list_like).any():
+                continue
 
             unique_ratio = float(non_na.nunique(dropna=True)) / float(len(non_na))
             avg_len = float(non_na.astype(str).str.len().mean())

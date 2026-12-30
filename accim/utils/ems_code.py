@@ -80,12 +80,13 @@ _LEGEND = (
     '! order; then ApplyAST_<zone> gives roundedACST and roundedAHST to the setpoint schedules of the zone',
     '! (depending on the script type and, in mixed mode, on the occupants and the windows).',
     '! RMOT and PMOT: the running and prevailing mean outdoor temperatures (outputs of EnergyPlus for the',
-    '! People objects). ComfTemp: the comfort temperature. ACSTall and ACSTaul, AHSTall and AHSTaul: the lower',
-    '! and upper applicability limits of the cooling and heating setpoints. ACSToffset and AHSToffset: the',
-    '! offsets of the category. ACSTtol and AHSTtol: the tolerance. CoolingSeason: 1 from the day of the year',
-    '! CoolSeasonStart to the day before CoolSeasonEnd. ACST and AHST: the cooling and heating setpoints;',
-    '! roundedACST and roundedAHST, the same rounded with the accuracy SetpointAcc (the cooling setpoint down,',
-    '! the heating setpoint up).',
+    '! People objects; while EnergyPlus sizes the systems, both are DesignDayMean, of the program SetDesignDayMean:',
+    '! the mean of the design day for the VRF systems of accim with a temperature difference, 0 for any others).',
+    '! ComfTemp: the comfort temperature. ACSTall and ACSTaul, AHSTall and AHSTaul: the lower and upper',
+    '! applicability limits of the cooling and heating setpoints. ACSToffset and AHSToffset: the offsets of the',
+    '! category. ACSTtol and AHSTtol: the tolerance. CoolingSeason: 1 from the day of the year CoolSeasonStart to the',
+    '! day before CoolSeasonEnd. ACST and AHST: the cooling and heating setpoints; roundedACST and roundedAHST, the',
+    '! same rounded with the accuracy SetpointAcc (the cooling setpoint down, the heating setpoint up).',
 )
 _OUTDOOR_METRIC_LEGEND = (
     '! Tout_metric: the outdoor metric of the custom model (custom_outdoor_metric), or of a comfort standard with its',
@@ -95,9 +96,10 @@ _OUTDOOR_METRIC_LEGEND = (
     '! the weather file (argument epw of AddAccis), the daily means begin with PMOT; with it, with those of the',
     '! weather file. te_ref_nl: T0 (OutdoorMidRange) is, with the weather file, OutdoorMidRangeToday, the mean of the',
     '! maximum and minimum of the day of the weather file (the Schedule Value of the',
-    '! Schedule:File ACCIS Outdoor Mid Range); without it, that of the previous day (Tmid_1). OutdoorDesignDay: in',
-    '! the zone sizing calculations, in which PMOT is 0, the mean of the design day (DesignDaySum/24), which is then',
-    '! the outdoor metric.',
+    '! Schedule:File ACCIS Outdoor Mid Range); without it, that of the previous day (Tmid_1). SizingDone has no value',
+    '! until EnergyPlus has sized the systems: before, the outdoor metric is DesignDayMean, of the program',
+    '! SetDesignDayMean (the mean of the design day for the VRF systems of accim with a temperature difference, 0 for',
+    '! any others).',
 )
 _LIMIT_LEGEND = (
     '! AHSTmin and ACSTmax: the minimum heating setpoint and the maximum cooling setpoint of the',

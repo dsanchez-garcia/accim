@@ -104,6 +104,25 @@ def get_mdd_file_as_df(out_dir: str = 'available_outputs'):
     return mdd_df
 
 
+def _names_of_readers(table: pd.DataFrame, output: str, key: Optional[str] = None) -> pd.Series:
+    """The names of the readers of a table: its column ``name``, or the name of the output where that is empty.
+
+    An output without a name that is read from several zones (their names are in the column ``key``) has that of its
+    zone after its own, as the outputs of the EMS of accim. besos would number them (``X``, ``X_1``), but not those of
+    the ``add_outputs``: in the results of an optimisation, the last one would replace the others.
+    """
+    names = table[output].astype(object)
+    without_name = pd.Series(True, index=table.index)
+    if 'name' in table.columns:
+        without_name = table['name'].isna() | (table['name'].astype(str).str.strip() == '')
+        names = names.where(without_name, table['name'])
+    if key is not None:
+        keys = table[key].astype(str).str.strip()
+        several_zones = keys.str.upper().groupby(names, sort=False).transform('nunique') > 1
+        names = names.where(~(without_name & several_zones), names.astype(str) + '_' + keys)
+    return names
+
+
 class IdfOutputsMixin:
     """The outputs of the IDFs (a base of ``SimulationBase``)."""
 
@@ -2502,6 +2521,10 @@ class IdfOutputsMixin:
         and the aggregation function (see the 'func' argument of MeterReader and VariableReader classes in besos),
         respectively named 'name' and 'func'. If no 'name' and/or 'func' columns are provided,
         the names will be the variable and meter names, and the hourly values will be summed.
+        The same variable of several zones (or of other objects) without a name has the name of each one after its
+        own: ``Zone Operative Temperature_BLOCK1:ZONE1``. Until 2026-12-29 the second one was
+        ``Zone Operative Temperature_1``, the name that besos gives to it: give the former names in the column
+        'name' to go on with results or checkpoints that have them.
         The 'func' value can be either a callable or an import path string with format
         'module.submodule:callable_name'.
 
@@ -2536,17 +2559,9 @@ class IdfOutputsMixin:
         if df_output_meter is not None:
             df_output_meter = df_output_meter.reset_index(drop=True)
         if df_output_variable is not None:
-            df_output_variable['output_name'] = 'temp'
-            if 'name' in df_output_variable.columns:
-                df_output_variable['output_name'] = df_output_variable['name']
-            else:
-                df_output_variable['output_name'] = df_output_variable['variable_name']
+            df_output_variable['output_name'] = _names_of_readers(df_output_variable, 'variable_name', 'key_value')
         if df_output_meter is not None:
-            df_output_meter['output_name'] = 'temp'
-            if 'name' in df_output_meter.columns:
-                df_output_meter['output_name'] = df_output_meter['name']
-            else:
-                df_output_meter['output_name'] = df_output_meter['key_name']
+            df_output_meter['output_name'] = _names_of_readers(df_output_meter, 'key_name')
         objs_meters = []
         if df_output_meter is not None:
             for i in df_output_meter.index:

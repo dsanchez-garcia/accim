@@ -11,6 +11,8 @@ which is None, to pandas.DataFrame.pivot_table, so:
 - it added 'col_to_pivot' to self.df and self.indexcols, and left it in self.df when it failed;
 - the variables entered when asked (vars_to_gather not available) were not used (also with 'unstack').
 
+And until 2026-12-29 the combinations that were not simulated had a 0, and so a saving of 100 % in the comparisons.
+
 The CSV files have the names of the outputs of the VRF system of accim, and made-up values. A fake IDF replaces
 the IDF that Table reads.
 """
@@ -401,6 +403,99 @@ def test_pivot_follows_the_custom_order(tmp_path, monkeypatch):
         (HEATING, 'CM_0'): [400.0, 1000.0],
         (HEATING, 'CM_0 - CM_3'): [200.0, 750.0],
     })
+
+
+@pytest.mark.parametrize('reshaping, attribute', [('pivot', 'wrangled_df_pivoted'), ('stack', 'wrangled_df_stacked'),
+                                                  ('unstack', 'wrangled_df_unstacked')])
+def test_the_rows_that_an_order_leaves_out_are_not_in_the_tables(tmp_path, monkeypatch, reshaping, attribute):
+    # An order without CM_4, and another one with a city misspelt: 'pivot' and 'unstack' had a column 'nan', and 'stack'
+    # and 'unstack' stopped with a TypeError when the order left one of two values
+    files = _files()
+    files.update({_csv_name('CM_4', city): files[_csv_name('CM_3', city)] for city in ('Aberdeen', 'London')})
+    table = _table(tmp_path, monkeypatch, files=files)
+    cooling = []
+    for column, order, message in (
+            ('ComfMod', ['CM_3', 'CM_0'], r"does not have \['CM_4'\], whose rows have no value in it"),
+            ('EPW_City_or_subcountry', ['Aberdeen', 'Londn'],
+             r"has names that it does not have: \['Londn'\] and does not have \['London'\], whose rows")):
+        with pytest.warns(UserWarning, match=message):
+            table.custom_order(ordered_list=order, column_to_order=column)
+        table.wrangled_table(reshaping=reshaping, vars_to_gather=['ComfMod'], baseline='CM_0',
+                             comparison_cols=['absolute'])
+        result = getattr(table, attribute)
+        if reshaping == 'stack':
+            values = result['values'].xs(COOLING, level='Variable')
+            modes = values.index.get_level_values('ComfMod')
+            cooling.append({str(mode): values[modes == mode].tolist() for mode in set(modes)})
+        else:
+            values = result.loc[[COOLING]] if COOLING in result.index else result[COOLING]
+            cooling.append({label: values[label].tolist() for label in values if ' - ' not in label})
+    assert cooling == [{'CM_0': [600, 1000], 'CM_3': [200, 500]}, {'CM_0': [600], 'CM_3': [200]}]
+
+
+def _of_london(table):
+    """The rows of the simulation of London with CM_3."""
+    return (table.df['ComfMod'] == 'CM_3') & (table.df['EPW_City_or_subcountry'] == 'London')
+
+
+@pytest.mark.parametrize('missing', ['simulation', 'output'])
+def test_a_combination_without_values_has_no_saving(tmp_path, monkeypatch, missing):
+    # London was not simulated with CM_3, or its simulation does not have the output of the cooling: with 'pivot', its
+    # cooling was 0 Wh, and its saving, 1000 Wh and 100 %
+    files = _files()
+    if missing == 'simulation':
+        del files[_csv_name('CM_3', 'London')]
+    table = _table(tmp_path, monkeypatch, files=files)
+    if missing == 'output':
+        table.df.loc[_of_london(table), COOLING] = float('nan')
+    given = dict(vars_to_gather=['ComfMod'], baseline='CM_0', comparison_cols=['relative', 'absolute'],
+                 comparison_mode=['others compared to baseline', 'baseline compared to others'])
+
+    table.wrangled_table(reshaping='pivot', excel_filename='pivot', **given)
+    table.wrangled_table(reshaping='unstack', **given)
+
+    pivoted, unstacked = table.wrangled_df_pivoted, table.wrangled_df_unstacked
+    nan = float('nan')
+    expected = {'CM_0': [600.0, 1000.0], 'CM_3': [200.0, nan], '1-(CM_3/CM_0)': [0.67, nan],
+                'CM_0 - CM_3': [400.0, nan], '1-(CM_0/CM_3)': [-2.0, nan], 'CM_3 - CM_0': [-400.0, nan]}
+    for label, values in expected.items():
+        for result in (pivoted, unstacked):
+            assert result[(COOLING, label)].tolist() == pytest.approx(values, nan_ok=True), label
+    # The Excel file has empty cells there
+    exported = pd.read_excel(tmp_path / 'pivot.xlsx', header=None)
+    [column] = [n for n in exported.columns if exported.loc[1, n] == 'CM_3' and n < 1 + len(expected)]
+    [aberdeen], [row] = ([n for n in exported.index if exported.loc[n, 0] == city] for city in ('Aberdeen', 'London'))
+    assert exported.loc[aberdeen, column] == 200 and exported.loc[row, column:column + 4].isna().all()
+
+
+def test_the_run_periods_of_other_months_are_not_compared(tmp_path, monkeypatch):
+    # The simulation of London with CM_3 has no February: its month had a saving of 100 %, and its run period (January
+    # only, 400 Wh, and 1000 Wh of January and February with CM_0) one of 60 %
+    table = _table(tmp_path, monkeypatch, frequency='monthly')
+    february = _of_london(table) & (table.df['Month'] == '02')
+    assert february.sum() == 1
+    table.df = table.df[~february]
+
+    table.wrangled_table(reshaping='pivot', vars_to_gather=['ComfMod'], baseline='CM_0',
+                         comparison_cols=['relative', 'absolute'])
+
+    pivoted, nan = table.wrangled_df_pivoted, float('nan')
+    for label, values in {'CM_3_01_Month': [100.0, 400.0], 'CM_3_02_Month': [100.0, nan],
+                          'CM_0_Runperiod_Total': [600.0, 1000.0], 'CM_3_Runperiod_Total': [200.0, 400.0],
+                          '1-(CM_3/CM_0)_01_Month': [0.67, 0.5], '1-(CM_3/CM_0)_02_Month': [0.67, nan],
+                          '1-(CM_3/CM_0)_Runperiod_Total': [0.67, nan],
+                          'CM_0 - CM_3_Runperiod_Total': [400.0, nan]}.items():
+        assert pivoted[(COOLING, label)].tolist() == pytest.approx(values, nan_ok=True), label
+
+    # The same months in the simulations of a city, although those of the other one have more: they are compared
+    table.df = table.df[(table.df['EPW_City_or_subcountry'] != 'London') | (table.df['Month'] == '01')]
+    table.wrangled_table(reshaping='pivot', vars_to_gather=['ComfMod'], baseline='CM_0', comparison_cols=['relative'])
+    assert table.wrangled_df_pivoted[(COOLING, '1-(CM_3/CM_0)_Runperiod_Total')].tolist() == [0.67, 0.5]
+    # And a city without one of the simulations has no total of it
+    table.df = table.df[~_of_london(table)]
+    table.wrangled_table(reshaping='pivot', vars_to_gather=['ComfMod'])
+    totals = table.wrangled_df_pivoted[(COOLING, 'CM_3_Runperiod_Total')].tolist()
+    assert totals == pytest.approx([200, nan], nan_ok=True)
 
 
 def test_pivot_explains_what_it_needs(tmp_path, monkeypatch):

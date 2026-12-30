@@ -2,7 +2,7 @@
 # Copyright (C) 2021-2026 Daniel Sánchez-García
 # Distributed under the GNU General Public License v3 or later.
 
-"""The EnergyPlus installations: their folders, IDD files and versions of IDF files."""
+"""The EnergyPlus installations: their folders, IDD files, versions of IDF files and names of output files."""
 
 import os
 import platform
@@ -19,8 +19,10 @@ from accim.constants import SUPPORTED_ENERGYPLUS_VERSIONS
 
 __all__ = [
     'ENERGYPLUS_DIR_VARIABLE',
+    'FileNamesWarning',
     'default_energyplus_folder',
     'expand_objects',
+    'file_names_message',
     'find_energyplus',
     'idd_path',
     'read_idf_version',
@@ -70,6 +72,69 @@ def csv_output_names(prefix: str, suffix: str = 'C') -> List[str]:
         'D': ('-out', '-meter', '-table', '-zsz', '-ssz', '-spsz', '-map', '-screen'),
     }.get(suffix.upper(), ('', 'Meter', 'Table', 'Zsz', 'Ssz', 'Spsz', 'Map', 'Screen'))
     return [f'{prefix}{ending}.csv' for ending in endings]
+
+
+class FileNamesWarning(UserWarning):
+    """Simulations whose output files EnergyPlus does not write as it should, for the characters that are not ASCII in
+    the names of their files or in the path of their folder (:func:`file_names_message`)."""
+
+
+def _changes(name: str, old: bool) -> bool:
+    """Whether the name with which EnergyPlus writes a file on Windows is not the one asked for. EnergyPlus gives it in
+    UTF-8 (in the code page of Windows if ``old``), and Windows reads it in its code page."""
+    try:
+        return name.encode('mbcs') != name.encode('mbcs' if old else 'utf-8')
+    except UnicodeEncodeError:
+        return True
+
+
+def file_names_message(names: Iterable[str], folder: Union[str, os.PathLike] = '', version: str = '25.1',
+                       prefixes: bool = False) -> str:
+    """The warning for the characters that are not ASCII (an accent, for instance) in the names of the files of some
+    simulations and in the path of the folder where EnergyPlus runs, with which it does not write their output files as
+    it should and says nothing; '' if there are none (since accim 1.2.0).
+
+    What happens was measured on Windows, and the text is always '' on other systems, where it was not:
+
+    - EnergyPlus 25.1, 25.2, 26.1 and 26.2 change the names of all the output files of a simulation if their prefix has
+      such a character ('Cádiz' becomes 'CÃ¡diz'), and there are no CSV files of the outputs and of the meters, which
+      ReadVarsESO makes. In a folder whose path has one, the names are right, but these CSV files are missing too. The
+      versions from 22.1 to 24.2, which were not measured, are taken as these.
+    - EnergyPlus 9.4 and 9.6 write the names with the characters of the code page of Windows as they are, and the CSV
+      files too; with others, they change the names ('Łódź' becomes 'Lódz') or stop. They also stop if the path of
+      the folder of the IDF has a character that is not ASCII.
+
+    :param names: The names of the IDF and EPW files, which make those of the output files of
+        :func:`accim.run.run_ep`.
+    :param folder: The folder where EnergyPlus runs.
+    :param version: The EnergyPlus version of the IDFs.
+    :param prefixes: True if ``names`` are the prefixes of the output files, and not files.
+    """
+    if platform.system() != 'Windows':
+        return ''
+    old = int(_major_minor(version)[0]) < 22
+    changed = [name for name in dict.fromkeys(names) if _changes(name, old)]
+    parts = []
+    if changed:
+        shown = ', '.join(changed[:5]) + (f' and {len(changed) - 5} more' if len(changed) > 5 else '')
+        which = 'the code page of Windows does not have' if old else 'are not ASCII (an accent, for instance)'
+        parts.append(f'The {"prefixes of these output files" if prefixes else "names of these files"} have characters '
+                     f'that {which}: {shown}. EnergyPlus gives other names to the output files of their simulations'
+                     f'{", or stops" if old else " and writes no CSV file of their outputs"}: '
+                     f'{"use others" if prefixes else "rename them"} before running the simulations.')
+    if _changes(str(folder), old=False):
+        parts.append(f'The path of the folder where EnergyPlus runs, {folder}, has characters that are not ASCII (an '
+                     f'accent, for instance): EnergyPlus {"stops" if old else "writes no CSV file of the outputs"} '
+                     f'there. Run the simulations in another folder.')
+    return ' '.join(parts)
+
+
+def folder_of_runs(output_directory: Union[str, os.PathLike]) -> str:
+    """The folder where accim makes those of the simulations that do not run in that of their results: the one of the
+    temporary files, or, if its path has characters that are not ASCII (the name of the user, for instance), with which
+    ReadVarsESO opens no file, the one of the results."""
+    temporary = tempfile.gettempdir()
+    return temporary if temporary.isascii() else os.path.abspath(output_directory)
 
 
 def remove_files_in_use(paths: Iterable[Union[str, os.PathLike]], seconds: float = 3.0) -> List[str]:

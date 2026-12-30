@@ -135,9 +135,10 @@ accim_custom_model_params = {
 #: the prefix ``pmv_``, since ``mixed_mode_control``, ``max_wind_speed``... are the parameters of the ACCIS above, with
 #: other modifiers (and ``ventilation_setpoint_offset`` is K there, and on the scale of the index here).
 #: ``pmv_mixed_mode`` takes 1 and 0, which keeps the windows closed, ``pmv_mixed_mode_control`` 0 ('default') and 1
-#: ('rule'), and ``pmv_ventilation_control`` 2 (the opening factor by the difference between the temperatures) and 4
-#: (the automatic opening); a model without the mixed mode gets it from the modifier of any of them, with the defaults
-#: of its arguments
+#: ('rule'), and ``pmv_ventilation_control`` 4 (the automatic opening, the default) and 2 (the opening factor by the
+#: difference between the temperatures, with the last three, which 4 does not use:
+#: :func:`accim.sim.pmv_mixed_mode.check_parameters`); a model without the mixed mode gets it from the modifier of any
+#: of them, with the defaults of its arguments
 pmv_mixed_mode_params = {
     'pmv_mixed_mode': param_apmv.change_pmv_mixed_mode_all_zones,
     'pmv_mixed_mode_control': param_apmv.change_pmv_mixed_mode_control_all_zones,
@@ -387,6 +388,31 @@ def custom_regime_modifier(name):
         raise KeyError(f'{name!r} is not a parameter of the regimes of the custom model '
                        f'(custom_regime_<regime>_<field>, with the fields {list(CUSTOM_REGIME_FIELDS)}).')
     return functools.partial(param_accis.modify_custom_regime, regime=found[0], field=found[1])
+
+
+#: The parameters whose values go in pairs, the first one lower than the second one: the minimum of the heating setpoint
+#: and the maximum of the cooling one, and the static setpoints
+SETPOINT_PAIRS = (('heating_setpoint_minimum', 'cooling_setpoint_maximum'),
+                  ('static_heating_setpoint', 'static_cooling_setpoint'))
+
+
+def study_modifier(name):
+    """The modifier with which a study applies a parameter of :data:`all_params`: that of :data:`all_params`, but for
+    the parameters of :data:`SETPOINT_PAIRS`, which it writes without looking at the other value of the pair
+    (``check_pair=False``, a ``functools.partial``, which can be sent to other processes). The parameters are applied
+    one after the other, so the first value of a valid pair can cross the value that the model has for the second one
+    (until 2026-12-29, a ValueError that depended on the order of the parameters).
+    :func:`accim.parametric_and_optimisation.funcs_for_besos.param_accis.check_setpoint_pairs` looks at the pairs of
+    the model of each simulation, when it has all the parameters.
+
+    :param name: The name of the parameter.
+    :raises KeyError: If the name is not one of :data:`all_params`.
+    """
+    modifier = all_params[name]
+    if any(name in pair for pair in SETPOINT_PAIRS):
+        return functools.partial(modifier, check_pair=False)
+    return modifier
+
 
 #: The names of the parameters in accim 0.x -> their names since accim 1.0.0
 LEGACY_PARAMETER_NAMES = {

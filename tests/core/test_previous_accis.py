@@ -353,7 +353,8 @@ def test_the_actuators_of_the_user_are_still_warned_of(direct, tmp_path, monkeyp
         idf.saveas(str(tmp_path / 'mine.idf'))
     _, messages = _add(tmp_path / 'again', monkeypatch, tmp_path / 'mine.idf')
     [message] = [message for message in messages if 'EMS actuators' in message]
-    assert "The EMS actuators ['MyOpening'] of the model" in message
+    # The user has added it after those of the ACCIS, and EnergyPlus gives the window the value of the last one
+    assert f'MyOpening (Venting Opening Factor of {window}) undoes those of accim' in message
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -378,9 +379,18 @@ def test_add_accis_to_idf_keeps_the_arguments_and_the_options_of_the_model(tmp_p
     before = programs_of(idf)
     assert {'InitAutoOpening', 'SetAutoOpening_Block1_Zone1', 'ApplyWindowRule_Block1_Zone1', 'InitWindowRule',
             'ApplyWindowRule_Block1_Zone2', 'ApplyHVACoff_Block1_Zone2'} <= set(before)
+    # The occupants of the zones were a sum over the timesteps in the models of the development versions of accim 1.2.0
+    # before 2026-12-29: the second call corrects the outputs that the model has
+    outputs = idf.idfobjects['EnergyManagementSystem:OutputVariable']
+    number, occupants = len(outputs), [o for o in outputs if o.Name.startswith('People Occupant Count_')]
+    assert [output.Type_of_Data_in_Variable for output in occupants] == ['Averaged'] * 2
+    for output in occupants:
+        output.Type_of_Data_in_Variable = 'Summed'
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         add_accis_to_idf(idf, **given)
+    assert len(outputs) == number
+    assert [output.Type_of_Data_in_Variable for output in occupants] == ['Averaged'] * 2
     assert programs_of(idf) == before
     assert not [warning for warning in caught if 'EMS actuators' in str(warning.message)]
     # With another script type, nothing changes in the model

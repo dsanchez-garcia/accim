@@ -49,6 +49,138 @@ def _inputs(idf):
     return read_inputs(next(iter(input_programs(idf).values())))
 
 
+def _prepared(idf, parameters_type='accim predefined model', **arguments):
+    """The model as a study prepares it."""
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        study = ParametricSimulation(buildings=[idf], epws=['Seville.epw'], parameters_type=parameters_type,
+                                     output_frequencies=['hourly'], script_type='vrf_mm', verbose=False, **arguments)
+    return study.building
+
+
+#: The arguments that a study does not vary, in the inputs of a zone: the defaults of AddAccis, and those of
+#: add_accis_to_idf
+OF_ADDACCIS = {'ACSTtol': -0.1, 'AHSTtol': 0.1, 'MinOToffset': 50, 'MaxWindSpeed': 50}
+OF_ADD_ACCIS_TO_IDF = {'ACSTtol': -0.25, 'AHSTtol': 0.25, 'MinOToffset': 7, 'MaxWindSpeed': 6}
+
+
+def _not_varied(idf):
+    """Those arguments, which are the same in all the zones."""
+    [values] = {tuple(read_inputs(program)[name] for name in OF_ADDACCIS) for program in input_programs(idf).values()}
+    return dict(zip(OF_ADDACCIS, values))
+
+
+# ----------------------------------------------------------------------------- the arguments that a study does not vary
+
+@needs_idd
+def test_the_arguments_that_a_study_does_not_vary_are_those_of_an_output_idf(tmp_path, monkeypatch):
+    # Until 2026-12-29, the tolerance, the minimum outdoor temperature offset and the maximum wind speed were those of
+    # add_accis_to_idf(): 0.25 K, 7 K and 6 m/s
+    from accim.sim.accis import AddAccis, load_idf
+
+    monkeypatch.chdir(tmp_path)
+    shutil.copy(SAMPLE_IDF, tmp_path / 'model.idf')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        job = AddAccis(idfs=['model.idf'], script_type='vrf_mm', supply_air_temp_input_method='temperature difference',
+                       output_type='standard', output_frequencies=['hourly'], keep_existing_outputs=False,
+                       make_outputs_dataframe=False, setpoint_type='temperature', comfort_standard=[1], category=[1],
+                       comfort_mode=[2], hvac_mode=[2], ventilation_control=[0], verbose=False, confirm=True)
+    [output_idf] = job.output_idfs.paths.values()
+    expected = _inputs(load_idf(output_idf))
+    assert {name: expected[name] for name in OF_ADDACCIS} == OF_ADDACCIS
+    for parameters_type in ('accim predefined model', 'accim custom model'):
+        idf = _prepared(_model(tmp_path, accis=False), parameters_type)
+        assert _not_varied(idf) == OF_ADDACCIS
+        inputs = _inputs(idf)
+        different = {name for name in {**expected, **inputs} if inputs.get(name) != expected.get(name)}
+        # On purpose: the coefficients of the custom model are those of ASHRAE 55 (AddAccis has zeros, with which
+        # EnergyPlus stops), and the static setpoints of JPN Aqilah 2025, which an output IDF of another comfort
+        # standard does not have, are those that it would have
+        assert different == ({variable for variable, _ in param_accis.CUSTOM_MODEL_VARIABLES.values()}
+                             | {'StaticAHST', 'StaticACST'})
+
+
+@needs_idd
+def test_the_models_of_the_hooks_have_those_arguments_too(tmp_path, monkeypatch):
+    pytest.importorskip('pythermalcomfort')
+    monkeypatch.chdir(tmp_path)
+    assert _not_varied(_prepared(_model(tmp_path, accis=False), 'athb setpoints')) == OF_ADDACCIS
+
+
+@needs_idd
+def test_a_study_keeps_the_arguments_of_a_model_with_the_accis(tmp_path, monkeypatch):
+    from accim.sim.accis import modify_accis
+
+    monkeypatch.chdir(tmp_path)
+    # Those of add_accis_to_idf() are those that the user of that function has
+    assert _not_varied(_prepared(_model(tmp_path))) == OF_ADD_ACCIS_TO_IDF
+    for arguments in ({}, {'bypass_add_accis': True}):
+        idf = _model(tmp_path)
+        modify_accis(idf, setpoint_tolerance=0.3, max_wind_speed=4)
+        before = _inputs(idf)
+        assert _inputs(_prepared(idf, **arguments)) == before
+        assert _not_varied(idf) == {'ACSTtol': -0.3, 'AHSTtol': 0.3, 'MinOToffset': 50, 'MaxWindSpeed': 4}
+
+
+@needs_idd
+def test_the_parameters_and_modify_accis_change_the_arguments_of_a_model_of_a_study(tmp_path, monkeypatch):
+    from accim.sim.accis import modify_accis
+
+    monkeypatch.chdir(tmp_path)
+    idf = _prepared(_model(tmp_path, accis=False))
+    for (name, value) in (('setpoint_tolerance', 0.2), ('min_outdoor_temp_offset', 5), ('max_wind_speed', 8)):
+        params_dicts.study_modifier(name)(idf, value)
+    changed = {'ACSTtol': -0.2, 'AHSTtol': 0.2, 'MinOToffset': 5, 'MaxWindSpeed': 8}
+    assert _not_varied(idf) == changed
+    # What modify_accis does not change stays, the coefficients of the custom model too: before, the first call gave
+    # them the zeros of AddAccis
+    modify_accis(idf, comfort_standard=99, category=80, comfort_mode=3, max_wind_speed=10)
+    assert _not_varied(idf) == {**changed, 'MaxWindSpeed': 10}
+    assert param_accis.get_custom_model_arguments(idf)['custom_slope'] == 0.31
+
+
+@needs_idd
+@pytest.mark.parametrize('bypass_add_accis', [True, False])
+def test_a_study_keeps_the_custom_model_of_the_user(tmp_path, monkeypatch, capsys, bypass_add_accis):
+    # Until 2026-12-29, the coefficients that the study does not vary were always those of ASHRAE 55
+    from accim.sim.accis import modify_accis
+
+    monkeypatch.chdir(tmp_path)
+    of_the_user = {'custom_slope': 0.25, 'custom_intercept': 19, 'custom_cooling_offset': 2, 'custom_heating_offset': 0,
+                   'custom_cooling_upper_limit': 30, 'custom_cooling_lower_limit': 0, 'custom_heating_upper_limit': 30,
+                   'custom_heating_lower_limit': 0}
+    of_ashrae_55 = {'custom_slope': 0.31, 'custom_intercept': 17.8, 'custom_cooling_offset': 3.5,
+                    'custom_heating_offset': -3.5, 'custom_cooling_upper_limit': 33.5,
+                    'custom_cooling_lower_limit': 10, 'custom_heating_upper_limit': 33.5,
+                    'custom_heating_lower_limit': 10}
+    # The coefficients of the user, a part of them, and a model of another comfort standard
+    models = [_model(tmp_path) for _ in range(3)]
+    modify_accis(models[0], comfort_standard=99, category=80, comfort_mode=3, **of_the_user)
+    part = {'custom_slope': 0.25, 'custom_intercept': 19}
+    modify_accis(models[1], comfort_standard=99, category=80, comfort_mode=3, **part)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        study = ParametricSimulation(buildings=models, epws=['Seville.epw'], parameters_type='accim custom model',
+                                     output_frequencies=['hourly'], script_type='vrf_mm', verbose=False,
+                                     bypass_add_accis=bypass_add_accis)
+    capsys.readouterr()
+    # The parameters can be set again. In the third model, those of the study are 0 until each simulation gives them
+    for options, of_the_study in (({'custom_slope': [0.2, 0.3]}, ['custom_slope']),
+                                  ({'custom_offset': [2, 3]}, ['custom_cooling_offset', 'custom_heating_offset'])):
+        study.set_parameters(options)
+        assert ([param_accis.get_custom_model_arguments(model) for model in study.buildings]
+                == [of_the_user, {**of_ashrae_55, **part}, {**of_ashrae_55, **dict.fromkeys(of_the_study, 0)}])
+        assert [{_inputs(model)[name] for name in ('ComfStand', 'CAT', 'ComfMod')} for model in study.buildings
+                ] == [{99, 80, 3}] * 3
+    assert 'WARNING: Default values applied' in capsys.readouterr().out
+    # Without anything to set, it says nothing
+    study = _study(models[:1], 'accim custom model')
+    study.set_parameters({'custom_slope': [0.2, 0.3]})
+    assert param_accis.get_custom_model_arguments(models[0]) == of_the_user
+    assert 'Default values' not in capsys.readouterr().out
+
+
 # -------------------------------------------------------------- the comfort standard, the category and the comfort mode
 
 @needs_idd
@@ -60,7 +192,9 @@ def test_the_comfort_standards_of_a_study_have_the_category_and_the_comfort_mode
             ({'comfort_standard': [1, 2]}, "comfort standard 2 has no category 1 .*Add the parameter 'category'"),
             ({'comfort_standard': [1, 4], 'category': [1, 2]}, "standard 4 has no comfort mode 2 .*'comfort_mode'"),
             ({'category': [80]}, "comfort standard 1 has no category 80 .*Add the parameter 'comfort_standard'"),
-            ({'comfort_mode': [2, 1.5]}, "standard 1 has no comfort mode 1.5 .*'comfort_standard'")):
+            ({'comfort_mode': [2, 1.5]}, "standard 1 has no comfort mode 1.5 .*'comfort_standard'"),
+            # The custom model has the comfort mode 3 only
+            ({'comfort_standard': [1, 99]}, "comfort standard 99 has no comfort mode 2 .*'comfort_mode'")):
         with pytest.raises(ValueError, match=message):
             study.set_parameters(options)
 
@@ -68,8 +202,8 @@ def test_the_comfort_standards_of_a_study_have_the_category_and_the_comfort_mode
                     {'category': [1, 2, 3]}, {'comfort_standard': [1, 4], 'category': [1, 2], 'comfort_mode': [2, 3]},
                     # ESP CTE has neither categories nor comfort modes, and INT ISO7730 no comfort modes
                     {'comfort_standard': [0, 1]}, {'comfort_standard': [0, 22], 'category': [1, 2]},
-                    # The custom model
-                    {'comfort_standard': [99]}):
+                    # The custom model, which has no categories
+                    {'comfort_standard': [99], 'comfort_mode': [3]}):
         study.set_parameters(options)
         assert _options(study) == options
 

@@ -105,19 +105,21 @@ WEATHER_FILE_METRICS: Dict[int, Tuple[str, float, int]] = {3: ('rmot_alpha', 0.8
 #:   paper tells apart from its weighted version (Tout-7DRM-W): the arithmetic mean of the daily means of the 7 previous
 #:   days, 'ndrm' with 7 days. Until accim 1.2.0 it read PMOT (the decisions of 2026-11-12, ``notes/decisions.md``).
 #: - The others read PMOT until 2026-12-29 (the decisions of that day; ``notes/comfort-standards-check-2026-12-22.md``
-#:   has the equations of each paper). CHN GBT50785 Cold and HotMild (4 and 5), CHN Yang (6), AUS DeDear (14) and CHL
-#:   Perez-Fargallo (21) have the weighted mean of the 7 previous days with the weights 1, 0.8, 0.6, 0.5, 0.4, 0.3 and
-#:   0.2 of EN 15251 ('rmot_7day'), the approximation of the exponential mean with α = 0.8, which is the one of GB/T
-#:   50785-2012, 5.2.4 (4 and 5). AUS Williamson (13) has the exponential mean of 7 days with α = 0.65, and BRA Rupp NV
-#:   and AC (15 and 16) that of ASHRAE 55 with α = 0.6: 'rmot_alpha' is its recursive form, which also has the days
-#:   before those 7, whose weights add α⁷, 4.9 % with α = 0.65 and 2.8 % with 0.6.
+#:   has the equations of each paper). CHN GBT50785 Cold and HotMild (4 and 5), CHN Yang (6) and CHL Perez-Fargallo
+#:   (21) have the weighted mean of the 7 previous days with the weights 1, 0.8, 0.6, 0.5, 0.4, 0.3 and 0.2 of EN 15251
+#:   ('rmot_7day'), the approximation of the exponential mean with α = 0.8, which is the one of GB/T 50785-2012, 5.2.4
+#:   (4 and 5). AUS Williamson (13) has the exponential mean of 7 days with α = 0.65, and BRA Rupp NV and AC (15 and 16)
+#:   that of ASHRAE 55 with α = 0.6: 'rmot_alpha' is its recursive form, which also has the days before those 7, whose
+#:   weights add α⁷, 4.9 % with α = 0.65 and 2.8 % with 0.6. The paper of AUS DeDear (14) says that its mean is weighted
+#:   and of 7 days, not its weights: it has that of 15 and 16, whose paper shares an author with it (the decision of the
+#:   author of 2026-12-29).
 BUILT_IN_METRICS: Dict[int, Tuple[str, float, int]] = {
     4: ('rmot_7day', 0.8, 7),
     5: ('rmot_7day', 0.8, 7),
     6: ('rmot_7day', 0.8, 7),
     9: ('ndrm', 0.8, 7),
     13: ('rmot_alpha', 0.65, 7),
-    14: ('rmot_7day', 0.8, 7),
+    14: ('rmot_alpha', 0.6, 7),
     15: ('rmot_alpha', 0.6, 7),
     16: ('rmot_alpha', 0.6, 7),
     21: ('rmot_7day', 0.8, 7),

@@ -17,8 +17,8 @@
 from typing import Tuple, Union
 
 from accim._deprecation import accepts_legacy_kwargs
-from accim.data.postprocessing import (indoor_adaptation, optional_output_columns, pmv_index_columns, simulation_csv,
-                                       table_stages, zone_geometry)
+from accim.data.postprocessing import (figure_texts, indoor_adaptation, optional_output_columns, pmv_index_columns,
+                                       simulation_csv, table_stages, zone_geometry)
 # The names that other modules and the tests take from here
 from accim.data.postprocessing.table_stages import (  # noqa: F401
     DATE_PART_COLUMNS, _AVERAGED_OUTPUTS, _BUILDING_AVERAGE, _LONGER_OUTPUTS, _add_zone_output_levels,
@@ -79,6 +79,37 @@ def _legend_handles(leg):
     return handles if handles is not None else leg.legendHandles
 
 
+def _axis_label(axes: list) -> str:
+    """The label of the main y axis of a figure: the names of the data on it (the first item of each list of
+    ``data_on_y_main_axis``), each one in a line."""
+    return '\n'.join(dict.fromkeys(str(axis[0]) for axis in axes))
+
+
+def _place_secondary_axes(fig, axes: list, names: list) -> None:
+    """Put the secondary y axes of the last column of subplots side by side, each one after the numbers and the label of
+    the one before, and widen the figure by the room that they take, so that the subplots keep their width. The label of
+    each axis is written once, in the middle of the rows.
+
+    :param axes: The secondary axes of the last subplot of each row, a list for each row.
+    :param names: The names of the axes.
+    """
+    rows = len(axes)
+    for name, axis in zip(names, axes[(rows - 1) // 2]):
+        # With an even number of rows, at the lower edge of the row above the middle
+        axis.set_ylabel(name, y=0.5 if rows % 2 else 0)
+    # The layout, which gives the subplots their size and so the axes their numbers
+    fig.draw_without_rendering()
+    widths = [max(row[k].yaxis.get_tightbbox().x1 - row[k].bbox.x1 for row in axes) / fig.dpi
+              for k in range(len(names))]
+    gap, position = 0.1, 0  # inches
+    for k, width in enumerate(widths):
+        for row in axes:
+            row[k].spines['right'].set_position(('outward', 72 * position))
+            row[k].spines['right'].set_visible(True)
+        position += width + gap
+    fig.set_figwidth(fig.get_figwidth() + position - widths[0] - gap)
+
+
 def _zorder(label) -> int:
     """The zorder of the data of a figure: the setpoints, such as 'Adaptive Cooling Setpoint Temperature (°C)' or
     'Cooling Setpoint (aPMV)', are drawn over the other data."""
@@ -107,6 +138,29 @@ def _subplot_columns(df, output: str, col, row) -> list:
     subplot = f'[{col}[{row}'
     of_subplot = {column[:-len(subplot)]: column for column in df.columns if column.endswith(subplot)}
     return [of_subplot[name] for name in _columns_named(of_subplot, output)]
+
+
+def _in_order(names: list, order: list, argument: str, of_table: list) -> list:
+    """The rows or the columns of subplots in the order given, without those that it does not have. A warning says the
+    names of the order that the table does not have: a misspelt one left its category out without a message.
+
+    :param names: The rows or the columns of the figure.
+    :param of_table: Those of the table, which has those that ``detailed_cols``, ``detailed_rows`` or the baseline take
+        out of the figure too.
+    :raises ValueError: If the order has none of those of the figure.
+    """
+    import warnings
+
+    ordered = [name for name in order if name in names]
+    if not ordered:
+        raise ValueError(f'{argument}={list(order)} has none of the names of the figure: {list(names)}.')
+    unknown = [name for name in order if name not in of_table]
+    left_out = [name for name in names if name not in order]
+    if unknown:
+        without = f' The figure is drawn without {left_out}, which the order does not have.' if left_out else ''
+        warnings.warn(f'{argument} has names that the table does not have: {unknown}.{without}', UserWarning,
+                      stacklevel=4)
+    return ordered
 
 
 def _draw_best_fit(ax, x, y, degree: int, color, linestyle, linewidth: float, background_linewidth: float,
@@ -255,7 +309,9 @@ class Table:
         occupants, the part load ratios...) but the numbers of iterations; before, 'sum' added them up. The hour
         counters of accim have units (H), and are added up. An output without units of an EMS program that is not of
         accim gets ``frequency_agg_func``, since the CSV file does not say what it is
-        (:func:`accim.data.postprocessing.simulation_csv.is_averaged`).
+        (:func:`accim.data.postprocessing.simulation_csv.is_averaged`). In the CSV files of the models of earlier
+        versions, the occupants of each zone of the ACCIS (``People Occupant Count_<zone>``) are the sum of the
+        timesteps of each row, not their mean, but in the rows of a timestep: Table reads them as they are.
     :type frequency_agg_func: str
     :param standard_outputs: Used to consider only standard outputs from accim.
         It can be True or False. The outputs of the setpoints based on the PMV (the aPMV, the ePMV...) are standard
@@ -985,7 +1041,10 @@ class Table:
             column_to_order: str = None,
     ):
         """
-        Used to order the string values of a column in a custom order.
+        Used to order the string values of a column in a custom order. The values of the column that the list does not
+        have are lost: their rows have no value (NaN) in it, and :meth:`wrangled_table` and the figures leave them
+        out. A warning says which they are, and the names of the list that the column does not have, such as a misspelt
+        one.
 
         :param ordered_list: A list os strings.
             Used to order the string values of a column in a custom order.
@@ -994,10 +1053,21 @@ class Table:
             It should be the column whose string values should be ordered.
         :type column_to_order: str
         """
+        import warnings
+
         from pandas.api.types import CategoricalDtype
 
         if ordered_list is None:
             ordered_list = []
+
+        values = self.df[column_to_order].dropna().unique().tolist()
+        unknown = [name for name in ordered_list if name not in values]
+        lost = [value for value in values if value not in ordered_list]
+        if unknown or lost:
+            parts = [f' has names that it does not have: {unknown}'] if unknown else []
+            parts += [f' does not have {lost}, whose rows have no value in it from now on'] if lost else []
+            warnings.warn(f'The order of the column {column_to_order!r}' + ' and'.join(parts) + '.', UserWarning,
+                          stacklevel=2)
 
         self.ordered_list = ordered_list
 
@@ -1006,7 +1076,15 @@ class Table:
             ordered=True
         )
 
-        self.df[column_to_order] = self.df[column_to_order].astype(custom_order)
+        column = self.df[column_to_order]
+        self.df[column_to_order] = column.where(column.isin(ordered_list)).astype(custom_order)
+        self._ordered_columns = [*getattr(self, '_ordered_columns', []), column_to_order]
+
+    def _rows_of_the_orders(self):
+        """A copy of the table without the rows that :meth:`custom_order` left without a value in a column."""
+        # (not those without a value in another categorical column, which the user may have added)
+        ordered = self.df.select_dtypes('category').columns.intersection(getattr(self, '_ordered_columns', []))
+        return self.df.dropna(subset=list(ordered)).copy() if len(ordered) else self.df.copy()
 
     # def hvac_zone_list(self):
     #     return self.hvac_zone_list
@@ -1040,7 +1118,9 @@ class Table:
             as the cities (one row per value column if none changes); the values of the rows that fall in the same
             cell are summed. With monthly, daily, hourly or timestep frequencies, the months are in the columns too
             ('CM_3_01_Month'), with their sum ('CM_3_Runperiod_Total'), and the comparisons are made for each of
-            them.
+            them. The cells of the combinations that were not simulated, or that have no value, have none (NaN), nor
+            have their comparisons, as with 'unstack' (since accim 1.2.0; before, 0, and so a reduction of 100 %);
+            and the totals of two combinations with other months are not compared.
         :type reshaping: str
         :param vars_to_gather: A list of the variables to be transposed from rows to columns.
         :type vars_to_gather: list
@@ -1101,7 +1181,7 @@ class Table:
 
         checkpoint = 0
 
-        wrangled_df = self.df.copy()
+        wrangled_df = self._rows_of_the_orders()
 
         if reshaping == 'pivot':
             # The columns are the combinations of the values of vars_to_gather (with the months, if the table has
@@ -1162,25 +1242,20 @@ class Table:
             if len(vars_to_keep) > 0:
                 index_cols = [i for i in index_cols if i in vars_to_keep]
 
-            table = wrangled_df_pivoted.pivot_table(
-                index=index_cols,
-                columns='col_to_pivot',
-                values=val_cols,
-                aggfunc='sum',
-                fill_value=0,
-                observed=True,
-            )
+            # The sum of the rows of each cell. Those without rows (a combination that was not simulated, or a month
+            # that it does not have) or without values have none (NaN): with 0, their saving was 100 %.
+            table = wrangled_df_pivoted.groupby([*index_cols, 'col_to_pivot'], observed=True)[val_cols].sum(min_count=1)
 
             # One row per combination of the variables of the rows, with the columns of each value column; or, if
-            # there are none, one row per value column. Every combination gets its column, with 0 if it has no rows.
+            # there are none, one row per value column. Every combination gets its column.
             labels = [f'{i}{s}' for i in var_to_gather_values for s in suffixes]
             if index_cols:
                 groups = val_cols
-                table = table.reindex(columns=pd.MultiIndex.from_tuples(
-                    [(group, label) for group in val_cols for label in labels]), fill_value=0)
+                table = table.unstack('col_to_pivot').reindex(columns=pd.MultiIndex.from_tuples(
+                    [(group, label) for group in val_cols for label in labels]))
             else:
                 groups = [None]
-                table = table.reindex(index=val_cols, columns=labels, fill_value=0)
+                table = table.transpose().reindex(index=val_cols, columns=labels)
 
             def column(group, label):
                 return label if group is None else (group, label)
@@ -1197,17 +1272,22 @@ class Table:
             for group in groups:
                 for label in labels:
                     pivoted_columns[column(group, label)] = table[column(group, label)]
+                months = {}
                 if months_in_columns:
                     # summing monthly values to make runperiod
                     for i in var_to_gather_values:
-                        pivoted_columns[column(group, f'{i}_Runperiod_Total')] = table[
-                            [column(group, f'{i}{s}') for s in suffixes]].sum(axis=1)
+                        of_category = table[[column(group, f'{i}{s}') for s in suffixes]]
+                        months[i] = of_category.notna().to_numpy()
+                        pivoted_columns[column(group, f'{i}_Runperiod_Total')] = of_category.sum(axis=1, min_count=1)
                 if not (relative or absolute):
                     continue
                 for j in other_than_baseline:
                     for s in comparison_suffixes:
                         other = pivoted_columns[column(group, f'{j}{s}')]
                         base = pivoted_columns[column(group, f'{baseline}{s}')]
+                        if s == '_Runperiod_Total':
+                            # The totals of other months are not compared: having fewer of them is not a saving
+                            other = other.where((months[j] == months[baseline]).all(axis=1))
                         if any(['others compared to baseline' in i for i in comparison_mode]):
                             if relative:
                                 pivoted_columns[column(group, f'1-({j}/{baseline}){s}')] = 1 - (other / base)
@@ -1481,13 +1561,15 @@ class Table:
         subplot), with their new names if they were renamed: one subplot, one row, one column or both."""
         import numpy as np
 
+        def shown(names, new_names):
+            # The new names may have formulas; those of the data are written as they are
+            return [figure_texts.literal(name) if new == name else new for name, new in zip(names, new_names or names)]
+
         axes = np.array(ax, dtype=object).reshape(len(rows), len(cols))
-        row_names = self.rows_new_names if self.rename_rows == 'y' else rows
-        col_names = self.cols_new_names if self.rename_subplot_cols == 'y' else cols
-        for i in range(len(rows)):
-            axes[i, 0].set_ylabel(row_names[i], rotation=90, size='large')
-        for j in range(len(cols)):
-            axes[0, j].set_title(col_names[j])
+        for i, name in enumerate(shown(rows, self.rows_new_names)):
+            axes[i, 0].set_ylabel(name, rotation=90, size='large')
+        for j, name in enumerate(shown(cols, self.cols_new_names)):
+            axes[0, j].set_title(name)
 
     def generate_fig_data(
             self,
@@ -1521,7 +1603,9 @@ class Table:
         :param detailed_cols: A list of strings. The list should be the specific data you want to show in subplots columns. Used to filter.
         :param detailed_rows: A list of strings. The list should be the specific data you want to show in subplots rows. Used to filter.
         :param custom_cols_order: A list of strings. The list should be the specific order for the items shown in subplot columns.
+            Those that it does not have are not drawn; a warning gives the names that the table does not have.
         :param custom_rows_order: A list of strings. The list should be the specific order for the items shown in subplot rows.
+            Those that it does not have are not drawn; a warning gives the names that the table does not have.
         :param data_on_y_axis_baseline_plot: A list of strings. Used to select the data you want to show in the graph. Should be a list of the column names you want to plot in each subplot.
         :param baseline: A string, used only in data_on_y_axis_baseline_plot. The baseline should be one of the combinations in vars_to_gather_cols. It will be plotted in x-axis, while the reference combination for comparison in y-axis.
         :param colorlist_baseline_plot_data: A list of strings. Should be the colors using the matplotlib color notation for the columns entered in data_on_y_axis_baseline_plot in the same order.
@@ -1615,7 +1699,7 @@ class Table:
                 elif best_fit_deg[i] is False:
                     best_fit_deg[i] = 0
 
-        df_for_graph = self.df.copy()
+        df_for_graph = self._rows_of_the_orders()
 
         df_for_graph['col_to_gather_in_cols'] = 'temp'
         df_for_graph['col_to_gather_in_rows'] = 'temp'
@@ -1640,12 +1724,13 @@ class Table:
             df_for_graph['col_to_gather_in_cols'] = df_for_graph[vars_to_gather_cols]
 
         all_cols = list(set(df_for_graph['col_to_gather_in_cols']))
-        rows = list(set(df_for_graph['col_to_gather_in_rows']))
+        all_rows = list(set(df_for_graph['col_to_gather_in_rows']))
 
         all_cols.sort()
         cols = all_cols
 
-        rows.sort()
+        all_rows.sort()
+        rows = all_rows
 
         for argument, detailed, available in (('detailed_cols', detailed_cols, cols),
                                               ('detailed_rows', detailed_rows, rows)):
@@ -1760,11 +1845,9 @@ class Table:
         df_for_graph.columns = df_for_graph.columns.map('['.join)
 
         if len(custom_rows_order) > 0:
-            ordered_rows = [ele for ele in custom_rows_order if ele in rows]
-            rows = ordered_rows
+            rows = _in_order(rows, custom_rows_order, 'custom_rows_order', all_rows)
         if len(custom_cols_order) > 0:
-            ordered_cols = [ele for ele in custom_cols_order if ele in cols]
-            cols = ordered_cols
+            cols = _in_order(cols, custom_cols_order, 'custom_cols_order', all_cols)
 
         self.x_list = []
         for i in range(len(rows)):
@@ -1932,9 +2015,11 @@ class Table:
         :type detailed_rows: list
         :param custom_cols_order: A list of strings.
             The list should be the specific order for the items shown in subplot columns.
+            Those that it does not have are not drawn; a warning gives the names that the table does not have.
         :type custom_cols_order: list
         :param custom_rows_order: A list of strings.
             The list should be the specific order for the items shown in subplot rows.
+            Those that it does not have are not drawn; a warning gives the names that the table does not have.
         :type custom_rows_order: list
         :param data_on_x_axis: A string. The column name you want to plot in the x-axis.
         :type data_on_x_axis: str
@@ -1942,11 +2027,13 @@ class Table:
             Used to select the data you want to show in the scatter plot main y-axis.
             It needs to follow this structure:
             [['name_on_y_main_axis', [list of column names you want to plot]]]
+            With several lists, all their columns are in the same axis, whose label has all the names, one in each line.
         :type data_on_y_main_axis: list
         :param data_on_y_sec_axis: A list with nested lists and strings.
             Used to select the data you want to show in the scatter plot secondary y-axis.
             It needs to follow this structure:
             [[['name_on_1st_y_sec_axis', [list of column names you want to plot]], ['name_on_2nd_y_sec_axis', [list of column names you want to plot]], etc]
+            The axes are drawn side by side at the right of the figure, which is widened by the room that they need.
         :type data_on_y_sec_axis: list
         :param colorlist_y_main_axis: A list with nested lists and strings.
             It should follow the same structure as data_on_y_main_axis,
@@ -1974,7 +2061,8 @@ class Table:
         :type sharey: bool
         :param sharex: True to share the x-axis across all subplots
         :type sharex: bool
-        :param supxlabel: A string. The label shown in the x-axis.
+        :param supxlabel: A string. The label shown in the x-axis. None for the name of the column of data_on_x_axis
+            (since accim 1.2.0; before, None for no label), and an empty text for none.
         :type supxlabel: str
         :param figname: A string. The name of the saved figure without extension.
         :type figname: str
@@ -2124,7 +2212,7 @@ class Table:
                                     s=1,
                                     marker='.',
                                     alpha=0.5,
-                                    label=self.y_list_main[i][j][k]['label'][x],
+                                    label=figure_texts.legend_label(self.y_list_main[i][j][k]['label'][x]),
                                     zorder=zord
                                 )
                             else:
@@ -2149,10 +2237,6 @@ class Table:
                                     # limits also share their ticks
                                     sec_y_axis[i][j][k].tick_params(axis='y', which='both', right=False,
                                                                     labelright=False)
-                                if j == (len(cols) - 1):
-                                    sec_y_axis[i][j][k].set_ylabel(self.data_on_y_sec_axis[k][0])
-                                    sec_y_axis[i][j][k].spines["right"].set_position(("axes", 1 + k * 0.15))
-                                    sec_y_axis[i][j][k].spines["right"].set_visible(True)
                         for x in range(len(self.y_list_sec[i][j][k]['dataframe'])):
                             zord = _zorder(self.y_list_sec[i][j][k]['label'][x])
                             if i == 0 and j == 0:
@@ -2163,7 +2247,7 @@ class Table:
                                     s=1,
                                     marker='.',
                                     alpha=0.5,
-                                    label=self.y_list_sec[i][j][k]['label'][x],
+                                    label=figure_texts.legend_label(self.y_list_sec[i][j][k]['label'][x]),
                                     zorder=zord,
                                 )
                             else:
@@ -2203,8 +2287,14 @@ class Table:
             # Before, the figures of one row and several columns had no titles or row labels
             self._label_subplots(ax, rows, cols)
 
+            if supxlabel is None:
+                x_columns = _columns_named(self.df.columns, data_on_x_axis)
+                supxlabel = figure_texts.literal(x_columns[0] if len(x_columns) == 1 else data_on_x_axis)
             supx = fig.supxlabel(supxlabel)
-            supy = fig.supylabel(self.data_on_y_main_axis[0][0])
+            supy = fig.supylabel(_axis_label(self.data_on_y_main_axis), multialignment='center')
+            if len(self.data_on_y_sec_axis) > 1:
+                _place_secondary_axes(fig, [row[-1] for row in sec_y_axis],
+                                      [axis[0] for axis in self.data_on_y_sec_axis])
 
             leg = fig.legend(
                 bbox_to_anchor=(0.5, 0),
@@ -2222,6 +2312,7 @@ class Table:
 
             for handle in _legend_handles(leg):
                 handle._sizes = [30]
+            figure_texts.align_legends(fig)
 
             # plt.subplots_adjust(bottom=0.2)
             # plt.tight_layout()
@@ -2287,9 +2378,11 @@ class Table:
         :type detailed_rows: list
         :param custom_cols_order: A list of strings.
             The list should be the specific order for the items shown in subplot columns.
+            Those that it does not have are not drawn; a warning gives the names that the table does not have.
         :type custom_cols_order: list
         :param custom_rows_order: A list of strings.
             The list should be the specific order for the items shown in subplot rows.
+            Those that it does not have are not drawn; a warning gives the names that the table does not have.
         :type custom_rows_order: list
         :param data_on_y_axis_baseline_plot: A list of strings.
             Used to select the data you want to show in the graph.
@@ -2314,9 +2407,11 @@ class Table:
         :param cols_renaming_dict: A dictionary. Should follow the pattern
             {'old col name 1': 'new col name 1', 'old col name 2': 'new col name 2'}
         :type cols_renaming_dict: dict
-        :param supxlabel: A string. The label shown in the x-axis.
+        :param supxlabel: A string. The label shown in the x-axis. None for "Baseline" and its name (since accim 1.2.0;
+            before, None for no label), and an empty text for none.
         :type supxlabel: str
-        :param supylabel: A string. The label shown in the y-axis.
+        :param supylabel: A string. The label shown in the y-axis. None for "Combination of each column", whose names
+            are the titles (since accim 1.2.0; before, None for no label), and an empty text for none.
         :type supylabel: str
         :param figname: A string. The name of the saved figure without extension.
         :type figname: str
@@ -2403,7 +2498,7 @@ class Table:
                     _, _, y_data, labels, colors, degrees = self.y_list_main[i][j]
                     for k, x_data in enumerate(self.x_list[i][j][2]):
                         subplot.scatter(x_data, y_data[k], c=colors[k], s=markersize, marker='o', alpha=0.5,
-                                        label=labels[k] if i == 0 and j == 0 else None)
+                                        label=figure_texts.legend_label(labels[k]) if i == 0 and j == 0 else None)
                         if degrees[k] > 0:
                             _draw_best_fit(subplot, x_data, y_data[k], degrees[k], color=colors[k],
                                            linestyle=best_fit_linestyle, linewidth=best_fit_linewidth,
@@ -2414,8 +2509,8 @@ class Table:
             axes[0, 0].set_aspect('equal', 'box', share=True)
             self._label_subplots(ax, self.rows, self.cols)
 
-            supx = fig.supxlabel(supxlabel)
-            supy = fig.supylabel(supylabel)
+            supx = fig.supxlabel(f'Baseline ({figure_texts.literal(baseline)})' if supxlabel is None else supxlabel)
+            supy = fig.supylabel('Combination of each column' if supylabel is None else supylabel)
 
             leg = fig.legend(
                 bbox_to_anchor=(0.5, 0),
@@ -2426,6 +2521,7 @@ class Table:
 
             for handle in _legend_handles(leg):
                 handle._sizes = [30]
+            figure_texts.align_legends(fig)
 
             # plt.subplots_adjust(
             #     # bottom=0.2,
@@ -2494,19 +2590,23 @@ class Table:
         :type detailed_rows: list
         :param custom_cols_order: A list of strings.
             The list should be the specific order for the items shown in subplot columns.
+            Those that it does not have are not drawn; a warning gives the names that the table does not have.
         :type custom_cols_order: list
         :param custom_rows_order: A list of strings.
             The list should be the specific order for the items shown in subplot rows.
+            Those that it does not have are not drawn; a warning gives the names that the table does not have.
         :type custom_rows_order: list
         :param data_on_y_main_axis: A list with nested lists and strings.
             Used to select the data you want to show in the scatter plot main y-axis.
             It needs to follow this structure:
             [['name_on_y_main_axis', [list of column names you want to plot]]]
+            With several lists, all their columns are in the same axis, whose label has all the names, one in each line.
         :type data_on_y_main_axis: list
         :param data_on_y_sec_axis: A list with nested lists and strings.
             Used to select the data you want to show in the scatter plot secondary y-axis.
             It needs to follow this structure:
             [[['name_on_1st_y_sec_axis', [list of column names you want to plot]], ['name_on_2nd_y_sec_axis', [list of column names you want to plot]], etc]
+            The axes are drawn side by side at the right of the figure, which is widened by the room that they need.
         :type data_on_y_sec_axis: list
         :param colorlist_y_main_axis: A list with nested lists and strings.
             It should follow the same structure as data_on_y_main_axis,
@@ -2659,7 +2759,7 @@ class Table:
                                     # ms=markersize,
                                     # marker='o',
                                     # alpha=0.5,
-                                    label=self.y_list_main[i][j][k]['label'][x],
+                                    label=figure_texts.legend_label(self.y_list_main[i][j][k]['label'][x]),
                                     zorder=zord,
                                 )
                             else:
@@ -2685,10 +2785,6 @@ class Table:
                                     # limits also share their ticks
                                     sec_y_axis[i][j][k].tick_params(axis='y', which='both', right=False,
                                                                     labelright=False)
-                                if j == (len(self.cols) - 1):
-                                    sec_y_axis[i][j][k].set_ylabel(self.data_on_y_sec_axis[k][0])
-                                    sec_y_axis[i][j][k].spines["right"].set_position(("axes", 1 + k * 0.15))
-                                    sec_y_axis[i][j][k].spines["right"].set_visible(True)
                         for x in range(len(self.y_list_sec[i][j][k]['dataframe'])):
                             zord = _zorder(self.y_list_sec[i][j][k]['label'][x])
                             if i == 0 and j == 0:
@@ -2700,7 +2796,7 @@ class Table:
                                     # ms=markersize,
                                     # marker='o',
                                     # alpha=0.5,
-                                    label=self.y_list_sec[i][j][k]['label'][x],
+                                    label=figure_texts.legend_label(self.y_list_sec[i][j][k]['label'][x]),
                                     zorder=zord,
                                 )
                             else:
@@ -2723,7 +2819,10 @@ class Table:
             # plt.xticks(rotation=70)
 
             supx = fig.supxlabel('Time')
-            supy = fig.supylabel(self.data_on_y_main_axis[0][0])
+            supy = fig.supylabel(_axis_label(self.data_on_y_main_axis), multialignment='center')
+            if len(self.data_on_y_sec_axis) > 1:
+                _place_secondary_axes(fig, [row[-1] for row in sec_y_axis],
+                                      [axis[0] for axis in self.data_on_y_sec_axis])
 
             leg = fig.legend(
                 bbox_to_anchor=(0.5, 0),
@@ -2741,6 +2840,7 @@ class Table:
 
             for handle in _legend_handles(leg):
                 handle._sizes = [30]
+            figure_texts.align_legends(fig)
 
             # plt.subplots_adjust(bottom=0.2)
             # plt.tight_layout()

@@ -2,7 +2,8 @@
 and A4): the outdoor metric of the custom model (Tout_metric and Tout_metric_<zone>), its regimes (CustomRegime_<zone>),
 the occupied hours below some temperatures (HoursBelow_<T>_<zone>), the long-term discomfort of the zones and of the
 building (Hours Above Upper Limit_<zone>..., Degree Hours ..._Building) and the outputs of the ATHB (ATHB_PMV_<zone>,
-ATHB_clo_<zone>, ATHB_met_<zone>).
+ATHB_clo_<zone>, ATHB_met_<zone>) and of the other hooks of the setpoints, of the SET and of the PMV (HookPMV_<zone> and
+HookPMVsaturated_<zone>, which Table left out with standard_outputs=True until 2026-12-29).
 
 Before (checked on 2026-11-10 with a simulation of 3 days of the sample model with all of them, EnergyPlus 25.1 and
 the backend of the Python API), Table dropped them all with standard_outputs=True; without it, they kept their EMS names
@@ -63,6 +64,9 @@ ZONE_OUTPUTS = {
     'SET Input Metabolic Rate': ('met', [1.0, 1.2], 'SET Input Metabolic Rate (met)'),
     'SET Input Clothing Insulation': ('clo', [0.5, 1.0], 'SET Input Clothing Insulation (clo)'),
     'SET Input Posture': ('', [1.0, 2.0], 'SET Input Posture'),
+    # The PMV of its hook is averaged, and the hours of its setpoints at the limits of their range are summed
+    'HookPMV': ('', [-0.3, 0.4], 'Hook_PMV'),
+    'HookPMVsaturated': ('H', [0.0, 0.75], 'Hook_saturated (h)'),
     'Tout_metric': ('C', [15.0, 16.0], ''),
 }
 SUMMED = [output for output, (units, _, _) in ZONE_OUTPUTS.items() if units in ('H', 'KH')]
@@ -71,9 +75,10 @@ SET_INPUTS = ['SET Input Air Temperature', 'SET Input Mean Radiant Temperature',
               'SET Input Relative Humidity', 'SET Input Metabolic Rate', 'SET Input Clothing Insulation',
               'SET Input Posture']
 WITH_LEVELS = (SUMMED + ['ATHB_PMV', 'ATHB_clo', 'ATHB_met', 'SET', 'SET Heating Setpoint', 'SET Cooling Setpoint']
-               + SET_INPUTS[:-1])
-#: The outputs of the hooks of the SET, which a model with the hook of the ATHB has not
-OF_THE_SET = ('SET', 'SET Heating Setpoint', 'SET Cooling Setpoint', 'SETsaturated', *SET_INPUTS)
+               + SET_INPUTS[:-1] + ['HookPMV'])
+#: The outputs of the hooks of the SET and of the PMV, which a model with the hook of the ATHB has not
+OF_OTHER_HOOKS = ('SET', 'SET Heating Setpoint', 'SET Cooling Setpoint', 'SETsaturated', *SET_INPUTS, 'HookPMV',
+                  'HookPMVsaturated')
 LONG_TERM = list(ooc.LONG_TERM_OUTPUTS)
 
 
@@ -149,6 +154,12 @@ def test_the_optional_outputs_are_those_of_accim_sim():
     # Their EMS global variables are not the names of other outputs, nor begin as the SET of the zones does
     variables = [prefix for prefix, _ in comfort_hooks.SET_INPUT_OUTPUTS.values()]
     assert not set(variables) & set(ooc.ZONE_OUTPUTS) and not [name for name in variables if name.startswith('SET_')]
+    # The PMV of the hook of the PMV and the hours of its setpoints at the limits of their range (since 2026-12-29)
+    assert comfort_hooks.pmv_hook_zone_outputs('Z') == ['HookPMV_Z', 'HookPMVsaturated_Z']
+    assert comfort_hooks._PMV_HOOK_OUTPUTS == {'HookPMV': ''}
+    assert comfort_hooks._PMV_HOOK_SUMMED_OUTPUTS == {comfort_hooks.PMV_HOOK_SATURATED: 'H'}
+    assert ooc.ZONE_OUTPUTS['HookPMV'] == ('Hook_PMV', True, True)
+    assert ooc.ZONE_OUTPUTS[comfort_hooks.PMV_HOOK_SATURATED] == ('Hook_saturated (h)', False, True)
     # The causal TSV and the occupied hours within its band of comfort standard 24 (task F1 of block F)
     assert comfort_hooks.sun2026_zone_outputs('Z') == ['SET_Z', 'TSV_causal_Z', 'SET Heating Setpoint_Z',
                                                        'SET Cooling Setpoint_Z', 'HoursInCausalBand_Z',
@@ -163,7 +174,7 @@ def test_the_optional_outputs_are_those_of_accim_sim():
         ['HoursBelow_18_Z', 'HoursBelow_17p5_Z', 'HoursBelow_m2_Z']
     # The outputs that are added up, and those that are averaged (see the docstring of the module)
     assert [output for output, (_, averaged, _) in ooc.ZONE_OUTPUTS.items() if not averaged] == LONG_TERM + [
-        'ATHB_saturated', 'SETsaturated', 'HoursInCausalBand', 'DriftLimitedHours']
+        'ATHB_saturated', 'SETsaturated', 'HookPMVsaturated', 'HoursInCausalBand', 'DriftLimitedHours']
     # The outputs of the limiter of the drift of the setpoints (task F2 of block F), with their units
     from accim.sim.ems import drift_limiter
 
@@ -275,10 +286,10 @@ def test_standard_outputs_keep_the_optional_outputs(tmp_path, monkeypatch):
 
 def test_comfort_hours_table_takes_the_optional_hours(tmp_path, monkeypatch):
     columns, _ = _outputs(DESIGNBUILDER)
-    # The hours at the limits of the range of the setpoints of the ATHB (task H4) and of the SET (task A6) are not
-    # comfort hours
+    # The hours at the limits of the range of the setpoints of the ATHB (task H4), of the SET (task A6) and of the hook
+    # of the PMV are not comfort hours
     hours = [output for output, (units, _, _) in ZONE_OUTPUTS.items()
-             if units == 'H' and not output.startswith(('ATHB', 'SETsaturated'))]
+             if units == 'H' and not output.endswith('saturated')]
     for rename_cols in (True, False):
         table = _table(tmp_path, monkeypatch, DESIGNBUILDER, columns, rename_cols=rename_cols)
         table.format_table(type_of_table='comfort hours')
@@ -392,8 +403,8 @@ def test_the_optional_outputs_of_a_simulation(tmp_path, monkeypatch):
     days = results.index // 24
     for zone, suffix in (('Block1:Zone1', 'Block1_Zone1'), ('Block1:Zone2', 'Block1_Zone2')):
         for output, (_, _, name) in ZONE_OUTPUTS.items():
-            # Not those of the hooks of the SET: the model has the hook of the ATHB
-            if output == 'HoursBelow_m2' or output in OF_THE_SET:
+            # Not those of the hooks of the SET and of the PMV: the model has the hook of the ATHB
+            if output == 'HoursBelow_m2' or output in OF_OTHER_HOOKS:
                 continue
             [column] = [c for c in results.columns if c.startswith(f'EMS:{output}_{suffix} [')]
             daily = results[column].groupby(days)

@@ -58,7 +58,9 @@ __all__ = [
     'set_app_limits_lines',
     'set_comf_temp_lines',
     'set_vst_lines',
+    'vst_lines_of_earlier_versions',
     'with_automatic_opening',
+    'without_hours_without_cooling',
 ]
 
 _COMFORT_STANDARD = re.compile(r'\(?\s*ComfStand\s*==\s*(\d+)\s*\)?', re.IGNORECASE)
@@ -178,6 +180,10 @@ def ventilation_setpoint_lines(lines: Iterable[str], comfort_standard: int, comf
     for condition, body in _branches(_branches(lines[start:])[0][1]):
         if condition is None or (float(comfort_mode) < 1 if condition.strip() == 'ComfMod < 1'
                                  else int(comfort_standard) in _comfort_standards_of(condition)):
+            if VST_WITHOUT_COOLING in body and float(comfort_mode) != 1:
+                # The lines of the comfort mode 1 only
+                hours = body.index(VST_WITHOUT_COOLING)
+                body = body[:hours] + body[hours + 2:]
             return list(body)
     return []
 
@@ -705,11 +711,14 @@ set ZoneAirVolume_{zone} = ZAV_{zone}
 
 #: Ventilation setpoint temperature: with the ventilation controls 0 and 2, the comfort temperature within the
 #: applicability limits of the comfort standard, which is the middle of its adaptive setpoints, and the middle of the
-#: setpoints of the zone out of them; always the middle of the setpoints with the static ones (the comfort modes below 1,
-#: 0 and those of comfort standards 13 and 14 from 0.1 to 0.5), which do not follow the comfort temperature (since accim
-#: 1.2.0, the decision of 2026-12-28: before, it was the comfort temperature too, which in summer is above the static
-#: cooling setpoint, so the windows never opened, and in winter could be below the heating setpoint). With the ventilation
-#: controls 1 and 3, the heating setpoint.
+#: setpoints of the zone out of them; always the middle of the setpoints with the static ones (the comfort modes below
+#: 1, 0 and those of comfort standards 13 and 14 from 0.1 to 0.5), which do not follow the comfort temperature (since
+#: accim 1.2.0, the decision of 2026-12-28: before, it was the comfort temperature too, which in summer is above the
+#: static cooling setpoint, so the windows never opened, and in winter could be below the heating setpoint). From 7 to
+#: 15 h, 22.5 °C with ESP CTE (the middle of its 20 and 25 °C) and, since accim 1.2.0 (the decision of 2026-12-29), with
+#: the comfort mode 1 of INT EN16798 and INT ASHRAE55 out of their limits, whose setpoints are 20 and 50 °C in those
+#: hours (no cooling): the middle of these two kept the windows closed up to 35 °C. With the ventilation controls 1 and
+#: 3, the heating setpoint.
 SET_VST = _lines("""
 set MinOutTemp = roundedAHST - MinOToffset
 if (VentCtrl == 0) || (VentCtrl==2)
@@ -728,6 +737,16 @@ set VST = (roundedACST+roundedAHST)/2+VSToffset
 elseif ComfStand == 1
 if (RMOT >= AHSTall) && (RMOT <= ACSTaul)
 set VST = ComfTemp+VSToffset
+elseif (ComfMod == 1) && (CurrentTime >= 7) && (CurrentTime < 15)
+set VST = 22.5+VSToffset
+else
+set VST = (roundedACST+roundedAHST)/2+VSToffset
+endif
+elseif ComfStand == 2
+if (PMOT >= AHSTall) && (PMOT <= ACSTaul)
+set VST = ComfTemp+VSToffset
+elseif (ComfMod == 1) && (CurrentTime >= 7) && (CurrentTime < 15)
+set VST = 22.5+VSToffset
 else
 set VST = (roundedACST+roundedAHST)/2+VSToffset
 endif
@@ -746,12 +765,30 @@ endif
 """)
 
 
+#: The condition of SetVST of the hours without cooling of the comfort mode 1 of INT EN16798 and INT ASHRAE55, whose
+#: ventilation setpoint is that of ESP CTE in them (since 2026-12-29)
+VST_WITHOUT_COOLING = 'elseif (ComfMod == 1) && (CurrentTime >= 7) && (CurrentTime < 15)'
+
+
+def without_hours_without_cooling(lines: Iterable[str]) -> List[str]:
+    """Some lines of SetVST as they were until 2026-12-29: without the hours of the comfort mode 1 of INT EN16798 and
+    INT ASHRAE55 (:data:`VST_WITHOUT_COOLING`), and hence INT ASHRAE55 in the branch of those that compare PMOT with
+    their limits."""
+    lines = list(lines)
+    ashrae = lines.index('elseif ComfStand == 2')
+    del lines[ashrae:lines.index('elseif ComfStand == 4 || ComfStand == 5 || ComfStand == 6')]
+    hours = lines.index(VST_WITHOUT_COOLING)
+    del lines[hours:hours + 2]
+    return lines
+
+
 def _set_vst_of_earlier_versions() -> Tuple[str, ...]:
-    """SetVST of accim 1.0 and 1.1: the static setpoints have no branch, IND IMAC R 30DRM (10) is with INT EN16798 (it
-    read RMOT), and the comfort standards without a comfort temperature (4 to 6) have a ventilation setpoint of 0 °C out
-    of their limits."""
+    """SetVST of accim 1.0 and 1.1: the static setpoints have no branch, nor the hours of INT EN16798 and INT ASHRAE55
+    without cooling (nor INT ASHRAE55, which is in the last one); IND IMAC R 30DRM (10) is with INT EN16798 (it read
+    RMOT), and the comfort standards without a comfort temperature (4 to 6) have a ventilation setpoint of 0 °C out of
+    their limits."""
     middle = 'set VST = (roundedACST+roundedAHST)/2+VSToffset'
-    lines = list(SET_VST)
+    lines = without_hours_without_cooling(SET_VST)
     static = lines.index('elseif ComfMod < 1')
     del lines[static:static + 2]
     lines[lines.index('elseif ComfStand == 1')] = 'elseif ComfStand == 1 || ComfStand == 10'
@@ -763,6 +800,9 @@ def _set_vst_of_earlier_versions() -> Tuple[str, ...]:
 #: SetVST as accim 1.0 and 1.1 write it: that of this version replaces it when the EMS code of the comfort standards of
 #: the model is written (:func:`accim.sim.ems.programs.set_comfort_standard_code`).
 SET_VST_OF_EARLIER_VERSIONS = _set_vst_of_earlier_versions()
+#: The first line of CountHours_<zone> of accim 1.0 and 1.1, whose other lines are those of :data:`COUNT_HOURS` (IND
+#: IMAC R 30DRM, 10, read RMOT, as INT EN16798).
+COUNT_HOURS_CONDITION_OF_EARLIER_VERSIONS = 'if (ComfStand == 1) || (ComfStand == 10)'
 
 
 #: The condition of SetVST of the ventilation controls whose ventilation setpoint is the centre (0 and 2), and what it
@@ -781,10 +821,10 @@ def with_automatic_opening(lines: Iterable[str], automatic: bool) -> List[str]:
     return [new if line == old else line for line in lines]
 
 
-def _set_vst_outdoor_metric() -> Tuple[str, ...]:
-    """SET_VST with a branch of the custom model (ComfStand 99) that compares its outdoor metric with its limits,
-    before the branch of the comfort standards that compare PMOT with them."""
-    lines = list(SET_VST)
+def _set_vst_outdoor_metric(lines: Iterable[str]) -> Tuple[str, ...]:
+    """The lines of SetVST with a branch of the custom model (ComfStand 99) that compares its outdoor metric with its
+    limits, before the branch of the comfort standards that compare PMOT with them."""
+    lines = list(lines)
     branch = ['else', 'if (PMOT >= AHSTall) && (PMOT <= ACSTaul)', 'set VST = ComfTemp+VSToffset']
     index = next(n for n in range(len(lines)) if lines[n:n + len(branch)] == branch)
     custom = ['elseif ComfStand == 99',
@@ -794,7 +834,7 @@ def _set_vst_outdoor_metric() -> Tuple[str, ...]:
 
 
 #: SET_VST in the models with the EMS code of the outdoor metric of the custom model.
-SET_VST_OUTDOOR_METRIC = _set_vst_outdoor_metric()
+SET_VST_OUTDOOR_METRIC = _set_vst_outdoor_metric(SET_VST)
 
 #: Whether the HVAC system of a zone (or of the zone of a window) neither heats nor cools: with the VRF systems of
 #: accim, from its coils, which were off in the previous timestep.
@@ -1235,6 +1275,18 @@ def set_vst_lines(outdoor_metric: bool = False, comfort_standards: Optional[Iter
         return tuple(lines)
     index = next(n for n in range(len(lines)) if lines[n:n + len(_VST_GENERIC_BRANCH)] == _VST_GENERIC_BRANCH)
     return tuple(lines[:index] + branches + lines[index:])
+
+
+def vst_lines_of_earlier_versions(outdoor_metric: bool = False,
+                                  comfort_standards: Optional[Iterable[int]] = None) -> List[List[str]]:
+    """SetVST as earlier versions of accim write it: that of accim 1.0 and 1.1 (:data:`SET_VST_OF_EARLIER_VERSIONS`),
+    and that of the development of 1.2.0 until 2026-12-29, with the branches of some comfort standards defined by their
+    data. With ``outdoor_metric``, they have the branch of the custom model with its outdoor metric (accim 1.0 and 1.1
+    do not have those metrics: it is what a model of theirs gets with one)."""
+    released = SET_VST_OF_EARLIER_VERSIONS
+    if outdoor_metric:
+        released = _set_vst_outdoor_metric(released)
+    return [list(released), without_hours_without_cooling(set_vst_lines(outdoor_metric, comfort_standards))]
 
 
 def registered_standards_in(lines: Iterable[str]) -> Set[int]:

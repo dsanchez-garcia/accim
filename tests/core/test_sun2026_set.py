@@ -1074,12 +1074,18 @@ def test_the_fallback_of_the_ems_of_comfort_standard_24_in_energyplus(tmp_path, 
     # runs with the EMS backend, which gives the results of the backend of the API without the hook, exactly; with the
     # hook, the backend of the API gives those of the model without the fallback, exactly (the hook gives the setpoints
     # first, and the feedback does nothing); and the setpoints of the feedback follow those of the hook. Measured again
-    # on 2026-11-19, with the windows of the sample model closed on its design days (its VRF systems were about 100
-    # times too big before, and kept the zones warm): on 16 and 17 July, the cooling setpoints of the feedback are 0.18
-    # and 0.20 K above those of the hook on average (0.40 and 0.42 K in absolute value; about 0.01 K before), the
-    # heating setpoints 0.05 K above, and the operative temperatures within 0.39 K of those of the hook
-    measured = {('Block1_Zone1', 'Cooling'): 0.183, ('Block1_Zone1', 'Heating'): 0.046,
-                ('Block1_Zone2', 'Cooling'): 0.196, ('Block1_Zone2', 'Heating'): 0.051}
+    # on 2026-12-29, with the HVAC systems sized with the outdoor mean of the design day
+    # (accim.sim.ems.design_day_mean): on 16 and 17 July, the cooling setpoints of the feedback are 0.23 and 0.26 K
+    # above those of the hook on average (0.36 K in absolute value), the heating setpoints 0.09 and 0.11 K above, and
+    # the operative temperatures within 0.56 K of those of the hook. With the systems sized with a mean of 0 °C, whose
+    # zone cooling loads were 25 and 23 % larger, they were 0.18 and 0.20 K (0.40 and 0.42 K in absolute value), 0.05 K
+    # and 0.39 K; this model with those larger loads gives them too. The mean grows because the feedback follows the
+    # hook better while the zones are cooled (0.11 and 0.09 K below it, 0.18 and 0.20 K before): in the other timesteps
+    # the differences are the same. EnergyPlus sizes the model with the setpoints of the comfort standard of its zones,
+    # not with those of the SET (its zone loads are those of the model without comfort standard 24), so its cooling
+    # loads are 9.5 % smaller than with the hook
+    measured = {('Block1_Zone1', 'Cooling'): 0.225, ('Block1_Zone1', 'Heating'): 0.088,
+                ('Block1_Zone2', 'Cooling'): 0.257, ('Block1_Zone2', 'Heating'): 0.112}
     from accim.run import run_ep
     from accim.sim.ems.hook_setpoints import MissingHookWarning
     from accim.sim.energyplus_api import run_simulations
@@ -1109,7 +1115,7 @@ def test_the_fallback_of_the_ems_of_comfort_standard_24_in_energyplus(tmp_path, 
     # zones, without the SET of a previous timestep)
     rows = ems['Date/Time'].str.strip().str.startswith(('07/16', '07/17'))
     for zone in ZONES:
-        for kind, (low, high) in (('Cooling', (-0.2, 0.2)), ('Heating', (0.0, 0.8))):
+        for kind, (low, high) in (('Cooling', (-0.3, 0.3)), ('Heating', (0.0, 0.8))):
             name = next(c for c in ems.columns
                         if c.startswith(f'EMS:Adaptive {kind} Setpoint Temperature_No Tolerance_{zone} ['))
             difference = ems.loc[rows, name] - results['hook'].loc[rows, name]

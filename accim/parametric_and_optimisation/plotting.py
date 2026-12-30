@@ -22,10 +22,11 @@ import matplotlib.pyplot as plt
 import matplotlib.cm as cm
 from matplotlib.colors import Normalize, to_hex
 from matplotlib.lines import Line2D
+from matplotlib.ticker import MaxNLocator
 import seaborn as sns
 from accim.parametric_and_optimisation import params_dicts
 from accim.parametric_and_optimisation.utils import apply_data_filter, resolve_subplot_orders
-from accim.parametric_and_optimisation.analysis import _floor_areas_of_rows
+from accim.parametric_and_optimisation.analysis import AnalysisMixin, _floor_areas_of_rows
 from accim.parametric_and_optimisation.hourly_plotting import HourlyPlottingMixin, _distinct_colours
 
 
@@ -75,6 +76,27 @@ def _same_in_all_facets(df: pd.DataFrame, kws: dict) -> dict:
         else:
             out['size_order'] = _levels(df[size])
     return out
+
+
+# The dominated solutions of an optimisation: a grey that is seen on white (3.3 to 1), smaller than the front, under it
+# and without its black edge. The white edge tells apart those of a dense cloud.
+_DOMINATED_COLOUR = '#868e96'
+_DOMINATED_POINTS = dict(c=_DOMINATED_COLOUR, s=20, edgecolors='white', linewidths=0.4, zorder=1)
+
+
+def _colour_range(low: float, high: float) -> tuple:
+    """Lowest and highest value of a colour scale: that of a single value is opened by 10 % at each side of it."""
+    margin = 0 if low != high else 0.1 * abs(low) or 0.1
+    return low - margin, high + margin
+
+
+def _contour_levels(low: float, high: float, number: int) -> list:
+    """The levels that matplotlib chooses for ``number`` contours between two values: round numbers around them."""
+    (low, high) = _colour_range(low, high)
+    levels = MaxNLocator(number + 1, min_n_ticks=1).tick_values(low, high)
+    (first, last) = (np.searchsorted(levels, low, side='right') - 1, np.searchsorted(levels, high, side='left') + 1)
+    inside = levels[max(first, 0):last]
+    return list(inside if len(inside) > 2 else levels)
 
 
 class PlottingMixin(HourlyPlottingMixin):
@@ -359,10 +381,10 @@ class PlottingMixin(HourlyPlottingMixin):
     def _is_energy_like_column(column_name: str) -> bool:
         """Identify energy columns: by their unit, or by their name when they have none.
 
-        A column with a unit in square brackets (an EnergyPlus output) is energy only when its
-        unit is J, or kWh/m2 once normalised, never [C], [W], [%], etc.; a column without unit
-        (a meter or an objective such as 'Heating:Electricity') is energy when its name refers
-        to energy, as in ``AnalysisMixin.normalize_outputs``.
+        Those that ``AnalysisMixin.normalize_outputs`` converts to kWh/m2 (see
+        ``AnalysisMixin._is_energy_column``: in J, by their unit in square brackets or by the words of
+        their name), and those that it has converted. Until 2026-12-29 the figures had a rule of
+        their own, which took the setpoints, the rates and the hours of heating or cooling for energy.
 
         Parameters
         ----------
@@ -382,12 +404,8 @@ class PlottingMixin(HourlyPlottingMixin):
         --------
         ok = PlottingMixin._is_energy_like_column('Heating:Electricity [J](Annual)')
         """
-        unit = re.search(r'\[([^\]]*)\]', str(column_name))
-        if unit is not None:
-            return unit.group(1) in ('J', 'kWh/m2')
-        keywords = ('heating', 'cooling', 'energy', 'electricity', 'gas', 'facility')
-        lowered = str(column_name).lower()
-        return any(k in lowered for k in keywords)
+        name = str(column_name)
+        return '[kWh/m2]' in name or name.endswith('_kWh/m2') or AnalysisMixin._is_energy_column(name)
 
     @staticmethod
     def _per_m2_divisors(df: pd.DataFrame, area_attr, base_divisor: float, table_name: str):
@@ -1880,16 +1898,21 @@ class PlottingMixin(HourlyPlottingMixin):
             df_epw['_c'] = _plotted_values(df_epw, cooling_col)
             dom = df_epw[~df_epw['pareto-optimal']]
             par = df_epw[df_epw['pareto-optimal']]
-            ax_m.scatter(dom['_h'], dom['_c'], c='#cccccc', alpha=0.3, s=15, zorder=1)
-            ax_m.scatter(par['_h'], par['_c'], c='#457b9d', alpha=0.6, s=40, edgecolors='k', linewidths=0.4, zorder=2, label='Pareto-optimal')
+            ax_m.scatter(dom['_h'], dom['_c'], label=None if dom.empty else 'Dominated', **_DOMINATED_POINTS)
+            ax_m.scatter(par['_h'], par['_c'], c='#14639c', alpha=0.9, s=50, edgecolors='k', linewidths=0.4, zorder=2,
+                         label='Pareto-optimal')
+            chosen = {}  # the methods that choose the same solution have one marker, or one would cover the others
             for (i, cfg) in enumerate(mcdm_configs):
                 label = cfg['label']
                 row = mcdm_df[(mcdm_df['mcdm_group'] == group_label) & (mcdm_df['mcdm_method'] == label)]
                 if row.empty:
                     continue
-                h = _plotted_first_value(row, heating_col)
-                c = _plotted_first_value(row, cooling_col)
-                ax_m.scatter(h, c, marker=_marker_cycle[i % len(_marker_cycle)], c=_colour_cycle[i % len(_colour_cycle)], s=_size_cycle[i % len(_size_cycle)], zorder=5, edgecolors='k', linewidths=0.6, label=label)
+                solution = (_plotted_first_value(row, heating_col), _plotted_first_value(row, cooling_col))
+                chosen.setdefault(solution, (i, []))[1].append(label)
+            for ((h, c), (i, labels)) in chosen.items():
+                ax_m.scatter(h, c, marker=_marker_cycle[i % len(_marker_cycle)],
+                             c=_colour_cycle[i % len(_colour_cycle)], s=_size_cycle[i % len(_size_cycle)], zorder=5,
+                             edgecolors='k', linewidths=0.6, label=', '.join(labels))
             ax_m.set_xlabel(_with_unit(heating_col), fontsize=11)
             ax_m.set_ylabel(_with_unit(cooling_col), fontsize=11)
             ax_m.set_title(f'Pareto Front + MCDM best solutions\n[{group_label}]', fontsize=11)
@@ -2052,7 +2075,8 @@ class PlottingMixin(HourlyPlottingMixin):
                 par_divs = base_divisor
                 
             (fig, ax) = plt.subplots(figsize=(8, 6))
-            ax.scatter(dominated_epw[heating_col] / dom_divs, dominated_epw[cooling_col] / dom_divs, c='#cccccc', alpha=0.3, s=15, zorder=1)
+            ax.scatter(dominated_epw[heating_col] / dom_divs, dominated_epw[cooling_col] / dom_divs,
+                       **_DOMINATED_POINTS)
             of_epw = (df['epw'] == epw_label).to_numpy()
             of_front = of_epw & df['pareto-optimal'].to_numpy(bool)
             if size_by:
@@ -2064,7 +2088,7 @@ class PlottingMixin(HourlyPlottingMixin):
             if use_colormap:
                 norm = Normalize(vmin=color_values[of_epw].min(), vmax=color_values[of_epw].max())
                 sc = ax.scatter(pareto_epw[heating_col] / par_divs, pareto_epw[cooling_col] / par_divs,
-                                c=color_values[of_front], cmap=plt.get_cmap('RdYlGn').with_extremes(bad='0.75'),
+                                c=color_values[of_front], cmap=plt.get_cmap('viridis').with_extremes(bad='0.75'),
                                 norm=norm, s=sizes, alpha=0.85, edgecolors='k', linewidths=0.4, zorder=3,
                                 plotnonfinite=True)
                 cbar = fig.colorbar(sc, ax=ax, pad=0.02, shrink=0.85)
@@ -2077,7 +2101,8 @@ class PlottingMixin(HourlyPlottingMixin):
                                   'front': pareto_epw['idf'].astype(str).to_numpy() if one_front_per_idf else ''})
             for (_, points) in front.sort_values('x').groupby('front', sort=False):
                 ax.plot(points['x'], points['y'], '--', color='grey', lw=0.8, zorder=2)
-            legend_handles = [Line2D([0], [0], marker='o', color='w', markerfacecolor='#cccccc', markersize=7, alpha=0.6, label='Dominated')]
+            legend_handles = [Line2D([0], [0], marker='o', color='w', markerfacecolor=_DOMINATED_COLOUR, markersize=5,
+                                     label='Dominated')]
             if use_colormap:
                 if size_by:
                     for sv in [size_col.min(), size_col.median(), size_col.max()]:
@@ -2222,18 +2247,21 @@ class PlottingMixin(HourlyPlottingMixin):
                 else:
                     df_pc_norm[c] = 0.5
             (fig, ax) = plt.subplots(figsize=(12, 5))
-            colour_map = {'Pareto-optimal': '#e63946', 'Dominated': '#adb5bd'}
+            # The front over the dominated solutions, whatever the order of the rows; the more of these, the lighter
+            n_dominated = int((df_pc_norm['pareto_str'] == 'Dominated').sum())
+            alpha = min(0.5, max(0.15, 8 / max(n_dominated, 1) ** 0.5))
+            styles = {'Pareto-optimal': dict(color='#e63946', alpha=0.85, lw=1.4, zorder=3),
+                      'Dominated': dict(color=_DOMINATED_COLOUR, alpha=alpha, lw=0.6, zorder=2)}
             for (_, row) in df_pc_norm.iterrows():
-                colour = colour_map[row['pareto_str']]
-                alpha = 0.7 if row['pareto_str'] == 'Pareto-optimal' else 0.12
-                lw = 1.2 if row['pareto_str'] == 'Pareto-optimal' else 0.5
-                ax.plot(range(len(param_cols)), row[param_cols].values, color=colour, alpha=alpha, lw=lw)
+                ax.plot(range(len(param_cols)), row[param_cols].values, **styles[row['pareto_str']])
             ax.set_xticks(range(len(param_cols)))
             ax.set_xticklabels(tick_labels, fontsize=9)
             ax.set_ylabel('Normalised parameter value', fontsize=10)
             ax.set_title(f'Parallel Coordinates [{epw_tag}]\n(Red = Pareto-optimal | Grey = Dominated)', fontsize=11)
-            legend_elements = [Line2D([0], [0], color='#e63946', lw=1.5, label='Pareto-optimal'), Line2D([0], [0], color='#adb5bd', lw=1.0, label='Dominated')]
-            ax.legend(handles=legend_elements, loc='upper right', fontsize=9)
+            legend_elements = [Line2D([0], [0], color='#e63946', lw=1.5, label='Pareto-optimal'),
+                               Line2D([0], [0], color=_DOMINATED_COLOUR, lw=1.0, label='Dominated')]
+            # At the right of the axes: within them it covers the lines
+            ax.legend(handles=legend_elements, loc='upper left', bbox_to_anchor=(1.01, 1.0), fontsize=9)
             plt.tight_layout()
 
             filename_context = self._build_filename_template_context(
@@ -3384,6 +3412,38 @@ class PlottingMixin(HourlyPlottingMixin):
 
         return saved
 
+    @staticmethod
+    def _one_colour_bar(fig, axes, mappable, label: str) -> None:
+        """Draw one colour bar for all the subplots of a figure, at their right, and lay the figure out.
+
+        Parameters
+        ----------
+        fig : matplotlib.figure.Figure
+            The figure, whose subplots are already drawn.
+        axes : numpy.ndarray
+            Its subplots, as ``plt.subplots`` returns them.
+        mappable : Any
+            What the scale is taken from: any of the subplots, since they all have the same one.
+        label : str
+            The magnitude and its unit.
+
+        Usage
+        -----
+        Internal helper of the figures with ``share_color_scale``.
+
+        Examples
+        --------
+        PlottingMixin._one_colour_bar(fig, axes, mesh, 'Heating:Electricity (kWh)')
+        """
+        (width, height) = fig.get_size_inches()
+        fig.tight_layout(rect=(0, 0, 1 - 1.1 / width, 0.96))
+        boxes = [ax.get_position() for ax in axes.flat]
+        (bottom, top) = (min(box.y0 for box in boxes), max(box.y1 for box in boxes))
+        size = min(top - bottom, 6 / height)  # in inches, not taller than 6 beside many rows of subplots
+        left = max(box.x1 for box in boxes) + 0.2 / width
+        cax = fig.add_axes((left, (bottom + top - size) / 2, 0.18 / width, size))
+        fig.colorbar(mappable, cax=cax, label=label)
+
     def plot_parametric_heatmap(
             self,
             x: str,
@@ -3409,6 +3469,7 @@ class PlottingMixin(HourlyPlottingMixin):
             data_filter_strict: bool = True,
             data_filter_on_empty: Literal['error', 'warn', 'ignore'] = 'error',
             filename_template: str = None,
+            share_color_scale: bool = True,
     ) -> str:
         """Creates one or more heatmaps from (x, y) parameter combinations and z values.
         
@@ -3437,9 +3498,16 @@ class PlottingMixin(HourlyPlottingMixin):
         figsize : Any
             Size of the whole figure, (width, height) in inches; None (default) uses 4.8 x 4.2 per subplot.
         vmin : Any
-            Value of the lowest colour; None (default) takes the lowest of each subplot.
+            Value of the lowest colour; None (default) takes the lowest one of the figure (of each subplot, if
+            share_color_scale is False).
         vmax : Any
-            Value of the highest colour; None (default) takes the highest of each subplot.
+            Value of the highest colour; None (default) takes the highest one of the figure (of each subplot, if
+            share_color_scale is False).
+        share_color_scale : Any
+            If True (default), all the subplots have the same colour scale, from the lowest value of the figure to the
+            highest one, and one colour bar: the same colour is the same value in all of them. If False, each subplot
+            has its own scale and its own bar, as until 2026-12-29: it shows better the differences within a subplot
+            whose values are much lower than those of the others, but the colours cannot be compared between subplots.
         subplot_order_mode : Any
             Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending'
             (numeric if all the values are numbers) or 'custom' (that of subplot_order_custom).
@@ -3521,29 +3589,37 @@ class PlottingMixin(HourlyPlottingMixin):
         if figsize is None:
             figsize = (4.8 * n_cols, 4.2 * n_rows)
 
-        (fig, axes) = plt.subplots(n_rows, n_cols, figsize=figsize, squeeze=False)
+        # The table of each subplot (None without data), before drawing them: the colour scale is that of all of them
+        pivots = {}
         for (i, row_val) in enumerate(row_values):
             for (j, col_val) in enumerate(col_values):
-                ax = axes[i][j]
                 mask = pd.Series(True, index=df.index)
                 if row:
                     mask &= df[row] == row_val
                 if col:
                     mask &= df[col] == col_val
-
                 df_facet = df.loc[mask, [x, y, z]].dropna()
-                if df_facet.empty:
-                    ax.text(0.5, 0.5, 'No data', ha='center', va='center', transform=ax.transAxes)
+                pivots[i, j] = None if df_facet.empty else pd.pivot_table(
+                    df_facet, index=y, columns=x, values=z, aggfunc=aggfunc).sort_index(axis=0).sort_index(axis=1)
+        drawn = [pivot_df.to_numpy(dtype=float) for pivot_df in pivots.values()
+                 if pivot_df is not None and not pivot_df.empty]
+        one_scale = share_color_scale and len(drawn) > 1
+        if one_scale:
+            vmin = min(np.nanmin(values) for values in drawn) if vmin is None else vmin
+            vmax = max(np.nanmax(values) for values in drawn) if vmax is None else vmax
+            (vmin, vmax) = _colour_range(vmin, vmax)
+
+        (fig, axes) = plt.subplots(n_rows, n_cols, figsize=figsize, squeeze=False)
+        for (i, row_val) in enumerate(row_values):
+            for (j, col_val) in enumerate(col_values):
+                ax = axes[i][j]
+                pivot_df = pivots[i, j]
+                if pivot_df is None or pivot_df.empty:
+                    ax.text(0.5, 0.5, 'No data' if pivot_df is None else 'No pivot data', ha='center', va='center',
+                            transform=ax.transAxes)
                     ax.set_axis_off()
                     continue
 
-                pivot_df = pd.pivot_table(df_facet, index=y, columns=x, values=z, aggfunc=aggfunc)
-                if pivot_df.empty:
-                    ax.text(0.5, 0.5, 'No pivot data', ha='center', va='center', transform=ax.transAxes)
-                    ax.set_axis_off()
-                    continue
-
-                pivot_df = pivot_df.sort_index(axis=0).sort_index(axis=1)
                 sns.heatmap(
                     pivot_df,
                     ax=ax,
@@ -3552,7 +3628,7 @@ class PlottingMixin(HourlyPlottingMixin):
                     fmt=fmt,
                     vmin=vmin,
                     vmax=vmax,
-                    cbar=True,
+                    cbar=not one_scale,
                 )
 
                 x_label = f"{x} ({unit_map[x]})" if unit_map.get(x) else x
@@ -3570,7 +3646,10 @@ class PlottingMixin(HourlyPlottingMixin):
 
         z_label = f"{z} ({unit_map[z]})" if unit_map.get(z) else z
         fig.suptitle(f'Parametric Heatmap ({df_source.capitalize()}) - {z_label}', fontsize=13)
-        fig.tight_layout(rect=(0, 0, 1, 0.96))
+        if one_scale:
+            self._one_colour_bar(fig, axes, next(ax.collections[0] for ax in axes.flat if ax.collections), z_label)
+        else:
+            fig.tight_layout(rect=(0, 0, 1, 0.96))
 
         filename_context = self._build_filename_template_context(
             df=df,
@@ -3621,6 +3700,7 @@ class PlottingMixin(HourlyPlottingMixin):
             data_filter_strict: bool = True,
             data_filter_on_empty: Literal['error', 'warn', 'ignore'] = 'error',
             filename_template: str = None,
+            share_color_scale: bool = True,
     ) -> str:
         """Creates contour (or filled contour) plots from numeric x, y, z columns.
 
@@ -3649,6 +3729,11 @@ class PlottingMixin(HourlyPlottingMixin):
             If True (default), the simulations are drawn as points on the contours.
         figsize : Any
             Size of the whole figure, (width, height) in inches; None (default) uses 5.2 x 4.6 per subplot.
+        share_color_scale : Any
+            If True (default), all the subplots have the same colour scale, from the lowest value of the figure to the
+            highest one, and one colour bar: the same colour is the same value in all of them. If False, each subplot
+            has its own scale and its own bar, as until 2026-12-29: it shows better the differences within a subplot
+            whose values are much lower than those of the others, but the colours cannot be compared between subplots.
         subplot_order_mode : Any
             Order of the subplots: 'auto' (default, that of the data), 'alphabetical', 'ascending', 'descending'
             (numeric if all the values are numbers) or 'custom' (that of subplot_order_custom).
@@ -3728,44 +3813,61 @@ class PlottingMixin(HourlyPlottingMixin):
         if figsize is None:
             figsize = (5.2 * n_cols, 4.6 * n_rows)
 
-        (fig, axes) = plt.subplots(n_rows, n_cols, figsize=figsize, squeeze=False)
+        # The points of each subplot, before drawing them: the colour scale is that of all of them
+        facets = {}
         for (i, row_val) in enumerate(row_values):
             for (j, col_val) in enumerate(col_values):
-                ax = axes[i][j]
                 mask = pd.Series(True, index=df.index)
                 if row:
                     mask &= df[row] == row_val
                 if col:
                     mask &= df[col] == col_val
                 df_facet = df.loc[mask, [x, y, z]].dropna()
-
-                if df_facet.empty:
-                    ax.text(0.5, 0.5, 'No data', ha='center', va='center', transform=ax.transAxes)
-                    ax.set_axis_off()
-                    continue
                 if df_facet.duplicated([x, y]).any():  # the triangulation would take the first one of each point
                     n_rows_facet = len(df_facet)
                     df_facet = df_facet.groupby([x, y], as_index=False)[z].mean()
                     print(f'[!] plot_parametric_contour: {n_rows_facet} rows in {len(df_facet)} points ({x}, {y}): the '
                           'mean of the rows of each point is drawn. Use data_filter, row or col to tell them apart.')
+                facets[i, j] = df_facet
+        one_scale = share_color_scale and sum(not facet.empty for facet in facets.values()) > 1
+        norm = None
+        if one_scale:
+            values = pd.concat([facet[z] for facet in facets.values()])
+            if np.ndim(levels) == 0:
+                levels = _contour_levels(float(values.min()), float(values.max()), int(levels))
+            norm = Normalize(*_colour_range(min(levels), max(levels)))
 
+        (fig, axes) = plt.subplots(n_rows, n_cols, figsize=figsize, squeeze=False)
+        (contours, points) = ([], [])  # (the colour bar of the figure is that of the contours, if there are any)
+        for (i, row_val) in enumerate(row_values):
+            for (j, col_val) in enumerate(col_values):
+                ax = axes[i][j]
+                df_facet = facets[i, j]
+                if df_facet.empty:
+                    ax.text(0.5, 0.5, 'No data', ha='center', va='center', transform=ax.transAxes)
+                    ax.set_axis_off()
+                    continue
+
+                contour = None
                 if len(df_facet) < 3 or df_facet[x].nunique() < 2 or df_facet[y].nunique() < 2:
-                    sc = ax.scatter(df_facet[x], df_facet[y], c=df_facet[z], cmap=cmap, s=35, alpha=0.85)
-                    fig.colorbar(sc, ax=ax, pad=0.02, shrink=0.85)
                     ax.set_title('Fallback scatter (insufficient points)', fontsize=9)
                 else:
                     try:
-                        if filled:
-                            contour = ax.tricontourf(df_facet[x], df_facet[y], df_facet[z], levels=levels, cmap=cmap)
-                        else:
-                            contour = ax.tricontour(df_facet[x], df_facet[y], df_facet[z], levels=levels, cmap=cmap)
-                        fig.colorbar(contour, ax=ax, pad=0.02, shrink=0.85)
-                        if scatter_overlay:
-                            ax.scatter(df_facet[x], df_facet[y], c='#111111', s=14, alpha=0.5)
+                        draw = ax.tricontourf if filled else ax.tricontour
+                        contour = draw(df_facet[x], df_facet[y], df_facet[z], levels=levels, cmap=cmap, norm=norm)
                     except Exception:
-                        sc = ax.scatter(df_facet[x], df_facet[y], c=df_facet[z], cmap=cmap, s=35, alpha=0.85)
-                        fig.colorbar(sc, ax=ax, pad=0.02, shrink=0.85)
                         ax.set_title('Fallback scatter', fontsize=9)
+                if contour is None:
+                    drawn = ax.scatter(df_facet[x], df_facet[y], c=df_facet[z], cmap=cmap, norm=norm, s=35, alpha=0.85)
+                    points.append(drawn)
+                else:
+                    drawn = contour
+                    contours.append(contour)
+                    if scatter_overlay:  # (with a white edge, to be seen on the dark colours)
+                        ax.scatter(df_facet[x], df_facet[y], c='#111111', s=16, alpha=0.75, edgecolors='white',
+                                   linewidths=0.5)
+                if not one_scale:
+                    fig.colorbar(drawn, ax=ax, pad=0.02, shrink=0.85)
 
                 x_label = f"{x} ({unit_map[x]})" if unit_map.get(x) else x
                 y_label = f"{y} ({unit_map[y]})" if unit_map.get(y) else y
@@ -3784,7 +3886,11 @@ class PlottingMixin(HourlyPlottingMixin):
 
         z_label = f"{z} ({unit_map[z]})" if unit_map.get(z) else z
         fig.suptitle(f'Parametric Contour ({df_source.capitalize()}) - {z_label}', fontsize=13)
-        fig.tight_layout(rect=(0, 0, 1, 0.96))
+        if one_scale:  # (a subplot whose values are all between two levels has only one line)
+            drawn = max(contours, key=lambda contour: len(contour.levels)) if contours else points[0]
+            self._one_colour_bar(fig, axes, drawn, z_label)
+        else:
+            fig.tight_layout(rect=(0, 0, 1, 0.96))
 
         filename_context = self._build_filename_template_context(
             df=df,
@@ -4484,6 +4590,12 @@ class PlottingMixin(HourlyPlottingMixin):
             filename_template: str = None,
     ) -> pd.DataFrame:
         """Creates a radar chart from aggregated groups and returns the aggregated values.
+
+        Each metric goes from 0, its lowest value among the groups, to 1, the highest one. A metric without values, or
+        with the same value in all the groups, has neither: it is left out of the figure, with a message that names it
+        (until 2026-12-29 the first ones were drawn as 0, and the second ones as 0.5), and stays in the returned table.
+        A ``ValueError`` says so if fewer than 3 metrics are left. With two groups, each metric is 0 in one of them and
+        1 in the other, whatever their distance: the table says more.
         
         :param filename_template: Optional output filename pattern using
             ``str.format`` (for example
@@ -4560,16 +4672,24 @@ class PlottingMixin(HourlyPlottingMixin):
         if agg_df.empty:
             raise ValueError('No aggregated rows available for radar plotting.')
 
+        # A metric is drawn between its lowest and its highest group: one that has not both says nothing of the groups
         normalised_df = agg_df.copy()
-        for metric in metrics:
-            col_min = normalised_df[metric].min()
-            col_max = normalised_df[metric].max()
-            if pd.isna(col_min) or pd.isna(col_max):
-                normalised_df[metric] = 0.0
-            elif col_max > col_min:
-                normalised_df[metric] = (normalised_df[metric] - col_min) / (col_max - col_min)
+        left_out = {}
+        for metric in dict.fromkeys(metrics):
+            (col_min, col_max) = (normalised_df[metric].min(), normalised_df[metric].max())
+            if pd.isna(col_min):
+                left_out[metric] = 'without values'
+            elif np.isclose(col_min, col_max, rtol=1e-9, atol=0):
+                left_out[metric] = f'{col_min:.4g} in all the groups'
             else:
-                normalised_df[metric] = 0.5
+                normalised_df[metric] = (normalised_df[metric] - col_min) / (col_max - col_min)
+        if left_out:
+            named = ', '.join(f"'{metric}' ({reason})" for (metric, reason) in left_out.items())
+            metrics = [metric for metric in metrics if metric not in left_out]
+            if len(metrics) < 3:
+                raise ValueError(f"Radar plot requires at least 3 metrics with different values in the groups of "
+                                 f"'{group_by}' ({len(agg_df)}), and these ones have not: {named}.")
+            print(f'  [!] Metrics left out of the radar, since they do not tell the groups apart: {named}.')
 
         os.makedirs(out_dir, exist_ok=True)
         angles = np.linspace(0, 2 * np.pi, len(metrics), endpoint=False).tolist()
@@ -4581,12 +4701,20 @@ class PlottingMixin(HourlyPlottingMixin):
             values = normalised_df.loc[idx, metrics].tolist()
             values += values[:1]
             label = str(agg_df[group_by].iloc[idx])
-            ax.plot(angles, values, linewidth=1.8, label=label, color=colours[idx])
+            # (a marker for each group too: the colours alone are not enough for the colour-blind)
+            ax.plot(angles, values, linewidth=1.8, label=label, color=colours[idx], marker='os^DvPX<>*hpd'[idx % 13],
+                    markersize=6, markeredgecolor='white', markeredgewidth=0.8, clip_on=False, zorder=3)
             ax.fill(angles, values, alpha=fill_alpha, color=colours[idx])
 
         metric_labels = [f"{m}\n({unit_map[m]})" if unit_map.get(m) else m for m in metrics]
         ax.set_xticks(angles[:-1])
         ax.set_xticklabels(metric_labels, fontsize=9)
+        # The names of the metrics go outside the circle, and the numbers of the scale between the first two metrics
+        for (tick_label, angle) in zip(ax.get_xticklabels(), angles):
+            (right, up) = (np.cos(angle), np.sin(angle))
+            tick_label.set_horizontalalignment('center' if abs(right) < 0.1 else 'left' if right > 0 else 'right')
+            tick_label.set_verticalalignment('center' if abs(up) < 0.9 else 'bottom' if up > 0 else 'top')
+        ax.set_rlabel_position(np.degrees(np.pi / len(metrics)))
         ax.set_ylim(0, 1)
         ax.set_yticks([0.0, 0.25, 0.5, 0.75, 1.0])
         ax.set_yticklabels(['0.00', '0.25', '0.50', '0.75', '1.00'], fontsize=8)
@@ -4594,6 +4722,7 @@ class PlottingMixin(HourlyPlottingMixin):
             f'Parametric Radar ({df_source.capitalize()})\nGroup: {group_by} | Agg: {aggfunc} | Normalized [0, 1]',
             fontsize=11,
             va='bottom',
+            pad=48 if np.sin(angles).max() > 0.9 else 16,  # (above the name of a metric at the top)
         )
         ax.legend(loc='upper right', bbox_to_anchor=(1.35, 1.10), fontsize=8)
 

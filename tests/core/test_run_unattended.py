@@ -370,6 +370,8 @@ def test_the_backend_of_the_api_warns_without_a_csv_file(tmp_path):
                                     "print('RESULT', result.success, result.wrote_csv)\n")
     assert code == 0, log[-3000:]
     assert 'RESULT True False' in log and log.count('MissingCsvWarning: 1 of 1 simulations') == 1
+    # Before the simulations, on Windows (test_file_names.py)
+    assert log.count('FileNamesWarning: The names of these files') == (1 if sys.platform == 'win32' else 0)
 
 
 @needs_energyplus

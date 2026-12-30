@@ -46,11 +46,11 @@ NAMES = {
     'pmv_min_opening_factor': (param_apmv.change_pmv_min_opening_factor_all_zones, parameters.PmvMinOpeningFactor),
 }
 #: A value of each parameter that is not the default of its argument
-VALUES = {'pmv_mixed_mode': 0, 'pmv_mixed_mode_control': 1, 'pmv_ventilation_control': 4,
+VALUES = {'pmv_mixed_mode': 0, 'pmv_mixed_mode_control': 1, 'pmv_ventilation_control': 2,
           'pmv_ventilation_setpoint_offset': -0.2, 'pmv_min_outdoor_temp': 12.5, 'pmv_max_wind_speed': 6,
           'pmv_opening_factor_max_temp_diff': 8, 'pmv_opening_factor_min_temp_diff': 2, 'pmv_min_opening_factor': 0.5}
-#: The parameters whose inputs the zones have only with a value that is not the default
-LEFT_OUT = ('pmv_mixed_mode_control', 'pmv_ventilation_control')
+#: Those of what decides when the windows open and of how much they open, with which the programs of the zones change
+CONTROLS = ('pmv_mixed_mode_control', 'pmv_ventilation_control')
 #: The functions of the setpoints of the aPMV and of the ePMV, and the names of their indices in the EMS objects
 INDICES = (('apply_apmv_setpoints', 'aPMV'), ('apply_epmv_setpoints', 'ePMV'))
 
@@ -159,9 +159,9 @@ def _outputs(building):
 
 def _defaults():
     """The inputs of a zone in mixed mode with the defaults of its arguments (a zone with 'default' does not have that of
-    what decides when the windows open, nor one with 2 that of how much they open)."""
+    what decides when the windows open)."""
     return {'mixed_mode': 1, **{argument: mm.DEFAULTS[argument] for argument in mm.ARGUMENTS
-                                if f'{PREFIX}{argument}' not in LEFT_OUT}}
+                                if argument != 'mixed_mode_control'}}
 
 
 @needs_idd
@@ -185,16 +185,24 @@ def test_the_parameters_set_the_inputs_of_all_the_zones(tmp_path, apply, index):
         expected[name[len(PREFIX):]] = value
         assert mm.mixed_mode_zones(building) == {zone: expected for zone in ZONES}, name
     # The lines of the inputs, after those of the index, and the programs of the zones, which read that index and have
-    # the lines of the rule and those of the automatic opening
+    # the lines of the rule and no longer those of the automatic opening
     programs = _programs(building)
     for zone in ZONES:
         assert programs[f'set_zone_input_data_{zone}'][-len(mm.INPUTS):] == [
             f'set {item.variable}_{zone} = {VALUES[PREFIX + item.argument]}' for item in mm.INPUTS]
         program = programs[f'{mm.PROGRAM_PREFIX}{zone}']
         windows = [line.split()[1] for line in program if line.startswith(f'set {mm.ACTUATOR_PREFIX}')]
-        assert len(windows) == 3 and program == mm.program_lines(index, zone, windows, rule=True, automatic=True)
+        assert len(windows) == 3 and program == mm.program_lines(index, zone, windows, rule=True)
     in_the_model = list(mm.mixed_mode_zones(building))
     assert sorted(in_the_model) == sorted(ZONES)
+    assert programs[mm.INIT_PROGRAM] == mm.init_program_lines(in_the_model)
+    # ... which come back with 4
+    NAMES['pmv_ventilation_control'][0](building, 4)
+    programs = _programs(building)
+    for zone in ZONES:
+        program = programs[f'{mm.PROGRAM_PREFIX}{zone}']
+        windows = [line.split()[1] for line in program if line.startswith(f'set {mm.ACTUATOR_PREFIX}')]
+        assert program == mm.program_lines(index, zone, windows, rule=True, automatic=True)
     assert programs[mm.INIT_PROGRAM] == mm.init_program_lines(in_the_model, ZONES)
     # The outputs that were removed do not come back with the parameters, and there are no new ones: those that the rule
     # and the automatic opening add are at timestep frequency only, which this model does not have
@@ -203,7 +211,7 @@ def test_the_parameters_set_the_inputs_of_all_the_zones(tmp_path, apply, index):
 
 @needs_idd
 def test_the_outputs_of_the_rule_and_of_the_automatic_opening_that_their_parameters_give(tmp_path):
-    building = _model(tmp_path, mixed_mode=True)
+    building = _model(tmp_path, mixed_mode=True, ventilation_control=2)
     for output in [output for output in building.idfobjects['Output:Variable']
                    if str(output.Variable_Name).startswith('Occupied hours_')]:
         building.newidfobject('Output:Variable', Key_Value=output.Key_Value, Variable_Name=output.Variable_Name,
@@ -239,22 +247,24 @@ def test_a_parameter_gives_the_mixed_mode_to_a_model_without_it(tmp_path, name, 
         NAMES[name][0](building, VALUES[name])
     expected = dict(_defaults(), **{name[len(PREFIX):]: VALUES[name]})
     assert mm.mixed_mode_zones(building) == {zone: expected for zone in ZONES}
-    # Only the parameters of what decides when the windows open and of how much they open give the zones a state: the
-    # rule and the automatic opening
-    assert (mm.INIT_PROGRAM in _programs(building)) == (name in LEFT_OUT)
+    # The zones have the state of the automatic opening, their default, but with ventilation control 2
+    assert (mm.INIT_PROGRAM in _programs(building)) == (name != 'pmv_ventilation_control')
 
 
 @needs_idd
-def test_the_parameters_of_the_rule_and_of_the_automatic_opening_come_in_any_order(tmp_path):
+@pytest.mark.parametrize('before, control', [(dict(), 2), (dict(mixed_mode=True, ventilation_control=2), 4)])
+def test_the_parameters_of_the_rule_and_of_the_automatic_opening_come_in_any_order(tmp_path, before, control):
     # Before the parameters of the windows, among them and after them: the same objects, with the sensors, the global
-    # variables and the outputs of the EMS in another order
-    others = [name for name in NAMES if name not in LEFT_OUT]
-    expected = {name[len(PREFIX):]: value for name, value in VALUES.items()}
+    # variables and the outputs of the EMS in another order. The automatic opening goes from the zones, which had it by
+    # default, and comes to those that did not have it
+    others = [name for name in NAMES if name not in CONTROLS]
+    values = dict(VALUES, pmv_ventilation_control=control)
+    expected = {name[len(PREFIX):]: value for name, value in values.items()}
     models = []
-    for position, both in ((0, LEFT_OUT), (3, LEFT_OUT[::-1]), (len(others), LEFT_OUT)):
-        building = _model(tmp_path / str(position), 'apply_epmv_setpoints')
+    for position, both in ((0, CONTROLS), (3, CONTROLS[::-1]), (len(others), CONTROLS)):
+        building = _model(tmp_path / str(position), 'apply_epmv_setpoints', **before)
         for name in [*others[:position], *both, *others[position:]]:
-            NAMES[name][0](building, VALUES[name])
+            NAMES[name][0](building, values[name])
         assert mm.mixed_mode_zones(building) == {zone: expected for zone in ZONES}
         models.append(_objects(building))
     for kind in ('SENSOR', 'GLOBALVARIABLE', 'OUTPUTVARIABLE'):
@@ -273,14 +283,14 @@ def test_the_differences_of_the_opening_factor_come_in_any_order(tmp_path):
 
     # Both below the 1 K of the minimum difference of the model (its maximum one is 6 K): the maximum one, given first,
     # crosses it on the way. Both orders give the model of the pair, that of the function of the setpoints with it
-    first, second = _model(tmp_path / 'first'), _model(tmp_path / 'second')
+    given = dict(mixed_mode=True, ventilation_control=2)
+    first, second = _model(tmp_path / 'first', **given), _model(tmp_path / 'second', **given)
     widest(first, 0.5)
     assert pair(first) == {(0.5, 1)}
     narrowest(first, 0.2)
     narrowest(second, 0.2)
     widest(second, 0.5)
-    written = _model(tmp_path / 'written', mixed_mode=True, opening_factor_max_temp_diff=0.5,
-                     opening_factor_min_temp_diff=0.2)
+    written = _model(tmp_path / 'written', opening_factor_max_temp_diff=0.5, opening_factor_min_temp_diff=0.2, **given)
     assert _objects(first) == _objects(second) == _objects(written) and pair(first) == {(0.5, 0.2)}
     # Both above the maximum difference that the models have now: the minimum one, given first, crosses it on the way
     narrowest(first, 8)
@@ -334,16 +344,59 @@ def test_the_model_of_a_value_does_not_depend_on_the_model_before(tmp_path):
     # ... and that of 'default', after it, the model of before
     param_apmv.change_pmv_mixed_mode_control_all_zones(fresh, 0)
     assert _objects(fresh) == one
-    # So is the automatic opening that its parameter gives, and 2 after it
+    # So is the ventilation control 2 that its parameter gives, and the automatic opening after it, whose objects are
+    # then the last ones of their types
+    param_apmv.change_pmv_ventilation_control_all_zones(fresh, 2)
+    assert _objects(fresh) == _objects(_model(tmp_path / 'opening factor', mixed_mode=True, ventilation_control=2))
     param_apmv.change_pmv_ventilation_control_all_zones(fresh, 4)
     given = _objects(fresh)
-    written = _objects(_model(tmp_path / 'automatic', mixed_mode=True, ventilation_control=4))
-    moved = {key for key in given if given[key] != written.get(key)}
+    moved = {key for key in given if given[key] != one.get(key)}
     assert moved <= {'ENERGYMANAGEMENTSYSTEM:GLOBALVARIABLE', 'ENERGYMANAGEMENTSYSTEM:OUTPUTVARIABLE',
-                     'ENERGYMANAGEMENTSYSTEM:SENSOR', 'OUTPUT:VARIABLE'} and set(given) == set(written)
-    assert all(sorted(given[key]) == sorted(written[key]) for key in moved)
-    param_apmv.change_pmv_ventilation_control_all_zones(fresh, 2)
-    assert _objects(fresh) == one
+                     'ENERGYMANAGEMENTSYSTEM:SENSOR', 'OUTPUT:VARIABLE'} and set(given) == set(one)
+    assert all(sorted(given[key]) == sorted(one[key]) for key in moved)
+
+
+@needs_idd
+def test_a_study_of_the_opening_factor_without_the_ventilation_control_that_uses_it(tmp_path, monkeypatch):
+    # The automatic opening, the default since 2026-12-29, does not use the three parameters of the opening factor: the
+    # simulations of a study that varies them in models with it would be the same one, and it is told when they are set
+    monkeypatch.chdir(tmp_path)
+
+    def warned(simulation, **given):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            simulation.set_parameters(accis_params_dict=given)
+        messages = [str(warning.message) for warning in caught]
+        return [message for message in messages if 'change nothing in the simulations' in message]
+
+    def study(building):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            return ParametricSimulation(buildings=[building], epws=['Test.epw'], parameters_type='apmv setpoints',
+                                        output_frequencies=['hourly'], bypass_add_accis=True, verbose=False)
+
+    factors = dict(pmv_min_opening_factor=[0.25, 1], pmv_opening_factor_max_temp_diff=[4, 6])
+    # A model without the mixed mode gets it with the default from any parameter; one with it can have it
+    for simulation in (study(_model(tmp_path / 'without')), study(_model(tmp_path / 'default', mixed_mode=True))):
+        [message] = warned(simulation, **factors)
+        assert message.startswith("The parameters ['pmv_opening_factor_max_temp_diff', 'pmv_min_opening_factor'] "
+                                  'change nothing in the simulations of this study: they are those of ventilation '
+                                  'control 2 ')
+        assert "Add the parameter 'pmv_ventilation_control' with 2" in message
+        assert len(warned(simulation, pmv_ventilation_control=[4], pmv_min_opening_factor=[0.25, 1])) == 1
+        # Not with 2 among the values of its parameter, nor without those of the opening factor
+        assert not warned(simulation, pmv_ventilation_control=[2, 4], **factors)
+        assert not warned(simulation, pmv_ventilation_control=[2], **factors)
+        assert not warned(simulation, pmv_max_wind_speed=[5, 6], pmv_ventilation_control=[4])
+    # Nor if a zone of the model has ventilation control 2, also one written before 2026-12-29, without its line
+    building = _model(tmp_path / 'of a zone', mixed_mode=True, ventilation_control={'Block1:Zone1': 2})
+    assert not warned(study(building), **factors)
+    program = building.getobject('EnergyManagementSystem:Program', 'set_zone_input_data_Block1_Zone1')
+    program.obj[2:] = [line for line in program.fieldvalues[2:] if 'ventilation_control' not in str(line)]
+    assert not warned(study(building), **factors)
+    assert len(warned(study(building), pmv_ventilation_control=[4], **factors)) == 1
+    # A plan without models says nothing
+    assert not warned(_simulation('epmv setpoints'), **factors)
 
 
 @needs_idd
@@ -467,7 +520,7 @@ def test_the_rows_of_a_plan_in_a_copy_of_the_model_of_a_study(tmp_path, monkeypa
                               ('pmv_ventilation_control', np.int64(2), 2),
                               ('pmv_ventilation_control', np.float64(4.0), 4)):
         parameters.accis_parameter(name, [float(value)]).selector.set(current, value)
-        values = [inputs.get(name[len(PREFIX):], 2) for inputs in mm.mixed_mode_zones(current).values()]
+        values = [inputs[name[len(PREFIX):]] for inputs in mm.mixed_mode_zones(current).values()]
         assert values == [kept] * len(ZONES) and {type(number) for number in values} <= {int, float}, (name, value)
     # The programs have all of them as numbers of Python
     assert _programs(current)['set_zone_input_data_Block1_Zone1'][-len(mm.INPUTS):] == [

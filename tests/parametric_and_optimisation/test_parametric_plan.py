@@ -214,6 +214,8 @@ def test_custom_model_baseline_is_written_in_every_building(monkeypatch):
 
     for setter_name in CUSTAST_SETTERS:
         monkeypatch.setattr(main_module.bf_accim, setter_name, _recorder(setter_name))
+    # These models have no EMS programs: they do not have the custom model before the study
+    monkeypatch.setattr(main_module.bf_accim, 'has_custom_model', lambda building: False)
     monkeypatch.setattr(
         main_module.bf_accim,
         'get_custom_model_arguments',

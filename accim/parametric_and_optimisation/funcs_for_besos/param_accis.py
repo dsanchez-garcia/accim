@@ -43,6 +43,8 @@ from accim.sim.ems.inputs import (input_programs, read_inputs, remove_inputs, se
 from accim.sim.ems.programs import add_comfort_standard_code, set_program_lines
 from accim.sim.ems.setpoint_limits import check_setpoint_limits, set_setpoint_limits_code
 from accim.sim.ems.static_setpoints import (
+    ARGUMENTS as STATIC_ARGUMENTS,
+    COMFORT_STANDARDS as STATIC_COMFORT_STANDARDS,
     DEFAULTS as STATIC_DEFAULTS,
     INPUTS as STATIC_INPUTS,
     check_static_setpoints,
@@ -93,10 +95,86 @@ CUSTOM_MODEL_VARIABLES = {
     'custom_heating_upper_limit': ('CustAST_AHSTaul', 'AHSTaul'),
     'custom_heating_lower_limit': ('CustAST_AHSTall', 'AHSTall'),
 }
-#: The comfort standards whose setpoints do not depend on some parameters (ESP CTE: the category and the comfort mode;
-#: INT ISO7730: the comfort mode), so that drop_invalid_param_combinations keeps one of the rows that only differ in
-#: them
-_INDEPENDENT_OF = {0: ('category', 'comfort_mode'), 22: ('comfort_mode',)}
+_OPENING_FACTOR = ('opening_factor_max_temp_diff', 'opening_factor_min_temp_diff', 'min_opening_factor')
+_CATEGORY_OFFSETS = ('category_cooling_offset', 'category_heating_offset')
+#: The parameters that change nothing with some values of others, ``({parameter: its values}, those that change
+#: nothing)``: a full set would simulate the same model once for each of their values, so
+#: :func:`drop_invalid_param_combinations` keeps one of the rows that only differ in them. ``'not'`` before the values
+#: means any other value. Checked on 2026-12-29 with short simulations of two sample models (with calculated and with
+#: scheduled natural ventilation): only the EMS outputs that repeat those arguments change, such as the ventilation
+#: setpoint. What the setpoints depend on, also with the EMS code of all the comfort standards
+_CHANGE_NOTHING = (
+    # The setpoints of ESP CTE depend neither on the category nor on the comfort mode, those of INT ISO7730 not on the
+    # comfort mode, and those of the custom model not on the category
+    ({'comfort_standard': (0,)}, ('category', 'comfort_mode')),
+    ({'comfort_standard': (22,)}, ('comfort_mode',)),
+    ({'comfort_standard': (99,)}, ('category',)),
+    # The offsets of the category are in the adaptive setpoints only, and those of CHN GB/T 50785 and CHN Yang (4, 5 and
+    # 6) do not have them
+    ({'comfort_standard': (0, 4, 5, 6, 22)}, _CATEGORY_OFFSETS),
+    ({'comfort_mode': (0, 0.1, 0.2, 0.3, 0.4, 0.5)}, _CATEGORY_OFFSETS),
+    # The comfort standards of Mexico and JPN Aqilah 2025 have the same static setpoints for both categories
+    ({'comfort_standard': (17, 18, 19, 20, 23), 'comfort_mode': (0,)}, ('category',)),
+    # The static setpoints of the arguments are those of JPN Aqilah 2025 in comfort modes 0 and 1 (and of INT Sun2026
+    # SET)
+    ({'comfort_standard': ('not', *sorted(STATIC_COMFORT_STANDARDS))}, STATIC_ARGUMENTS),
+    ({'comfort_standard': (23,), 'comfort_mode': (2, 3)}, STATIC_ARGUMENTS),
+    # Full air-conditioning: the windows are closed
+    ({'hvac_mode': (0,)}, ('ventilation_control', 'ventilation_setpoint_offset', 'min_outdoor_temp_offset',
+                           'max_wind_speed', *_OPENING_FACTOR, 'mixed_mode_control', 'hvac_off_with_windows_open')),
+    # Natural ventilation: the HVAC system is off. With ventilation_control 1, the windows open above the cooling
+    # setpoint
+    ({'hvac_mode': (1,)}, ('mixed_mode_control', 'hvac_off_with_windows_open')),
+    ({'hvac_mode': (1,), 'ventilation_control': (1,)}, ('ventilation_setpoint_offset',)),
+    # Mixed mode: the windows open in full (0 and 1), or with the opening that the EMS calculates (4)
+    ({'hvac_mode': (2,), 'ventilation_control': (0, 1, 4)}, _OPENING_FACTOR),
+    # mixed_mode_control='rule' turns the HVAC system off while the windows are open by itself
+    ({'mixed_mode_control': (1,)}, ('hvac_off_with_windows_open',)),
+    # The limiter of the drift: none, 'rate' and 'window'
+    ({'drift_mode': (0,)}, ('max_drift_rate', 'alpha_indoor', 'delta_cool', 'delta_heat', 'initial_T_rm_in')),
+    ({'drift_mode': (1,)}, ('delta_cool', 'delta_heat')),
+    ({'drift_mode': (2,)}, ('max_drift_rate',)),
+)
+
+
+def _change_nothing(value) -> dict:
+    """The parameters that change nothing with the values of the others (:data:`_CHANGE_NOTHING`), with the values that
+    make it so: ``{'comfort_mode': 'comfort_standard 22'}``.
+
+    :param value: A function that gives the value of a parameter, or raises a KeyError if it is not known.
+    """
+    found = {}
+    for conditions, names in _CHANGE_NOTHING:
+        try:
+            if not all(_is_one_of(name, value(name), values) for name, values in conditions.items()):
+                continue
+        except KeyError:
+            continue
+        what = ' and '.join(_values_text(name, values) for name, values in conditions.items())
+        for name in names:
+            found.setdefault(name, what)
+    return found
+
+
+def _is_one_of(name: str, value, values) -> bool:
+    """Whether the value of a parameter is one of some values of :data:`_CHANGE_NOTHING` (or, after 'not', is not)."""
+    if isinstance(value, str):
+        try:
+            # The names of the modes ('rule', 'window'...)
+            [value] = option_numbers(name, [value])
+        except ValueError:
+            return False
+    if values[0] == 'not':
+        return _option_of(value, values[1:]) is None
+    return _option_of(value, values) is not None
+
+
+def _values_text(name: str, values) -> str:
+    """The text of a condition of :data:`_CHANGE_NOTHING`: 'ventilation_control 0, 1 or 4'."""
+    negated = values[0] == 'not'
+    *others, last = [str(value) for value in (values[1:] if negated else values)]
+    text = f"{', '.join(others)} {'and' if negated else 'or'} {last}" if others else last
+    return f'{name} other than {text}' if negated else f'{name} {text}'
 
 
 def _check_hook_standard(idf, value) -> None:
@@ -175,6 +253,31 @@ def _set_inputs(idf, values: dict) -> None:
         setattr(programs[name], f'Program_Line_{line}', f'set {written} = {value}')
 
 
+def has_accis(idf) -> bool:
+    """Whether a model has the ACCIS already, with the programs SetInputData_<zone> of accim 1.0.0 or later (an output
+    IDF of :class:`accim.sim.accis.AddAccis`, or a model of :func:`accim.sim.accis.add_accis_to_idf`)."""
+    return bool(input_programs(idf))
+
+
+def set_default_arguments(idf) -> None:
+    """Give all the zones of a model of :func:`accim.sim.accis.add_accis_to_idf` the defaults of
+    :class:`accim.sim.accis.AddAccis` for the arguments in which both differ: a tolerance of the setpoints of 0.1 K
+    (instead of 0.25 K), a minimum outdoor temperature offset of 50 K (instead of 7 K) and a maximum wind speed of 50
+    m/s (instead of 6 m/s). The simulations of the parametric module call it with the models to which they add the
+    ACCIS (since 2026-12-29), so that the arguments that a study does not vary are those of the output IDFs.
+
+    Two differences stay. The coefficients of the custom model are those of ASHRAE 55 with 80 % acceptability, and not
+    the zeros of ``AddAccis``, with which the heating setpoint is that of the cooling one and EnergyPlus stops. And
+    the comfort standard (1), the category (1), the comfort mode (2), the HVAC mode (2) and the ventilation control (0)
+    are those of ``add_accis_to_idf``, since ``AddAccis`` has no defaults for them: it asks.
+    """
+    from accim.sim.accis import INITIAL_ARGUMENTS
+
+    modify_ASTtol(idf, INITIAL_ARGUMENTS['setpoint_tolerance'])
+    modify_MinOToffset(idf, INITIAL_ARGUMENTS['min_outdoor_temp_offset'])
+    modify_MaxWindSpeed(idf, INITIAL_ARGUMENTS['max_wind_speed'])
+
+
 def get_custom_model_arguments(idf) -> dict:
     """The coefficients of the custom comfort model (comfort_standard 99) of a model, by their parameter names
     (``{'custom_slope': 0.31, 'custom_intercept': 17.8, 'custom_cooling_offset': 3.5...}``): those of its first
@@ -188,6 +291,26 @@ def get_custom_model_arguments(idf) -> dict:
     if not isinstance(arguments, dict):
         return {name: 0 for name in CUSTOM_MODEL_VARIABLES}
     return {name: arguments.get(key, 0) for name, (_, key) in CUSTOM_MODEL_VARIABLES.items()}
+
+
+def has_custom_model(idf) -> bool:
+    """Whether all the zones of a model of accim 1.0.0 or later have the custom comfort model (comfort_standard 99)."""
+    return {read_inputs(program).get('ComfStand') for program in input_programs(idf).values()} == {99}
+
+
+#: The coefficients of the custom comfort model that go together
+_CUSTOM_MODEL_GROUPS = (
+    ('custom_slope', 'custom_intercept'), ('custom_cooling_offset', 'custom_heating_offset'),
+    ('custom_cooling_upper_limit', 'custom_cooling_lower_limit'),
+    ('custom_heating_upper_limit', 'custom_heating_lower_limit'))
+
+
+def custom_model_arguments_not_set(idf) -> list:
+    """The coefficients of the custom comfort model that a model does not have (:func:`get_custom_model_arguments`), by
+    their parameter names: the slope and the intercept, both offsets, or both limits of a setpoint, if the two are 0.
+    One 0 is a value: a comfort temperature that does not depend on the outdoor one, or a lower limit of 0 °C."""
+    arguments = get_custom_model_arguments(idf)
+    return [name for group in _CUSTOM_MODEL_GROUPS if not any(arguments[name] for name in group) for name in group]
 
 # def modify_VSToffset(building, value):
 #     import accim.sim.accis_single_idf_funcs as accis
@@ -294,6 +417,8 @@ def get_valid_param_combinations():
         21: [[80, 90], [2, 3]],
         22: [[1, 2, 3], [0]],
         23: [[80, 90], [0, 1, 2, 3]],
+        # The custom model (since 2026-12-29: with another comfort mode, EnergyPlus stops)
+        99: [['n/a'], [3]],
     }
     # Only the comfort modes for which the comfort standard has setpoints: CHN Yang (6) has none for the comfort
     # modes 0 and 1, and EnergyPlus stops in the first timestep of a model with them
@@ -331,27 +456,46 @@ def _option_of(value, options):
 def drop_invalid_param_combinations(samples_df):
     """Filter sampled rows that violate ACCIS parameter compatibility rules.
 
-    The setpoints of ESP CTE (`comfort_standard` 0) depend neither on the category nor on the comfort mode, and those
-    of INT ISO7730 (22) not on the comfort mode, so a full set would simulate the same model once for each of their
-    values: of the rows that only differ in these columns, the one with the first values of the plan is kept (or the
-    first of them, if none has those values: until 2026-12-29, a plan made by the user could lose all of them). Before
-    accim 1.0.0, the rows of ESP CTE were dropped when the plan had `category` or
-    `comfort_mode`, and those of INT ISO7730 kept only `comfort_mode` 0. Since accim 1.2.0, the rows whose minimum
-    heating setpoint is not lower than the maximum cooling setpoint (`heating_setpoint_minimum` and
-    `cooling_setpoint_maximum`, which the modifiers reject) are dropped too, and so are those whose static heating
-    setpoint of JPN Aqilah 2025 is not lower than its static cooling setpoint (`static_heating_setpoint` and
-    `static_cooling_setpoint`), and, since the self-audit of 2026-11-11 (finding A9), those whose window of the limiter
-    of the drift of the setpoints (`drift_mode` 'window' or 2) is narrower than twice the tolerance of the setpoints
-    (`delta_heat` + `delta_cool` < 2·`setpoint_tolerance`, which crosses the setpoints of the thermostats), and those
-    whose heating setpoint of the SET is not lower than the cooling one (`set_heating_setpoint` and
-    `set_cooling_setpoint` of the parameters type 'set setpoints', whose hook cannot be made with them), and the same
-    with the setpoints of the ATHB (`athb_heating_setpoint` and `athb_cooling_setpoint`, 'athb setpoints') and of the
-    PMV of the hook (`pmv_hook_heating_setpoint` and `pmv_hook_cooling_setpoint`, 'pmv hook setpoints'); and, since
-    2026-12-28, those with which EnergyPlus stops: a `ventilation_control` other than 0 and 1 with `hvac_mode` 1
-    (natural ventilation), and a `setpoint_accuracy` of 0 (before, only the negative ones), or above 10000000, which
-    the modifiers reject. The columns can have the
-    names of accim 0.x and those of the development of accim 1.2.0 (`heating_setpoint_floor` and
-    `cooling_setpoint_ceiling`, finding A23 of the same self-audit), which are kept.
+    Some parameters change nothing with some values of others, so a full set would simulate the same model once for
+    each of their values. Of the rows that only differ in them, the one with the first values of the plan is kept (or
+    the first of them, if none has those values: until 2026-12-29, a plan made by the user could lose all of them):
+
+    - `comfort_standard` 0 (ESP CTE): `category` and `comfort_mode`; 22 (INT ISO7730): `comfort_mode`; 99 (the custom
+      model): `category`; 0, 4, 5, 6 and 22: `category_cooling_offset` and `category_heating_offset`; any one but 23 and
+      24, and 23 (JPN Aqilah 2025) with `comfort_mode` 2 or 3: `static_heating_setpoint` and
+      `static_cooling_setpoint`;
+    - `comfort_mode` 0 (static setpoints, also 0.1 to 0.5): `category_cooling_offset` and `category_heating_offset`; and
+      `category` with `comfort_standard` 17 to 20 or 23;
+    - `hvac_mode` 0 (full air-conditioning): `ventilation_control`, `ventilation_setpoint_offset`,
+      `min_outdoor_temp_offset`, `max_wind_speed`, the three arguments of the opening factor, `mixed_mode_control` and
+      `hvac_off_with_windows_open`; 1 (natural ventilation): these last two, and `ventilation_setpoint_offset` with
+      `ventilation_control` 1; 2 (mixed mode): the three arguments of the opening factor with `ventilation_control` 0,
+      1 or 4;
+    - `mixed_mode_control` 1 ('rule'): `hvac_off_with_windows_open`;
+    - `drift_mode` 0 (none): the other arguments of the limiter; 1 ('rate'): `delta_cool` and `delta_heat`; 2
+      ('window'): `max_drift_rate`.
+
+    Until 2026-12-29, only those of the comfort standards 0 and 22 were looked at, and the rows of `hvac_mode` 0 with a
+    `ventilation_control`, an offset or a wind speed other than 0 were dropped: a plan without a 0 among the options of
+    `max_wind_speed`, for instance, lost all the rows of `hvac_mode` 0. Before accim 1.0.0, the rows of ESP CTE were
+    dropped when the plan had `category` or `comfort_mode`, and those of INT ISO7730 kept only `comfort_mode` 0.
+
+    Since accim 1.2.0, the rows whose minimum heating setpoint is not lower than the maximum cooling setpoint
+    (`heating_setpoint_minimum` and `cooling_setpoint_maximum`, with which no model is simulated) are dropped too, and
+    so are those whose static heating setpoint of JPN Aqilah 2025 is not lower than its static cooling setpoint
+    (`static_heating_setpoint` and `static_cooling_setpoint`), and, since the self-audit of 2026-11-11 (finding A9),
+    those whose window of the limiter of the drift of the setpoints (`drift_mode` 'window' or 2) is narrower than twice
+    the tolerance of the setpoints (`delta_heat` + `delta_cool` < 2·`setpoint_tolerance`, which crosses the setpoints
+    of the thermostats), and those whose heating setpoint of the SET is not lower than the cooling one
+    (`set_heating_setpoint` and `set_cooling_setpoint` of the parameters type 'set setpoints', whose hook cannot be
+    made with them), and the same with the setpoints of the ATHB (`athb_heating_setpoint` and `athb_cooling_setpoint`,
+    'athb setpoints') and of the PMV of the hook (`pmv_hook_heating_setpoint` and `pmv_hook_cooling_setpoint`, 'pmv
+    hook setpoints'); and, since 2026-12-28, those with which EnergyPlus stops: a `ventilation_control` other than 0
+    and 1 with `hvac_mode` 1 (natural ventilation), and a `setpoint_accuracy` of 0 (before, only the negative ones), or
+    above 10000000, which the modifiers reject.
+
+    The columns can have the names of accim 0.x and those of the development of accim 1.2.0 (`heating_setpoint_floor`
+    and `cooling_setpoint_ceiling`, finding A23 of the same self-audit), which are kept.
 
     The rows without some value (NaN) are dropped too, since no model can be made from them. A message says how many
     rows are dropped, and why. The rows that are kept have their labels of the index, which can be repeated (as after
@@ -391,13 +535,16 @@ def drop_invalid_param_combinations(samples_df):
         'ventilation_control': 'VentCtrl', 'ventilation_setpoint_offset': 'VSToffset',
         'min_outdoor_temp_offset': 'MinOToffset', 'max_wind_speed': 'MaxWindSpeed', 'setpoint_accuracy': 'SetpointAcc',
         'opening_factor_max_temp_diff': 'MaxTempDiffVOF', 'opening_factor_min_temp_diff': 'MinTempDiffVOF',
-        'min_opening_factor': 'MultiplierVOF',
+        'min_opening_factor': 'MultiplierVOF', 'category_cooling_offset': 'CATcoolOffset',
+        'category_heating_offset': 'CATheatOffset',
         # The parameters of accim 1.2.0 have no names of accim 0.x, but those of its development renamed before its
         # release (finding A23 of the self-audit of 2026-11-11: before, their rule was skipped)
         'heating_setpoint_minimum': 'heating_setpoint_floor', 'cooling_setpoint_maximum': 'cooling_setpoint_ceiling',
         'static_heating_setpoint': 'static_heating_setpoint', 'static_cooling_setpoint': 'static_cooling_setpoint',
         'drift_mode': 'drift_mode', 'delta_heat': 'delta_heat', 'delta_cool': 'delta_cool',
+        'max_drift_rate': 'max_drift_rate', 'alpha_indoor': 'alpha_indoor', 'initial_T_rm_in': 'initial_T_rm_in',
         'setpoint_tolerance': 'ASTtol', 'mixed_mode_control': 'mixed_mode_control',
+        'hvac_off_with_windows_open': 'hvac_off_with_windows_open',
         # The setpoints of the SET (the parameters type 'set setpoints', accim 1.2.0)
         'set_heating_setpoint': 'set_heating_setpoint', 'set_cooling_setpoint': 'set_cooling_setpoint',
         # Those of the ATHB and of the PMV of the hook (the parameters types 'athb setpoints' and 'pmv hook setpoints')
@@ -419,37 +566,50 @@ def drop_invalid_param_combinations(samples_df):
                 samples_df[columns[name]] = cleaned
 
     def repeated_rows():
-        """The rows that repeat the model of another one, ``{reason: rows}``: those of the comfort standards whose
-        setpoints do not depend on the category or the comfort mode that only differ in them. Of each group, the row
-        kept is the one with most of the first values of the plan (one row of each group, in a full set)."""
-        standard = columns['comfort_standard']
-        if standard not in samples_df.columns or len(samples_df) == 0:
-            return {}
-        first = {name: samples_df[columns[name]].iloc[0] for name in ('category', 'comfort_mode')
-                 if columns[name] in samples_df.columns}
-        rows_of = {}
-        for number, names in _INDEPENDENT_OF.items():
-            ignored = [columns[name] for name in names if name in first]
-            rows = samples_df[samples_df[standard] == number]
-            if not ignored or len(rows) < 2:
-                continue
-            others = [column for column in samples_df.columns if column not in ignored]
-            firsts = sum((rows[columns[name]] == first[name]).astype(int) for name in names if name in first)
-            for _, group in rows.groupby(others, sort=False, dropna=False):
-                kept = firsts[group.index].idxmax()
-                for name in names:
-                    if name in first:
-                        differ = group.index[group[columns[name]] != group.at[kept, columns[name]]]
-                        if len(differ):
-                            what = name.replace('_', ' ')
-                            reason = f'the comfort standard does not depend on the {what}, so they repeat a model'
-                            rows_of.setdefault(reason, set()).update(differ)
-        return rows_of
+        """The rows that repeat the model of another one, ``{reason: rows}``: those that only differ in parameters that
+        change nothing with the values of the others (:data:`_CHANGE_NOTHING`). Of each group, the row kept is the one
+        with most of the first values of the plan in them (one row of each group, in a full set)."""
+        position = {name: list(samples_df.columns).index(column) for name, column in columns.items()
+                    if column in samples_df.columns}
+        # The parameters whose values say which others change nothing
+        deciding = [position[name] for name in dict.fromkeys(name for conditions, _ in _CHANGE_NOTHING
+                                                             for name in conditions) if name in position]
+        rows = dict(zip(samples_df.index, samples_df.itertuples(index=False, name=None)))
+        unused_with, groups = {}, {}
+        for i, row in rows.items():
+            values = tuple(row[n] for n in deciding)
+            if values not in unused_with:
+                unused_with[values] = {name: what for name, what in _change_nothing(
+                    lambda name: row[position[name]]).items() if name in position}
+            unused = unused_with[values]
+            if unused:
+                left_out = {position[name] for name in unused}
+                model = (*unused, *(value for n, value in enumerate(row) if n not in left_out))
+                try:
+                    hash(model)
+                except TypeError:  # An option that is a list, for instance
+                    model = repr(model)
+                groups.setdefault(model, (unused, []))[1].append(i)
+        rows_of, names_of = {}, {}
+        for unused, group in groups.values():
+            first = rows[samples_df.index[0]]
+            kept = max(group, key=lambda i: sum(rows[i][position[name]] == first[position[name]] for name in unused))
+            for name, what in unused.items():
+                differ = [i for i in group if rows[i][position[name]] != rows[kept][position[name]]]
+                if differ:
+                    rows_of.setdefault(what, set()).update(differ)
+                    names_of.setdefault(what, set()).add(name)
+        reasons = {}
+        for what, repeated in rows_of.items():
+            *others, last = [name for name in legacy_names if name in names_of[what]]
+            text = f"{', '.join(others)} and {last} change" if others else f'{last} changes'
+            reasons[f'with {what}, {text} nothing, so they repeat a model'] = repeated
+        return reasons
 
     def not_valid(name, position):
         def rule(v):
             standard = v('comfort_standard')
-            if name in _INDEPENDENT_OF.get(standard, ()):
+            if name in _change_nothing({'comfort_standard': standard}.__getitem__):
                 return False
             return _option_of(v(name), valid_params[standard][position]) is None
         return rule
@@ -462,18 +622,10 @@ def drop_invalid_param_combinations(samples_df):
         return window and v('delta_heat') + v('delta_cool') < 2 * abs(v('setpoint_tolerance'))
 
     # The rules that make a combination not valid: each one is checked if the plan has its columns (a missing column,
-    # or a comfort_standard that is not in valid_params, such as 99, only skips that rule)
+    # or a comfort_standard that is not in valid_params, such as 24, only skips that rule)
     rules = (
         ('the category is not of the comfort standard', not_valid('category', 0)),
         ('the comfort standard has no setpoints for the comfort mode', not_valid('comfort_mode', 1)),
-        ('ventilation_control with hvac_mode 0',
-         lambda v: v('ventilation_control') != 0 and v('hvac_mode') == 0),
-        ('ventilation_setpoint_offset with hvac_mode 0',
-         lambda v: v('ventilation_setpoint_offset') != 0 and v('hvac_mode') == 0),
-        ('min_outdoor_temp_offset with hvac_mode 0',
-         lambda v: v('min_outdoor_temp_offset') != 0 and v('hvac_mode') == 0),
-        ('max_wind_speed with hvac_mode 0',
-         lambda v: v('max_wind_speed') != 0 and v('hvac_mode') == 0),
         # Their programs open the windows in HVAC mode 2 only: EnergyPlus stops in HVAC mode 1 (until 2026-12-28 these
         # rows stayed, and their simulations failed)
         ('ventilation_control other than 0 and 1 with hvac_mode 1',
@@ -612,7 +764,7 @@ def check_parameters(buildings, parameters) -> None:
                          for value in options.get(name, [inputs.get(variable)])]
                 wrong = [(standard, value) for standard, value in pairs
                          if standard in valid and value is not None
-                         and name not in _INDEPENDENT_OF.get(standard, ())
+                         and name not in _change_nothing({'comfort_standard': standard}.__getitem__)
                          and _option_of(value, valid[standard][position]) is None]
                 if not wrong:
                     continue
@@ -719,7 +871,8 @@ def modify_ComfStand(idf: besos.IDF_class, value: int):
 def _write_code_of_earlier_versions_again(idf, value: int) -> None:
     """Write the EMS code of the comfort standards of a model of accim 1.0 or 1.1 again with this version, with a
     warning, if it is another one: a study with the parameter ``comfort_standard`` would have the runs of the comfort
-    standards of the model with the code of that version, and those of the others with this one.
+    standards of the model with the code of that version, and those of the others with this one. And so with the size of
+    the HVAC systems (:func:`_size_with_the_design_days`).
 
     :param value: The comfort standard that the zones have just got.
     """
@@ -729,11 +882,34 @@ def _write_code_of_earlier_versions_again(idf, value: int) -> None:
     numbers = subprogram_comfort_standards(idf)
     modes = {number: MODULAR_COMFORT_MODES[number] for number in numbers if number in MODULAR_COMFORT_MODES}
     changes = changes_of_the_code(idf, modes, modes)
+    size = _size_with_the_design_days(idf)
     if changes:
         set_comfort_standard_code(idf, numbers | {int(value)})
         warnings.warn(f'The model has the ACCIS of an earlier version of accim: in the runs of the parameter '
                       f'comfort_standard, the EMS code of its comfort standards is written again with this version, so '
-                      f'that all of them have the same.{changes}', stacklevel=3)
+                      f'that all of them have the same.{changes}{size}', stacklevel=3)
+    elif size:
+        warnings.warn(f'The model has the ACCIS of an earlier version of accim.{size}', stacklevel=3)
+
+
+def _size_with_the_design_days(idf) -> str:
+    """Add to a model of accim 1.0 or 1.1 the EMS program with which EnergyPlus sizes the HVAC systems with the mean
+    outdoor temperature of the design days (:mod:`accim.sim.ems.design_day_mean`), and return what a warning says of it
+    ('' if the model has it already, or if its systems are not sized with that mean:
+    :func:`accim.sim.ems.design_day_mean.sized_with_the_design_days`). In a study with the parameter of the comfort
+    standard, or with those of the outdoor metric of the custom model, the runs whose outdoor mean the EMS calculates
+    get it with the code of their mean: those of the means of EnergyPlus have it too, so that the systems of all of them
+    are sized alike."""
+    from accim.sim.ems.design_day_mean import PROGRAM, add_design_day_mean, sized_with_the_design_days
+
+    names = {str(program.Name).strip().upper() for program in idf.idfobjects['EnergyManagementSystem:Program']}
+    if PROGRAM.upper() in names or 'INITASTVARIABLES' not in names:
+        return ''
+    add_design_day_mean(idf)
+    if not sized_with_the_design_days(idf):
+        return ''
+    return (' EnergyPlus sizes the HVAC systems of the runs of this parameter with the mean outdoor temperature of the '
+            'design days, as in the models of this version, and not with 0 °C.')
 
 
 def _refresh_outdoor_metric_code(idf) -> None:
@@ -749,13 +925,49 @@ def _refresh_outdoor_metric_code(idf) -> None:
         set_outdoor_metric_code(idf, enabled)
 
 
-def _set_static_setpoint(idf, variable: str, value: float) -> None:
+def check_setpoint_pairs(idf) -> None:
+    """Check the pairs of setpoints of the zones of a model that must not cross each other: the minimum heating
+    setpoint (AHSTmin) and the maximum cooling setpoint (ACSTmax), with the tolerance of the setpoints, and the static
+    heating and cooling setpoints (StaticAHST and StaticACST).
+
+    The parameters of a study are written one after the other, so the first value of a new pair can cross the old value
+    of the second one: the simulations of the parametric module write them without looking at the other one (the
+    modifiers with ``check_pair=False``, :func:`accim.parametric_and_optimisation.params_dicts.study_modifier`), and
+    call this function with the model of each simulation, when it has all of them, before EnergyPlus runs it.
+
+    :param idf: The model (what is not a model with the ACCIS of accim 1.0.0 or later has no pairs).
+    :raises ValueError: If the values of a pair cross each other in a zone, with both of them.
+    """
+    if not hasattr(idf, 'idfobjects'):
+        return
+    for zone, program in input_programs(idf).items():
+        inputs = read_inputs(program)
+        # An expression that the user wrote in the program, whose value only EnergyPlus knows
+        expressions = {name for name, value in inputs.items() if isinstance(value, str)}
+        if not expressions & {'AHSTmin', 'ACSTmax'}:
+            _check_zone_setpoint_limits(inputs, zone)
+        if any(name in inputs for name in STATIC_INPUTS) and not expressions & set(STATIC_INPUTS):
+            check_static_setpoints(*(inputs.get(name, default)
+                                     for name, default in zip(STATIC_INPUTS, STATIC_DEFAULTS)), where=zone)
+
+
+def _check_zone_setpoint_limits(inputs: dict, zone: str) -> None:
+    """Check the minimum and the maximum of the setpoints of a zone, with the tolerance of its setpoints: its thermostat
+    gets the minimum plus the tolerance and the maximum minus it (finding A19 of the self-audit of 2026-11-11)."""
+    tolerance = inputs.get('AHSTtol')
+    check_setpoint_limits(inputs.get('AHSTmin'), inputs.get('ACSTmax'), where=zone,
+                          setpoint_tolerance=tolerance if isinstance(tolerance, (int, float)) else None)
+
+
+def _set_static_setpoint(idf, variable: str, value: float, check_pair: bool = True) -> None:
     """Set the static heating (StaticAHST) or cooling (StaticACST) setpoint of JPN Aqilah 2025 (and of INT Sun2026
     SET, in the timesteps without the setpoints of its hook) in all the zones of a model of accim 1.0.0 or later,
     adding the line to the programs SetInputData_<zone> that do not have it (:mod:`accim.sim.ems.static_setpoints`).
     The zones of the other comfort standards ignore it, and keep it if a parameter ``comfort_standard`` applied after
     it gives them JPN Aqilah 2025.
 
+    :param check_pair: False to write the value without looking at the other setpoint, which another parameter of the
+        study may change (:func:`check_setpoint_pairs` looks at both before the simulation).
     :raises ValueError: If the model has the ACCIS of an earlier version (or the changeover of a development one), the
         value is not a number, or the static heating setpoint of a zone would not be lower than its static cooling
         setpoint.
@@ -765,7 +977,7 @@ def _set_static_setpoint(idf, variable: str, value: float) -> None:
         raise ValueError('The model has the ACCIS of an earlier version of accim, which does not have JPN Aqilah 2025, '
                          'whose static setpoints these are. Add the ACCIS with this version of accim to the model '
                          'without it.')
-    for zone, program in zone_programs.items():
+    for zone, program in zone_programs.items() if check_pair else ():
         current = read_inputs(program)
         values = {name: current.get(name, default) for name, default in zip(STATIC_INPUTS, STATIC_DEFAULTS)}
         values[variable] = value
@@ -776,7 +988,7 @@ def _set_static_setpoint(idf, variable: str, value: float) -> None:
                               + [f'set {variable} = {value}'])
 
 
-def modify_StaticAHST(idf: besos.IDF_class, value: float):
+def modify_StaticAHST(idf: besos.IDF_class, value: float, check_pair: bool = True):
     """Modifies the static heating setpoint of JPN Aqilah 2025 (``static_heating_setpoint``, the input StaticAHST) of
     all the zones (°C): its setpoint in comfort mode 0, and out of the applicability limits in comfort mode 1 (decision
     D2 of accim 1.2.0, :mod:`accim.sim.ems.static_setpoints`). It is also that of the zones of INT Sun2026 SET (24) in
@@ -785,6 +997,9 @@ def modify_StaticAHST(idf: besos.IDF_class, value: float):
 
     :param idf: The eppy or besos IDF class instance, with the ACCIS of accim 1.0.0 or later.
     :param value: The static heating setpoint (°C).
+    :param check_pair: True (the default) to raise a ValueError if it is not lower than the static cooling setpoint
+        that a zone has. False to write it without looking, as the studies do: another parameter may change the other
+        one, and :func:`check_setpoint_pairs` looks at both before each simulation.
 
     Usage
     -----
@@ -794,15 +1009,16 @@ def modify_StaticAHST(idf: besos.IDF_class, value: float):
     --------
     result = modify_StaticAHST(idf=..., value=19)
     """
-    _set_static_setpoint(idf, 'StaticAHST', value)
+    _set_static_setpoint(idf, 'StaticAHST', value, check_pair)
 
 
-def modify_StaticACST(idf: besos.IDF_class, value: float):
+def modify_StaticACST(idf: besos.IDF_class, value: float, check_pair: bool = True):
     """Modifies the static cooling setpoint of JPN Aqilah 2025 (``static_cooling_setpoint``, the input StaticACST) of
     all the zones (°C), as :func:`modify_StaticAHST`.
 
     :param idf: The eppy or besos IDF class instance, with the ACCIS of accim 1.0.0 or later.
     :param value: The static cooling setpoint (°C).
+    :param check_pair: As in :func:`modify_StaticAHST`.
 
     Usage
     -----
@@ -812,14 +1028,16 @@ def modify_StaticACST(idf: besos.IDF_class, value: float):
     --------
     result = modify_StaticACST(idf=..., value=27)
     """
-    _set_static_setpoint(idf, 'StaticACST', value)
+    _set_static_setpoint(idf, 'StaticACST', value, check_pair)
 
 
-def _set_setpoint_limit(idf, variable: str, value: float) -> None:
+def _set_setpoint_limit(idf, variable: str, value: float, check_pair: bool = True) -> None:
     """Set the minimum heating setpoint (AHSTmin) or the maximum cooling setpoint (ACSTmax) of all the
     zones of a model of accim 1.0.0 or later, adding the lines that their programs SetInputData_<zone> do not have,
     and the programs ApplySetpointLimits_<zone> (:mod:`accim.sim.ems.setpoint_limits`).
 
+    :param check_pair: False to write the value without looking at the other limit, which another parameter of the
+        study may change (:func:`check_setpoint_pairs` looks at both before the simulation).
     :raises ValueError: If the model has the ACCIS of an earlier version (or the changeover of a development one), the
         value is not a number, or the minimum of a zone would not be lower than its maximum (or its maximum less than
         twice the tolerance of its setpoints above its minimum).
@@ -828,15 +1046,8 @@ def _set_setpoint_limit(idf, variable: str, value: float) -> None:
     if not zone_programs:
         raise ValueError('The model has the ACCIS of an earlier version of accim, whose setpoints have neither minimum '
                          'nor maximum. Add the ACCIS with this version of accim to the model without it.')
-    for zone, program in zone_programs.items():
-        inputs = read_inputs(program)
-        limits = {name: inputs.get(name) for name in ('AHSTmin', 'ACSTmax')}
-        limits[variable] = value
-        # With the tolerance of the setpoints of the zone: its thermostat gets the minimum plus the tolerance and the
-        # maximum minus it (finding A19 of the self-audit of 2026-11-11)
-        tolerance = inputs.get('AHSTtol')
-        check_setpoint_limits(limits['AHSTmin'], limits['ACSTmax'], where=zone,
-                              setpoint_tolerance=tolerance if isinstance(tolerance, (int, float)) else None)
+    for zone, program in zone_programs.items() if check_pair else ():
+        _check_zone_setpoint_limits({**read_inputs(program), variable: value}, zone)
     for program in zone_programs.values():
         if set_inputs(program, {variable: value}):
             set_program_lines(program, [str(line).strip() for line in program.fieldvalues[2:]]
@@ -844,13 +1055,17 @@ def _set_setpoint_limit(idf, variable: str, value: float) -> None:
     set_setpoint_limits_code(idf)
 
 
-def modify_AHSTmin(idf: besos.IDF_class, value: float):
+def modify_AHSTmin(idf: besos.IDF_class, value: float, check_pair: bool = True):
     """Modifies the minimum heating setpoint (``heating_setpoint_minimum``, the input AHSTmin) of all the zones:
     their heating setpoint is not lower than the value (°C), whatever the comfort standard and the comfort mode are
     (EN 16798-1:2019 applies in winter the minimums of its Table B.2, ``accim.constants.EN16798_TABLE_B2``).
 
     :param idf: The eppy or besos IDF class instance, with the ACCIS of accim 1.0.0 or later.
     :param value: The minimum (°C).
+    :param check_pair: True (the default) to raise a ValueError if it is not lower than the maximum cooling setpoint
+        that a zone has (or less than twice the tolerance of its setpoints below it). False to write it without
+        looking, as the studies do: another parameter may change the maximum, and :func:`check_setpoint_pairs` looks
+        at both before each simulation.
 
     Usage
     -----
@@ -860,16 +1075,17 @@ def modify_AHSTmin(idf: besos.IDF_class, value: float):
     --------
     result = modify_AHSTmin(idf=..., value=20)
     """
-    _set_setpoint_limit(idf, 'AHSTmin', value)
+    _set_setpoint_limit(idf, 'AHSTmin', value, check_pair)
 
 
-def modify_ACSTmax(idf: besos.IDF_class, value: float):
+def modify_ACSTmax(idf: besos.IDF_class, value: float, check_pair: bool = True):
     """Modifies the maximum cooling setpoint (``cooling_setpoint_maximum``, the input ACSTmax) of all the zones:
     their cooling setpoint is not higher than the value (°C), whatever the comfort standard and the comfort mode are
     (the maximums of Table B.2 of EN 16798-1:2019).
 
     :param idf: The eppy or besos IDF class instance, with the ACCIS of accim 1.0.0 or later.
     :param value: The maximum (°C).
+    :param check_pair: As in :func:`modify_AHSTmin`.
 
     Usage
     -----
@@ -879,7 +1095,7 @@ def modify_ACSTmax(idf: besos.IDF_class, value: float):
     --------
     result = modify_ACSTmax(idf=..., value=26)
     """
-    _set_setpoint_limit(idf, 'ACSTmax', value)
+    _set_setpoint_limit(idf, 'ACSTmax', value, check_pair)
 
 
 # The names of the development of accim 1.2.0, renamed before its release (decision 8 of block F)
@@ -925,6 +1141,9 @@ def _set_outdoor_metric_inputs(idf, inputs: dict) -> None:
         values.update(inputs)
         check_outdoor_metric_arguments(values['CustAST_metric'], values['CustAST_alpha'], values['CustAST_days'],
                                        where=zone)
+    size = _size_with_the_design_days(idf)
+    if size:
+        warnings.warn(f'The model has the ACCIS of an earlier version of accim.{size}', stacklevel=4)
     began = initial_running_means(idf)
     for program in zone_programs.values():
         missing = set_inputs(program, inputs)

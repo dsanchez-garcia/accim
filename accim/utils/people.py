@@ -65,7 +65,7 @@ def is_people_instance(people_obj: Any) -> bool:
     return str(getattr(people_obj, 'key', '')).upper() == 'PEOPLE:INSTANCE'
 
 
-def get_people_definition(idf: IDF, people_instance: Any) -> Optional[Any]:
+def get_people_definition(idf: IDF, people_instance: Any, required: bool = False) -> Optional[Any]:
     """
     Returns the People:Definition object referenced by a People:Instance object
     (EnergyPlus 26.2 and later).
@@ -73,12 +73,17 @@ def get_people_definition(idf: IDF, people_instance: Any) -> Optional[Any]:
     Args:
         idf (IDF): The IDF model object.
         people_instance (Any): A People:Instance object of the model.
+        required (bool): True for a ValueError if the model has none with that name, with both names.
 
     Returns:
         Optional[Any]: The People:Definition object, or None if the model has none with that name.
     """
     definition_name = str(people_instance.People_Definition_Name).strip()
-    return idf.getobject('PEOPLE:DEFINITION', definition_name)
+    definition = idf.getobject('PEOPLE:DEFINITION', definition_name)
+    if definition is None and required:
+        raise ValueError(f'The People:Instance object "{people_instance.Name}" references the People:Definition object '
+                         f'"{people_instance.People_Definition_Name}", which is not in the model.')
+    return definition
 
 
 # Classes of heat transfer surfaces with a 'Space Name' field. In a zone with Space objects, EnergyPlus

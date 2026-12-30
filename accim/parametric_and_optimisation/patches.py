@@ -459,6 +459,11 @@ def _ensure_run_building_writes_all_digits():
     'eppy' (that of the context of ``units_from_table`` in which BESOS is called,
     ``accim.sim.accis.active_idf_writer``).
 
+    And it looks first at the pairs of setpoints of the model (``param_accis.check_setpoint_pairs``: the minimum heating
+    setpoint and the maximum cooling setpoint, and the static setpoints), which the parameters of a study write one
+    after the other: here the model has all of them, in the parametric simulations and in the optimisations, so a pair
+    that crosses is a ``ValueError`` with both values, and EnergyPlus does not run (since 2026-12-29).
+
     Parameters
     ----------
     None
@@ -486,8 +491,10 @@ def _ensure_run_building_writes_all_digits():
 
     @functools.wraps(original_run_building)
     def _patched_run_building(*args, **kwargs):
+        from accim.parametric_and_optimisation.funcs_for_besos.param_accis import check_setpoint_pairs
         from accim.sim import accis
 
+        check_setpoint_pairs(args[0] if args else kwargs.get('building'))
         with accis.numbers_with_all_digits(), accis.units_from_table(accis.active_idf_writer()):
             return original_run_building(*args, **kwargs)
 

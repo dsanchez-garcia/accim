@@ -19,6 +19,7 @@ import re
 import shutil
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 from typing import Callable, Iterator, List, Mapping, Optional, Sequence
 
@@ -26,8 +27,8 @@ from eppy.modeleditor import IDDAlreadySetError, IDF
 
 from accim._deprecation import deprecated_alias
 from accim.constants import SUPPORTED_ENERGYPLUS_VERSIONS
-from accim.energyplus import (csv_output_names, find_energyplus, idd_path, read_idf_version,
-                              remove_files_in_use)
+from accim.energyplus import (FileNamesWarning, csv_output_names, file_names_message, find_energyplus, folder_of_runs,
+                              idd_path, read_idf_version, remove_files_in_use)
 from accim.run._simulations import Simulation, energyplus_command, run_all
 
 __all__ = ['BACKENDS', 'get_iddfile_from_idfs', 'make_eplaunch_options', 'remove_files', 'removefiles', 'runEp',
@@ -236,6 +237,13 @@ def run_ep(
     coefficients of the curves of the VRF systems of the models of ``add_accis_to_idf``, whose results then differed
     in their last digits.
 
+    On Windows, EnergyPlus 25.1 and later write no CSV file of the outputs of a simulation, and give other names to its
+    other files, if the name of its IDF or of its EPW has characters that are not ASCII (an accent, for instance). With
+    ``backend='ems'``, there are no CSV files either in a working folder whose path has them. Since accim 1.2.0, a
+    warning names those files, or the folder, before the question of ``confirm``
+    (:class:`accim.energyplus.FileNamesWarning`; :func:`accim.energyplus.file_names_message` has what each version
+    does), and another one names the simulations that wrote no CSV file when all have ended.
+
     :func:`accim.run.estimate_results_size` estimates the size of the results before running them.
     """
     if backend not in BACKENDS:
@@ -267,6 +275,8 @@ def run_ep(
     print(f' and the No. of simulations is going to be {len(pairs)}')
 
     if backend == 'api':
+        if pairs:
+            _warn_of_file_names([*idfnames, *epwnames], folder_of_runs(os.getcwd()))
         if not _confirm(confirm, len(pairs)):
             return []
         from accim.sim.energyplus_api import run_simulations
@@ -282,15 +292,19 @@ def run_ep(
             arguments['kept_hook'] = True
         if hooks:
             after = [hook for hook in hooks if not getattr(hook, 'runs_before_programs', False)]
-            return run_simulations(jobs, processes=processes, before_programs=before, after_programs=after,
-                                   **arguments)
-        return run_simulations(jobs, processes=processes, **arguments)
+            arguments.update(before_programs=before, after_programs=after)
+        with warnings.catch_warnings():
+            # The names of the files have their warning above
+            warnings.simplefilter('ignore', FileNamesWarning)
+            return run_simulations(jobs, processes=processes, **arguments)
 
     if energyplus_version == 'auto':
         iddfile = get_iddfile_from_idfs(idfnames) if idfnames else None
     else:
         _check_version_of_idfs(idfnames, energyplus_version)
         iddfile = idd_path(energyplus_version)
+    if pairs:
+        _warn_of_file_names([*idfnames, *epwnames], os.getcwd(), read_idf_version(idfnames[0]))
     if not _confirm(confirm, len(pairs)):
         return None
     # Before the IDD is set: eppy keeps it for the whole session, and that of a version that is not installed would
@@ -312,6 +326,14 @@ def run_ep(
     finally:
         remove_files_in_use([work])
     return None
+
+
+def _warn_of_file_names(names: Sequence[str], folder: str, version: str = '25.1') -> None:
+    """Warn, before the simulations of run_ep, of the names of their files and of the folder with which EnergyPlus does
+    not write their results as it should (:func:`accim.energyplus.file_names_message`)."""
+    message = file_names_message(names, folder, version)
+    if message:
+        warnings.warn(message, FileNamesWarning, stacklevel=3)
 
 
 def _prepared_simulations(idfnames: Sequence[str], epwnames: Sequence[str], folders: Mapping[str, Path], work: Path,
