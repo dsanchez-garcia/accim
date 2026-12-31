@@ -359,9 +359,9 @@ of each class of `accim.parametric_and_optimisation` and their results):
 - The post-processing of `accim.parametric_and_optimisation` follows the calendar of EnergyPlus, which labels
   each hourly or timestep value with the end of its interval: the daily and monthly tables add the value of
   24:00 to its own day and month (before, to the next ones, so a 3-day run gave 4 daily rows). Without
-  `start_date`, the hourly tables are labelled in 2023, or in 2024 only when they have 8784 hourly values (before,
-  always in 2024, so a standard year got a 29 February and every value from 1 March was labelled one day early);
-  an explicit `start_date` keeps its year.
+  `start_date`, the first hour of the hourly tables is of 2023, or of the year (2022, 2021 or 2024) with which only
+  the years with a 29 February in the simulation are leap years (before, always of 2024, so a standard year got a
+  29 February and every value from 1 March was labelled one day early); an explicit `start_date` keeps its year.
 - The values per m2 (`normalize_outputs()`, `normalize_per_m2=True`, also in the plots) convert only the columns
   in J and the meters and objectives without unit (before, every column whose name contained Heating, Cooling,
   Energy..., such as the adaptive setpoint temperatures, in °C), are divided once (the daily, monthly and
@@ -720,6 +720,25 @@ And in the scripts that use `accim.parametric_and_optimisation`:
   for another aggregation.
 - **The hourly tables without `start_date`** (`get_hourly_df()` and those made from it) have the dates of their simulations:
   before, those of a run period from 1 July began on 1 January.
+- **The hourly tables of a run period that goes over the end of the year**, and the daily and monthly ones made from them, have
+  the dates of their simulations. Before, October to December came after the days of January and February, with the dates that
+  follow them: a run period of 30 October to 12 February went from 1 January to 16 April, without a message. What was made with
+  those tables has to be made again; the totals of the run period were right. The same goes for the models with several run
+  periods, for the run periods of more than a year or with a 29 February in their second year, for the studies with simulations
+  of leap and ordinary years, and for the tables made from the hourly values in the cells of the results (`return_time_series`)
+  of the models that simulate their design days. The other tables of one run period within a calendar year are the same as before.
+- **The results of the simulations with only one output of the shortest frequency** (a single output, or a daily one before
+  several monthly ones). EnergyPlus 9.6 or later writes the values of that output one column late in the rows where it is
+  alone, and accim read them there: the table of a single hourly output began on 1 January, and a monthly output after a
+  daily one had its values. Every reader of accim puts them back in their column, so what was made with those files has to be
+  made again. The same goes for an hourly output and one of each step of the systems (`Each Call`), if they are the first two.
+- **The outputs with a schedule of their own that leaves values out** (the field Schedule Name of `Output:Variable`) give a
+  warning when the CSV file of the simulation is read: EnergyPlus writes the others there with dates that are not theirs.
+  Read the ESO file, with `file_source='eso'` in the hourly methods, or take the schedule away from the output.
+- **The hourly indicators and series read from the files** (`compute_hourly_indicators()`, `get_hourly_series_by_epw()`) of the
+  models that simulate their design days, or that have the outputs of each timestep, have the hours of the run periods only.
+  Before, each row of the file was an hour, so the design days were added to the hours of the year. They have to be calculated
+  again. The arrays given in `occupied` or `running_mean` have the hours of the run periods, in the order of the simulation.
 - **The simulations without hourly outputs**: `get_hourly_df()` refuses them with a `ValueError`, and `get_output_df()` makes its
   tables from their outputs of days, months or run periods. Before, each of their rows was taken for an hour, so the table of
   four days was that of the first four hours of 1 January.

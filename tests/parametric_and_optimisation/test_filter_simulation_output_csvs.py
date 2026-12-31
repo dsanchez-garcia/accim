@@ -104,6 +104,30 @@ def test_drop_columns_exact_and_time_column_protected(tmp_path):
     assert list(df.columns) == ['date/time', OP_LIVING, OP_BEDROOM]
 
 
+@pytest.mark.parametrize('chunksize', [None, 2])
+@pytest.mark.parametrize('header, rows, keep, expected', [
+    ([OP_LIVING], [',,21.50', ',,22.0'], 'operative', [[OP_LIVING], ['21.50'], ['22.0']]),
+    ([OP_LIVING.replace('Hourly', 'Daily'), HVAC.replace('Hourly', 'Monthly')], [',,21.50', ',,22.0', ',23.0,7.50'],
+     'operative', [[OP_LIVING.replace('Hourly', 'Daily')], ['21.50'], ['22.0'], ['23.0']]),
+    ([OP_LIVING.replace('Hourly', 'Daily'), HVAC.replace('Hourly', 'Monthly')], [',,21.50', ',,22.0', ',23.0,7.50'],
+     'hvac', [[HVAC.replace('Hourly', 'Monthly')], [''], [''], ['7.50']]),
+    # EnergyPlus 9.4, which writes each value in its column: the first row says it
+    ([OP_LIVING.replace('Hourly', 'Each Call'), HVAC], [',21.50', ',,7.50', ',22.0,8.50'],
+     'hvac', [[HVAC], [''], ['7.50'], ['8.50']])])
+def test_the_values_of_the_first_output_alone_are_in_its_column(tmp_path, header, rows, keep, expected, chunksize):
+    """EnergyPlus 9.6 or later writes them in the next column, and the filtered copy had them there, or lost them."""
+    path = tmp_path / 'eplusout.csv'
+    dates = [f' 01/0{day}' for day in range(1, len(rows) + 1)]
+    lines = [','.join(['Date/Time', *header]), *(f'{date}{row}' for date, row in zip(dates, rows))]
+    path.write_text('\n'.join(lines) + '\n')
+    sim = ParametricSimulation(parameters_type=None)
+    report = sim.filter_simulation_output_csvs(keep_columns=[keep], csv_paths=[str(path)], chunksize=chunksize,
+                                               verbose=False)
+    lines = Path(report['destination_path'].iloc[0]).read_text().splitlines()
+    assert [line.split(',')[1:] for line in lines] == expected
+    assert [line.split(',')[0] for line in lines] == ['Date/Time', *dates]
+
+
 def test_chunked_processing_matches_full_read(tmp_path):
     src_a = _write_eplus_csv(tmp_path / 'a', n_rows=23)
     sim = ParametricSimulation(parameters_type=None)

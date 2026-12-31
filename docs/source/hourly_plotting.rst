@@ -74,7 +74,8 @@ controls) can reuse the series of another simulation with the same weather file
 (:meth:`get_hourly_series_by_epw`), or calculate it from the outdoor
 temperature or the EPW file with
 :func:`~accim.parametric_and_optimisation.running_mean_outdoor_temperature`
-(EN 16798-1 exponentially weighted mean or ASHRAE 55 simple mean).
+(EN 16798-1 exponentially weighted mean or ASHRAE 55 simple mean). That of the EPW file
+is taken by the date of each hour of the simulation.
 
 Example
 -------

@@ -32,7 +32,7 @@ order = resolve_subplot_order(values=['B', 'A'], mode='alphabetical')
 
 
 import numpy as np
-from typing import Any, List, Literal, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 
 def descriptor_has_options(values):
@@ -74,7 +74,8 @@ def descriptor_has_options(values):
 
 import pandas as pd
 import ast
-from datetime import datetime, timedelta
+from datetime import datetime
+from functools import lru_cache
 
 
 class _AutoYearStartDate(str):
@@ -105,7 +106,7 @@ def _auto_year_start_date(month: int, day: int, hour: int) -> str:
 def expand_to_hourly_dataframe(
         df: pd.DataFrame,
         parameter_columns: list,
-        start_date: Union[str, List[str]] = _DEFAULT_HOURLY_START_DATE,
+        start_date: Union[str, list] = _DEFAULT_HOURLY_START_DATE,
         hourly_columns: list = None,
 ):
     """Expands a dataframe with hourly data columns into an hourly dataframe.
@@ -117,7 +118,9 @@ def expand_to_hourly_dataframe(
         each hourly value with the end of its hour, so the first value of a run starting on
         1 January is labelled '01'. With the default start_date, the year is a leap year only
         when the series has 8784 hourly values (2024), otherwise 2023; an explicit start_date
-        keeps its year. A list has the start date of each row (since 2026-12-29).
+        keeps its year. A list has the start date of each row (since 2026-12-29) or, for a row whose
+        hours do not all follow each other (those of several run periods), the start date of each
+        stretch of them and its number of hours: (('2023-07-01 01', 72), ('2023-12-28 01', 168)).
     
     Returns:
     pd.DataFrame: The expanded dataframe with an additional datetime column.
@@ -194,21 +197,34 @@ def expand_to_hourly_dataframe(
         raise ValueError(f'start_date must be a date, or a list with that of each of the {n_rows} rows of the table; '
                          f'it has {len(start_dates)}.')
     series_year = _hourly_series_year(max(row_lengths, default=0))
-    start_datetimes = []
-    for text in start_dates:
+
+    def _start_datetime(text):
         start_datetime = datetime.strptime(text, '%Y-%m-%d %H')
         if isinstance(text, _AutoYearStartDate):
             leap_day = (start_datetime.month, start_datetime.day) == (2, 29)
             start_datetime = start_datetime.replace(year=2024 if leap_day else series_year)
-        start_datetimes.append(start_datetime)
+        return start_datetime
+
+    @lru_cache(maxsize=None)
+    def _datetimes(stretches, num_hours):
+        """The dates of the hours of a row, from the start and the number of hours of each stretch of them; the last
+        one goes on until the last value."""
+        (parts, left) = ([], num_hours)
+        for (number, (start, hours)) in enumerate(stretches, 1):
+            hours = left if number == len(stretches) else min(hours, left)
+            parts.append(pd.date_range(start=start, periods=hours, freq='h').to_numpy())
+            left -= hours
+        return np.concatenate(parts)
+
+    row_stretches = [tuple((_start_datetime(text), hours) for (text, hours) in
+                           ([(start, None)] if isinstance(start, str) else start)) for start in start_dates]
 
     # FAST PATH (vectorised): triggers for the common case where every row
     # reports the same number of hourly steps (e.g. 8760 for a full-year run)
     # and every hourly column has that exact length in every row. This avoids
     # pandas' row-wise .apply(axis=1) (which builds one small DataFrame per
-    # row via a Python-level loop) and the per-row Python `timedelta` loop,
-    # both of which scale very poorly (minutes to hours) for large batches of
-    # parametric/optimisation simulations.
+    # row via a Python-level loop), which scales very poorly (minutes to hours)
+    # for large batches of parametric/optimisation simulations.
     is_regular = (
         n_rows > 0
         and len(set(row_lengths)) == 1
@@ -218,15 +234,13 @@ def expand_to_hourly_dataframe(
 
     if is_regular:
         num_hours = row_lengths[0]
-        datetimes = {start: pd.date_range(start=start, periods=num_hours, freq='h').to_numpy()
-                     for start in dict.fromkeys(start_datetimes)}
         hours = np.arange(1, num_hours + 1)
 
         data = {}
         for col in parameter_columns:
             data[col] = np.repeat(df_subset[col].to_numpy(), num_hours)
         data['hour'] = np.tile(hours, n_rows)
-        data['datetime'] = np.concatenate([datetimes[start] for start in start_datetimes])
+        data['datetime'] = np.concatenate([_datetimes(stretches, num_hours) for stretches in row_stretches])
         for col in hourly_columns:
             data[col] = np.concatenate([
                 np.asarray(row_series[col][i], dtype=float) for i in range(n_rows)
@@ -248,7 +262,7 @@ def expand_to_hourly_dataframe(
         expanded_rows = {col: [row[col]] * num_hours for col in parameter_columns}
         expanded_rows['hour'] = list(range(1, num_hours + 1))
         # (the index of df_subset is the position of each row)
-        expanded_rows['datetime'] = [start_datetimes[row.name] + timedelta(hours=i) for i in range(num_hours)]
+        expanded_rows['datetime'] = _datetimes(row_stretches[row.name], num_hours)
 
         for col in hourly_columns:
             values = hourly_values[col]

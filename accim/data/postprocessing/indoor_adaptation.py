@@ -60,6 +60,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Unio
 import numpy as np
 import pandas as pd
 
+from accim.data.postprocessing import simulation_csv
 from accim.data.postprocessing.long_term_discomfort import _DESCRIPTIVE_COLUMNS, _frame, _zone_column
 
 __all__ = [
@@ -532,8 +533,9 @@ def _pythermalcomfort_set_of_rows(group: pd.DataFrame, source: Any, hook, zones:
     wanted = [f':{variable} ['.upper() for variable in _SET_ZONE_VARIABLES]
     if from_people:
         wanted += [':SCHEDULE VALUE [', f':{_CLOTHING_VALUE_OUTPUT} ['.upper()]
-    results = pd.read_csv(path, skip_blank_lines=False, usecols=lambda column: column.strip() == 'Date/Time' or any(
-        name in column.upper() for name in wanted))
+    results = simulation_csv.read_energyplus_csv(
+        path, skip_blank_lines=False,
+        usecols=lambda column: column.strip() == 'Date/Time' or any(name in column.upper() for name in wanted))
     results.columns = [str(column).strip() for column in results.columns]
     if 'Date/Time' not in results.columns:
         raise ValueError(f'The CSV file {path!r} has not the column Date/Time.')

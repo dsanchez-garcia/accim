@@ -314,7 +314,7 @@ others: a tolerance of the setpoints of 0.1 K, a minimum outdoor temperature off
 6 m/s, with which the windows stay closed in cold or windy weather: in a year in Seville, the HVAC system of the sample
 model of two zones in mixed mode uses 10,253 kWh (864 for heating and 7,848 for cooling) with the present ones, and
 10,194 kWh (55 and 8,590) with those (EnergyPlus 25.1). For other values, set them before the simulations, or give each
-one as a parameter with one option (the custom model has no parameters for these three):
+one as a parameter with one option (the custom model has no parameters for these three, nor for the ventilation control):
 
 .. code-block:: python
 
@@ -322,6 +322,12 @@ one as a parameter with one option (the custom model has no parameters for these
 
     for building in sim.buildings:
         modify_accis(building, setpoint_tolerance=0.25, min_outdoor_temp_offset=7, max_wind_speed=6)
+
+The other way to keep the windows from cooling the zones too much in cold weather is the ventilation control 4, with
+which they open only as much as each zone needs (section 4.2.8.2 of :doc:`4_detailed use`):
+``modify_accis(building, ventilation_control=4)``. The examples in mixed mode use it: those of the custom model with
+``modify_VentCtrl(building, 4)``, which does the same, and those of the predefined model with the parameter
+``ventilation_control`` and one option, 4.
 
 A model that already has the ACCIS when the object is created (from :func:`~accim.sim.accis.add_accis_to_idf` and
 :func:`~accim.sim.accis.modify_accis`, or an output IDF of ``AddAccis``) keeps its arguments, with
@@ -559,7 +565,8 @@ either parameters type is the route that the error of the simulation object name
 runs two of these studies on a sample model: a parametric simulation of ``'set setpoints'`` with the
 hook, and an optimisation of ``'sun2026 setpoints'`` with the fallback of the EMS, whose objectives are
 the energy and the mean absolute causal TSV of the occupied hours (``SetComfort``, step 5). The first
-one is in mixed mode, and the notebook draws two weeks of the hourly results of two of its simulations
+one is in mixed mode, with the automatic opening of the windows (``ventilation_control`` 4), and the
+notebook draws two weeks of the hourly results of two of its simulations
 (``get_hourly_df_parametric``): the operative temperature of the zones with their heating, cooling and
 ventilation setpoints, the electricity for heating and cooling, and the air changes of the natural
 ventilation. The second one is in full air-conditioning.
@@ -815,7 +822,9 @@ Two different things are set here:
   has each of those outputs in the table of its frequency, with its key and its variable (before, under
   the frequency ``'Other'``). When the file has the same output without a schedule too, as that of a
   model to which accim adds its outputs, the one with the schedule has the name of the schedule after
-  the variable (``'Zone Operative Temperature (ON)'``).
+  the variable (``'Zone Operative Temperature (ON)'``). Read them so if the schedule leaves values out:
+  in its CSV file, EnergyPlus writes the others one after another from the first row, with dates that
+  are not theirs, and the methods that read it give a warning.
 
 **Hours within the setpoints.** The percentage of the occupied hours in which each zone is within
 its setpoints (without tolerance) shows whether the HVAC system or the natural ventilation keeps the
@@ -1461,6 +1470,12 @@ the values of each hour too (the energy and the hours are added up, and the othe
 warning; those with daily, monthly or run period outputs only cannot give them, and are refused; and
 the design days, if the model simulates them, are left out. (Until 2026-12-29, each row of a file was
 taken for an hour, whatever it was.)
+
+Each hour has its date in the simulation, also with several run periods or with one that goes over the
+end of the year. EnergyPlus writes the CSV file in the order of the dates, so keep its ``.eio`` file
+beside it: it says which periods were simulated, and in which order. The CSV file only has the last time
+that each date is simulated, so the hours of a run period of more than a year are only in the ESO file
+(``file_source='eso'``).
 
 ``get_output_df`` reads those files too: a study that only needs the days or the months can write its
 outputs daily or monthly (``output_frequencies=['daily']``: the CSV files are about 20 times smaller).

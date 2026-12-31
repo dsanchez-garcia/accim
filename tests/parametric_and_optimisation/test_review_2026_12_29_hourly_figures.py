@@ -348,6 +348,72 @@ def test_the_energy_indicators_are_in_their_units():
     assert of('Electricity:HVAC_kWh/m2', 0.01) == ([87.6, 0.01], ['kWh/m²', 'kWh/m²'])
 
 
+def test_the_indicators_of_the_files_are_those_of_the_hours_of_the_run_period(tmp_path):
+    """Each row of a file was an hour from 1 January, also those of the design days, in the order of the dates: the
+    values of a design day were part of the totals, and January was before December."""
+    hours = pd.date_range('2023-12-30 00:30', periods=96, freq='h').append(
+        pd.date_range('2023-07-15 00:30', periods=24, freq='h'))
+    file = pd.DataFrame({'Date/Time': [f' {hour:%m/%d}  {hour.hour + 1:02d}:00:00' for hour in hours],
+                         T: [*np.linspace(15, 25, 96), *[40.0] * 24], RM: [*np.linspace(12, 8, 96), *[29.0] * 24],
+                         E: [*np.arange(96) * KWH, *[1000 * KWH] * 24]}).sort_values('Date/Time')
+    file.to_csv(tmp_path / 'eplusout.csv', index=False)
+    (tmp_path / 'eplusout.eio').write_text(
+        ' Environment,SEVILLE SUMMER,SizingPeriod:DesignDay,07/15,07/15,SummerDesignDay,1\n'
+        ' Environment,A WINTER,WeatherFileRunPeriod,12/30/2023,01/02/2024,Saturday,4,Use RunPeriod Specified Day\n')
+    session = _Session()
+    session.outputs_param_simulation = pd.DataFrame({'epw': ['Seville.epw'], 'output_dir': [str(tmp_path)]})
+    table = _table([{'epw': 'Seville.epw'}], lambda case, times: {column: file.loc[range(96), column].to_numpy()
+                                                                  for column in (T, RM, E)}, 96, '2023-12-30 01:00')
+    for occupied in (None, lambda calendar: calendar['month'] == 12):
+        arguments = dict(occupied=occupied, temperature_thresholds=[24], verbose=False)
+        indicators = session.compute_hourly_indicators(**arguments).drop(columns='output_dir')
+        expected = session.compute_hourly_indicators(df=table, **arguments)
+        pd.testing.assert_frame_equal(indicators, expected, check_exact=False)
+        assert indicators['n_hours'].tolist() == [96 if occupied is None else 48]
+    assert session.get_hourly_series_by_epw(RM, df_source='parametric')['Seville'].tolist() == table[RM].tolist()
+
+
+def test_the_indicators_of_a_file_with_the_outputs_of_each_timestep(tmp_path):
+    """Each of its rows was an hour: 48 hours in a day, with a peak of half the energy of an hour."""
+    (temperature, energy) = (name.replace('Hourly', 'TimeStep') for name in (T, E))
+    pd.DataFrame({'Date/Time': [f' 07/01  {half // 2:02d}:{half % 2 * 30:02d}:00' for half in range(1, 49)],
+                  temperature: [20.0, 30.0] * 24, energy: KWH / 2, 'FAN:Fan Speed [W](Each Call)': 1.0,
+                  }).to_csv(tmp_path / 'eplusout.csv', index=False)
+    session = _Session()
+    session.outputs_param_simulation = pd.DataFrame({'epw': ['Seville.epw'], 'output_dir': [str(tmp_path)]})
+    with pytest.warns(UserWarning, match='outputs of each timestep'):
+        indicators = session.compute_hourly_indicators(energy={'E': 'Electricity:HVAC'}, cooling_rate='Fan Speed',
+                                                       running_mean=None, normalize_per_m2=False, verbose=False)
+    names = ['n_hours', 'T_mean', 'T_max', 'E', 'E_peak']
+    assert indicators[names].iloc[0].tolist() == pytest.approx([24, 25, 25, 24, 1])
+    # (the outputs of each call of EnergyPlus have no hours)
+    assert 'hours_cooling' not in indicators
+
+
+@pytest.mark.parametrize('first, days', [('2023-01-01', 365), ('2022-07-01', 365), ('2023-12-28', 7)])
+def test_the_running_mean_of_the_weather_file_is_that_of_the_date_of_each_hour(tmp_path, first, days):
+    """It was that of 1 January for the first hour of the simulation: a run period from July to June, whose hours are
+    also those of a whole year, had the band of January in July without a message, and another one an error."""
+    year = pd.date_range('2023-01-01', periods=8760, freq='h')
+    outdoor = 18 - 10 * np.cos(2 * np.pi * (year.day_of_year - 15) / 365)
+    epw = tmp_path / 'Seville.epw'
+    epw.write_text('\n'.join(['a header'] * 8 + [f'2023,1,1,1,0,?,{value}' for value in outdoor]), encoding='utf-8')
+    hours = pd.date_range(f'{first} 00:30', periods=24 * days, freq='h')
+    running_mean = pd.Series(hourly_plotting.running_mean_outdoor_temperature(outdoor), year.strftime('%m/%d %H'))
+    # The temperature of the middle of the band of each date (0.33 Trm + 18.8), which no hour leaves
+    comfort = 0.33 * running_mean[hours.strftime('%m/%d %H')].clip(10, 30).to_numpy() + 18.8
+    file = pd.DataFrame({'Date/Time': [f' {hour:%m/%d}  {hour.hour + 1:02d}:00:00' for hour in hours], T: comfort})
+    file.sort_values('Date/Time').to_csv(tmp_path / 'eplusout.csv', index=False)
+    (tmp_path / 'eplusout.eio').write_text(
+        f' Environment,A RUN PERIOD,WeatherFileRunPeriod,{hours[0]:%m/%d/%Y},{hours[-1]:%m/%d/%Y},Friday,{days},None\n')
+    session = _Session()
+    session.outputs_param_simulation = pd.DataFrame({'epw': [str(epw)], 'output_dir': [str(tmp_path)]})
+    table = _table([{'epw': str(epw)}], lambda case, times: {T: comfort}, len(hours), f'{first} 01:00')
+    for df in (None, table):
+        indicators = session.compute_hourly_indicators(df=df, energy={}, verbose=False)
+        assert indicators[['n_hours', 'share_outside_I']].iloc[0].tolist() == [len(hours), 0]
+
+
 def test_the_hourly_table_of_one_simulation_is_an_hourly_table():
     data = _table([{'epw': 'Seville.epw'}], lambda case, t: {T: 20.0, E: KWH}, n=48)
     assert len(_Session().compute_hourly_indicators(df=data, running_mean=None, verbose=False)) == 1

@@ -50,6 +50,21 @@ def test_percentages_of_the_csv_files(tmp_path):
     assert list(summary[percentage_column(BUILDING)]) == [50.0, 100.0]
 
 
+def test_the_values_of_the_output_before_those_of_the_zone_are_not_added(tmp_path):
+    """EnergyPlus 9.6 or later writes the values of an output of each timestep that are alone in their row in the column
+    of the next one, which were added to the occupied hours."""
+    path = tmp_path / 'Model[A.csv'
+    occupied, within = (name.format(zone='Z1', frequency='Hourly') for name in (OCC, WITHIN))
+    path.write_text(f'Date/Time,Environment:Site Outdoor Air Drybulb Temperature [C](TimeStep),{occupied},{within}\n'
+                    ' 01/01  00:30:00,,10.0\n 01/01  01:00:00,11.0,1.0,1.0\n'
+                    ' 01/01  01:30:00,,12.0\n 01/01  02:00:00,13.0,1.0,0.0\n')
+
+    summary = hours_within_setpoints(path)
+
+    assert summary['Occupied Hours_Z1'].item() == 2.0
+    assert summary[percentage_column('Z1')].item() == 50.0
+
+
 def test_a_zone_without_occupied_hours_has_no_percentage(tmp_path):
     csv = _csv(tmp_path / 'Model[A.csv', {'Z1': ([1.0, 1.0], [1.0, 1.0]), 'Z2': ([0.0, 0.0], [0.0, 0.0])})
 

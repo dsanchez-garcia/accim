@@ -24,6 +24,8 @@ from typing import Iterable, List, Optional, Union
 import numpy as np
 import pandas as pd
 
+from accim.data.postprocessing.simulation_csv import read_energyplus_csv
+
 __all__ = [
     'BUILDING',
     'OCCUPIED_HOURS',
@@ -169,7 +171,7 @@ def _summary_of_csv_files(files: List[str], explicit: set) -> pd.DataFrame:
             skipped.append(file)
             continue
         wanted = {column for _, outputs in zones.values() for column in outputs.values()}
-        data = pd.read_csv(file, usecols=lambda c: c in wanted)
+        data = read_energyplus_csv(file, usecols=lambda c: c in wanted)
         row = {'Source': file}
         for zone, outputs in zones.values():
             for output in (OCCUPIED_HOURS, WITHIN_SETPOINTS):

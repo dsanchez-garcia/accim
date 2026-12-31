@@ -247,6 +247,24 @@ def _eso_run_period_start(eso_path: str) -> Optional[str]:
     return found
 
 
+def _eso_run_period_rows(eso_path: str) -> Optional[int]:
+    """The rows of the last environment of an ESO file (the run period) in the CSV file of ReadVarsESO, for a file with
+    the outputs of days, months or run periods only, whose rows do not say it (' 07/01', 'July'): a row for each record
+    of its shortest frequency (``3,<day>...``, ``4,<day>,<month>``, ``5,<day>``) after its last environment record (1).
+    None for a file with outputs of hours or timesteps, whose first date says it (:func:`_eso_run_period_start`)."""
+    rows, in_data = Counter(), False
+    with open(eso_path, 'r', encoding='latin-1') as eso:
+        for line in eso:
+            if not in_data:
+                in_data = line.startswith('End of Data Dictionary')
+            elif line.startswith('1,'):
+                rows.clear()
+            elif line[:2] in ('2,', '3,', '4,', '5,', '6,'):
+                rows[line[:2]] += 1
+    shortest = min(rows, default='2,')
+    return None if shortest == '2,' else rows[shortest]
+
+
 #: The frequency of an output with a schedule of its own and the name of the schedule, at the end of its column in the
 #: CSV files of ReadVarsESO, after the units: 'BLOCK1:ZONE1:Zone Mean Air Temperature [C](Hourly:ON)'
 _CSV_SCHEDULE = re.compile(r'(?<=\])\((Hourly|Daily|Monthly|RunPeriod|Annual|TimeStep|Each Call):(.*)\)$',
@@ -268,7 +286,8 @@ def _csv_column_and_schedule(column: str) -> Tuple[str, str]:
     return f'{column[:match.start()]}({match.group(1)})', match.group(2).strip()
 
 
-def _rows_of_the_run_period(table: pd.DataFrame, csv_path: str, first_stamp: Optional[str] = None) -> pd.DataFrame:
+def _rows_of_the_run_period(table: pd.DataFrame, csv_path: str, first_stamp: Optional[str] = None,
+                            rows: Optional[int] = None) -> pd.DataFrame:
     """The rows of the last run period of the table of a CSV file of the outputs of a simulation, in the order of
     their dates, without the values of the months and of the run periods that are not of it.
 
@@ -282,12 +301,19 @@ def _rows_of_the_run_period(table: pd.DataFrame, csv_path: str, first_stamp: Opt
     :param first_stamp: The date and time of the first row of the run period, if it is known: the rows before it
         are left out (those of a sizing period that ends the day before the run period begins, which the dates do
         not tell apart without the eio file).
+    :param rows: The number of rows of the run period, if it is known (:func:`_eso_run_period_rows`): the last ones of
+        the file, of ReadVarsESO.
     """
     from accim.data.postprocessing import simulation_csv
 
     eio = os.path.splitext(os.fspath(csv_path))[0] + '.eio'
     environments = simulation_csv.read_environments(eio) if os.path.isfile(eio) else []
+    with_run_period = not environments or not all(environment.sizing for environment in environments)
+    if rows is not None and with_run_period:
+        return table.iloc[-rows:].reset_index(drop=True)
     kept = simulation_csv.run_period_rows(table['Date/Time'], environments, last_only=True)
+    if kept.attrs['notes'] and first_stamp is None:
+        warnings.warn(f"The CSV file '{csv_path}' was read, but {'; '.join(kept.attrs['notes'])}.", UserWarning)
     if first_stamp is not None:
         stamps = table['Date/Time'].astype(str).str.strip().to_numpy()[kept.index.to_numpy()]
         first = np.flatnonzero(stamps == first_stamp.strip())
@@ -305,8 +331,8 @@ def _rows_of_the_run_period(table: pd.DataFrame, csv_path: str, first_stamp: Opt
     return table
 
 
-def read_csv_outputs(csv_path: str, only_run_period: bool = True,
-                     run_period_start: Optional[str] = None) -> Dict[str, Dict[str, pd.DataFrame]]:
+def read_csv_outputs(csv_path: str, only_run_period: bool = True, run_period_start: Optional[str] = None,
+                     run_period_rows: Optional[int] = None) -> Dict[str, Dict[str, pd.DataFrame]]:
     """The outputs of a CSV file of ReadVarsESO (as that which EnergyPlus leaves next to its ESO file), as
     :func:`read_eso_using_readvarseso` returns them, which reads its CSV file with this function.
 
@@ -347,15 +373,21 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
         first row of the run period is then the first one with it from the last environment of the dates on, which
         tells apart a sizing period whose last day is the day before the run period begins.
     :type run_period_start: str, optional
+    :param run_period_rows: The number of rows of the run period, the last ones of a CSV file of ReadVarsESO, if it is
+        known: :func:`read_eso_using_readvarseso` takes it from the ESO file if this has no outputs of hours or
+        timesteps, since the rows of the months ('July') do not say of which environment they are.
+    :type run_period_rows: int, optional
     :return: ``{'data': {frequency: DataFrame}, 'metadata': {frequency: DataFrame}}``, with the frequencies of the
         file ('Timestep', 'Hourly', 'Daily', 'Monthly', 'Runperiod'...). The metadata of each frequency have the
         columns ``Report Type`` (the variable), ``Area`` (the key) and ``Units``, and ``Schedule`` if the file has
         outputs with a schedule of their own.
     :rtype: dict
     """
+    from accim.data.postprocessing import simulation_csv
+
     try:
         # utf-8-sig para evitar problemas con BOM
-        df_all = pd.read_csv(csv_path, encoding='utf-8-sig')
+        df_all = simulation_csv.read_energyplus_csv(csv_path, encoding='utf-8-sig')
         df_all.columns = df_all.columns.str.strip()  # Limpiar espacios en headers
     except Exception as e:
         raise RuntimeError(f"Fallo al leer el CSV generado: {e}")
@@ -363,7 +395,7 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
     # --- 5. FILTRAR DÍAS DE DISEÑO ---
     date_col = 'Date/Time'
     if only_run_period and date_col in df_all.columns:
-        df_all = _rows_of_the_run_period(df_all, csv_path, run_period_start)
+        df_all = _rows_of_the_run_period(df_all, csv_path, run_period_start, run_period_rows)
 
     # --- 6. SEPARAR POR FRECUENCIA Y CREAR METADATA ---
     data_dict = {}
@@ -506,9 +538,16 @@ def read_eso_using_readvarseso(
             raise RuntimeError(f"ReadVarsESO failed.\nError: {process.stderr or process.stdout}")
         if not os.path.exists(csv_path):
             raise FileNotFoundError(f"ReadVarsESO wrote no CSV file: {process.stdout.strip()}")
-        # The first date and time of the run period, from the ESO file (see read_csv_outputs)
+        # The eio file of the simulation says if the model only simulates its sizing periods
+        eio_path = os.path.splitext(eso_path)[0] + '.eio'
+        if only_run_period and os.path.isfile(eio_path):
+            _link_or_copy(eio_path, os.path.join(work_dir, 'outputs.eio'))
+        # The first date and time of the run period or, without outputs of hours, its number of rows, from the ESO file
+        # (see read_csv_outputs)
         run_period_start = _eso_run_period_start(eso_path) if only_run_period else None
-        result = read_csv_outputs(csv_path, only_run_period=only_run_period, run_period_start=run_period_start)
+        run_period_rows = _eso_run_period_rows(eso_path) if only_run_period and run_period_start is None else None
+        result = read_csv_outputs(csv_path, only_run_period=only_run_period, run_period_start=run_period_start,
+                                  run_period_rows=run_period_rows)
         kept_path = os.path.splitext(eso_path)[0] + '.csv'
         if not cleanup and not os.path.exists(kept_path):
             shutil.copyfile(csv_path, kept_path)

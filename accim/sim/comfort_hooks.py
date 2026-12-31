@@ -3790,7 +3790,8 @@ def set_of_results(results, hook: SetSetpointHook, keys: Optional[Dict[str, str]
                          f'accim.sim.comfort_hooks.people_inputs(building) gives them), whose outputs the results must '
                          f"have; or take its SET from the output SET_<zone> of the hook.")
     if not isinstance(results, pd.DataFrame):
-        results = pd.read_csv(results)
+        from accim.data.postprocessing.simulation_csv import read_energyplus_csv
+        results = read_energyplus_csv(results)
     keys = dict(keys or hook.keys or {})
     columns = {}
     for zone in hook.zones:

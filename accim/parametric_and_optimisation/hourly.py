@@ -8,12 +8,13 @@ import inspect
 import os
 import re
 from datetime import datetime
-from typing import Literal, List, Tuple, Union, Optional, Any
+from functools import lru_cache
+from typing import Any, Iterable, List, Literal, Optional, Tuple, Union
 import warnings
 import numpy as np
 import pandas as pd
 from accim.parametric_and_optimisation.utils import (
-    expand_to_hourly_dataframe, identify_hourly_columns, _DEFAULT_HOURLY_START_DATE, _auto_year_start_date,
+    expand_to_hourly_dataframe, identify_hourly_columns, _DEFAULT_HOURLY_START_DATE,
 )
 
 
@@ -121,8 +122,8 @@ _START_DATES = 'start_dates_of_the_hourly_values'
 
 class _HourlyOutputs(dict):
     """The hourly values of the outputs of a simulation, ``{name of the column: values}``, with the start date of its
-    hourly table (the end of its first hour; None if its file does not say it, with the reason)."""
-    start_date: Optional[str] = None
+    hourly table (:func:`_start_date_of`; None if its file does not say it, with the reason)."""
+    start_date: Union[str, tuple, None] = None
     start_date_error: Optional[str] = None
 
     def read_start_date(self, stamps: pd.Series, path: str) -> '_HourlyOutputs':
@@ -157,21 +158,51 @@ def _has_29_february(stamps: pd.Series) -> bool:
     return any(text.lstrip().startswith('02/29') for text in map(str, stamps.tolist()))
 
 
-def _start_date_of(stamps: pd.Series) -> str:
-    """The start date of the hourly table of a simulation, from the dates of the rows of its file: the end of its first
-    hour.
+def _start_date_of(stamps: pd.Series) -> Union[str, tuple]:
+    """The start date of the hourly table of a simulation, from the dates of the rows of its file, in the order of the
+    simulation: the end of its first hour, with the year of :func:`_ends_of_periods`.
 
-    :raises ValueError: If the first date is not that of an hour (' 07/01  01:00:00').
+    If its hours do not all follow each other (those of several run periods), it is the start date of each stretch of
+    them and its number of hours: ``(('2023-07-01 01', 72), ('2023-12-28 01', 168))``.
+
+    :raises ValueError: If the dates are not those of hours (' 07/01  01:00:00').
     """
-    ends = _ends_of_hours(stamps).to_numpy()
-    (month_day, time) = str(stamps.iloc[int(ends.argmax()) if ends.any() else 0]).split()
-    (month, day) = month_day.split('/')
-    hour = int(time.split(':')[0])
-    start_date = _auto_year_start_date(int(month), int(day), 0 if hour == 24 else hour)
-    if _has_29_february(stamps):
-        # A run period of a leap year: its year is kept (a text, whose year is not chosen by the length)
-        return ''.join(start_date)
-    return start_date
+    return _start_date_of_texts(tuple(map(str, stamps.tolist())))
+
+
+@lru_cache(maxsize=8)  # (the simulations of a study have the same dates, and reading them took longer than the files)
+def _start_date_of_texts(stamps: Tuple[str, ...]) -> Union[str, tuple]:
+    """The start date of :func:`_start_date_of`, from the texts of the dates."""
+    hours = [text.split() for (text, ends) in zip(stamps, _ends_of_hours(pd.Series(stamps, dtype=object))) if ends]
+    if not hours or any(len(hour) != 2 for hour in hours):
+        raise ValueError(f'its first date is not that of an hour: {stamps[0]!r}' if stamps else 'it has no rows')
+    first = [row for row in range(len(hours)) if row == 0 or hours[row][0] != hours[row - 1][0]]
+    days = [tuple(int(part) for part in hours[row][0].split('/')) for row in first]
+    dates = np.array(_ends_of_periods(days, [24] * len(days), None, in_order=True), dtype='datetime64[h]')
+    dates = np.repeat(dates, np.diff([*first, len(hours)])) \
+        + np.array([int(time.split(':')[0]) for (_, time) in hours])
+    starts = [0, *(np.flatnonzero(np.diff(dates).astype(int) != 1) + 1).tolist()]
+    stretches = tuple((str(dates[start]).replace('T', ' '), end - start)
+                      for (start, end) in zip(starts, [*starts[1:], len(hours)]))
+    return stretches[0][0] if len(stretches) == 1 else stretches
+
+
+def _start_date_of_environments(environments: Iterable) -> Union[str, tuple, None]:
+    """The start date (:func:`_start_date_of`) of the hours of some environments of a simulation
+    (``simulation_csv.Environment``), one after the other; None without environments."""
+    from accim.data.postprocessing import simulation_csv
+
+    stamps = [f'{month}/{day} {hour}:00:00' for environment in environments
+              for (month, day) in simulation_csv.days_of(environment) for hour in range(1, 25)]
+    return _start_date_of(pd.Series(stamps)) if stamps else None
+
+
+def _last_values(cell: Any, number: int, total: int) -> Any:
+    """The last values of a cell with a list or its text ('[1.0, 2.0]'), if it has the total; or the cell as it is."""
+    if isinstance(cell, str):
+        values = cell.strip()[1:-1].split(',')
+        return f"[{','.join(values[-number:])}]" if len(values) == total else cell
+    return cell[-number:] if len(cell) == total else cell
 
 
 def _without_sizing_periods(table: pd.DataFrame, csv_path: str) -> pd.DataFrame:
@@ -179,10 +210,11 @@ def _without_sizing_periods(table: pd.DataFrame, csv_path: str) -> pd.DataFrame:
     of its sizing periods (``Run Simulation for Sizing Periods`` of the ``SimulationControl``).
 
     EnergyPlus writes the rows of a file in the order of their dates, so the design days out of the run period are
-    before and after it, and the hours of the table do not follow each other. The eio file of the simulation, beside
-    the CSV file, says which environments were simulated; without it, the design days are told from the rows, if their
-    hours do not follow each other (:func:`accim.data.postprocessing.simulation_csv.run_period_rows`). A file without
-    outputs of hours or timesteps, which gives no hourly table, is returned as it is.
+    before and after it, January is before October in a run period that goes over the end of the year, and the run
+    periods are not in the order of the simulation. The eio file of the simulation, beside the CSV file, says which
+    environments were simulated; without it, the design days are told from the rows, if their hours do not follow each
+    other (:func:`accim.data.postprocessing.simulation_csv.run_period_rows`). A file without outputs of hours or
+    timesteps, which gives no hourly table, is returned as it is.
     """
     from accim.data.postprocessing import simulation_csv
 
@@ -197,17 +229,24 @@ def _without_sizing_periods(table: pd.DataFrame, csv_path: str) -> pd.DataFrame:
         extra = [sizing for sizing in environments if sizing.sizing
                  and not any(run.start <= sizing.start <= sizing.end <= run.end for run in run_periods)]
         with_periods = any(_column_frequency(column) in ('monthly', 'runperiod', 'annual') for column in table.columns)
-        if not extra and not (with_periods and len(run_periods) < len(environments)):
+        # (the eio file does not have the days of the weather file of the HVAC sizing simulation of a model that does
+        # not simulate its sizing periods, whose rows are in the CSV file; and it may be that of another simulation)
+        in_order = len(run_periods) == 1 and run_periods[0].start <= run_periods[0].end \
+            and not simulation_csv.repeats_dates(run_periods[0]) and _are_its_days(table[dates], run_periods[0])
+        if in_order and not extra and not (with_periods and len(run_periods) < len(environments)):
             # No design days, or their rows have the values of the run period, simulated after them
+            return table
+        if not run_periods:
+            warnings.warn(f"The model of '{csv_path}' does not simulate its run period (Run Simulation for Weather "
+                          "File Run Periods, in its SimulationControl): the hourly table has its sizing periods.",
+                          UserWarning)
             return table
     elif _hours_follow_each_other(table[dates]):
         return table
     kept = simulation_csv.run_period_rows(table[dates], environments)
-    if len(kept) == 0 or (len(kept) == len(table) and not environments):
+    if len(kept) == 0 or (not environments and np.array_equal(kept.index, np.arange(len(table)))):
         return table
-    if kept.attrs.get('notes'):
-        warnings.warn(f"The rows of the sizing periods of '{csv_path}' are left out of the hourly table, but "
-                      f"{'; '.join(kept.attrs['notes'])}.", UserWarning)
+    _tell_the_notes(kept, csv_path)
     table = table.iloc[kept.index.to_numpy()].reset_index(drop=True)
     # A design day on a day of the run period leaves the values of its month and of its run period in the file
     for (ends, frequencies) in (('ends_month', ('monthly',)), ('ends_run_period', ('runperiod', 'annual'))):
@@ -215,6 +254,40 @@ def _without_sizing_periods(table: pd.DataFrame, csv_path: str) -> pd.DataFrame:
         if columns:
             table.loc[~kept[ends].to_numpy(), columns] = np.nan
     return table
+
+
+def _are_its_days(stamps: pd.Series, environment: Any) -> bool:
+    """Whether the first and the last rows of a file, in the order of the dates, are of the first and the last days of
+    an environment; True if their dates are not read."""
+    days = [_month_and_day(stamps.iloc[position]) for position in (0, -1)]
+    return any(None in day for day in days) or days == [environment.start, environment.end]
+
+
+def _tell_the_notes(rows: pd.DataFrame, path: str) -> None:
+    """Tell what could not be found out about the rows of the run periods of a file (``run_period_rows()``)."""
+    if rows.attrs.get('notes'):
+        warnings.warn(f"The hourly table has the rows of the run periods of '{path}', but "
+                      f"{'; '.join(rows.attrs['notes'])}.", UserWarning)
+
+
+def _several_run_periods(path: str) -> list:
+    """The environments of the simulation of an ESO file (``simulation_csv.Environment``), from the eio file beside it,
+    if several of them are run periods; or an empty list."""
+    from accim.data.postprocessing import simulation_csv
+
+    eio_path = os.path.splitext(path)[0] + '.eio'
+    environments = simulation_csv.read_environments(eio_path) if os.path.isfile(eio_path) else []
+    return environments if sum(not environment.sizing for environment in environments) > 1 else []
+
+
+def _rows_of_the_run_periods(outputs: pd.DataFrame, environments: list, path: str) -> pd.DataFrame:
+    """The outputs of the run periods of an ESO file, one after the other, from those of all the environments of its
+    simulation, whose index has the dates of the rows."""
+    from accim.data.postprocessing import simulation_csv
+
+    kept = simulation_csv.run_period_rows(outputs.index, environments)
+    _tell_the_notes(kept, path)
+    return outputs.iloc[kept.index.to_numpy()]
 
 
 def _hours_follow_each_other(stamps: pd.Series) -> bool:
@@ -301,8 +374,9 @@ def _ends_of_periods(days: list, hours: Any, year: Optional[int], in_order: bool
     """The dates in which some periods end, from their months and days (:func:`_month_and_day`) and the hours that they
     last: the files have no years.
 
-    The first date is of the year given or, without it, of 2023, as in the hourly tables, or of the year that gives a
-    29 February to the simulations with one. If the rows are ``in_order``, there is another year after each December.
+    The first date is of the year given or, without it, of the first of 2023, 2022, 2021 and 2024 with which the years
+    of the simulation with a 29 February are leap years, and those that go from 28 February to 1 March are not (2023 if
+    none is so). If the rows are ``in_order``, there is another year after each December.
     """
     days = [(month or 12, day) for (month, day) in days]
     years = [0] * len(days)
@@ -311,9 +385,15 @@ def _ends_of_periods(days: list, hours: Any, year: Optional[int], in_order: bool
         next_year = in_order and (month, day or 31) < (month_before, day_before or 31)
         years[row] = years[row - 1] + int(next_year)
     if year is None:
-        leap = [number for ((month, day), length, number) in zip(days, hours, years)
-                if month == 2 and (day == 29 or (day is None and length == 29 * 24))]
-        year = 2024 - leap[0] if leap else 2023
+        leap = {}
+        for (row, ((month, day), length)) in enumerate(zip(days, hours)):
+            if month == 2 and (day == 29 or (day is None and length == 29 * 24)):
+                leap[years[row]] = True
+            elif month == 3 and row and days[row - 1] in ((2, 28), (2, None)):
+                # In the year after that of the beginning, EnergyPlus counts 29 February with March
+                leap.setdefault(years[row], day is None and length == 32 * 24)
+        year = next((first for first in (2023, 2022, 2021, 2024)
+                     if all(((first + number) % 4 == 0) == has_it for (number, has_it) in leap.items())), 2023)
     ends = []
     for ((month, day), number) in zip(days, years):
         first = pd.Timestamp(year + number, month, 1)
@@ -339,25 +419,16 @@ def _ends_of_shorter_periods(days: list, shorter: list) -> Optional[List[pd.Time
     return ends[::-1]
 
 
-def _month_ends(environment: Any) -> List[Tuple[int, int]]:
-    """The months of an environment of a simulation (``simulation_csv.Environment``), in their order, each with the
-    last of its days in it; an empty list if the days that it lasts are not those of its dates."""
-    for years in (2, 1, 0):  # 2022, 2023 and 2024: with 28 or 29 days in the February of the year or of the next one
-        days = pd.date_range(pd.Timestamp(2024, *environment.start) - pd.DateOffset(years=years),
-                             periods=max(environment.days, 1))
-        if (days[-1].month, days[-1].day) == environment.end:
-            return [(day.month, day.day) for day in pd.Series(days).groupby(days.to_period('M')).max()]
-    return []
-
-
 def _months_by_environment(table: pd.DataFrame, csv_path: str,
                            only_run_period: bool) -> Tuple[pd.DataFrame, Optional[list]]:
-    """The rows of a CSV file with the outputs of months or of run periods only, one environment after the other, and
-    those environments, without the sizing periods if ``only_run_period``; the table of another file, and None.
+    """The rows of a CSV file with the outputs of months or of run periods only, and the environments of its simulation;
+    the table of another file, and None.
 
     EnergyPlus writes the rows of a file in the order of the days in which their periods end, whatever their
     environment, and in these files it only names the month: a design day of 15 July is a row ' July' before the ' July'
-    of the run period. The eio file of the simulation, beside the CSV file, says which days they are.
+    of the run period. The eio file of the simulation, beside the CSV file, says which days they are
+    (:func:`accim.data.postprocessing.simulation_csv.read_simulation_csv`); without it, the months of a run period that
+    goes over the end of the year are put in their order.
 
     :raises ValueError: If the rows are of several environments and there is not such an eio file.
     """
@@ -368,22 +439,10 @@ def _months_by_environment(table: pd.DataFrame, csv_path: str,
     if not days or any(month is None or day is not None for (month, day) in days):
         return table, None
     months = [month for (month, _) in days]
-    with_months = any(_column_frequency(column) == 'monthly' for column in table.columns)
     eio_path = os.path.splitext(csv_path)[0] + '.eio'
     environments = simulation_csv.read_environments(eio_path) if os.path.isfile(eio_path) else []
-    # The periods in the order of the simulation: the day in which each one ends, and whether it is of a sizing period
-    periods = [(end, environment.sizing) for environment in environments
-               for end in (_month_ends(environment) if with_months else _month_ends(environment)[-1:])]
-    # In the order of those days, the values of a period replace those of an earlier one that ends on the same day
-    places = {end: place for (place, (end, _)) in enumerate(periods)}
-    if periods and months == [month for (month, _) in sorted(places)]:
-        rows = [(places[end], row) for (row, end) in enumerate(sorted(places))]
-        if only_run_period and not all(sizing for (_, sizing) in periods):
-            rows = [(place, row) for (place, row) in rows if not periods[place][1]]
-            environments = [environment for environment in environments if not environment.sizing]
-        return table.iloc[[row for (_, row) in (sorted(rows) if with_months else rows)]], environments
-    if periods and months == [month for ((month, _), _) in periods]:
-        return table, environments  # (as ReadVarsESO writes them)
+    if environments and simulation_csv.are_the_environments(table[dates], environments):
+        return table, environments
     gaps = [row for row in range(len(months)) if months[row] != months[row - 1] % 12 + 1]
     run_periods = max((table[column].count() for column in table.columns if _column_frequency(column) == 'runperiod'),
                       default=0)
@@ -437,8 +496,9 @@ def _periods_of_the_eso_file(frames: dict, eso_path: str, only_run_period: bool)
     """The values of the outputs of days, months and run periods of an ESO file, for :func:`_rows_of_periods`.
 
     The file says the environment and the days of each value. The values of an environment come after its record
-    (``1,<name>...``), the last one that of the run period; and those of each day, month or run period, after a record
-    with the number of its last day in the environment (``4,34, 7``, a month that ends on the 34th day).
+    (``1,<name>...``), the last one that of the run period (the eio file beside it says if there are others); and those
+    of each day, month or run period, after a record with the number of its last day in the environment (``4,34, 7``, a
+    month that ends on the 34th day).
 
     :param frames: The outputs by frequency, with the dates of their rows in the index, of all the environments.
     :raises ValueError: If the outputs do not have a value for each period of the file.
@@ -459,14 +519,18 @@ def _periods_of_the_eso_file(frames: dict, eso_path: str, only_run_period: bool)
                 last_day = 365 if frequency == 'annual' else int(fields[1])
                 periods[frequency].append((environment, 24.0 * (last_day - last_days.get(frequency, 0))))
                 last_days[frequency] = last_day
+    environments = _several_run_periods(eso_path) if only_run_period else []
+    if len(environments) == environment + 1:
+        kept = {number for (number, each) in enumerate(environments) if not each.sizing}
+    else:
+        kept = {environment} if only_run_period else set(range(environment + 1))
     parts = []
     for (frequency, frame) in frames.items():
         if len(frame) != len(periods[frequency]):
             raise ValueError(f"The {frequency} outputs of the ESO file '{eso_path}' have {len(frame)} values, and it "
                              f'has {len(periods[frequency])} periods: they may have a schedule of their own. Read the '
                              f"CSV file (file_source='csv').")
-        rows = [row for (row, (number, _)) in enumerate(periods[frequency])
-                if number == environment or not only_run_period]
+        rows = [row for (row, (number, _)) in enumerate(periods[frequency]) if number in kept]
         parts.append(([str(stamp) for stamp in frame.index[rows]], [periods[frequency][row][1] for row in rows],
                       frame.iloc[rows]))
     return parts
@@ -897,23 +961,64 @@ class HourlyTablesMixin:
             aggregated = aggregated.drop(columns=repetition_col, level=0 if aggregated.columns.nlevels > 1 else None)
         return aggregated
 
-    def _start_date_of_simulation_files(self, source_df: pd.DataFrame) -> Union[str, List[str]]:
+    def _with_the_dates_of_the_cells(self, source_df: pd.DataFrame, only_run_period: bool) -> pd.DataFrame:
+        """The results with the start date of the hourly values that they have in their cells (``return_time_series``),
+        for :meth:`_start_date_of_simulation_files`, and without the values of the design days if ``only_run_period``.
+
+        Those values are in the order of the simulation: first, those of the design days that the model simulates (until
+        2026-12-31, they had the dates of the first days of the run period). The eio file of each simulation says of
+        which days they are; without any, the cells are left as they are.
+        """
+        from accim.data.postprocessing import simulation_csv
+
+        columns = [column for column in identify_hourly_columns(source_df)
+                   if source_df[column].map(lambda cell: isinstance(cell, (str, list, tuple, np.ndarray))).all()]
+        (starts, known) = ([], {})
+        cells = {column: source_df[column].tolist() for column in columns}
+        for (position, (_, row)) in enumerate(source_df.iterrows() if columns else ()):
+            try:
+                eio_path = os.path.splitext(self._resolve_simulation_file_path(row=row, file_source='csv'))[0] + '.eio'
+            except ValueError:
+                eio_path = ''  # This simulation has no path of its files
+            environments = tuple(simulation_csv.read_environments(eio_path)) if os.path.isfile(eio_path) else ()
+            if environments not in known:
+                kept = [environment for environment in environments if not (only_run_period and environment.sizing)]
+                known[environments] = (_start_date_of_environments(kept), *(
+                    24 * sum(len(simulation_csv.days_of(environment)) for environment in group)
+                    for group in (kept, environments)))
+            (start, hours, total) = known[environments]
+            starts.append(start)
+            for values in cells.values() if hours < total and start is not None else ():
+                values[position] = _last_values(values[position], hours, total)
+        first = next((start for start in starts if start is not None), None)
+        if first is None:
+            return source_df
+        table = source_df.copy()
+        for (column, values) in cells.items():
+            table[column] = pd.Series(values, index=table.index, dtype=object)
+        table.attrs[_START_DATES] = ([first if start is None else start for start in starts], [])
+        return table
+
+    def _start_date_of_simulation_files(self, source_df: pd.DataFrame) -> Union[str, list]:
         """The date and hour of the first value of the simulations: that of the files that
         :meth:`_attach_hourly_outputs_from_simulation_files` read (one for each simulation, if they are not the
-        same), or that of the first CSV file that is there, for the results with the hourly values in their cells.
+        same) or, for the results with the hourly values in their cells, that of their eio files
+        (:meth:`_with_the_dates_of_the_cells`) or, without any, that of the first CSV file that is there.
 
         Without any file, 1 January; if a file does not say it, 1 January too, with a warning.
         """
+        from accim.data.postprocessing import simulation_csv
+
         (starts, errors) = source_df.attrs.get(_START_DATES, ([], []))
         if errors:
             others = f' (and {len(errors) - 1} more files)' if len(errors) > 1 else ''
             warnings.warn(
-                f'The date of the first hour could not be read from {errors[0]}{others}, so the hourly table starts at '
-                f'{_DEFAULT_HOURLY_START_DATE}. If the run period starts on another date, give it with start_date.',
+                f'The date of the first hour could not be read from {errors[0]}{others}, so the hourly table starts on '
+                '1 January. If the run period starts on another date, give it with start_date.',
                 UserWarning,
             )
         known = [start for start in starts if start is not None]
-        if known and not errors and all(start == known[0] for start in known):
+        if known and not errors and isinstance(known[0], str) and all(start == known[0] for start in known):
             return known[0]
         if known or errors:
             # Models with other run periods: each simulation has its own dates (until 2026-12-29, those of the first)
@@ -929,12 +1034,15 @@ class HourlyTablesMixin:
                 date_col = _date_column(pd.read_csv(csv_path, nrows=0).columns)
                 if date_col is None:
                     raise KeyError('Date/Time')
-                return _start_date_of(pd.read_csv(csv_path, usecols=[date_col])[date_col])
+                stamps = simulation_csv.read_energyplus_csv(csv_path, usecols=[date_col])[date_col]
+                # The rows of the run periods in their order, as far as the file says it without the eio file
+                start = _start_date_of(stamps.iloc[simulation_csv.run_period_rows(stamps).index])
+                return start if isinstance(start, str) else [start] * len(source_df)
             except (IndexError, KeyError, OSError, ValueError) as error:
                 warnings.warn(
                     f"The date of the first hour could not be read from '{csv_path}' ({type(error).__name__}: "
-                    f'{error}), so the hourly table starts at {_DEFAULT_HOURLY_START_DATE}. If the run period starts on '
-                    'another date, give it with start_date.',
+                    f'{error}), so the hourly table starts on 1 January. If the run period starts on another date, '
+                    'give it with start_date.',
                     UserWarning,
                 )
                 break
@@ -988,10 +1096,10 @@ class HourlyTablesMixin:
             If True (default), only the values of the run period are read, without those of the design days that
             the model simulates (in the CSV files too since 2026-12-29).
         start_date : Any
-            Start of the hourly index ('YYYY-MM-DD HH', the end of the first hour). When
-            None, that of each simulation is read from its file; then, and with the default
-            '2024-01-01 01', the year is a leap year only when the series has 8784 hourly
-            values. An explicit date keeps its year.
+            Start of the hourly index ('YYYY-MM-DD HH', the end of the first hour), with its year; the
+            other hours follow it one after the other. When None, the hours of each simulation have
+            the dates of its file, which has no years: the first one is of 2023, or of the year (2022,
+            2021 or 2024) with which only the years with a 29 February in the file are leap years.
         skip_confirmation : Any
             If True, the method does not ask before making the table of every simulation and column (False by
             default).
@@ -1016,6 +1124,7 @@ class HourlyTablesMixin:
             only_run_period=only_run_period, start_date=start_date)
         _using_defaults = epw_filter is None and output_columns is None and (simulation_indices is None)
         source_df = self._simulations_of_the_table('parametric', epw_filter, simulation_indices)
+        source_df = self._with_the_dates_of_the_cells(source_df, only_run_period)
         parameter_columns = (self._summary_columns_of_the_table('parametric', source_df)
                              if include_summary_columns else [])
         effective_file_source = file_source
@@ -1138,10 +1247,11 @@ class HourlyTablesMixin:
         Parameters
         ----------
         start_date : Any
-            Start of the hourly index ('YYYY-MM-DD HH', the end of the first hour). By default
-            (None), the date of the first row of the CSV files of the simulations, or 1 January
-            without them; the year is a leap year only when the series has 8784 hourly values or
-            the files have 29 February. An explicit date keeps its year.
+            Start of the hourly index ('YYYY-MM-DD HH', the end of the first hour), with its year; the
+            other hours follow it one after the other. By default (None), the hours have the dates of
+            the files of the simulations, or start on 1 January without them. The files have no years:
+            the first one is of 2023, or of the year (2022, 2021 or 2024) with which only the years
+            with a 29 February in the file are leap years.
         normalize_per_m2 : Any
             Boolean or mode flag controlling behaviour.
         split_by : Any
@@ -1534,13 +1644,14 @@ class HourlyTablesMixin:
         --------
         values = self._extract_hourly_outputs_from_file(row, file_source='csv')
         """
+        from accim.data.postprocessing.simulation_csv import read_energyplus_csv
         # Looked up in main at each call: the tests replace them there
         from accim.parametric_and_optimisation.main import read_eso_using_readvarseso
         path = self._resolve_simulation_file_path(row=row, file_source=file_source)
         if not os.path.exists(path):
             raise FileNotFoundError(f'Simulation output file not found: {path}')
         if file_source == 'csv':
-            df_file = pd.read_csv(path)
+            df_file = read_energyplus_csv(path)
             if only_run_period:
                 df_file = _without_sizing_periods(df_file, path)
             dates = _date_column(df_file.columns)
@@ -1552,8 +1663,16 @@ class HourlyTablesMixin:
             values = _hourly_values(df_file, selected_cols, f"The CSV file '{path}'")
             outputs = _HourlyOutputs({c: values[c].tolist() for c in selected_cols if c in values.columns})
             return outputs if dates is None else outputs.read_start_date(values[dates], path)
-        eso_results = read_eso_using_readvarseso(eso_file_path=path, eplus_install_dir=eplus_install_dir, only_run_period=only_run_period, cleanup=True)
+        # read_eso_using_readvarseso() gives the last run period only: the eio file says if there are others
+        environments = _several_run_periods(path) if only_run_period else []
+        eso_results = read_eso_using_readvarseso(eso_file_path=path, eplus_install_dir=eplus_install_dir,
+                                                 only_run_period=only_run_period and not environments, cleanup=True)
         data_by_freq = eso_results.get('data', {})
+        if environments:
+            # (the outputs of longer periods only say here that the file has no hourly ones)
+            data_by_freq = {frequency: _rows_of_the_run_periods(outputs, environments, path)
+                            if frequency in ('Hourly', 'Timestep') else outputs
+                            for (frequency, outputs) in data_by_freq.items()}
         hourly_df = data_by_freq.get('Hourly')
         if hourly_df is None or hourly_df.empty:
             non_empty = {frequency: df for (frequency, df) in data_by_freq.items()
@@ -1724,20 +1843,21 @@ class HourlyTablesMixin:
         :raises KeyError: If the file has none of the outputs asked for.
         :raises LongerOutputsError: If all of them have a longer frequency than that of the table.
         """
+        from accim.data.postprocessing.simulation_csv import read_energyplus_csv
         # Looked up in main at each call: the tests replace it there
         from accim.parametric_and_optimisation.main import read_eso_using_readvarseso
         path = self._resolve_simulation_file_path(row=row, file_source=file_source)
         if not os.path.exists(path):
             raise FileNotFoundError(f'Simulation output file not found: {path}')
         if file_source == 'csv':
-            table = pd.read_csv(path).rename(columns=lambda name: str(name).strip())
+            table = read_energyplus_csv(path).rename(columns=lambda name: str(name).strip())
             columns = [column for column in table.columns if _column_frequency(column) in _LONGER_THAN_AN_HOUR
                        and pd.api.types.is_numeric_dtype(table[column])]
             if output_columns is not None:
                 columns = self._requested_csv_columns(columns, [name.strip() for name in output_columns], path)
             frequencies = {_column_frequency(column) for column in columns}
         else:
-            # (of the files without days, its only_run_period keeps the last month only)
+            # (of all the environments, which _periods_of_the_eso_file tells apart)
             data = read_eso_using_readvarseso(eso_file_path=path, eplus_install_dir=eplus_install_dir,
                                               only_run_period=False, cleanup=True).get('data', {})
             columns, frames = [], {}
@@ -1912,9 +2032,11 @@ class HourlyTablesMixin:
         :param only_run_period: keep only the values of the run period, without those of the design days that the
             model simulates (True by default; in the CSV files too since 2026-12-29).
         :param start_date: start date and time for the hourly index in
-            ``'YYYY-MM-DD HH'`` format. When None (default), the date is inferred
-            automatically from the file of each simulation, in a leap year only
-            when the series has 8784 hourly values.
+            ``'YYYY-MM-DD HH'`` format, with its year; the other hours follow it one after
+            the other. When None (default), the hours of each simulation have the dates of
+            its file, which has no years: the first one is of 2023, or of the year (2022,
+            2021 or 2024) with which only the years with a 29 February in the file are
+            leap years.
         :param skip_confirmation: if True, skips the interactive size-confirmation
             prompt that is shown when ``epw_filter`` and ``output_columns`` are both
             left at their defaults. Useful for running in non-interactive environments
@@ -1944,6 +2066,7 @@ class HourlyTablesMixin:
             only_pareto_optimal=only_pareto_optimal)
         _using_defaults = epw_filter is None and output_columns is None and (simulation_indices is None)
         source_df = self._simulations_of_the_table('optimisation', epw_filter, simulation_indices, only_pareto_optimal)
+        source_df = self._with_the_dates_of_the_cells(source_df, only_run_period)
         source_df = self._attach_hourly_outputs_from_simulation_files(df=source_df, file_source=file_source, file_output_columns=output_columns, eplus_install_dir=eplus_install_dir, only_run_period=only_run_period)
         if start_date is None:
             start_date = self._start_date_of_simulation_files(source_df)

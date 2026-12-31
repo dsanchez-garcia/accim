@@ -98,6 +98,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
 from accim.data.postprocessing import figure_texts
+from accim.data.postprocessing.simulation_csv import read_energyplus_csv
 
 
 # ----------------------------------------------------------------------------- constants
@@ -650,6 +651,13 @@ def _month_day_hour(times: pd.DatetimeIndex) -> np.ndarray:
     return np.asarray(times.month * 10000 + times.day * 100 + times.hour)
 
 
+def _values_by_date(series: np.ndarray, times: pd.Series) -> np.ndarray:
+    """The values of a series of a whole year (8760 or 8784 hours from 1 January) at the date of the hours that start
+    at some times: 29 February has none in a series of 8760."""
+    year = pd.date_range('2023-01-01' if len(series) == 8760 else '2024-01-01', periods=len(series), freq='h')
+    return pd.Series(series, index=_month_day_hour(year)).reindex(_month_day_hour(pd.DatetimeIndex(times))).to_numpy()
+
+
 def _calendar(n_hours: int, data: Optional[pd.DataFrame] = None) -> pd.DataFrame:
     """Month, day of year and hour of day of each hourly record of a simulation (hour-ending records).
 
@@ -984,7 +992,11 @@ class HourlyPlottingMixin:
 
     @staticmethod
     def _hp_read_csv_columns(path: str, specs: Sequence[str]) -> pd.DataFrame:
-        """Read only the columns of an EnergyPlus CSV that match ``specs`` (names or substrings)."""
+        """The hourly table of the columns of an EnergyPlus CSV that match ``specs`` (names or substrings), the only
+        ones that are read: the hours of its run periods, in the order of the simulation and with their dates."""
+        from accim.parametric_and_optimisation import hourly
+        from accim.parametric_and_optimisation.utils import expand_to_hourly_dataframe
+
         header = pd.read_csv(path, nrows=0).columns
         wanted = []
         for spec in specs:
@@ -992,7 +1004,18 @@ class HourlyPlottingMixin:
         if not wanted:
             return pd.DataFrame(index=pd.RangeIndex(0))
         # skip_blank_lines=False keeps every record aligned (EnergyPlus CSV files have no blank lines)
-        return pd.read_csv(path, usecols=wanted, skip_blank_lines=False)
+        dates = hourly._date_column(header)
+        table = read_energyplus_csv(path, usecols=wanted if dates is None else [dates, *wanted],
+                                    skip_blank_lines=False)
+        if dates is None:
+            return table
+        table = hourly._hourly_values(hourly._without_sizing_periods(table, path), wanted, f"The CSV file '{path}'")
+        wanted = [column for column in wanted if column in table.columns]  # (the Detailed outputs have no hours)
+        start = hourly._HourlyOutputs().read_start_date(table[dates], path).start_date
+        if start is None:
+            return table[wanted]
+        return expand_to_hourly_dataframe(pd.DataFrame({column: [table[column].tolist()] for column in wanted}), [],
+                                          start_date=[start], hourly_columns=wanted)
 
     # -------------------------------------------------------------------- indicators
 
@@ -1051,11 +1074,12 @@ class HourlyPlottingMixin:
         running_mean : str, dict or None
             Running mean outdoor temperature: a column (name or substring);
             ``'auto'`` (the EnergyPlus running mean of the comfort standard, or
-            the calculation from ``outdoor_temperature`` / the EPW file when the
-            simulation did not report it); ``'compute'`` (always calculated with
-            ``running_mean_method``); a dict ``{epw: hourly values}`` (EPW names or
-            substrings), for example from :meth:`get_hourly_series_by_epw`; or
-            None to skip the comfort indicators.
+            the calculation from ``outdoor_temperature`` / the EPW file, by the date
+            of each hour, when the simulation did not report it); ``'compute'``
+            (always calculated with ``running_mean_method``); a dict ``{epw: hourly
+            values}`` (EPW names or substrings) with the hours of the simulation, in
+            its order, for example from :meth:`get_hourly_series_by_epw`; or None to
+            skip the comfort indicators.
         running_mean_method : {'en16798', 'ashrae55'}
             Method of :func:`running_mean_outdoor_temperature` when it is calculated.
         outdoor_temperature : str, optional
@@ -1088,7 +1112,7 @@ class HourlyPlottingMixin:
             Hours to evaluate: a column (hours with values > 0, for example an
             occupancy schedule), a function of a calendar dataframe (``month``,
             ``day_of_year``, ``hour_of_day``) returning a boolean mask, or a boolean
-            array. Default: every hour.
+            array with the hours of the simulation, in its order. Default: every hour.
         outcome_category : str, optional
             Category used to classify each evaluation as ``'meets'`` (share of
             hours outside the band <= ``max_share_outside``), ``'too warm'`` or
@@ -1175,7 +1199,10 @@ class HourlyPlottingMixin:
                     'Pass running_mean as a dict, epw_files or path_replacements.')
             if path not in epw_cache:
                 epw_cache[path] = running_mean_outdoor_temperature(epw_path=path, method=running_mean_method)
-            return epw_cache[path]
+            if 'datetime' not in frame.columns or len(epw_cache[path]) not in (8760, 8784):
+                return epw_cache[path]
+            # The weather file starts on 1 January, and the simulation on the first day of its run period
+            return _values_by_date(epw_cache[path], _calendar(len(frame), frame)['timestamp'])
 
         def indicators_of(frame: pd.DataFrame, epw_value, area) -> dict:
             out = {}
@@ -1360,7 +1387,8 @@ class HourlyPlottingMixin:
                 values = self._hp_read_csv_columns(path, [variable])
                 if values.shape[1] == 0:
                     raise KeyError(f"'{variable}' not found in {path}")
-                out[str(_short_value(epw_value))] = values.iloc[:, 0].to_numpy(float)
+                series = self._hp_series(values, variable, 'first', 'get_hourly_series_by_epw')[0]
+                out[str(_short_value(epw_value))] = series.to_numpy(float)
         return out
 
     def attach_hourly_series_by_epw(
@@ -1414,9 +1442,7 @@ class HourlyPlottingMixin:
             if len(arr) == len(rows):
                 values[rows] = arr
             elif len(arr) in (8760, 8784):
-                year = pd.date_range('2023-01-01' if len(arr) == 8760 else '2024-01-01', periods=len(arr), freq='h')
-                by_date = pd.Series(arr, index=_month_day_hour(year))
-                values[rows] = by_date.reindex(_month_day_hour(pd.DatetimeIndex(times.iloc[rows]))).to_numpy()
+                values[rows] = _values_by_date(arr, times.iloc[rows])
             else:
                 raise ValueError(f'attach_hourly_series_by_epw: the series of {key!r} has {len(arr)} values and the '
                                  f'simulation {len(rows)} hours. Give a value for each of its hours, or for each hour '

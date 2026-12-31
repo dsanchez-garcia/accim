@@ -240,7 +240,7 @@ def test_the_simulations_with_the_same_parameters_and_the_functions_of_the_user(
     column = f'{TEMPERATURE}(Monthly)'
     files = [_file_of('Monthly', seed)[column] for seed in (1, 2)]
     assert sim.get_output_df(frequency='runperiod', agg_funcs={column: 'max'})[column].tolist() == \
-        [values.max() for values in files]
+        pytest.approx([values.max() for values in files])  # (pandas 2 reads the last digit of a CSV file otherwise)
     several = sim.get_output_df(frequency='runperiod', agg_funcs={column: ['mean', 'max']})
     means = [np.average(values, weights=[3, 31, 10]) for values in files]
     assert several[(column, 'mean')].tolist() == pytest.approx(means)
@@ -274,6 +274,171 @@ def test_the_years_of_the_outputs_of_each_day(tmp_path, times, start_date, expec
     assert only[f'{ENERGY}(Monthly)'].tolist() == pytest.approx(monthly[f'{ENERGY}(Monthly)'].tolist())
 
 
+@pytest.mark.parametrize('with_eio', [True, False])
+@pytest.mark.parametrize('sizing', [(), ('2023-07-15',), ('2023-01-01',)])
+def test_the_hourly_table_of_a_run_period_over_the_end_of_the_year(tmp_path, sizing, with_eio):
+    """EnergyPlus writes January before December, so the table went from 1 January to 4 January, and so did those of its
+    days and months."""
+    times = pd.date_range('2023-12-30 00:30', '2024-01-02 23:30', freq='h')
+    sim = _study(tmp_path, 'Hourly', times=times, sizing=sizing, with_eio=with_eio)
+    hourly = sim.get_hourly_df(skip_confirmation=True, simulation_indices=[0])
+    assert [str(date) for date in hourly['datetime'].iloc[[0, -1]]] == ['2023-12-30 01:00:00', '2024-01-03 00:00:00']
+    assert hourly['datetime'].is_monotonic_increasing and len(hourly) == 96
+    daily = sim.get_output_df(frequency='daily', simulation_indices=[0])
+    expected = _study(tmp_path, 'Daily', times=times).get_output_df(frequency='daily', simulation_indices=[0])
+    pd.testing.assert_frame_equal(daily, expected.rename(columns=lambda name: name.replace('(Daily)', '(Hourly)')))
+
+
+def _ends(*runs):
+    """The dates of the hourly table of some run periods: the ends of their hours."""
+    return [hour + pd.Timedelta(minutes=30) for hours in runs for hour in hours]
+
+
+def _hourly_file(folder, *runs, sizing=(), with_eio=True):
+    """The file of EnergyPlus of some run periods, whose energy is the number of each hour in them, one after the other
+    (that of the design days is negative): a row for each date, with its last value, in the order of the dates."""
+    days = [pd.date_range(f'{day} 00:30', periods=24, freq='h') for day in sizing]
+    hours = [hour for period in (*days, *runs) for hour in period]
+    table = pd.DataFrame({'Date/Time': [f' {hour:%m/%d}  {hour.hour + 1:02d}:00:00' for hour in hours],
+                          f'{ENERGY}(Hourly)': np.arange(len(hours), dtype=float) - 24 * len(days)})
+    table = table.drop_duplicates('Date/Time', keep='last').sort_values('Date/Time')
+    eio = '\n'.join([_eio_of(runs[0], sizing), *map(_eio_of, runs[1:])])
+    return _write(folder, table, eio=eio if with_eio else None)
+
+
+@pytest.mark.parametrize('with_eio', [True, False])
+@pytest.mark.parametrize('first, last', [('2022-12-30', '2023-03-02'), ('2023-12-30', '2024-03-02'),
+                                         ('2021-12-30', '2022-02-28'), ('2023-12-30', '2024-02-29')])
+def test_the_february_of_the_second_year_of_a_run_period(tmp_path, first, last, with_eio):
+    """The files have no years, and that of the first date was the only one that was looked for: the hours from 1 March
+    of an ordinary year were those from 29 February, and those from 29 February, those from 1 March."""
+    times = pd.date_range(f'{first} 00:30', f'{last} 23:30', freq='h')
+    # (a run period that does not say if its February has 28 or 29 days begins in 2023)
+    years = pd.DateOffset(years=2023 - times[0].year if last == '2022-02-28' else 0)
+    sim = _session([_hourly_file(tmp_path / 'sim', times, with_eio=with_eio)])
+    hourly = sim.get_hourly_df(skip_confirmation=True)
+    assert hourly['datetime'].tolist() == _ends(times + years)
+    assert hourly[f'{ENERGY}(Hourly)'].tolist() == list(range(len(times)))
+    for (frequency, column, unit) in (('daily', 'day', 'D'), ('monthly', 'month', 'M')):
+        table = sim.get_output_df(frequency=frequency)
+        assert table[column].astype(str).tolist() == (times + years).to_period(unit).unique().astype(str).tolist()
+
+
+@pytest.mark.parametrize('kind, sizing', [('parametric', ()), ('optimisation', SIZING)])
+@pytest.mark.parametrize('first, second, months', [
+    ('2023-07-01', '2023-12-30', ['2023-07', '2023-12', '2024-01']),
+    ('2023-12-30', '2024-07-01', ['2023-12', '2024-01', '2024-07']),
+    # The second one begins on the day after the end of the first one
+    ('2023-12-28', '2024-01-01', ['2023-12', '2024-01'])])
+def test_the_hours_of_two_run_periods(tmp_path, kind, sizing, first, second, months):
+    """EnergyPlus writes their rows in the order of the dates, whatever their run period, and the hourly table dated
+    them one after the other from the first one: the days of December were those that followed 4 July."""
+    runs = [pd.date_range(f'{day} 00:30', periods=96, freq='h') for day in (first, second)]
+    sim = _session([_hourly_file(tmp_path / 'sim', *runs, sizing=sizing)], kind)
+    hourly = sim.get_hourly_df(skip_confirmation=True)
+    assert hourly['datetime'].tolist() == _ends(*runs)
+    assert hourly[f'{ENERGY}(Hourly)'].tolist() == list(range(192))
+    daily = sim.get_output_df(frequency='daily')
+    assert daily['day'].astype(str).tolist() == [str(hour.date()) for hours in runs for hour in hours[::24]]
+    assert daily[f'{ENERGY}(Hourly)'].tolist() == [sum(range(24 * day, 24 * day + 24)) for day in range(8)]
+    assert sim.get_output_df(frequency='monthly')['month'].astype(str).tolist() == months
+
+
+def test_the_hours_of_a_run_period_longer_than_a_year(tmp_path):
+    """EnergyPlus writes a row for each date, so its file only has the last time that each one was simulated: those
+    values had the dates of the first year, and nothing said it."""
+    times = pd.date_range('2023-01-01 00:30', '2024-01-31 23:30', freq='h')
+    sim = _session([_hourly_file(tmp_path / 'sim', times)])
+    with pytest.warns(UserWarning, match='simulate some dates more than once.*the ESO file has them all'):
+        hourly = sim.get_hourly_df(skip_confirmation=True)
+    assert hourly['datetime'].tolist() == _ends(times[-8760:])
+    assert hourly[f'{ENERGY}(Hourly)'].tolist() == list(range(31 * 24, 396 * 24))
+
+
+def test_the_days_of_a_run_period_that_a_later_one_simulates_too(tmp_path):
+    """The file has the values of the last run period with each date: of a year with 29 February, only that day is left
+    after another one without it. It was taken for a day of the second one."""
+    first = pd.date_range('2024-01-07 00:30', periods=365 * 24, freq='h')
+    second = pd.date_range('2022-11-25 00:30', periods=366 * 24, freq='h')
+    sim = _session([_hourly_file(tmp_path / 'sim', first, second)])
+    with pytest.warns(UserWarning, match='simulate some dates more than once'):
+        hourly = sim.get_hourly_df(skip_confirmation=True)
+    leap_day = np.flatnonzero((first.month == 2) & (first.day == 29))
+    assert hourly[f'{ENERGY}(Hourly)'].tolist() == [*leap_day, *range((365 + 1) * 24, (365 + 366) * 24)]
+    days = (hourly['datetime'] - pd.Timedelta(hours=1)).dt.strftime('%m/%d').iloc[::24].tolist()
+    assert days == ['02/29', *second[24::24].strftime('%m/%d')]
+
+
+@pytest.mark.parametrize('kind', ['parametric', 'optimisation'])
+def test_a_leap_year_and_an_ordinary_one_in_a_study(tmp_path, kind):
+    """Both had the year of the longest series, 2024: 1 March of the ordinary one was 29 February."""
+    years = [pd.date_range(f'{year}-01-01 00:30', f'{year}-12-31 23:30', freq='h') for year in (2024, 2023)]
+    sim = _session([_hourly_file(tmp_path / str(times[0].year), times) for times in years], kind)
+    hourly = sim.get_hourly_df(skip_confirmation=True)
+    for (number, times) in enumerate(years):
+        assert hourly.loc[hourly['p'] == number, 'datetime'].tolist() == _ends(times)
+
+
+@pytest.mark.parametrize('kind', ['parametric', 'optimisation'])
+@pytest.mark.parametrize('as_text', [False, True])
+def test_the_dates_of_the_hourly_values_of_the_cells(tmp_path, kind, as_text):
+    """The function ``return_time_series`` leaves in the cells the hourly values of the simulation, in their order: they
+    had the dates of the CSV file, from 1 January, and those of the design days, the first ones, were taken for the
+    first days of the run period."""
+    times = pd.date_range('2023-12-30 00:30', '2024-01-02 23:30', freq='h')
+    summer = pd.date_range('2023-07-01 00:30', periods=96, freq='h')
+    # The second simulation has no design days, and the third one has other dates
+    sim = _session([_hourly_file(tmp_path / '0', times, sizing=SIZING), _hourly_file(tmp_path / '1', times),
+                    _hourly_file(tmp_path / '2', summer)], kind)
+    results = sim.outputs_param_simulation if kind == 'parametric' else sim.outputs_optimisation
+    cells = [[float(value) for value in range(first, 96)] for first in (-96, 0, 0)]
+    results['series'] = [str(cell) for cell in cells] if as_text else cells
+
+    hourly = sim.get_hourly_df(skip_confirmation=True)
+    assert hourly['datetime'].tolist() == _ends(times, times, summer)
+    assert hourly['series'].tolist() == [*range(96)] * 3
+    if kind == 'optimisation':  # (that table also has the outputs of the file, in the order of their dates)
+        return
+    # With the design days, each one with its date (they are simulated before the run period)
+    every_hour = sim.get_hourly_df(skip_confirmation=True, simulation_indices=[0], only_run_period=False)
+    assert every_hour['series'].tolist() == [*range(-96, 96)]
+    days = [f'{date:%m-%d}' for date in (every_hour['datetime'] - pd.Timedelta(hours=1)).iloc[::24]]
+    assert days == [day[5:] for day in SIZING] + ['12-30', '12-31', '01-01', '01-02']
+
+
+def test_the_dates_of_the_hourly_values_of_the_cells_without_the_eio_file(tmp_path):
+    times = pd.date_range('2023-12-30 00:30', '2024-01-02 23:30', freq='h')
+    sim = _session([_hourly_file(tmp_path / str(number), times, with_eio=False) for number in range(2)])
+    sim.outputs_param_simulation['series'] = [[float(value) for value in range(96)]] * 2
+    hourly = sim.get_hourly_df(skip_confirmation=True)
+    assert hourly['datetime'].tolist() == _ends(times, times)
+
+
+@pytest.mark.parametrize('program', ['EnergyPlus', 'ReadVarsESO'])
+def test_a_month_with_a_design_day_after_the_run_period(tmp_path, program):
+    """The files of both programs have the months January, July and July, in another order (that of EnergyPlus writes a
+    blank before them): in that of ReadVarsESO, the month of the run period was that of the design day."""
+    times = pd.date_range('2023-07-01 00:30', '2023-07-07 23:30', freq='h')
+    file = _file_of('Monthly', 1, times, sizing=('2023-01-21', '2023-07-21'))
+    if program == 'ReadVarsESO':
+        file = file.iloc[[0, 2, 1]].assign(**{'Date/Time': ['January', 'July', 'July']})
+    sim = _session([_write(tmp_path / 'sim', file, eio=_eio_of(times, ('2023-01-21', '2023-07-21')))])
+    expected = _file_of('Monthly', 1, times)
+    for frequency in ('monthly', 'runperiod'):
+        table = sim.get_output_df(frequency=frequency)
+        for output in (TEMPERATURE, ENERGY):
+            assert table[f'{output}(Monthly)'].tolist() == pytest.approx(expected[f'{output}(Monthly)'].tolist())
+
+
+def test_the_hourly_table_of_the_design_days_alone_is_told(tmp_path):
+    table = {'Date/Time': _stamps(['01/15', '08/15']), f'{ENERGY}(Hourly)': [1.0] * 48}
+    sim = _session([_write(tmp_path / 'sim', table, eio=DESIGN_DAYS)])
+    with pytest.warns(UserWarning, match='does not simulate its run period'):
+        hourly = sim.get_hourly_df(skip_confirmation=True)
+    assert hourly['datetime'].iloc[[0, 24]].tolist() == [pd.Timestamp('2023-01-15 01:00'),
+                                                         pd.Timestamp('2023-08-15 01:00')]
+
+
 def test_a_study_whose_models_have_other_frequencies(tmp_path):
     folders = [_write(tmp_path / name, _file_of(name, 1), eio=_eio_of()) for name in ('Hourly', 'Daily', 'Monthly')]
     sim = _session(folders)
@@ -284,13 +449,14 @@ def test_a_study_whose_models_have_other_frequencies(tmp_path):
     assert table['p'].tolist() == [1.0] * 44
 
 
-@pytest.mark.parametrize('with_eio', [True, False])
-def test_the_design_days_are_left_out_of_the_hourly_table(tmp_path, with_eio):
-    # As EnergyPlus writes them, in the order of the dates: the design days are before and after the run period
+@pytest.mark.parametrize('eio', [DESIGN_DAYS + SEVILLE_JULY, SEVILLE_JULY, None])
+def test_the_design_days_are_left_out_of_the_hourly_table(tmp_path, eio):
+    # As EnergyPlus writes them, in the order of the dates: the design days are before and after the run period. The eio
+    # file does not have those of the HVAC sizing simulation if the model does not simulate its sizing periods
     days = ['01/15', '07/01', '07/02', '08/15']
     table = {'Date/Time': _stamps(days), f'{ENERGY}(Hourly)': np.repeat([1000.0, 1.0, 2.0, 1000.0], 24),
              f'{ENERGY}(Monthly)': [np.nan] * 23 + [24000.0] + [np.nan] * 47 + [72.0] + [np.nan] * 23 + [24000.0]}
-    sim = _session([_write(tmp_path / 'sim', table, eio=DESIGN_DAYS + SEVILLE_JULY if with_eio else None)])
+    sim = _session([_write(tmp_path / 'sim', table, eio=eio)])
     hourly = sim.get_hourly_df_parametric(skip_confirmation=True)
 
     assert hourly['datetime'].tolist() == pd.date_range('2023-07-01 01:00', periods=48, freq='h').tolist()
@@ -299,6 +465,69 @@ def test_the_design_days_are_left_out_of_the_hourly_table(tmp_path, with_eio):
     # All the rows, as they are in the file
     every_row = sim.get_hourly_df_parametric(skip_confirmation=True, only_run_period=False)
     assert len(every_row) == 96
+    # (with their dates, and not those that follow 15 January)
+    assert [f'{date:%m/%d}' for date in every_row['datetime'].iloc[::24]] == days
+
+
+def test_the_hourly_table_of_a_file_with_one_output(tmp_path):
+    """EnergyPlus 9.6 or later writes one empty field too many before each of its values: the dates were not read, so
+    the table had also the design days and began on 1 January."""
+    stamps = _stamps(['01/15', '07/01', '07/02', '08/15'])
+    folder = tmp_path / 'sim'
+    folder.mkdir()
+    (folder / 'eplusout.csv').write_text(f'Date/Time,{ENERGY}(Hourly)\n' + ''.join(
+        f'{stamp},,{hour}\n' for hour, stamp in enumerate(stamps)))
+    (folder / 'eplusout.eio').write_text(DESIGN_DAYS + SEVILLE_JULY)
+    sim = _session([folder])
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', UserWarning)
+        hourly = sim.get_hourly_df(skip_confirmation=True)
+        monthly = sim.get_output_df(frequency='monthly')
+
+    assert hourly['datetime'].tolist() == pd.date_range('2023-07-01 01:00', periods=48, freq='h').tolist()
+    assert hourly[f'{ENERGY}(Hourly)'].tolist() == list(range(24, 72))
+    assert monthly[f'{ENERGY}(Hourly)'].tolist() == [sum(range(24, 72))]
+
+
+@pytest.mark.parametrize('first', ['TimeStep', 'Each Call'])
+@pytest.mark.parametrize('late', [True, False], ids=['9.6 to 26.2', '9.4'])
+def test_an_output_of_each_step_before_the_hourly_one(tmp_path, first, late):
+    """EnergyPlus 9.6 or later writes the values of the first output that are alone in their row in the column of the
+    second one, and EnergyPlus 9.4 in its own. A last step of the systems at 07:59 leaves the hourly value alone."""
+    stamps = _stamps(['07/01', '07/02'], step=30)
+    empty = ',' if late else ''
+    rows = []
+    for number, stamp in enumerate(stamps):
+        hour = number // 2
+        if number % 2 == 0:
+            rows.append(f'{stamp},{empty}{1000 + hour}')
+        elif first == 'Each Call' and hour % 5 == 2:
+            rows += [f'{stamp[:-8]}{hour % 24:02d}:59:00,{empty}{2000 + hour}', f'{stamp},,{hour}']
+        else:
+            rows.append(f'{stamp},{2000 + hour},{hour}')
+    folder = tmp_path / 'sim'
+    folder.mkdir()
+    path = folder / 'eplusout.csv'
+    path.write_text('\n'.join([f'Date/Time,{TEMPERATURE}({first}),{ENERGY}(Hourly)', *rows]) + '\n')
+    (folder / 'eplusout.eio').write_text(SEVILLE_JULY)
+    sim = _session([folder])
+
+    hours = pd.date_range('2023-07-01 01:00', periods=48, freq='h').tolist()
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', UserWarning)  # (the outputs of each timestep give the mean of each hour)
+        hourly = sim.get_hourly_df(skip_confirmation=True)
+    assert hourly['datetime'].tolist() == hours
+    assert hourly[f'{ENERGY}(Hourly)'].tolist() == list(range(48))
+    if first == 'TimeStep':
+        assert hourly[f'{TEMPERATURE}(TimeStep)'].tolist() == [1500.0 + hour for hour in range(48)]
+    # What the figures and the indicators read, and the filtered copies
+    assert sim._hp_read_csv_columns(str(path), ['Electricity'])[f'{ENERGY}(Hourly)'].tolist() == list(range(48))
+    for name, count in (('Electricity', 48), ('Operative', 96)):
+        report = sim.filter_simulation_output_csvs(keep_columns=[name], csv_paths=[str(path)], verbose=False,
+                                                   output_dir=tmp_path / name)
+        copy = pd.read_csv(report['destination_path'].iloc[0])
+        values = copy.iloc[:, 1].dropna()
+        assert len(values) == count and (values < 100).all() == (name == 'Electricity')
 
 
 def test_a_design_day_on_a_day_of_the_run_period_leaves_its_month_out(tmp_path):
@@ -367,6 +596,61 @@ def test_the_timesteps_of_an_eso_file_give_hours(tmp_path, monkeypatch, frequenc
             sim.get_hourly_df_parametric(file_source='eso', skip_confirmation=True)
 
 
+@pytest.mark.parametrize('step', [60, 30])
+@pytest.mark.parametrize('kind', ['parametric', 'optimisation'])
+def test_the_hours_of_two_run_periods_of_an_eso_file(tmp_path, monkeypatch, kind, step):
+    """read_eso_using_readvarseso() gives the last run period only, and so did the hourly tables, without a message:
+    those of the CSV file of the same simulation have both."""
+    runs = [pd.date_range(f'{day} 00:30', periods=96, freq='h') for day in ('2023-07-01', '2023-12-30')]
+    # A design day, simulated before them, and the energy of each hour: the number of its day
+    days = ['07/15', *(f'{hour:%m/%d}' for hours in runs for hour in hours[::24])]
+    values = np.repeat(np.arange(-1.0, 8.0), 1440 // step) * step / 60
+    outputs = pd.DataFrame({('Electricity', 'Facility', 'J'): values},
+                           index=pd.Index(_stamps(days, step), name='Date/Time'))
+
+    def read(only_run_period, **arguments):
+        last = outputs.iloc[-4 * 1440 // step:] if only_run_period else outputs
+        return {'data': {'Hourly' if step == 60 else 'Timestep': last}}
+
+    monkeypatch.setattr(main, 'read_eso_using_readvarseso', read)
+    eio = '\n'.join([_eio_of(runs[0], ('2023-07-15',)), _eio_of(runs[1])])
+    folder = _write(tmp_path / 'sim', {'x': [1.0]}, eio=eio)
+    (folder / 'eplusout.eso').write_text('', encoding='utf-8')
+    sim = _session([folder], kind)
+    method = sim.get_hourly_df_parametric if kind == 'parametric' else sim.get_hourly_df_optimisation
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', message='The files have outputs of each timestep')
+        hourly = method(file_source='eso', skip_confirmation=True)
+        every_hour = method(file_source='eso', skip_confirmation=True, only_run_period=False)
+    assert hourly['datetime'].tolist() == _ends(*runs)
+    assert hourly['Facility [J] | Electricity'].tolist() == np.repeat(np.arange(8.0), 24).tolist()
+    assert every_hour['Facility [J] | Electricity'].tolist() == np.repeat(np.arange(-1.0, 8.0), 24).tolist()
+
+
+@pytest.mark.parametrize('kind', ['parametric', 'optimisation'])
+def test_the_days_of_two_run_periods_of_an_eso_file(tmp_path, monkeypatch, kind):
+    """Without hourly outputs, the ESO file has a record for each day of each environment: only the days of the last run
+    period were read, and none at all when its hourly outputs were looked for in both of them."""
+    runs = [pd.date_range(f'{day} 00:30', periods=96, freq='h') for day in ('2023-07-01', '2023-12-30')]
+    days = [hour for hours in ([pd.Timestamp('2023-07-15')], *(hours[::24] for hours in runs)) for hour in hours]
+    outputs = pd.DataFrame({('Electricity', 'Facility', 'J'): np.arange(-1.0, 8.0)},
+                           index=pd.Index([f' {day:%m/%d}' for day in days], name='Date/Time'))
+    monkeypatch.setattr(main, 'read_eso_using_readvarseso', lambda only_run_period, **arguments: {
+        'data': {'Daily': outputs.iloc[-4:] if only_run_period else outputs}})
+    eio = '\n'.join([_eio_of(runs[0], ('2023-07-15',)), _eio_of(runs[1])])
+    folder = _write(tmp_path / 'sim', {'x': [1.0]}, eio=eio)
+    records = [record for hours in (days[:1], days[1:5], days[5:]) for record in (
+        '1,AN ENVIRONMENT', *(f'3,{number},{day:%m,%d}, 0,Monday' for (number, day) in enumerate(hours, 1)))]
+    (folder / 'eplusout.eso').write_text('\n'.join(['End of Data Dictionary', *records]) + '\n', encoding='utf-8')
+
+    sim = _session([folder], kind)
+    daily = sim.get_output_df(frequency='daily', file_source='eso', skip_confirmation=True)
+    assert daily['day'].astype(str).tolist() == [str(day.date()) for day in days[1:]]
+    assert daily['Facility [J] | Electricity'].tolist() == list(range(8))
+    with pytest.raises(ValueError, match='has no hourly outputs, only Daily ones'):
+        sim.get_hourly_df(file_source='eso', skip_confirmation=True)
+
+
 def _eso_of(frequency, seed, sizing):
     """The text of the ESO file of :func:`_periods`, without its values, and these as read_eso_using_readvarseso gives
     them, with the dates of ReadVarsESO: one environment after the other."""
@@ -432,3 +716,14 @@ def test_a_start_date_for_each_row():
     assert expanded['x'].tolist() == [1.0, 2.0, 3.0, 4.0, 5.0]
     with pytest.raises(ValueError, match='each of the 2 rows'):
         expand_to_hourly_dataframe(table, ['p'], start_date=dates[:1], hourly_columns=['x'])
+
+
+@pytest.mark.parametrize('values', [[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0, 7.0]]])
+def test_the_start_date_of_each_stretch_of_the_hours_of_a_row(values):
+    table = pd.DataFrame({'p': [1, 2], 'x': values})
+    dates = [(('2023-07-01 23', 2), ('2023-12-31 23', 1)), (('2023-02-28 23', 1), ('2024-02-28 23', 2))]
+    expanded = expand_to_hourly_dataframe(table, ['p'], start_date=dates, hourly_columns=['x'])
+    # The last stretch goes on until the last value
+    assert expanded['datetime'].tolist() == [pd.Timestamp(text) for text in (
+        '2023-07-01 23:00', '2023-07-02 00:00', '2023-12-31 23:00',
+        '2023-02-28 23:00', '2024-02-28 23:00', '2024-02-29 00:00', '2024-02-29 01:00')][:len(expanded)]

@@ -297,8 +297,8 @@ def test_only_the_outputs_wanted_are_read(tmp_path, monkeypatch, others):
     assert offered[:3] == [f'{output}(Hourly)' for output in (TEMPERATURE, COOLING, COMFORT_HOURS)]
     assert len(offered) == 3 + others
     assert list(chosen.columns) == ['Date/Time', f'{TEMPERATURE}(Hourly)'] and len(chosen) == 96
-    # A few of the columns of a wide file are read alone
-    assert [arguments['usecols'] for arguments in read] == [[0, 4]]
+    # A few of the columns of a wide file are read alone, and once (the names are read before, without any row)
+    assert [arguments['usecols'] for arguments in read if arguments.get('nrows') != 0] == [[0, 4]]
     # The rows are those of the whole file
     whole = read_simulation_csv(path, 'hourly', table=read_csv(path))
     rows = read_simulation_csv(path, 'hourly', table=chosen)
