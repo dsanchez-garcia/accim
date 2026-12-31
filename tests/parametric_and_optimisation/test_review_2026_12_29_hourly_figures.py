@@ -370,7 +370,11 @@ def test_the_indicators_of_the_files_are_those_of_the_hours_of_the_run_period(tm
         expected = session.compute_hourly_indicators(df=table, **arguments)
         pd.testing.assert_frame_equal(indicators, expected, check_exact=False)
         assert indicators['n_hours'].tolist() == [96 if occupied is None else 48]
-    assert session.get_hourly_series_by_epw(RM, df_source='parametric')['Seville'].tolist() == table[RM].tolist()
+    # The numbers of the file are read from its text, and before pandas 3 (the pandas of Python 3.9) the reader of CSV
+    # files gives some of them with another last digit (11.957894736842103 for 11.957894736842105): the same hours in
+    # the same order, to 12 digits (an exact comparison failed in the job of Python 3.9 of the workflow of GitHub)
+    series = session.get_hourly_series_by_epw(RM, df_source='parametric')['Seville']
+    np.testing.assert_allclose(np.asarray(series, dtype=float), table[RM].to_numpy(dtype=float), rtol=1e-12, atol=0)
 
 
 def test_the_indicators_of_a_file_with_the_outputs_of_each_timestep(tmp_path):
