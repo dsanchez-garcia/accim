@@ -52,6 +52,7 @@ Active short-term tasks.
   - References: `docs/source/html_files/full_setpoint_table.html`, `docs/source/images/full_table.png`, `accim/sim/ems/setpoint_lines.py`.
 
 - [ ] [P3][todo] The notebook of the setpoints of the SET: its page, for the author to read, and what it leaves out
+  - Status (2026-12-31): Part 1 has ventilation control 4, with its texts and figures made again (`DEVLOG.md`). What the status below leaves is the same.
   - Status (2026-12-22): given the link of its page, the author asked for a figure with the temperature, the heating, the cooling and the air changes, and for mixed mode if it was needed (`notes/decisions.md`, the choices of that day, provisional). Part 1 is now in mixed mode, which is a part of option (2) below, and draws two weeks of the hourly results of two rows of its plan; Part 2 stays in full air-conditioning (`DEVLOG.md`). Left: the author looks at the new page and says what to change, and whether Part 2 goes to mixed mode too. Options (1), (3) and (4) were not asked for.
   - Status (2026-12-13): the author accepted the choices of its implementation (`notes/decisions.md`, the verdicts of that day, point 17). Left: the author reads its page and says what to change (point 18). The options below were not put to the author.
   - Context: since 2026-12-12 (`DEVLOG.md`), the examples of the parametric module have the tutorial `11_set_setpoints_parametric_and_optimization.ipynb`: a parametric simulation of `'set setpoints'` with the hook (the full set of `set_midpoint`, `set_band` and `set_clo`) and an optimisation of `'sun2026 setpoints'` in comfort mode 2 with the fallback of the EMS (`set_offset` and `air_velocity_cooling_season`; the electricity of the HVAC system and the mean absolute causal TSV as the objectives, with `SetComfort`), on the high-performance sample model in Seville, in full air-conditioning, with its page of the documentation and a test that runs its code with a run period of two days. It was the last of the extensions that the author asked for on 2026-12-09, done autonomously: its design is a set of choices of Claude Code (`notes/decisions.md`, 2026-12-12). It leaves out the mixed mode (the default of the parametric module), the hook in the optimisation, the figures (notebooks 08 to 10 have them, for other results), and the setpoints of the ATHB and of the PMV of the hook, which have no notebook.
@@ -96,26 +97,6 @@ Active short-term tasks.
     does with the folder. Nobody would have to rename anything.
   - Exit criteria: decision of the author.
 
-- [ ] [P1][todo] The hourly table of a run period that goes over the end of the year has other dates
-  - Context: EnergyPlus writes the rows of its CSV files in the order of their dates, so January is before October. `get_hourly_df()`, and
-    the daily and monthly tables made from it, date the rows one after the other from the first one: a run period of 30 October to 12
-    February gives a table of 1 January to 16 April, without a message (measured with EnergyPlus 25.1). Its totals of the run period are
-    right, and so are the tables made from daily or monthly outputs and those of the ESO files. With `only_run_period=True`,
-    `_without_sizing_periods()` (`hourly.py`) returns the rows as they are when there are no design days.
-  - Proposed: `simulation_csv.run_period_rows()` orders them. It is a change of a few lines.
-  - Definition of done: the change with its test, the changelog and the migration guide (the tables change).
-
-- [ ] [P2][todo] The months of a simulation without shorter outputs, in the readers of `accim`
-  - Context (measured with EnergyPlus 25.1):
-    - `read_eso_using_readvarseso()` (`accim/utils/outputs.py`) gives only the last month of an ESO file with monthly outputs only (August of
-      June, July and August), without a message: its temporary CSV file has no eio file beside it, so each month is taken for an environment.
-    - `read_simulation_csv()` (`accim/data/postprocessing/simulation_csv.py`), with which `Table` reads the files, keeps the months of the
-      design days as months of the run period, with a note, when the CSV file has monthly or run period outputs only (7 rows for 3
-      months): it takes one row for each month, and EnergyPlus writes one for each month of each environment.
-  - Proposed: the eio file beside the temporary CSV file, and the rows in the order of the days in which their periods end. The second
-    one would do in every reader what `_months_by_environment()` of `hourly.py` does in the tables of the parametric module (without it: not tried).
-  - Definition of done: the changes with their tests, and the changelog.
-
 - [ ] [P2][todo] The results of the parametric module: what is left of the eight changes of 2026-12-29
   - Context:
     - In a file with hourly and monthly outputs, the average of a monthly output in the run period table is the plain mean of its months
@@ -123,6 +104,16 @@ Active short-term tasks.
     - Results normalised with `normalize_outputs()`, saved, and loaded in another session are divided again by 3.6e6 in the figures: 1 kWh/m²
       is drawn as 2.8e-07. Proposed: the names of the columns (`..._kWh/m2`) say that they are normalised.
     - `Water:Facility` (m³) and `CO2:Facility` (kg), without the unit in the name, are taken for energy because of 'Facility'.
+    - The hourly tables do not read the years of the simulations (`notes/code-review-2026-12-22.md`, 7.41). The second of two run periods
+      that repeat dates of the same winter has those of the next year in the tables of the ESO files; and a CSV file with ISO 8601 dates
+      (`OutputControl:Timestamp`), which has the years, is read from 1 January, with a warning. Proposed: read them.
+    - The HVAC sizing simulation of a model whose sizing periods are days of the weather file (`SizingPeriod:WeatherFileDays`): the eio
+      file does not list its passes, so their hours stay in the hourly tables, with a warning. No example file of EnergyPlus has both
+      things. Proposed: the 'Environment:WarmupDays' lines without an environment say that they exist; the rows of the run periods are then
+      those of their days, and the others are of sizing periods.
+    - The outputs with a schedule of their own that leaves values out have the dates of others in the CSV files of EnergyPlus, so their
+      tables only give a warning. Proposed: read them from the ESO file of the simulation, if it is there. And if the first two outputs
+      of a file are both of each step (`Each Call`), one of the zones and one of the systems, a value alone stays in the column where it is.
     - In a study of several IDFs, the selection of the outputs has a row for each one, so each output is read as many times
       (`Heating:Electricity` and `Heating:Electricity_1`, with the same values, in the notebook 06). Proposed: once, with a message.
     - The colours of `color_by` in `plot_pareto_front()` go from the lowest to the highest value of all the solutions, although only those of
@@ -145,6 +136,9 @@ Active short-term tasks.
   - Context: 2026-12-29. With 50 K and 50 m/s, the HVAC system of the sample model of two zones in mixed mode in Seville uses 864
     kWh a year for heating, and 55 with the 7 K and 6 m/s of `add_accis_to_idf()` (the total is about the same, 10,253 and 10,194 kWh).
     The studies have the former ones since that day too.
+  - Status (2026-12-31): the examples in mixed mode have ventilation control 4 instead, which the author asked for (`DEVLOG.md`):
+    without a limit of the outdoor temperature, the heating of a row of the notebook 11 goes from 798 to 147 kWh. Left: whether
+    the custom model of the studies (`ventilation_control=0` in `AccimPredefModelsParamSim`) and `AddAccis()` have it by default too.
   - Definition of done: the author says whether the defaults stay, or the documentation recommends a limit.
 
 - [ ] [P3][todo] `mixed_mode_control='rule'` with ventilation control 0 and comfort mode 1 of EN 16798-1 or ASHRAE 55 out of their limits

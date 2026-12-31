@@ -15,6 +15,14 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2026-12-31 — The dates over the end of the year, and the automatic opening in the notebooks (same branch)
+
+- **Objective**: the two things that the author accepted on 2026-12-30: the dates of the hourly tables of a run period that goes over the end of the year, and `ventilation_control=4` in the examples of mixed mode.
+- **Affected files**: `hourly.py`, `utils.py` and `hourly_plotting.py` of the parametric module, `simulation_csv.py`, `outputs.py` and their tests; 12 notebooks with their pages, and the page of 09; one test that failed with Python 3.9 on GitHub.
+- **Finding or decision**: [[decisions.md]], 2026-12-31 (which notebooks). [[code-review-2026-12-22.md]], 7.41: the first correction of the dates was not enough, and the other cases are corrected too; and a random sample of the example files of EnergyPlus found what the sample model does not show (a value one column late in the CSV files of 9.6 to 26.2). [[../DEVLOG.md]]: the automatic opening counts on the air of the previous timestep, so a change of the wind still cools the zones too much in some hours, with 2 timesteps per hour.
+- **Validation**: the suites without failures: 3,550 passed and 318 skipped without EnergyPlus, and 890 and 3 those that simulate with it. The tables against the records of the ESO files of real simulations, read without accim. Three independent reviewers ([[code-review-2026-12-22.md]], 7.40 and 7.41).
+- **Next step**: [[../TODO.md]], the entries [todo] of the parametric module.
+
 ## 2026-12-30 — The answers of the author to the seven decisions that the reviews left (same branch; `2ee8e81f`)
 
 - **Objective**: what the author accepted on the evening of 2026-12-29 ("sí a todo"): the size of the HVAC systems, comfort

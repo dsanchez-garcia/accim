@@ -35,6 +35,54 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 
 ## Entries
 
+### 2026-12-31
+#### [done] The dates of the hourly tables, and the months of the files with monthly outputs only (on the same branch)
+- Context: two entries of `TODO.md` of 2026-12-29. The author accepted the correction of the dates on 2026-12-30; the months are the other two parts of the same proposal.
+- Changes:
+  - **`accim/parametric_and_optimisation/hourly.py`** (`_without_sizing_periods`): a run period whose first date is after its last one goes to `simulation_csv.run_period_rows()`, which gives the rows in the order in which
+    they were simulated. Without the eio file, the rows are returned as they are only if they are in that order already.
+  - **`accim/data/postprocessing/simulation_csv.py`** (`_months`, `_units_of_months`): the rows of a file with the outputs of the months or of the run periods only are those of the days in which a month of an environment ends.
+  - **`accim/utils/outputs.py`** (`read_eso_using_readvarseso`): the ESO file says how many of the last rows are of its run period (`_eso_run_period_rows`), also without the eio file.
+  - What the independent review of the first correction added (`notes/code-review-2026-12-22.md`, 7.41): several run periods, 29 February in the second year, run periods of more than a year, leap and ordinary years in a study, the hourly
+    values of the cells, and the files that the figures read. `_start_date_of` gives a date for each stretch of hours that follow each other, and `expand_to_hourly_dataframe()` takes them; `simulation_csv.days_of()` gives the days of an
+    environment one by one, with the year of the eio file (`Environment.year`), and `_days_by_date` uses them; `_hp_read_csv_columns` of `hourly_plotting.py` gives the hourly table.
+  - With the hours in the order of the simulation, `compute_hourly_indicators()` paired those of July to June with the running mean of the weather file from 1 January (8,106 Kh outside category II instead of 1,189): it goes by the
+    date of each hour now (`_values_by_date`), so the run periods that are not a whole year, which were an error, have their indicators too.
+  - `simulation_csv.read_environments()` gives once each environment of a model with the HVAC sizing simulation, whose eio file has the list several times: the time that its warm-up days ('Environment:WarmupDays') come after it. If the
+    sizing periods are not simulated, the design days of that simulation are only in the lines 'Environment:Design Day Misc', and are read from them. `_environment_lines()` splits the lines of the special days of EnergyPlus 9.4 and 9.6, which do not end.
+  - `simulation_csv.read_energyplus_csv()` reads the CSV files of the simulations in every module: EnergyPlus 9.6 to 26.2 writes the value of the first output one column late in the rows where it is the only one. With one output, the rows have a field
+    more than the header; with several, `late_values()` tells by the dates of the rows which values alone in the second column are of the first output: an output has a value wherever a period of its frequency ends. A row with the
+    first output alone in its own column says that no value is late (EnergyPlus 9.4, ReadVarsESO). The other files are read as before, with `pd.read_csv`. The first version went by the names of the columns; the third review found what it got wrong.
+  - `_warn_of_the_schedules()`: a warning for the outputs with a schedule of their own that leaves values out: EnergyPlus (9.4 to 26.2) writes the others in its CSV file from the first row that it simulated, one after another, with the dates of others.
+    They have fewer values than the periods of their frequency that end in the file, or, those of each step, some hour without any.
+  - **`tests/parametric_and_optimisation/10_test_outputs_preflight.py`**: two of its tests, which run only if the file is named, failed since `2ee8e81f`: they did not add the ACCIS that the study completes. They add it now.
+  - EnergyPlus (25.2, measured) closes the February of the second year on the 28th and counts the 29th with March, or as another February if it is the last day: the monthly outputs are read so.
+  - The dates of the last files are remembered (`lru_cache`): reading them again for each simulation took the table of 40 years from 0.39 to 0.80 s; it takes 0.33 s.
+  - **`tests/parametric_and_optimisation/test_review_2026_12_29_hourly_frequencies.py`**: one comparison of two exact numbers failed with Python 3.9 on GitHub (`80e920f8`): pandas 2.3.3 reads the last digit of
+    25.351581293664342 otherwise (25.351581293664346, reproduced with its algorithm). It is `pytest.approx` now.
+- Verification: with the CSV file of a run of EnergyPlus 25.1 of 30 October to 12 February, the daily and monthly tables are those calculated from its rows, each one with its date (106 days and 5 months, no difference); before,
+  63 of the days had other dates. The hourly and monthly tables of 9 runs of EnergyPlus 25.2 (over the end of the year, two run periods in both orders, 14 months, 29 February in the first and in the second year), from the CSV and the ESO
+  files, are the records of the ESO files, read without accim: 0 hours with another date (before, up to all of them). 1,260 random simulations, written as EnergyPlus does, and 49,674 run periods against the calendar: no difference. The
+  tables of the 135 results of the notebooks are the same as before. The reviewer compared 99 simulations more, row by row. And 627 simulations of the example files of EnergyPlus 8.9, 9.4, 9.6, 25.2 and 26.2, chosen at random: 3,144
+  tables, none wrong (in the first sample, of 139 simulations, 86 had some wrong table with the code of `80e920f8`, and 13 before the last two corrections). For the reader of the CSV files, 204 simulations more with random outputs, against
+  their ESO files (`notes/code-review-2026-12-22.md`, 7.41). 204 of the tests of these files fail with the code of `80e920f8`, and each rule of that reader has a test that fails without it.
+- Not done: the years of the eio file in the hourly tables. If the second of two run periods begins before the end of the first one, in the dates of the year, it has the dates of the next year in the tables of the ESO files; and the files
+  of `OutputControl:Timestamp` with ISO 8601 dates, which have years, are refused or read from 1 January, with a warning.
+
+#### [done] The automatic opening of the windows in the notebooks in mixed mode (on the same branch)
+- Context: the author accepted it on 2026-12-30. Which notebooks, and why, in `notes/decisions.md`.
+- Files: 12 notebooks (`accim/sample_files/jupyter_notebooks`) and their pages, run again with EnergyPlus 25.1 without errors; the texts of 06, 11 and `wf2` with the new results; and the page of 09, which reads the results of 02 and 07.
+- Measured, in the year of Seville unless it says otherwise:
+  - 11 (setpoints of the SET): heating of 798 and 612 kWh to 147 and 160 in the two rows of its figures, with the same cooling (+0.4 and +0.9 %). 02 (EN 16798-1): 61 to 350 kWh of heating to 0 to 45; electricity, -3.6 to +0.8 %.
+  - `wf2`: mixed mode uses less electricity than air conditioning in 40 of the 40 pairs (36 before): 12 % less on average in Seville and 13 % in Sydney. Its heating is up to 1.5 kWh/m2 (5 before).
+- Found while reading the new figures: in 58 and 115 hours of the year, the zones of 11 fall 2 K or more at once, below the ventilation setpoint. The opening is not wrong. `ventilation_control=4` calculates it with the air that
+  entered in the previous timestep, and most of those falls (45 and 96) come after a change of the wind: it came from behind the opening (17 and 48), there was a calm (8 and 14), or it lets in 1.5 times as much air or more
+  (20 and 34). With 6 timesteps per hour instead of 2, they are 2 and 10. The notebook explains it. Not done: to correct the air of the previous timestep with the wind of the moment, which would only help when the wind rises.
+- The wind from behind: the windows of the sample model are `ZoneVentilation:WindandStackOpenArea` objects that face north, with no height difference. Measured without accim, with EnergyPlus 25.1, 25.2, 26.1 and 26.2, their
+  opening effectiveness is 0.55 with the wind straight at the opening, 0.3 at 45° and 0 from 99° (equation 8.7 of the *Engineering Reference* does not go below 0.3). Section 4.1.2 of the detailed use says it now.
+- Verification: the notebooks ran with EnergyPlus 25.1 without errors, and an independent reviewer compared the 12 pages with their results (`notes/code-review-2026-12-22.md`, 7.40). The suites, with the two changes of this day and without
+  failures: without EnergyPlus, 3,550 tests passed and 318 were skipped; the same ones with it installed, 3,864 and 4; those that simulate with it, 890 and 3; and the 11 numbered files, which run only by name, 87. The documentation builds with the 52 warnings of before.
+
 ### 2026-12-29
 #### [done] The size of the HVAC systems with the design days, only in the VRF systems of accim with a temperature difference (on the same branch; `2ee8e81f`)
 - Context: the first of the answers of the author ("sí a todo") was the size of all the systems with the outdoor mean of the design day. The independent review of that change (below) measured that the systems with a

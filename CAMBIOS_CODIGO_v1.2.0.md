@@ -7280,3 +7280,114 @@ Golden, 10.461 kWh al año en vez de 8.992; con la apertura automática, 5.162 e
 25 °C desde las 8 h), y sus cifras eran de dos archivos climáticos de Sevilla distintos. La sección 4.2 tiene ahora con
 qué media se dimensiona, desde cuándo y qué cambia en cinco climas; la guía de migración, un punto para cada cambio; y
 la página de errores, el de las consignas que se cruzan.
+
+## 135. Las tablas horarias de una simulación que cruza el fin de año, y los meses de los archivos sin horas
+
+**1. Las fechas.** EnergyPlus escribe las filas de su CSV en el orden de sus fechas, no en el de la simulación: con un
+periodo del 30 de octubre al 12 de febrero, enero está antes que octubre. `get_hourly_df()` ponía las fechas una detrás
+de otra desde la primera fila, así que la tabla iba del 1 de enero al 16 de abril sin ningún aviso: los 63 días de
+octubre a diciembre llevaban las fechas del 13 de febrero al 16 de abril. Pasaba lo mismo en las tablas diarias y
+mensuales que se calculan a partir de ella, y en las de una optimización.
+
+Ahora `_without_sizing_periods()` (`accim/parametric_and_optimisation/hourly.py`) ordena las filas como se simularon, con
+`run_period_rows()`, que ya sabía hacerlo y no se usaba en este caso. Con esa misma simulación, hecha con EnergyPlus
+25.1, la tabla va del 30 de octubre de 2023 al 12 de febrero de 2024 y sus 106 días coinciden con los del CSV. Los
+totales del periodo eran correctos, y también las tablas hechas con salidas diarias o mensuales y las de los ESO.
+
+Una revisión independiente encontró que las fechas también estaban mal, sin ningún aviso, en otros casos. Ya están
+corregidos:
+
+| Caso | Qué pasaba |
+| :--- | :--- |
+| Varios periodos de simulación en un modelo | Las horas iban una detrás de otra desde la primera fecha. Con un periodo del 1 al 7 de julio y otro del 20 de diciembre al 10 de enero, 528 de las 696 horas tenían otra fecha. Con `file_source='eso'` solo salía el último periodo |
+| Un 29 de febrero en el segundo año (de diciembre a marzo) | Sus horas llevaban la fecha del 1 de marzo, y las siguientes iban un día tarde |
+| Un estudio con simulaciones de un año bisiesto y de otro normal | Todas llevaban fechas de 2024 |
+| Más de un año seguido | El CSV solo guarda la última vez que se simula cada fecha, y esas horas llevaban las fechas del primer año. Ahora llevan la suya, y un aviso dice que el resto está en el ESO |
+| Los valores horarios de las celdas de los resultados (`return_time_series`) | Si el modelo simula sus días de diseño, sus horas van primero, y se tomaban por los primeros días del periodo |
+| Los indicadores y las series por clima que las figuras leen de los archivos | Cada fila se tomaba por una hora desde el 1 de enero, también las de los días de diseño. La media móvil que los indicadores calculan con el archivo climático va ahora por la fecha de cada hora; con un periodo que no fuera un año entero, daban un error |
+| La simulación de dimensionado de la climatización (`Do HVAC Sizing Simulation for Sizing Periods`), en un modelo que no simula sus periodos de dimensionado | Sus días de diseño, que el `.eio` no menciona, eran filas de la tabla (432 horas para 15 días de abril). Además, los avisos decían sin motivo que el `.eio` podía ser de otra simulación, porque EnergyPlus repite en él la lista de periodos |
+
+**Lo que se hizo con esas tablas hay que repetirlo**, pero solo en estos casos y en los del punto 3. Las demás tablas de un
+único periodo dentro de un año no cambian: las de los 135 resultados de los cuadernos son las mismas.
+
+**2. Los meses, en los archivos que solo tienen salidas mensuales.** Eran errores de los lectores:
+
+- `read_eso_using_readvarseso()` daba solo el último mes del ESO (agosto, de junio, julio y agosto), porque el CSV que
+  escribe ReadVarsESO no dice de qué simulación es cada mes. Ahora se cuentan en el propio ESO.
+- Con un día de diseño posterior al periodo y en su mismo mes (el 21 de julio, y un periodo del 1 al 7 de julio), los
+  valores del mes eran los del día de diseño.
+- Los periodos de dimensionado con días del archivo climático (`SizingPeriod:WeatherFileDays` y
+  `SizingPeriod:WeatherFileConditionType`) se tomaban por periodos de simulación, también en las tablas horarias.
+- `read_simulation_csv()`, con la que `Table` lee los CSV, dejaba los meses de los días de diseño como meses del periodo
+  de simulación (7 filas para 3 meses), con una nota. EnergyPlus escribe una fila por cada día en que acaba un mes de
+  una simulación o de un día de diseño, y ahora se leen así.
+
+**3. Los CSV en los que EnergyPlus escribe un valor en la columna siguiente.** Es un error de EnergyPlus, medido en las
+versiones 9.6 a 26.2 (la 9.4 no lo tiene). En las filas en las que solo tiene valor la primera salida del archivo, escribe
+un campo vacío de más delante de él (` 07/01  01:00:00,,17.075`):
+
+- En un archivo con una sola salida les pasa a todas las filas. La tabla de una salida horaria empezaba el 1 de enero y
+  tenía los días de diseño, con el aviso de que no se podía leer la fecha; la de una salida diaria o mensual daba un error
+  que decía que no tiene valores.
+- En un archivo con salidas diarias y mensuales les pasa a casi todos los días: la salida mensual tenía los valores de
+  la diaria, y la tabla diaria, 3 de 12 días, sin ningún aviso.
+
+`read_energyplus_csv()` (`accim/data/postprocessing/simulation_csv.py`) lee el archivo como `pandas.read_csv()` y devuelve
+cada valor a su columna. La usan `Table`, `read_csv_outputs()`, las tablas, las figuras y las copias filtradas del módulo
+paramétrico, `hours_within_setpoints()` y los indicadores que calculan la SET. De qué salida es un valor lo dice la fecha de
+su fila, porque cada salida tiene valor siempre que acaba un periodo de su frecuencia: el que está solo a las 08:00 es de la
+salida horaria, y no de la de cada paso de los sistemas (`Each Call`) que tiene al lado, y el que está solo a la 01:00 no es
+de una salida diaria. Los archivos que no tienen nada fuera de sitio, que son casi todos, se leen igual que antes.
+
+**Las salidas con horario propio** (el campo `Schedule Name` de `Output:Variable`) tienen otro error de EnergyPlus, de las
+versiones 9.4 a 26.2: si el horario deja valores fuera, escribe los demás en el CSV uno detrás de otro desde la primera
+fila, con fechas que no son las suyas, y sin decir que tienen horario. Con un horario siempre encendido están bien. accim
+no puede saber de qué fecha es cada uno, así que ahora avisa. En el ESO están bien: `get_hourly_df(file_source='eso')` da
+cada valor con su fecha.
+
+**4. La comprobación.** Las tablas horarias, diarias y mensuales de 627 simulaciones, desde el CSV y desde el ESO, frente
+a los registros de los ESO leídos sin accim: 3.144 tablas y ninguna mal. Son archivos de ejemplo de EnergyPlus 8.9, 9.4,
+9.6, 25.2 y 26.2 elegidos al azar, con uno a tres periodos y salidas de todas las frecuencias. En la primera muestra, de
+139 simulaciones, tenían alguna tabla mal 86 con el código de `80e920f8` y 13 con las primeras correcciones: así se
+encontraron el punto 3 y los días de diseño que el `.eio` no menciona.
+
+**5. Una prueba que fallaba con Python 3.9.** La comprobación de GitHub con Windows y Python 3.9 falló en el commit
+`80e920f8` por una prueba nueva, no por accim: comparaba dos números exactos después de leer uno de un CSV, y pandas
+2.3.3 (la última versión para Python 3.9) lee 25,351581293664342 como 25,351581293664346. Ahora los compara con la
+tolerancia habitual.
+
+## 136. Los cuadernos de ejemplo en modo mixto, con la apertura automática de las ventanas
+
+Con los valores por defecto, las ventanas del modo mixto se abren del todo aunque haga frío, y la calefacción de los
+ejemplos era sobre todo la de las zonas que se acababan de enfriar. El autor aceptó el 30 de diciembre que usen
+`ventilation_control=4`, con el que se abren solo lo que cada zona necesita.
+
+| Cuaderno | Cambio |
+| :--- | :--- |
+| 02, 11 y `wf2` (módulo paramétrico) y el del registro de normas | `ventilation_control` 4 |
+| 00, 01, 04 a 08 y 10 | `modify_VentCtrl(building, 4)`: su modelo personalizado está en modo mixto por defecto, y sus textos no lo decían |
+| El caso del artículo, el ejemplo completo del webinar de la IBPSA y `using_addAccis` | No cambian: los dos primeros reproducen algo publicado, y el tercero explica el control 2 |
+| 09 | Solo su página, ejecutada de nuevo: no simula, lee los resultados del 02 y del 07 |
+| 03, `wf1`, `wf3`, `wf4` y `wf5` | No cambian: son de aire acondicionado |
+| `using_morph_epws` | No cambia: solo ventilación natural, donde el control 4 no actúa |
+
+Resultados de un año en Sevilla, con EnergyPlus 25.1:
+
+| | Antes (control 0) | Ahora (control 4) |
+| :--- | :--- | :--- |
+| 11, consignas de SET de 21 a 25 °C: calefacción / refrigeración | 798 / 13.467 kWh | 147 / 13.525 kWh |
+| 11, consignas de SET de 22 a 28 °C: calefacción / refrigeración | 612 / 9.414 kWh | 160 / 9.503 kWh |
+| 02, EN 16798-1: calefacción, según la categoría y la ciudad (con Sídney) | 61 a 350 kWh | 0 a 45 kWh |
+| `wf2`: casos en que el modo mixto gasta menos que el aire acondicionado | 36 de 40 | 40 de 40 |
+
+**Lo que mejora es la calefacción; el total cambia poco**: en el 02, entre un 3,6 % menos y un 0,8 % más.
+
+**Las caídas de 2 K o más que aún se ven en algunas horas del 11 no son un error de accim.** Cada apertura se calcula
+con el aire que entró en el paso anterior. Si el viento cambia, entra demasiado aire hasta el paso siguiente, media hora
+después. En el año hay 58 y 115 horas con esas caídas por debajo del VST, y en 45 y 96 la causa es el viento: venía por
+detrás de la abertura (17 y 48), había calma (8 y 14) o arreció (20 y 34). Con 6 pasos por hora en vez de 2, quedan 2 y 10.
+
+Con el viento por detrás, EnergyPlus no le da caudal a la abertura: nada a partir de 99° (versiones 25.1 a 26.2), aunque
+su manual da otra ecuación, con la que siempre entraría algo. El cuaderno y la guía (sección 4.1.2) lo explican.
+
+Los valores por defecto de accim no cambian: siguen siendo los de `AddAccis()`.

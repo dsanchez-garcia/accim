@@ -143,7 +143,7 @@ of pylint come from the lazy `__getattr__` of `accim.utils` and `accim.sim`, and
   month/day.
 - **RES-18 (D) — Fixed on the side of `Table` (7.3). `split_epw_names` and the names that `morph_epws` writes do not agree.** `main.py:1559`:
   `Seville_ssp245_2050` becomes country `Seville`, city `ssp245`.
-- **RES-19 (D) — Fixed for the hourly tables (7.7).** `hourly_plotting.py:490-498` assumes hourly data from 1 January of a year without 29 February.
+- **RES-19 (D) — Fixed for the hourly tables (7.7), and for the files that the figures read (7.41).** `hourly_plotting.py:490-498` assumes hourly data from 1 January of a year without 29 February.
 - **RES-20 (D) — Fixed; the pooled plans warn (7.7).** `analysis.py:2580` runs the robustness analysis with the first model only; the sensitivity
   analysis pools the plans of several EPW or IDF files (`1903-1922`); `_sum_floor_area` (`699`) ignores the zone
   multipliers.
@@ -1953,3 +1953,98 @@ By a reviewer who had not written them: some 80 yearly runs with EnergyPlus 9.6 
 - **Five sentences of the guide (L)**: ESP CTE does cool from 7 to 15 h, the figures of two weather files of Seville together, what the systems are sized with, the crossing of the setpoints in the sizing, and the design day of GB/T 50785. *Fixed*.
 - **Tried without finding anything**: the six installed versions from 9.4 to 26.2; 1 to 60 timesteps per hour; design days in another order, one only, `SizingPeriod:WeatherFileDays` and `WeatherFileConditionType`; `Run Simulation for Sizing Periods`, the HVAC sizing simulation and the pulse of the component loads; two run periods; daylight saving; the averaging window; the Python API, twice in one process; the names of a model with an EMS of its own; the VRF systems of accim in five climates.
 - **Not covered**: a real 9.1, 9.2 and 9.3; the southern hemisphere, other existing systems (fan coils, VAV, ideal loads), and the notebooks.
+
+### 7.40 The notebooks with the automatic opening of the windows, read against their results (2026-12-31)
+
+One reviewer that had not written them: the texts of the 12 pages against their tables and figures, the numbers
+calculated again from the saved results, every figure looked at, and the year of the two rows of the figures of 11
+simulated with the outputs of each timestep (ventilation control 4 with 2 and 6 timesteps per hour, and 0 with 2).
+
+- **No number of the pages was wrong.** The nine corrections proposed are applied.
+- **The cause of the falls of temperature of 11 (M)**: its text and the logs said that it was the wind from behind the
+  opening, which explains 17 and 48 of the 58 and 115 hours of the year with a fall of 2 K or more below the ventilation
+  setpoint. With the calms and the wind that rises, the changes of the wind explain 45 and 96. *Fixed*, and said in
+  section 4.2.8.2 of the detailed use.
+- **Three sentences that were half true (L)**: with control 4, an open window does not close at the ventilation setpoint
+  (11); the heating with a wider band (11); and which pairs of `wf2` use more electricity with control 0. *Fixed*.
+- **A figure of `wf2` that nobody could read (L)**, also in the earlier pages: the names of the comfort models were one
+  over another. *Fixed* (`aspect=2.2`), and the notebook run again.
+- **The page of 09 had the results of 02 and 07 of before (M)**: it reads them. *Fixed*, run again.
+- **Four details (L)** of the registry, 01, 11 and `wf2`. *Fixed*.
+- **Not covered**: whether the days of the cooling season explain a part of what `wf2` gives to the climate, and 11 with a
+  minimum outdoor temperature offset of 7 K, which was only compared with the simulations of the session.
+
+### 7.41 The dates of the hourly tables, an independent review (2026-12-31)
+
+One reviewer, on the first correction of the dates of a run period over the end of the year: 99 simulations of the sample
+model with EnergyPlus 25.1, from 2 to 730 days, whose tables were compared row by row with the records of the ESO files,
+read without accim. The layout of the monthly files was looked at in 9.4, 9.6, 25.1, 25.2, 26.1 and 26.2.
+
+- **The correction was right where it was written for, and not enough (M)**. Each of these had other dates or values,
+  without a message. *Fixed*, with tests that fail without each fix:
+  - the hours after 28 February of the second year (792 of 3,720, from 30 October to 2 April), and a leap year and an
+    ordinary one in the same study (7,344 of 8,760);
+  - several run periods in a model (168 of 240), and one of more than a year (all of them);
+  - the hourly values of the cells (`return_time_series`), dated from the first row of the CSV file;
+  - the files with monthly outputs only: a design day of 21 July was the run period of 1 to 7 July (95 MJ for 485), and an
+    ESO file without its eio file still gave the last month;
+  - the sizing periods with days of the weather file, taken for run periods (216 hours for 168);
+  - the indicators and the series that the figures read from the files (1,128 hours for 1,056), the open part of RES-19.
+- **EnergyPlus closes the February of the second year on the 28th (M)**, and counts the 29th with March, or as another
+  February if it is the last day. *Read so* now.
+- **The correction itself broke two things (M)**. With the hours in the order of the simulation, those of a run period of
+  July to June had the running mean of the weather file from 1 January in `compute_hourly_indicators()`: 8,106 Kh outside
+  category II instead of 1,189 (calculated again without accim). And the ESO files with several run periods and daily or
+  monthly outputs only gave no table. *Fixed*, before it was in the repository.
+- **`Table` was right (M)**: it already had the rows in the order of the simulation, so the running mean of its indicators
+  of indoor adaptation too.
+- **Two numbered tests that nobody ran (M)**, of `10_test_outputs_preflight.py`: they failed since `2ee8e81f`, because the
+  study needs the ACCIS that they did not add. *Fixed*; pytest does not collect those files unless they are named.
+- **Limits that stay**: without the eio file, a CSV file does not say a design day next to the run period, run periods
+  simulated in another order, or a run period of 1 July to 30 June (its rows are those of a calendar year). In the ESO
+  files, the second of two run periods whose dates go back is of the next year. With ISO 8601 dates
+  (`OutputControl:Timestamp`), EnergyPlus writes the years and every row in the order of the simulation, which would remove
+  these limits, but accim does not read them.
+- **Not covered by the reviewer**: daylight saving time, the HVAC sizing simulations, the annual outputs of the ESO files
+  (EnergyPlus 25.1 stops with them in this model), and the figures of the tables with several run periods, beyond their
+  tests. All but the values of the annual outputs were looked at afterwards; daylight saving time and those figures are right.
+- **The HVAC sizing simulation (M)**: EnergyPlus (8.9 to 26.2) goes through the list of environments several times and
+  writes it in the eio file each time, so accim took the design days for environments simulated after the run period. The
+  new code left their two days out of the table of a year (8,712 rows of 8,760), also in `Table`; the code before only gave
+  a false warning. And if the sizing periods are not simulated, the eio file does not list the design days of that
+  simulation, which were rows of the hourly table before too. *Fixed*: an environment was simulated the time that its
+  warm-up days come after it, and the data of those design days ('Environment:Design Day Misc') say their dates.
+  EnergyPlus 9.4 and 9.6 do not end the lines of the special days, so the next environment is in them; it is read there.
+- **627 simulations more, of the example files of EnergyPlus (M)**: random samples of those of 8.9, 9.4, 9.6, 25.2 and 26.2,
+  with their own sizing and sizing periods, 1 to 3 run periods and outputs of each timestep, hour, day, month, run period and
+  year. Their 3,144 hourly, daily and monthly tables, from the CSV and the ESO files, against the records of the ESO files,
+  read without accim. In the first sample, of 139 simulations, 86 had some wrong table with the code of `80e920f8`, and 13
+  with the corrections of the reviewer, because of the design days of the previous point and of this:
+- **EnergyPlus 9.6 to 26.2 writes the value of the first output one column late where it is alone in its row (M)**
+  (` 07/01  01:00:00,,17.075`; every pair of frequencies was tried with 25.2; the files of ReadVarsESO are right). The files with
+  one output had no dates for pandas, and a monthly output after a daily one had its values. *Fixed* in every reader of accim
+  (`simulation_csv.read_energyplus_csv`). No table of the samples is wrong now.
+- **A third review, of that reader (M)**: its first version took a value alone for that of the first output if this had the
+  shortest frequency. It moved values of the files of EnergyPlus 9.4, which has nothing out of place (up to 23 of 336 hours
+  and 9 of 14 days), and got wrong an hourly output beside one of each step of the systems (`Each Call`), in either order:
+  the last step of some hours has the minute before (07:59), so the row of 08:00 has the hourly value only. *Fixed*, before it
+  was in the repository: the dates of the rows say whose each value is (`late_values`), and a row with the first output
+  alone in its own column says that the file has nothing out of place. The reviewer found right the environments of 651
+  simulations, 354 filtered copies, the files of ReadVarsESO and others made up.
+- **The outputs with a schedule of their own (M)** (found by the same review): if the schedule leaves values out, EnergyPlus
+  (9.4 to 26.2) writes the others in its CSV file from the first row, one after another, with the dates of others, and
+  without the schedule in the name. Beside another output of the same frequency, nothing in the file says whose a value
+  alone is. *Not fixed*: a warning. Of 15,788 CSV files of simulations, 286 have such outputs: the 18 whose schedule leaves
+  values out give it, and the others, always on or written by ReadVarsESO, are right. One of the 18 is a simulation of the
+  day before, whose values of 29 March are on 1 January. The tables of the ESO files are right.
+- **Random outputs, for that reader (M)**: 150 simulations of example files of EnergyPlus 9.4, 9.6, 25.2 and 26.2, with one to
+  four outputs of random frequencies and order, some with a schedule, and 1 to 12 timesteps per hour. Of their 324 outputs
+  without a schedule, pandas gives 95 wrong, and accim 2, both with the warning. In 54 more over the end of the year, the last
+  step of 31 December was taken for the value of a run period that goes on in January (*fixed*: 108 outputs, none wrong).
+- **Spoilt files, for that reader (L)**: a row without its date stopped it with a monthly output in the file, with pandas 3
+  (`astype(str)` leaves it empty), and the code before did not stop (*fixed*). Then 26 files of those simulations, with and
+  without their eio file, with a row less, twice, without its date, with an odd one or with commas only, without the last
+  rows and without blanks: of their 1,664 hourly, daily and monthly tables, none is an error in either version.
+- **Limit that stays (M)**: the HVAC sizing simulation of a model whose sizing periods are days of the weather file
+  (`SizingPeriod:WeatherFileDays`), which no example file has. EnergyPlus (25.2) never lists those passes, and repeats dates
+  in them; their hours stay in the hourly tables, with a warning (`TODO.md`).

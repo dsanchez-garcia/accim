@@ -11,6 +11,26 @@ Durable architectural/process decisions for this repository and its Obsidian
 vault. Newest first. Use [[templates/decision-record.md|the decision-record
 template]] to add a new entry.
 
+## 2026-12-31 — The examples in mixed mode open the windows only as much as the zones need
+
+- **Status**: that the examples of mixed mode take the automatic opening is of the author (2026-12-30: "sí" to the proposal); which notebooks, provisional.
+- **Context**: with the defaults of `AddAccis()` since 2026-12-29 (a minimum outdoor temperature offset of 50 K), the windows of mixed mode open in full in cold weather too. A row of the notebook of the setpoints of the SET heated
+  798 kWh in the year, 567 of them in hours with the windows open.
+- **Choices**:
+
+| Notebook | Choice | Why |
+|---|---|---|
+| 02, 11 and `wf2` of the parametric module, and the registry of comfort standards | `ventilation_control` 4 | They are about mixed mode |
+| 00, 01, 04 to 08 and 10 | `modify_VentCtrl(building, 4)` after the study is created | Their custom model is in mixed mode by default (`script_type='vrf_mm'`), which they did not say. The heating is one of their two objectives: 284 to 43 kWh in the high-performance model, 297 to 99 in the base one and 7,509 to 7,462 in the low-performance one (Seville, one point of the study), with 1 to 2 % less electricity in the first two |
+| `wf2`, although it follows an example of a paper | 4, saying that the accim of the paper did not have it | It is an adaptation already, with another building |
+| 09 | Only its page, run again | It simulates nothing: it reads the results of 02 and 07 |
+| The case study of the research paper and the full example of the IBPSA webinar | No change (0) | They reproduce something published |
+| `using_addAccis` | No change (2) | Its example is about that control and its arguments |
+| `wf1` and `wf4`; 03, `wf3` and `wf5` | No change | Full air conditioning |
+| `using_morph_epws` | No change (0) | Natural ventilation only (HVAC mode 1), where control 4 does not act |
+
+- **Not decided**: the default ventilation control of the custom model of the studies (0) and of `AddAccis()`. Changing them is a change of results for the users.
+
 ## 2026-12-29 — "Sí a todo": the size of the HVAC systems, comfort mode 1 and other answers of the author
 
 - **Status**: accepted by the author, who answered "sí a todo" that evening to a list of eight questions, each with what
