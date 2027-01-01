@@ -16,6 +16,7 @@ REPO = Path(__file__).resolve().parents[2]
 SAMPLE_IDF = (REPO / 'accim' / 'sample_files' / 'sample IDFs' / 'input_IDFs'
               / 'TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf')
 needs_idd = pytest.mark.skipif(not SAMPLE_IDF.exists(), reason='needs the sample IDF of the repository')
+LEGACY_IDF = next((SAMPLE_IDF.parents[2] / 'jupyter_notebooks' / 'runEp').glob('TestModel_V2510*.idf'), None)
 
 
 def _model(tmp_path, accis=True):
@@ -75,7 +76,7 @@ def _not_varied(idf):
 @needs_idd
 def test_the_arguments_that_a_study_does_not_vary_are_those_of_an_output_idf(tmp_path, monkeypatch):
     # Until 2026-12-29, the tolerance, the minimum outdoor temperature offset and the maximum wind speed were those of
-    # add_accis_to_idf(): 0.25 K, 7 K and 6 m/s
+    # add_accis_to_idf(): 0.25 K, 7 K and 6 m/s. And until 2026-12-31, its ventilation control, 0; AddAccis asked it
     from accim.sim.accis import AddAccis, load_idf
 
     monkeypatch.chdir(tmp_path)
@@ -85,9 +86,10 @@ def test_the_arguments_that_a_study_does_not_vary_are_those_of_an_output_idf(tmp
         job = AddAccis(idfs=['model.idf'], script_type='vrf_mm', supply_air_temp_input_method='temperature difference',
                        output_type='standard', output_frequencies=['hourly'], keep_existing_outputs=False,
                        make_outputs_dataframe=False, setpoint_type='temperature', comfort_standard=[1], category=[1],
-                       comfort_mode=[2], hvac_mode=[2], ventilation_control=[0], verbose=False, confirm=True)
+                       comfort_mode=[2], hvac_mode=[2], verbose=False, confirm=True)
     [output_idf] = job.output_idfs.paths.values()
     expected = _inputs(load_idf(output_idf))
+    assert expected['VentCtrl'] == 4
     assert {name: expected[name] for name in OF_ADDACCIS} == OF_ADDACCIS
     for parameters_type in ('accim predefined model', 'accim custom model'):
         idf = _prepared(_model(tmp_path, accis=False), parameters_type)
@@ -140,6 +142,15 @@ def test_the_parameters_and_modify_accis_change_the_arguments_of_a_model_of_a_st
     assert param_accis.get_custom_model_arguments(idf)['custom_slope'] == 0.31
 
 
+#: The coefficients of a custom model of the user, two of them 0, and those that a study gives if nobody gives others
+OF_THE_USER = {'custom_slope': 0.25, 'custom_intercept': 19, 'custom_cooling_offset': 2, 'custom_heating_offset': 0,
+               'custom_cooling_upper_limit': 30, 'custom_cooling_lower_limit': 0, 'custom_heating_upper_limit': 30,
+               'custom_heating_lower_limit': 0}
+OF_ASHRAE_55 = {'custom_slope': 0.31, 'custom_intercept': 17.8, 'custom_cooling_offset': 3.5,
+                'custom_heating_offset': -3.5, 'custom_cooling_upper_limit': 33.5, 'custom_cooling_lower_limit': 10,
+                'custom_heating_upper_limit': 33.5, 'custom_heating_lower_limit': 10}
+
+
 @needs_idd
 @pytest.mark.parametrize('bypass_add_accis', [True, False])
 def test_a_study_keeps_the_custom_model_of_the_user(tmp_path, monkeypatch, capsys, bypass_add_accis):
@@ -147,13 +158,7 @@ def test_a_study_keeps_the_custom_model_of_the_user(tmp_path, monkeypatch, capsy
     from accim.sim.accis import modify_accis
 
     monkeypatch.chdir(tmp_path)
-    of_the_user = {'custom_slope': 0.25, 'custom_intercept': 19, 'custom_cooling_offset': 2, 'custom_heating_offset': 0,
-                   'custom_cooling_upper_limit': 30, 'custom_cooling_lower_limit': 0, 'custom_heating_upper_limit': 30,
-                   'custom_heating_lower_limit': 0}
-    of_ashrae_55 = {'custom_slope': 0.31, 'custom_intercept': 17.8, 'custom_cooling_offset': 3.5,
-                    'custom_heating_offset': -3.5, 'custom_cooling_upper_limit': 33.5,
-                    'custom_cooling_lower_limit': 10, 'custom_heating_upper_limit': 33.5,
-                    'custom_heating_lower_limit': 10}
+    of_the_user, of_ashrae_55 = OF_THE_USER, OF_ASHRAE_55
     # The coefficients of the user, a part of them, and a model of another comfort standard
     models = [_model(tmp_path) for _ in range(3)]
     modify_accis(models[0], comfort_standard=99, category=80, comfort_mode=3, **of_the_user)
@@ -179,6 +184,51 @@ def test_a_study_keeps_the_custom_model_of_the_user(tmp_path, monkeypatch, capsy
     study.set_parameters({'custom_slope': [0.2, 0.3]})
     assert param_accis.get_custom_model_arguments(models[0]) == of_the_user
     assert 'Default values' not in capsys.readouterr().out
+
+
+def _coefficients(inputs):
+    return {name: inputs[variable] for name, (variable, _) in param_accis.CUSTOM_MODEL_VARIABLES.items()}
+
+
+@needs_idd
+def test_a_study_keeps_the_custom_model_of_some_zones(tmp_path, monkeypatch, capsys):
+    # Until 2027-01-01, if one zone of a model did not have it, all of them lost their coefficients. The message said
+    # that they had not been defined
+    from accim.sim.accis import modify_accis
+
+    monkeypatch.chdir(tmp_path)
+    idf = _model(tmp_path)
+    of_the_study, of_the_user = input_programs(idf)
+    modify_accis(idf, zone_arguments={of_the_user: dict(comfort_standard=99, category=80, comfort_mode=3,
+                                                        **OF_THE_USER)})
+    study = _study([idf], 'accim custom model')
+    for options, varied in (({'custom_slope': [0.2, 0.3]}, ['custom_slope']),
+                            ({'custom_offset': [2, 3]}, ['custom_cooling_offset', 'custom_heating_offset'])):
+        study.set_parameters(options)
+        inputs = {zone: read_inputs(program) for zone, program in input_programs(idf).items()}
+        assert {(own['ComfStand'], own['CAT'], own['ComfMod']) for own in inputs.values()} == {(99, 80, 3)}
+        assert _coefficients(inputs[of_the_user]) == OF_THE_USER
+        # (those that the study varies are 0 until each simulation gives them, to all the zones)
+        assert _coefficients(inputs[of_the_study]) == {**OF_ASHRAE_55, **dict.fromkeys(varied, 0)}
+        said = capsys.readouterr().out
+        assert f"have not been defined yet (i.e. the value is 0): [" in said
+        assert f"]. Only in the zones ['{of_the_study}'] of " in said and of_the_user not in said
+
+
+@pytest.mark.skipif(LEGACY_IDF is None, reason='needs the output IDF of accim 0.x of the repository')
+def test_a_study_keeps_the_custom_model_of_a_model_of_accim_0_x(tmp_path, capsys):
+    from accim.utils import get_building
+
+    shutil.copy(LEGACY_IDF, tmp_path / 'legacy.idf')
+    legacy = get_building(str(tmp_path / 'legacy.idf'))
+    param_accis.give_custom_model(legacy)
+    param_accis.set_custom_model_arguments(legacy, {'': OF_THE_USER})
+    _study([legacy], 'accim custom model').set_parameters({'custom_slope': [0.2, 0.3]})
+    assert param_accis.get_custom_model_arguments(legacy) == OF_THE_USER
+    assert 'Default values' not in capsys.readouterr().out
+    param_accis.modify_ComfStand(legacy, 2)
+    _study([legacy], 'accim custom model').set_parameters({'custom_slope': [0.2, 0.3]})
+    assert param_accis.get_custom_model_arguments(legacy) == {**OF_ASHRAE_55, 'custom_slope': 0}
 
 
 # -------------------------------------------------------------- the comfort standard, the category and the comfort mode

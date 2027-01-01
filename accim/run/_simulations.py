@@ -6,23 +6,26 @@
 one, and threads of this process start the subprocesses and wait for them. No other Python process is started, so the
 scripts that call run_ep need no ``if __name__ == '__main__':``."""
 
+import numbers
 import os
 import platform
 import re
+import sys
 import tempfile
 import warnings
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from eppy.runner.run_functions import EnergyPlusRunError
 
-from accim.energyplus import remove_files_in_use
+from accim._stack_level import find_stack_level
+from accim.energyplus import RUN_PREFIX, path_from, put_output_files, remove_files_in_use, remove_results
 from accim.run._process_tree import ProcessTrees
 
 __all__ = ['MissingCsvWarning', 'Simulation', 'SimulationsFailed', 'energyplus_command', 'missing_csv_message',
-           'number_of_processes', 'run_all']
+           'number_of_processes', 'run_all', 'same_files_message', 'say']
 
 #: The last characters of the .err file (or of the output of EnergyPlus) of a simulation in the error of run_ep, and
 #: those from its first severe error
@@ -54,9 +57,15 @@ class Simulation:
         files with fixed names there.
     :ivar err_file: The .err file that EnergyPlus writes.
     :ivar error: The error that prevents the simulation (its model could not be prepared), if any.
+    :ivar missing_files: What its error says too if EnergyPlus fails
+        (:func:`accim.sim.schedule_files.missing_files_message`).
     :ivar csv_file: The CSV file of the outputs that ReadVarsESO writes, if it is asked for.
     :ivar wrote_csv: Once it has run, whether that file was written; None if it is not known.
-    :ivar csv_files: The CSV files that it can write, which are removed if it fails.
+    :ivar csv_files: The CSV files of its results, which are removed if it fails.
+    :ivar output: The path of the files of its results without their endings; '' for that of err_file.
+    :ivar elsewhere: True if EnergyPlus cannot write the files of its results with their names
+        (:func:`accim.energyplus.cannot_write`): it writes them in the folder of err_file, of this simulation only,
+        with the prefix :data:`accim.energyplus.RUN_PREFIX`, and they get their folder and their names when it ends.
     """
 
     name: str
@@ -64,33 +73,56 @@ class Simulation:
     folder: str = ''
     err_file: str = ''
     error: Optional[str] = None
+    missing_files: str = ''
     csv_file: str = ''
     wrote_csv: Optional[bool] = None
     csv_files: Sequence[str] = ()
+    output: str = ''
+    elsewhere: bool = False
 
 
-def energyplus_command(folder: Path, idf: str, epw: str, options: Mapping) -> List[str]:
+def energyplus_command(folder: Path, idf: str, epw: str, options: Mapping,
+                       run_folder: Optional[str] = None) -> List[str]:
     """The command line of EnergyPlus.
 
     :param folder: The folder of the EnergyPlus installation.
     :param idf: The path of the IDF file to simulate.
     :param epw: The path of the EPW file.
     :param options: Those of :func:`accim.run.run.make_eplaunch_options`.
+    :param run_folder: The folder where it runs (:func:`accim.energyplus.path_from`); None for the current one.
     """
+    idf, epw, output_directory = (path_from(path, run_folder) for path in (idf, epw, options['output_directory']))
     program = Path(folder) / ('energyplus.exe' if platform.system() == 'Windows' else 'energyplus')
-    command = [str(program), '--weather', os.path.abspath(epw),
-               '--output-directory', os.path.abspath(options['output_directory']),
+    command = [str(program), '--weather', epw, '--output-directory', output_directory,
                '--output-prefix', options['output_prefix'], '--output-suffix', options['output_suffix']]
     if options.get('expandobjects'):
         command.append('--expandobjects')
     if options.get('readvars'):
         command.append('--readvars')
-    return command + [os.path.abspath(idf)]
+    return command + [idf]
+
+
+def say(text: str) -> None:
+    """Print a text. The names of the files can have characters that the output does not: on Windows, that of a script
+    redirected to a file has those of the code page. They are printed as their codes ('\\u0141' for 'Ł')."""
+    try:
+        print(text, flush=True)
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding
+        print(text.encode(encoding, 'backslashreplace').decode(encoding), flush=True)
 
 
 def number_of_processes(processes: int) -> int:
     """The simulations that run at the same time: ``processes``, or, if it is negative, the number of CPUs less that
-    number (at least one)."""
+    number (at least one).
+
+    :raises ValueError: If ``processes`` is not an integer.
+    """
+    if isinstance(processes, bool) or not isinstance(processes, numbers.Real) or not float(processes).is_integer():
+        raise ValueError(f'processes must be an integer: the number of simulations that run at the same time, 0 to run '
+                         f'them one after the other, or a negative one for the number of CPUs less that number, not '
+                         f'{processes!r}.')
+    processes = int(processes)
     return processes if processes >= 0 else max(1, (os.cpu_count() or 1) + processes)
 
 
@@ -106,9 +138,27 @@ def missing_csv_message(names: Sequence[str], total: int) -> str:
         shown += f' and {len(names) - ERRORS_SHOWN} more'
     return (f'{len(names)} of {total} simulations ended without errors but wrote no CSV file of their outputs: '
             f'{shown}. EnergyPlus leaves the CSV file to its program ReadVarsESO, which writes none when the model has '
-            f'no outputs, and which cannot open files whose path has characters that are not ASCII (an accent, for '
-            f'instance): run the simulations in a working folder without them, and with names of the IDF and EPW files '
-            f'without them.')
+            f'no outputs, or when that of a simulation of before is open in another program.')
+
+
+def same_files_message(simulations: Iterable[Tuple[str, str, Optional[str]]]) -> str:
+    """The warning for the simulations whose output files have the same names: those of one take the place of those of
+    the other, without an error.
+
+    :param simulations: The path of the output files of each one without their endings, its IDF and its EPW, if any.
+    :return: '' if there are none.
+    """
+    of_each: Dict[str, List[str]] = {}
+    for output, idf, epw in simulations:
+        weather = f' with {os.path.basename(epw)}' if epw else ''
+        of_each.setdefault(os.path.normcase(output), []).append(os.path.basename(idf) + weather)
+    groups = [', '.join(names) for names in of_each.values() if len(names) > 1]
+    if not groups:
+        return ''
+    more = f' and {len(groups) - ERRORS_SHOWN} more groups' if len(groups) > ERRORS_SHOWN else ''
+    return (f'The output files of these simulations have the same names, so only those of the last one that ends will '
+            f'stay: {"; ".join(groups[:ERRORS_SHOWN])}{more}. Rename one of their files or, with run_simulations(), '
+            f'give each one its output_prefix or its output_directory.')
 
 
 def _state(path: str) -> Optional[Tuple[int, int]]:
@@ -153,21 +203,33 @@ def _run(simulation: Simulation, trees: ProcessTrees) -> Optional[str]:
     if _state(simulation.err_file) not in (None, before):
         try:
             text = Path(simulation.err_file).read_text(encoding='utf-8', errors='replace')
-            source = simulation.err_file
+            source = f'{simulation.output}.err' if simulation.output else simulation.err_file
         except OSError:
             pass
-    return f'EnergyPlus ended with exit code {code}. The end of {source}:\n{_errors(text)}'
+    missing = f' {simulation.missing_files}' if simulation.missing_files else ''
+    return f'EnergyPlus ended with exit code {code}.{missing} The end of {source}:\n{_errors(text)}'
 
 
 def _run_and_clean(simulation: Simulation, trees: ProcessTrees) -> Optional[str]:
-    """Run a simulation. If it fails, there are no CSV files with the names of its results: those of a simulation of
-    before, or one that is not complete, would be read as its results."""
+    """Run a simulation, and put its results in their folder, with their names, if EnergyPlus writes them elsewhere. If
+    it fails, there are no CSV files with the names of its results: those of a simulation of before, or one that is not
+    complete, would be read as its results."""
     try:
         error = _run(simulation, trees)
     except InterruptedError as interruption:
         return f'It was not run: {interruption}'
-    if error is not None:
-        left = remove_files_in_use(simulation.csv_files)
+    failed = error is not None
+    if simulation.elsewhere:
+        written = os.path.dirname(simulation.err_file)
+        if failed and trees.ended:
+            # Interrupted: its files are not complete, and those of a simulation of before stay as they are
+            remove_files_in_use([written])
+            return error
+        left = put_output_files(written, RUN_PREFIX, *os.path.split(simulation.output), failed=failed)
+        if left:
+            error = f'{error}\n{left}' if failed else left
+    if failed:
+        left = remove_results(simulation.csv_files)
         if left:
             error += f'\nThese files are not results of this simulation, and could not be removed: {", ".join(left)}'
     return error
@@ -196,7 +258,7 @@ def run_all(simulations: Iterable[Simulation], total: int, processes: int) -> No
         elif simulation.wrote_csv is False:
             without_csv.append(simulation.name)
             state = 'ended WITHOUT A CSV FILE'
-        print(f'Simulation {ended} of {total} {state}: {simulation.name}', flush=True)
+        say(f'Simulation {ended} of {total} {state}: {simulation.name}')
 
     workers = max(1, number_of_processes(processes))
     trees = ProcessTrees()
@@ -228,7 +290,7 @@ def run_all(simulations: Iterable[Simulation], total: int, processes: int) -> No
     finally:
         trees.close()
     if without_csv:
-        warnings.warn(missing_csv_message(without_csv, total), MissingCsvWarning, stacklevel=3)
+        warnings.warn(missing_csv_message(without_csv, total), MissingCsvWarning, stacklevel=find_stack_level())
     if failed:
         lines = [f'{len(failed)} of {total} simulations failed:']
         lines += [f'\n{name}: {error}' for name, error in failed[:ERRORS_SHOWN]]

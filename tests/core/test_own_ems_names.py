@@ -516,7 +516,7 @@ def test_the_names_of_the_options_of_modify_accis(option, accis):
     _refused(lambda model: _modify(model, **OPTIONS[option]), idf,
              f'the sensor {name} (used in Mine), which is a global variable of accim')
     # The other options do not have it
-    _modify(idf, max_wind_speed=5)
+    _modify(idf, max_wind_speed=5, ventilation_control=0)
     _add_accis(idf)
 
 

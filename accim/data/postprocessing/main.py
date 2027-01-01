@@ -17,8 +17,10 @@
 from typing import Tuple, Union
 
 from accim._deprecation import accepts_legacy_kwargs
-from accim.data.postprocessing import (figure_texts, indoor_adaptation, optional_output_columns, pmv_index_columns,
-                                       simulation_csv, table_stages, zone_geometry)
+from accim._stack_level import find_stack_level
+from accim.data.postprocessing import (compared_rows, figure_texts, indoor_adaptation, occupant_counts,
+                                       optional_output_columns, pmv_index_columns, simulation_csv, table_stages,
+                                       zone_geometry)
 # The names that other modules and the tests take from here
 from accim.data.postprocessing.table_stages import (  # noqa: F401
     DATE_PART_COLUMNS, _AVERAGED_OUTPUTS, _BUILDING_AVERAGE, _LONGER_OUTPUTS, _add_zone_output_levels,
@@ -31,6 +33,9 @@ _name_fields = simulation_csv.name_fields
 _TABLE_TYPES = ('all', 'energy demand', 'comfort hours', 'temperature', 'custom')
 _RESHAPINGS = ('pivot', 'unstack', 'stack', 'multiindex')
 _COMPARISON_MODES = ('others compared to baseline', 'baseline compared to others')
+# The end of the errors of the rows that nothing tells apart
+_SAME_ROWS = ('with the same names and dates, as those of CSV files with the same name in several folders, of run '
+              'periods of several years or of the sizing periods.')
 
 
 def _flag(name: str, value):
@@ -159,7 +164,7 @@ def _in_order(names: list, order: list, argument: str, of_table: list) -> list:
     if unknown:
         without = f' The figure is drawn without {left_out}, which the order does not have.' if left_out else ''
         warnings.warn(f'{argument} has names that the table does not have: {unknown}.{without}', UserWarning,
-                      stacklevel=4)
+                      stacklevel=find_stack_level())
     return ordered
 
 
@@ -280,11 +285,16 @@ class Table:
 
     :param datasets: A list of strings. The strings are the names of the CSV files
         that you want to work with, in ``path`` (or their paths). None or an empty list for all the CSV files of
-        ``path`` but those that are not the outputs of a simulation ('...Table.csv', '...Meter.csv', '...Zsz.csv'
-        and those that Table writes).
+        ``path`` but those that are not the outputs of a simulation ('...Table.csv', '...Meter.csv', '...Zsz.csv',
+        '...Ssz.csv'... and those that Table writes). A file that is twice in the list is read once. The names of the
+        simulations are those of their files, so a warning names the files with the same name in several folders, which
+        the table cannot tell apart.
     :type datasets: list
     :param source_concatenated_csv_filepath: A string used as the filepath to read the
-        previously concatenated csv file with the argument concatenated_csv_name.
+        previously concatenated csv file with the argument concatenated_csv_name. The file has the rows that the version
+        of accim that wrote it calculated: write again those of accim 1.1.0 or earlier, which added up over time outputs
+        that are averaged now (``frequency_agg_func``) and took the outputs in W as Wh at any frequency
+        (``source_frequency``). Only their floor areas are corrected (``halved_floor_areas``).
     :type source_concatenated_csv_filepath: str
     :param source_frequency: The frequency of the outputs of the CSV files to read:
         'timestep', 'hourly', 'daily', 'monthly' or 'runperiod'. If a CSV file has outputs at several frequencies,
@@ -309,9 +319,12 @@ class Table:
         occupants, the part load ratios...) but the numbers of iterations; before, 'sum' added them up. The hour
         counters of accim have units (H), and are added up. An output without units of an EMS program that is not of
         accim gets ``frequency_agg_func``, since the CSV file does not say what it is
-        (:func:`accim.data.postprocessing.simulation_csv.is_averaged`). In the CSV files of the models of earlier
-        versions, the occupants of each zone of the ACCIS (``People Occupant Count_<zone>``) are the sum of the
-        timesteps of each row, not their mean, but in the rows of a timestep: Table reads them as they are.
+        (:func:`accim.data.postprocessing.simulation_csv.is_averaged`). In the CSV files of the models of accim 1.1.0
+        or earlier, the occupants of each zone of the ACCIS (``People Occupant Count_<zone>``) are the sum of the
+        timesteps of each row, not their mean, but in the rows of a timestep. Table finds it out from the IDF beside
+        each CSV file, and divides them by those timesteps, with a warning
+        (:func:`accim.data.postprocessing.occupant_counts.correct_occupant_counts`); those of the files that cannot be
+        checked are left as they are, with a warning that names them.
     :type frequency_agg_func: str
     :param standard_outputs: Used to consider only standard outputs from accim.
         It can be True or False. The outputs of the setpoints based on the PMV (the aPMV, the ePMV...) are standard
@@ -335,7 +348,11 @@ class Table:
         Used to create columns with block or building values.
     :type level: list
     :param level_agg_func: A list of strings. Strings can be 'sum' and/or 'mean'.
-        Used to create the columns for levels preciously stated by summing and/or averaging.
+        Used to create the columns for levels preciously stated by summing and/or averaging the values of the zones.
+        The energy of a zone is that of all its coils or units, so the mean of an energy is that of a zone (since
+        accim 1.2.0; before, the means of 'Total Energy Demand' and 'Total Energy Consumption' were those of the
+        columns of the cooling and of the heating, half of it). 'Total Energy Demand' adds the loads of the cooling
+        and heating coils, and 'Total Energy Consumption' the electricity of the VRF outdoor units that accim adds.
     :type level_agg_func: list
     :param level_excluded_zones: A list of strings.
         Strings must be the occupied zones excluded from level computations, as in ``occupied_zone_list``. None
@@ -344,7 +361,9 @@ class Table:
     :type level_excluded_zones: list
     :param block_zone_hierarchy: A dictionary {block: [zones]}, for the occupied zones whose names do not
         have the pattern 'block:zone' of DesignBuilder, each in one block. It may also have the zones of the model
-        that are not occupied, such as the corridors: they have no outputs, so they are left out. A name that is not a
+        that are not occupied, such as the corridors: those without outputs are left out. In models without
+        SpaceLists, a zone that is not occupied but has outputs counts as the occupied ones in the values of the block
+        and of the building, but not in their floor area (``level_excluded_zones`` leaves it out). A name that is not a
         zone of the model is an error. Without this argument, a model with such zones is
         an error that names them (since accim 1.2.0; before, Table asked for the blocks and their zones).
         In models with SpaceLists, a zone with one occupant instance placed through a SpaceList named like the
@@ -367,12 +386,14 @@ class Table:
         ``output_type='simplified'``), those of the eio file of the simulation, if it is beside its CSV file (since
         accim 1.2.0); the block and building totals per m2 of the simulations without either have no value. With
         ``concatenated_csv_name``, give ``idf_path`` too for the simulations of the setpoints based on the PMV,
-        whose occupied zones are found in the IDF. The zones that the model of ``idf_path`` counts several times (the
+        whose occupied zones are found in the IDF. The energy of the zones without a floor area in the CSV file, and
+        that of the equipment of no zone, is not divided, and the units of their columns are Wh or kWh (since accim
+        1.2.0; before, they said Wh/m2 or kWh/m2). The zones that the model of ``idf_path`` counts several times (the
         ``Multiplier`` of the zone times the ``Zone List Multiplier`` of its ``ZoneGroup``) count as many times in the
         sums and means of the block and of the building, in their floor areas and in the floor area that the
         electricity of the whole building is divided by; the columns of each zone, its energy too, are those of
-        one zone (EnergyPlus gives the energy of its coils and VRF units for all of them: it is divided by the
-        multiplier).
+        one zone (EnergyPlus gives the energy of its coils, VRF units and other equipment for all of them: it is divided
+        by the multiplier).
     :type normalised_energy_units: bool
     :param halved_floor_areas: Whether the CSV files hold half the floor area and half the air volume of the zones,
         as those of the models generated with accim 0.5.0 to 1.1.0 do (their EMS outputs ``Zone Floor Area`` and
@@ -382,8 +403,13 @@ class Table:
         with a warning. The IDF is not believed if it was modified after the CSV file was written, nor if its outputs
         add up the timesteps (accim 0.3.0 to 0.4.1); the files that cannot be checked are left as they are, with a
         warning that names them. True to multiply them by 2 in every file, for the CSV files of those versions that
-        have neither file beside them, or a concatenated CSV file made from them; False to leave them as they are,
-        without a warning. The attribute ``geometry_checks`` has what was found for each file.
+        have neither file beside them; False to leave them as they are, without a warning. A concatenated CSV file
+        (``source_concatenated_csv_filepath``) has the halves if accim 1.1.0 or earlier wrote it: with None, the
+        floor areas of each of its simulations are compared with those of its eio file, if it is beside the
+        concatenated file, or else with those of the zones of the model of ``idf_path``, also if it is of a model with
+        another name, unless that gives something else than for the simulations of that model, as with another building
+        (:func:`accim.data.postprocessing.zone_geometry.correct_concatenated_geometry`). The attribute
+        ``geometry_checks`` has what was found for each file, or for each simulation of the concatenated file.
     :type halved_floor_areas: bool
     :param rename_cols: A bool, can be True or False.
         Used to keep the original name of EnergyPlus outputs or rename them for understanding
@@ -459,9 +485,13 @@ class Table:
     :ivar wrangled_df_pivoted: The resulting pandas DataFrame after calling the
         method ``wrangled_table`` with ``reshaping='pivot'``
     :ivar arguments: A dictionary with the arguments with which the table was made.
-    :ivar geometry_checks: What was found about the floor areas and air volumes of each CSV file (see
-        ``halved_floor_areas``), and which of them were taken from its eio file (``from_eio``;
-        :class:`accim.data.postprocessing.zone_geometry.GeometryCheck`).
+    :ivar geometry_checks: What was found about the floor areas and air volumes of each CSV file, or of each simulation
+        of a concatenated one (see ``halved_floor_areas``), and which of them were taken from its eio file
+        (``from_eio``; :class:`accim.data.postprocessing.zone_geometry.GeometryCheck`).
+    :ivar occupant_checks: What was found about the numbers of occupants of the zones of each CSV file, and whether they
+        were divided by the timesteps of each row (see ``frequency_agg_func``;
+        :class:`accim.data.postprocessing.occupant_counts.OccupantCheck`). An empty list in the tables of
+        ``source_concatenated_csv_filepath``, whose numbers are those of the table that wrote the file.
     :ivar sizing_period_rows: ``{CSV file: rows}``, the rows of the sizing periods left out of each file.
     :ivar csv_notes: ``{CSV file: notes}``, what could not be found out about the rows of a file (an eio file that
         is not that of its rows, design days that cannot be told from the run period, a run period whose days are not
@@ -595,7 +625,7 @@ class Table:
                     building = load_idf(idf_path)
                 return {} if building is None else table_stages.zones_of_ems_suffixes(building)
 
-            tables, geometry_checks, sizing_period_rows, csv_notes = [], [], {}, {}
+            tables, row_hours, geometry_checks, occupant_checks, sizing_period_rows, csv_notes = [], [], [], [], {}, {}
             for file in files:
                 raw = simulation_csv.read_columns(file, source_frequency, wanted_or_geometry)
                 # The floor areas and air volumes of the zones, which the models of accim 0.5.0 to 1.1.0 report halved
@@ -609,6 +639,10 @@ class Table:
                     simulation.rows, geometry_check, simulation_csv.FREQUENCY_TOKENS[source_frequency],
                     zones_of_model, wanted)
                 geometry_checks.append(geometry_check)
+                # The numbers of occupants of the zones, which the models of accim 1.1.0 or earlier add up over the
+                # timesteps
+                simulation, occupant_check = occupant_counts.correct_occupant_counts(simulation, file)
+                occupant_checks.append(occupant_check)
                 timesteps_per_hour = max(timesteps_per_hour, simulation.timesteps_per_hour)
                 if simulation.sizing_rows:
                     sizing_period_rows[os.path.basename(file)] = simulation.sizing_rows
@@ -617,12 +651,15 @@ class Table:
                 table = simulation_csv.aggregate_rows(
                     simulation, frequency, frequency_agg_func, averaged=averaged,
                     constant=table_stages.constant_columns(simulation.rows.columns),
-                    rates=table_stages.rate_columns(simulation.rows.columns))
+                    rates=table_stages.rate_columns(simulation.rows.columns), keep_hours=True)
+                row_hours.append(table.pop(simulation_csv.HOURS))
                 # Joined, not inserted: in a table of hundreds of columns, pandas warns of each column inserted
                 tables.append(pd.concat([table, pd.Series(os.path.basename(file), index=table.index, name='Source')],
                                         axis=1))
             df = pd.concat(tables)
+            row_hours = pd.concat(row_hours, ignore_index=True)
             self.geometry_checks = geometry_checks
+            self.occupant_checks = occupant_checks
             self.sizing_period_rows = sizing_period_rows
             self.csv_notes = csv_notes
             if csv_notes:
@@ -635,13 +672,23 @@ class Table:
                               'csv_notes has it for each file). '
                               + ' '.join(f'In {len(names)} of them, {note}: {", ".join(names[:3])}'
                                          + (f' and {len(names) - 3} more.' if len(names) > 3 else '.')
-                                         for note, names in by_note.items()), UserWarning, stacklevel=3)
-            geometry_message = zone_geometry.geometry_warning(geometry_checks)
-            if geometry_message:
-                warnings.warn(geometry_message, UserWarning, stacklevel=3)
+                                         for note, names in by_note.items()), UserWarning,
+                              stacklevel=find_stack_level())
+            for message in (simulation_csv.same_names_warning(files),
+                            zone_geometry.geometry_warning(geometry_checks),
+                            occupant_counts.occupants_warning(occupant_checks)):
+                if message:
+                    warnings.warn(message, UserWarning, stacklevel=find_stack_level())
         else:
             # The file has the columns of the table above, after its index; the parts of the dates are read as text
             # ('01'), as in the CSV files of the simulations
+            header = {str(name).strip() for name in pd.read_csv(source_concatenated_csv_filepath, nrows=0).columns}
+            missing = [name for name in ('Source', 'count') if name not in header]
+            if missing:
+                raise ValueError(
+                    f'{source_concatenated_csv_filepath} has no column {" nor ".join(map(repr, missing))}, so it is '
+                    f'not a file that concatenated_csv_name writes, or another program saved it with other separators: '
+                    f'the columns have to be separated by commas and the decimals by points.')
             df = pd.read_csv(filepath_or_buffer=source_concatenated_csv_filepath, index_col=0,
                              dtype={part: str for part in DATE_PART_COLUMNS})
             df = df.reset_index(drop=True)
@@ -649,11 +696,21 @@ class Table:
             for part in ('Month', 'Day', 'Hour', 'Minute', 'Second'):
                 if part in df.columns:
                     df[part] = df[part].str.zfill(2)
-            # The file has the floor areas of the CSV files that it was made from, as they were then
-            df, geometry_check = zone_geometry.correct_geometry_outputs(
-                df, source_concatenated_csv_filepath, halved=bool(halved_floor_areas))
-            self.geometry_checks = [geometry_check]
-            self.sizing_period_rows, self.csv_notes = {}, {}
+
+            def areas_of_model():
+                nonlocal building
+                if building is None and idf_path is not None:
+                    building = load_idf(idf_path)
+                return {} if building is None else table_stages.floor_areas_of_ems_suffixes(building)
+
+            # accim 1.1.0 and earlier wrote the floor areas of the CSV files of the simulations as they were
+            df, self.geometry_checks = zone_geometry.correct_concatenated_geometry(
+                df, source_concatenated_csv_filepath, areas_of_model, halved=halved_floor_areas, idf_path=idf_path)
+            message = zone_geometry.geometry_warning(self.geometry_checks, source_concatenated_csv_filepath)
+            if message:
+                warnings.warn(message, UserWarning, stacklevel=find_stack_level())
+            self.occupant_checks, self.sizing_period_rows, self.csv_notes = [], {}, {}
+            row_hours = None
         df = df.rename(columns=lambda name: name.strip())
 
         # Step: the rows with missing values, and those that do not aggregate a whole period
@@ -716,6 +773,7 @@ class Table:
         if drop_nan:
             df = df.dropna(axis='columns', how='all')
             df = df.dropna(axis='index', how='any')
+            row_hours = None if row_hours is None else row_hours.loc[df.index].reset_index(drop=True)
             df = df.reset_index(drop=True)
         df = table_stages.tidy_dates(df, frequency)
         df = table_stages.order_and_name_columns(df, source_frequency, split_epw_names)
@@ -741,6 +799,8 @@ class Table:
         self.block_list = zones.blocks
         self.df = df
         self.df_backup = df
+        # The hours that each row lasts, or None if they are not known (see _hours_of)
+        self._row_hours = row_hours
         self.cols_to_clean = cols_to_clean
         self.cols_for_multiindex = cols_for_multiindex
         self.suggested_vars_dict = suggested_vars_dict
@@ -838,6 +898,10 @@ class Table:
 
         Open only the files that you or someone you trust saved: pickle files can run code when they are read.
 
+        A table that accim 1.1.0 saved keeps what that version calculated. A warning says it if it has the energy per
+        floor area, which is twice the real one with the models generated with accim 0.5.0 to 1.1.0 (see
+        ``halved_floor_areas``).
+
         :param pickle_path: The path of the pickle file (the extension ``.pkl`` can be left out).
         :type pickle_path: str
         :return: The table.
@@ -857,6 +921,26 @@ class Table:
         print(f'The table has been loaded from {path}: {rows} rows and {columns} columns, with the frequency '
               f'{table.frequency}.')
         return table
+
+    def __setstate__(self, state: dict):
+        """The attributes of a table read from a pickle file. Those of accim 1.1.0 do not have ``source_frequency``,
+        which the comparisons of the tables and of the figures need: it is that of the arguments of the table."""
+        import os
+
+        self.__dict__.update(state)
+        if 'source_frequency' not in state:
+            arguments = state.get('arguments') or {}
+            # The name of a file of concatenated_csv_name has it, as in Table
+            name = os.path.basename(str(arguments.get('source_concatenated_csv_filepath') or ''))
+            of_the_name = [part[len('srcfreq-'):] for part in name.split('[') if part.startswith('srcfreq-')]
+            self.source_frequency = of_the_name[-1] if of_the_name else arguments.get('source_frequency')
+
+    def _has_energy_of_unchecked_floor_areas(self) -> bool:
+        """Whether the table has energy per floor area and accim 1.1.0 or earlier made it, so its floor areas may be
+        half the real ones (:mod:`accim.data.postprocessing.zone_geometry`): since then, Table checks them."""
+        table = getattr(self, 'df_backup', None)
+        return table is not None and not hasattr(self, 'geometry_checks') and any('Wh/m2' in str(column)
+                                                                                 for column in table.columns)
 
     def gather_vars_query(
             self,
@@ -895,7 +979,8 @@ class Table:
             ``report_long_term_discomfort``, and those of the setpoints based on the PMV), 'temperature' or 'custom'
             (the columns of ``custom_cols``).
         :param custom_cols: A list of strings.
-        The strings will be used as a filter, and the columns that match will be selected.
+            The strings will be used as a filter, and the columns that match will be selected, each one once. Those
+            that the table always has, such as 'Model' or 'Hour', are not among them.
         :raises ValueError: If ``type_of_table`` is not one of them, or if ``custom_cols`` selects no column.
         """
         from accim.sim.arguments import check_choice
@@ -957,7 +1042,9 @@ class Table:
         if type_of_table == 'custom':
             for custom_col in custom_cols:
                 for col in self.df.columns:
-                    if custom_col.lower() in col.lower():
+                    # A column that is twice in the table stops wrangled_table: one with several of the strings, or one
+                    # that the table has already ('Hour', with the string 'hour')
+                    if custom_col.lower() in col.lower() and col not in self.indexcols + self.val_cols:
                         self.val_cols.append(col)
         elif type_of_table == 'energy demand':
             if self.rename_cols:
@@ -1067,7 +1154,7 @@ class Table:
             parts = [f' has names that it does not have: {unknown}'] if unknown else []
             parts += [f' does not have {lost}, whose rows have no value in it from now on'] if lost else []
             warnings.warn(f'The order of the column {column_to_order!r}' + ' and'.join(parts) + '.', UserWarning,
-                          stacklevel=2)
+                          stacklevel=find_stack_level())
 
         self.ordered_list = ordered_list
 
@@ -1085,6 +1172,51 @@ class Table:
         # (not those without a value in another categorical column, which the user may have added)
         ordered = self.df.select_dtypes('category').columns.intersection(getattr(self, '_ordered_columns', []))
         return self.df.dropna(subset=list(ordered)).copy() if len(ordered) else self.df.copy()
+
+    def _hours_of(self, rows, vars_to_gather: list):
+        """The hours that some rows of ``self.df`` last, to compare the categories of ``vars_to_gather``. They are NaN
+        if they are not known, as those of a run period whose days neither the CSV file nor its eio file say, or those
+        of the rows that are not where the table had them; and if the categories are of other dates (a month is
+        compared with another one whatever its days)."""
+        import numpy as np
+        import pandas as pd
+
+        whole = getattr(self, 'df_backup', None)
+        if whole is None or any(i in compared_rows.DATES for i in vars_to_gather):
+            return pd.Series(np.nan, index=rows.index)
+        hours = getattr(self, '_row_hours', None)
+        if hours is None:
+            # A table of source_concatenated_csv_filepath, whose file has the number of rows of each
+            hours = whole['Count'] * {'hourly': 1.0, 'daily': 24.0}.get(self.source_frequency, np.nan)
+        in_place = np.ones(len(rows), dtype=bool)
+        for column in ('Source', 'Date/time'):
+            if column in rows.columns and column in whole.columns:
+                there = whole[column].reindex(rows.index)
+                in_place &= (rows[column].astype(str) == there.astype(str)).to_numpy(dtype=bool)
+        return hours.reindex(rows.index).where(in_place)
+
+    @staticmethod
+    def _tell_comparisons(unlike, with_values: dict, index, vars_to_gather: list, baseline, variables: list):
+        """Warn of the categories of a wrangled table that do not have the simulations of the baseline, and of those
+        that are in no row with it.
+
+        :param unlike: The :class:`accim.data.postprocessing.compared_rows.UnlikeCells` of the table.
+        :param with_values: Whether each row of the table has values of each category.
+        :param index: The rows of the table; None if it has only one.
+        :param baseline: The baseline of the comparison columns; None if the table does not have them.
+        :param variables: The columns that can be in the rows.
+        """
+        import warnings
+
+        messages = [unlike.message(compared=baseline is not None)]
+        if baseline is not None and index is not None:
+            reasons = {category: compared_rows.apart(index, with_values[baseline], values)
+                       for category, values in with_values.items() if category != baseline}
+            messages.append(compared_rows.apart_message(baseline, reasons, list(index.names), vars_to_gather,
+                                                        variables))
+        for message in messages:
+            if message:
+                warnings.warn(message, UserWarning, stacklevel=find_stack_level())
 
     # def hvac_zone_list(self):
     #     return self.hvac_zone_list
@@ -1109,7 +1241,8 @@ class Table:
             excel_filename: str = None,
             ):
         """
-        Creates a table based on the arguments.
+        Creates a table based on the arguments. Its values, also those of its Excel file, are rounded to 2 decimals;
+        those of ``df``, which ``df.to_excel()`` writes to a spreadsheet too, are not.
 
         :param reshaping: A string.
             Can be 'pivot', 'unstack', 'stack' or 'multiindex', to perform these actions.
@@ -1121,13 +1254,23 @@ class Table:
             them. The cells of the combinations that were not simulated, or that have no value, have none (NaN), nor
             have their comparisons, as with 'unstack' (since accim 1.2.0; before, 0, and so a reduction of 100 %);
             and the totals of two combinations with other months are not compared.
+            'unstack' (``wrangled_df_unstacked``) has the same columns, but one row of the table in each cell, and the
+            dates in the rows.
         :type reshaping: str
         :param vars_to_gather: A list of the variables to be transposed from rows to columns.
+            If the HVAC mode is one of them and each mode has one ventilation control at most, as with the defaults of
+            AddAccis (VC_0 in HM_1 and VC_4 in HM_2), the ventilation control is not in the rows, where it would put
+            each mode in one of its own, but if ``vars_to_keep`` has it (since accim 1.2.0).
         :type vars_to_gather: list
         :param baseline: The already transposed column you want to use as a baseline for comparisons.
             If it is not one of them and comparison_cols is entered, a ValueError names them (since accim 1.2.0;
             before, it was asked for). The columns of each category are found by their names, so a category
             whose name contains that of another ('CM_0.1' and 'CM_0') is compared with its own values.
+            Since accim 1.2.0, a category is compared with it only where both have the same simulations, with the same
+            number of hours: having fewer of them, such as a city that was not simulated (see ``vars_to_keep``), a
+            shorter run period or an output that is missing, is not a saving. Elsewhere the comparison columns have no
+            value (NaN), and a warning says what is missing; another one names the categories that are in no row with
+            the baseline, and the variables of the rows that change with them.
         :type baseline: str
         :param comparison_mode: A list of strings.
             Can be 'others compared to baseline' and/or 'baseline compared to others'.
@@ -1135,17 +1278,20 @@ class Table:
         :type comparison_mode: list
         :param comparison_cols: A list of strings.
             'absolute' to get the difference or 'relative' to get the reduction relative to the baseline, as a
-            fraction (the columns '1-(other/baseline)': 0.25 is a reduction of 25 %).
+            fraction (the columns '1-(other/baseline)': 0.25 is a reduction of 25 %). With the comparison mode
+            'baseline compared to others', they are '1-(baseline/other)': how much lower the baseline is than each of
+            the others, as a fraction of the other.
         :type comparison_cols: list
         :param check_index_and_cols: A boolean. True to print the variables of the index and their values, to
             choose those to keep with vars_to_keep (since accim 1.2.0 nothing is asked).
         :type check_index_and_cols: bool
         :param vars_to_keep: A list of strings.
             To remove all variables from the multiindex except those to be kept
-            (with 'pivot', the values of the variables removed are summed).
+            (with 'pivot', the values of the variables removed are summed, and a warning names the combinations with
+            fewer simulations than the others).
         :type vars_to_keep: list
         :param excel_filename: A string.
-            If entered, the wrangled_df will be exported to excel with that string as name.
+            If entered, the table is written to an Excel file with that name, without its extension ('.xlsx' is added).
         :type excel_filename: str
         :param transpose: True to transpose the dataframe
         :type transpose: bool
@@ -1153,7 +1299,8 @@ class Table:
             {'old_string': 'new_string'}
         :type rename_dict: dict
         :raises ValueError: If ``reshaping``, ``comparison_mode`` or ``comparison_cols`` are not valid (since accim
-            1.2.0; before, they did nothing).
+            1.2.0; before, they did nothing); or if several rows of the table are in the same cell with 'unstack', such
+            as those of the variables that ``vars_to_keep`` leaves out.
         """
         from accim.sim.arguments import check_choice
 
@@ -1210,7 +1357,7 @@ class Table:
                                  and 'Month' not in vars_to_gather)
             if months_in_columns:
                 month = wrangled_df_pivoted['Month'].astype(str)
-                suffixes = [f'_{m}_Month' for m in sorted(set(month))]
+                suffixes = [f'_{m}_Month' for m in sorted(month.unique())]
                 wrangled_df_pivoted['col_to_pivot'] = gathered + '_' + month + '_Month'
             else:
                 suffixes = ['']
@@ -1220,16 +1367,18 @@ class Table:
             # repeat, nor the variables that do not change, nor the dates when the months are in the columns (or
             # the date, which has the month, the day and the hour, when one of them is in the columns)
             not_in_index = {'Source', 'col_to_pivot', *vars_to_gather}
+            repeated = ['EPW'] if self.split_epw_names else []
             if self.split_epw_names:
-                not_in_index.update(['EPW', 'EPW_Scenario-Year'])
+                not_in_index.add('EPW_Scenario-Year')
             date_parts = ['Month', 'Day', 'Hour', 'Minute']
             if months_in_columns:
                 not_in_index.update(['Date/time', *date_parts])
             elif any(i in vars_to_gather for i in date_parts):
                 not_in_index.add('Date/time')
-            index_cols = [i for i in dict.fromkeys(self.indexcols)
-                          if i not in not_in_index and i in wrangled_df_pivoted.columns
-                          and _varies(wrangled_df_pivoted[i])]
+            variables = [i for i in dict.fromkeys([*self.indexcols, *repeated])
+                         if i not in not_in_index and i in wrangled_df_pivoted.columns]
+            index_cols = compared_rows.index_variables(wrangled_df_pivoted, variables, vars_to_gather, vars_to_keep,
+                                                       repeated)
 
             if len(vars_to_keep) == 0 and check_index_and_cols:
                 print('The multiindex should contain only the variables you want to compare. '
@@ -1239,7 +1388,9 @@ class Table:
                     print(f'{i}: {list(dict.fromkeys(wrangled_df_pivoted[i]))}')
                 print('If some variable is not relevant for the comparison, leave it out with vars_to_keep, the '
                       'list of the variables to keep.')
+            left_out = []
             if len(vars_to_keep) > 0:
+                left_out = [i for i in index_cols if i not in vars_to_keep and i not in compared_rows.DATES]
                 index_cols = [i for i in index_cols if i in vars_to_keep]
 
             # The sum of the rows of each cell. Those without rows (a combination that was not simulated, or a month
@@ -1268,6 +1419,18 @@ class Table:
             other_than_baseline = [i for i in var_to_gather_values if i != baseline]
             comparison_suffixes = suffixes + ['_Runperiod_Total'] if months_in_columns else suffixes
 
+            # The cells that do not add up the same simulations, or the same hours, as the baseline: having fewer of
+            # them is not a saving, so they are not compared
+            unlike = compared_rows.unlike_cells(
+                wrangled_df_pivoted, self._hours_of(wrangled_df_pivoted, vars_to_gather), val_cols,
+                table.index if index_cols else None, left_out, gathered, month=month if months_in_columns else None,
+                baseline=baseline)
+
+            def alike(group, category, suffix):
+                cells = unlike.cells[category]
+                cells = cells.any(axis=1) if suffix == '_Runperiod_Total' else cells[:, suffixes.index(suffix)]
+                return ~(cells[0] if group is None else cells[:, val_cols.index(group)])
+
             pivoted_columns = {}
             for group in groups:
                 for label in labels:
@@ -1288,6 +1451,8 @@ class Table:
                         if s == '_Runperiod_Total':
                             # The totals of other months are not compared: having fewer of them is not a saving
                             other = other.where((months[j] == months[baseline]).all(axis=1))
+                        if unlike.cells[j].any():
+                            other = other.where(alike(group, j, s))
                         if any(['others compared to baseline' in i for i in comparison_mode]):
                             if relative:
                                 pivoted_columns[column(group, f'1-({j}/{baseline}){s}')] = 1 - (other / base)
@@ -1298,6 +1463,17 @@ class Table:
                                 pivoted_columns[column(group, f'1-({baseline}/{j}){s}')] = 1 - (base / other)
                             if absolute:
                                 pivoted_columns[column(group, f'{j} - {baseline}{s}')] = other - base
+
+            # Where each category has values: in the rows and, if they are in the columns, in each month
+            index = table.index if index_cols else None
+            if months_in_columns:
+                index = compared_rows.with_months(index, sorted(month.unique()))
+            # (the value columns are in the columns of the table, before the categories and the months, or in its rows)
+            shape = (len(val_cols), len(var_to_gather_values), len(suffixes))
+            values = table.notna().to_numpy().reshape(*([len(table)] if index_cols else []), *shape).any(axis=-3)
+            with_values = {i: values[..., number, :].ravel() for number, i in enumerate(var_to_gather_values)}
+            self._tell_comparisons(unlike, with_values, index, vars_to_gather,
+                                   baseline if relative or absolute else None, variables)
 
             wrangled_df_pivoted = pd.DataFrame(pivoted_columns, index=table.index)
             if index_cols:
@@ -1327,54 +1503,29 @@ class Table:
 
         elif reshaping == 'unstack' or reshaping == 'stack' or reshaping == 'multiindex':
 
-            wrangled_df_unstacked_or_stacked = wrangled_df.copy()
+            rows = wrangled_df
             del wrangled_df
 
             # todo if argument vars_to_keep is not specified, vars_to_keep should be all remaining variables apart from those in vars_to_gather
 
             # Step: Getting rid of unnecessary columns
-            wrangled_df_unstacked_or_stacked = wrangled_df_unstacked_or_stacked.drop(['Source'], axis=1)
-            try:
-                self.indexcols.remove('Source')
-            except ValueError:
-                pass
-                # print('Since this is not the first time you run wrangled_table, '
-                #       '"Source" is trying to be removed from indexcols, but has been previously removed.')
-            if self.split_epw_names:
-                wrangled_df_unstacked_or_stacked = wrangled_df_unstacked_or_stacked.drop(['EPW', 'EPW_Scenario-Year'], axis=1)
-                try:
-                    self.indexcols.remove('EPW')
-                    self.indexcols.remove('EPW_Scenario-Year')
-                except ValueError:
-                    pass
-                    # print('Since this is not the first time you run wrangled_table, '
-                    #       '"EPW" and "EPW_Scenario-Year" are trying to be removed from indexcols, but has been previously removed.')
+            for i in ['Source'] + (['EPW', 'EPW_Scenario-Year'] if self.split_epw_names else []):
+                if i in self.indexcols:
+                    self.indexcols.remove(i)
 
-            # removing variables where values are all the same
-            cols_to_clean = []
-            cols_for_multiindex = []
-            for i in self.indexcols:
-                try:
-                    if (wrangled_df_unstacked_or_stacked[i][0] == wrangled_df_unstacked_or_stacked[i]).all():
-                        cols_to_clean.append(i)
-                    elif len(list(set([j for j in wrangled_df_unstacked_or_stacked[i]]))) == 2 and (('_X' in list(set([j for j in wrangled_df_unstacked_or_stacked[i]]))[0]) or ('_X' in list(set([j for j in wrangled_df_unstacked_or_stacked[i]]))[1])):
-                        cols_to_clean.append(i)
-                    else:
-                        cols_for_multiindex.append(i)
-                except KeyError:
-                    wrangled_df_unstacked_or_stacked = wrangled_df_unstacked_or_stacked.set_index([pd.RangeIndex(len(wrangled_df_unstacked_or_stacked))])
-                    if (wrangled_df_unstacked_or_stacked[i][0] == wrangled_df_unstacked_or_stacked[i]).all():
-                        cols_to_clean.append(i)
-                    elif len(list(set([j for j in wrangled_df_unstacked_or_stacked[i]]))) == 2 and (('_X' in list(set([j for j in wrangled_df_unstacked_or_stacked[i]]))[0]) or ('_X' in list(set([j for j in wrangled_df_unstacked_or_stacked[i]]))[1])):
-                        cols_to_clean.append(i)
-                    else:
-                        cols_for_multiindex.append(i)
+            # The variables that tell the rows apart, without those whose values are all the same, and those of the
+            # columns. The EPW, which the columns of its parts repeat, is only there if two names have the same parts
+            gathered = vars_to_gather if reshaping == 'unstack' else []
+            repeated = ['EPW'] if self.split_epw_names else []
+            variables = [*self.indexcols, *repeated]
+            in_index = compared_rows.index_variables(rows, variables, gathered, vars_to_keep, repeated)
+            cols_for_multiindex = [i for i in dict.fromkeys([*variables, *gathered]) if i in in_index or i in gathered]
 
             checkpoint += 1
 
-
-
-            wrangled_df_unstacked_or_stacked = wrangled_df_unstacked_or_stacked.drop(cols_to_clean, axis=1)
+            wrangled_df_unstacked_or_stacked = rows.drop(columns=[
+                i for i in rows.columns if i in {'Source', 'EPW', 'EPW_Scenario-Year', *variables}
+                and i not in cols_for_multiindex])
 
             # In the order of the columns, so that the comparison columns are always in the same order
             cols_for_values = [i for i in wrangled_df_unstacked_or_stacked.columns if i not in set(cols_for_multiindex)]
@@ -1391,10 +1542,11 @@ class Table:
                     print('If some variable is not relevant for the comparison, leave it out with vars_to_keep, '
                           'the list of the variables to keep.')
 
+            add_vars_to_remove = []
             if len(vars_to_keep) > 0:
-                add_vars_to_remove = list(set(cols_for_multiindex) - set(vars_to_gather) - set(vars_to_keep))
+                add_vars_to_remove = [i for i in cols_for_multiindex
+                                      if i not in vars_to_gather and i not in vars_to_keep]
                 for i in add_vars_to_remove:
-                    cols_to_clean.append(i)
                     cols_for_multiindex.remove(i)
                 wrangled_df_unstacked_or_stacked = wrangled_df_unstacked_or_stacked.drop(add_vars_to_remove, axis=1)
 
@@ -1406,7 +1558,18 @@ class Table:
                 wrangled_df_unstacked = wrangled_df_unstacked_or_stacked.copy()
                 del wrangled_df_unstacked_or_stacked
 
-                wrangled_df_unstacked = wrangled_df_unstacked.unstack(vars_to_gather)
+                try:
+                    wrangled_df_unstacked = wrangled_df_unstacked.unstack(vars_to_gather)
+                except ValueError as error:
+                    if not rows.duplicated(cols_for_multiindex).any():
+                        raise
+                    example, changing = compared_rows.several_rows(rows, cols_for_multiindex, variables)
+                    raise ValueError(
+                        f"reshaping='unstack' needs one row for each combination of the values of "
+                        f'{cols_for_multiindex}, and the table has several with {example}, '
+                        + (f"which have other values of {changing}. Keep those variables in the rows (vars_to_keep), "
+                           f"gather them (vars_to_gather), or add their rows up with reshaping='pivot'."
+                           if changing else _SAME_ROWS)) from error
                 if isinstance(wrangled_df_unstacked, pd.Series):
                     # No other variable changes: one row, with the values of each category
                     wrangled_df_unstacked = wrangled_df_unstacked.to_frame().T
@@ -1435,6 +1598,21 @@ class Table:
                 others_to_baseline = any(['others compared to baseline' in o for o in comparison_mode])
                 baseline_to_others = any(['baseline compared to others' in o for o in comparison_mode])
 
+                # The rows that are not of the same hours, or of the same simulation, as those of the baseline are not
+                # compared: those of a shorter run period are not a saving
+                index = wrangled_df_unstacked.index if len(cols_for_multiindex) > len(vars_to_gather) else None
+                val_cols = [i for i in dict.fromkeys(self.val_cols) if i in cols_for_values]
+                left_out = [i for i in add_vars_to_remove if i not in compared_rows.DATES]
+                hours = self._hours_of(rows, vars_to_gather)
+                unlike = compared_rows.unlike_cells(
+                    rows, hours, val_cols if left_out or hours.nunique() > 1 else [], index, left_out,
+                    _joined(rows, vars_to_gather), baseline=baseline if len(comparison_cols) > 0 else None)
+                with_values = dict.fromkeys(var_to_gather_values, False)
+                for (_, category), column in columns.items():
+                    with_values[category] = with_values[category] | column.notna().to_numpy()
+                self._tell_comparisons(unlike, with_values, index, vars_to_gather,
+                                       baseline if len(comparison_cols) > 0 else None, variables)
+
                 # in this case the months are located in rows, so no need to add months to columns
                 for i in cols_for_values:
                     if (i, baseline) not in columns:
@@ -1444,6 +1622,8 @@ class Table:
                         if (i, j) not in columns:
                             continue
                         other = columns[(i, j)]
+                        if j in unlike.cells and i in val_cols and unlike.cells[j].any():
+                            other = other.where(~unlike.cells[j][:, 0, val_cols.index(i)])
                         if others_to_baseline:
                             if relative:
                                 columns[(i, f'1-({j}/{baseline})')] = 1 - (other / base)
@@ -1616,10 +1796,19 @@ class Table:
             [['name_on_1st_y_sec_axis', [list of column names you want to plot], ['name_on_2nd_y_sec_axis', [list of column names you want to plot], etc]
         :param colorlist_y_main_axis: A list with nested lists and strings. It should follow the same structure as data_on_y_main_axis, but replacing the column names with the colors using the matplotlib notation.
         :param colorlist_y_sec_axis: A list with nested lists and strings. It should follow the same structure as data_on_y_sec_axis, but replacing the column names with the colors using the matplotlib notation.
+        :param best_fit_deg_y_main_axis: A list with nested lists and strings. It should follow the same structure as
+            data_on_y_main_axis, but replacing the column names with the polynomial degree for the best fit lines
+            (0, or False, for no line; True is 1).
+        :param best_fit_deg_y_sec_axis: As best_fit_deg_y_main_axis, with the structure of data_on_y_sec_axis.
+        :param best_fit_deg: A list with the polynomial degree for the best fit line of each column of
+            data_on_y_axis_baseline_plot.
         :param rows_renaming_dict: A dictionary. Should follow the pattern {'old row name 1': 'new row name 1', 'old row name 2': 'new row name 2'}
         :param cols_renaming_dict: A dictionary. Should follow the pattern {'old col name 1': 'new col name 1', 'old col name 2': 'new col name 2'}
         """
         import copy
+        import warnings
+
+        import pandas as pd
 
         if vars_to_gather_cols is None:
             vars_to_gather_cols = []
@@ -1764,12 +1953,16 @@ class Table:
         # if baseline is not None and len(data_on_y_axis_baseline_plot) > 0:
         df_for_graph['col_to_unstack'] = _joined(df_for_graph, ['col_to_gather_in_cols', 'col_to_gather_in_rows'])
 
+        # Before the texts of the dates, which tell where the rows were, are changed
+        hours = self._hours_of(df_for_graph, vars_to_gather_cols) if len(data_on_y_axis_baseline_plot) > 0 else None
+
         if self.frequency != 'runperiod':
             # The dates instead of their texts, which put February before January
             dates = _row_dates(df_for_graph, self.frequency)
             if dates is not None:
                 df_for_graph['Date/time'] = dates
 
+        rows_of_table = df_for_graph
         columns_to_drop = [
             # 'Date/Time',
             'Model',
@@ -1836,11 +2029,43 @@ class Table:
                     [u, [d for d in self.data_on_y_sec_axis if u in d]]
                 )
 
-        df_for_graph = df_for_graph.unstack('col_to_unstack')
+        dates = [i for i in compared_rows.DATES if len(multi_index) > 1 and i in rows_of_table.columns]
+        try:
+            df_for_graph = df_for_graph.unstack('col_to_unstack')
+        except ValueError as error:
+            if not rows_of_table.duplicated(multi_index).any():
+                raise
+            example, changing = compared_rows.several_rows(
+                rows_of_table, list(dict.fromkeys([*vars_to_gather_cols, *vars_to_gather_rows, *dates])),
+                table_stages.NAME_COLUMNS + table_stages.EPW_COLUMNS)
+            raise ValueError(
+                f"The figure needs one row of the table for each subplot{' and date' if multi_index[1:] else ''}, and "
+                f'there are several with {example}, '
+                + (f'which have other values of {changing}. Gather those variables in vars_to_gather_cols or '
+                   f'vars_to_gather_rows, or leave only one of their values in the attribute df of the table.'
+                   if changing else _SAME_ROWS)) from error
         if df_for_graph.ndim == 1:
             # The tables of the run period have no dates, so unstack gives a Series: one row with a column for each
             # output and simulation, with the types of the outputs
             df_for_graph = df_for_graph.to_frame().T.infer_objects()
+
+        if hours is not None and hours.nunique() > 1:
+            # The points of a shorter simulation are not a saving
+            names = list(dict.fromkeys([*vars_to_gather_rows, *dates]))
+            message = compared_rows.unlike_cells(
+                rows_of_table, hours, list(values.columns),
+                pd.MultiIndex.from_frame(rows_of_table[names].drop_duplicates()), [],
+                rows_of_table['col_to_gather_in_cols'], baseline=baseline).message(compared=False, of='the figure')
+            if message:
+                warnings.warn(message, UserWarning, stacklevel=find_stack_level())
+
+        # A combination that was not simulated has no values, and so an empty subplot
+        simulated = set(df_for_graph.columns.get_level_values(1))
+        lacking = [subplot for subplot in (f'{col}[{row}' for col in cols_list_to_filter if col in all_cols
+                                           for row in rows) if subplot not in simulated]
+        if lacking:
+            df_for_graph = df_for_graph.reindex(columns=df_for_graph.columns.append(
+                pd.MultiIndex.from_product([df_for_graph.columns.get_level_values(0).unique(), lacking])))
 
         df_for_graph.columns = df_for_graph.columns.map('['.join)
 
@@ -1990,11 +2215,11 @@ class Table:
             ratio_height_to_width: float = 1,
             dpi: int = 500,
             confirm_graph: bool = True,
-            show: bool = True,
             set_facecolor: any = (0, 0, 0, 0.10),
             best_fit_background_linewidth: float = 1,
             best_fit_linewidth: float = 0.5,
             best_fit_linestyle: any = (0, (5, 10)),
+            show: bool = True,
     ):
         """Used to plot a scatter plot. The rows without a value on one of the axes are not drawn, nor used for the
         best fit lines.
@@ -2066,7 +2291,8 @@ class Table:
         :type supxlabel: str
         :param figname: A string. The name of the saved figure without extension.
         :type figname: str
-        :param figsize: A float. It is the figure size.
+        :param figsize: A float. The width of each subplot, in inches. With the default, 1, the texts do not fit in most
+            figures: the notebooks of accim use 3 to 6.
         :type figsize: float
         :param ratio_height_to_width: A float. By default, is 1 (squared). If 0.5 is entered, the figure will be half higher than wide.
         :type ratio_height_to_width: float
@@ -2351,16 +2577,17 @@ class Table:
             markersize: int = 1,
             dpi: int = 500,
             confirm_graph: bool = True,
-            show: bool = True,
             set_facecolor: any = (0, 0, 0, 0.10),
             best_fit_background_linewidth: float = 1,
             best_fit_linewidth: float = 0.5,
             best_fit_linestyle: any = (0, (5, 10)),
+            show: bool = True,
     ):
         """
         Used to plot a scatter plot with baseline. The dashed lines are those of the values that are the same as the
         baseline, two and four times as high, a half and a quarter. The rows without a value in the baseline or in the
-        other category are not drawn, nor used for the best fit lines.
+        other category are not drawn, nor used for the best fit lines. A warning says which points compare simulations
+        with other hours, such as those of a shorter run period.
 
         :param vars_to_gather_cols: A list of strings.
             The list should be the variables you want to show in subplot columns.
@@ -2415,7 +2642,8 @@ class Table:
         :type supylabel: str
         :param figname: A string. The name of the saved figure without extension.
         :type figname: str
-        :param figsize: A float. It is the figure size.
+        :param figsize: A float. The width of each subplot, in inches. With the default, 1, the texts do not fit in most
+            figures: the notebooks of accim use 3 to 6.
         :type figsize: float
         :param markersize: An integer. The size of the markers.
         :type markersize: int
@@ -2426,6 +2654,8 @@ class Table:
         :param show: True to show the figure (``matplotlib.pyplot.show``); False to leave that to the caller, who
             gets the figure back. The figure is saved in ``<figname>.png`` unless ``figname`` is None.
         :type show: bool
+        :param set_facecolor: Usage is similar to matplotlib.axes.Axes.set_facecolor
+        :type set_facecolor: any
         :param best_fit_linestyle: Anything in matplotlib linestyle notation.
             Use to change the style of the best fit lines.
         :type best_fit_linestyle: any
@@ -2564,8 +2794,8 @@ class Table:
             ratio_height_to_width: float = 1,
             dpi: int = 500,
             confirm_graph: bool = True,
+            set_facecolor: any = (0, 0, 0, 0.10),
             show: bool = True,
-            set_facecolor: any = (0, 0, 0, 0.10)
     ):
         """
         Used to plot a timeplot. Each row is drawn at its date in a year of its own: the hours and the timesteps
@@ -2628,7 +2858,8 @@ class Table:
         :type sharex: bool
         :param figname: A string. The name of the saved figure without extension.
         :type figname: str
-        :param figsize: A float. It is the figure size.
+        :param figsize: A float. The width of each subplot, in inches. With the default, 1, the texts do not fit in most
+            figures: the notebooks of accim use 3 to 6.
         :type figsize: float
         :param ratio_height_to_width: A float. By default, is 1 (squared). If 0.5 is entered, the figure will be half higher than wide.
         :type ratio_height_to_width: float

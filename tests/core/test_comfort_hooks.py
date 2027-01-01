@@ -1734,8 +1734,8 @@ def test_the_set_setpoints_by_bisection_in_energyplus(tmp_path, monkeypatch):
         warnings.simplefilter('ignore')
         [result] = run_ep(only_accim_idfs=False, confirm=True, processes=1, backend='api', hooks=[hook])
     # set_tmp runs in the callbacks: run_simulation calls hook.prepare() in the process of the simulation before it loads
-    # the library of the API of EnergyPlus (otherwise, its first call stopped the process with an access violation in
-    # Python 3.14, see the DEVLOG)
+    # the library of the API of EnergyPlus (until 2026-12-31, its first call after it stopped the process with an access
+    # violation if Python was not 3.12, see load_energyplus_api)
     assert result.success, result.error
     results = pd.read_csv(model.parent / 'athb[Seville.csv')
     assert len(results) == 2 * 24 * STEPS

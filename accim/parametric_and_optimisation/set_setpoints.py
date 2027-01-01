@@ -42,6 +42,8 @@ import inspect
 import warnings
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from accim._stack_level import find_stack_level
+
 __all__ = [
     'SET_PARAMETERS_TYPES',
     'apply_setpoints',
@@ -377,7 +379,8 @@ def check_parameters(buildings: Sequence, parameters: Mapping[str, Any]) -> None
                           f'must be lower than the '
                           f'cooling one in each simulation. sampling_full_set() leaves the other combinations out; '
                           f'with the other samplings, run_parametric_simulation() stops before simulating a plan that '
-                          f'has them, and an optimisation fails when it evaluates one.', UserWarning, stacklevel=3)
+                          f'has them, and an optimisation fails when it evaluates one.', UserWarning,
+                          stacklevel=find_stack_level())
 
 
 def check_plan(df, buildings: Sequence) -> None:

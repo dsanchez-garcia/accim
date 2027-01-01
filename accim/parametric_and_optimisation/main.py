@@ -16,13 +16,17 @@ corresponding simulation methods.
 
 Examples
 --------
-sim = ParametricSimulation(buildings=[idf], epws=['Seville.epw'])
-sim.run_parametric_simulation(parameters_values_df=my_samples)
+sim = ParametricSimulation(buildings=[idf], epws=['Seville.epw'], parameters_type='accim custom model')
+sim.set_output_readers(df_output_meter=meters)      # a table with the columns key_name and frequency
+sim.set_parameters(accis_params_dict={'custom_slope': (0.2, 0.4)}, use_default_values=True)
+sim.set_problem()
+sim.sampling_lhs(num_samples=10)
+results = sim.run_parametric_simulation(out_dir='results')
 """
 
 import os
+import ntpath
 import re
-import json
 import hashlib
 import importlib
 import glob as pyglob
@@ -48,12 +52,18 @@ from accim.utils.outputs import _outputs_without_schedule
 from accim.parametric_and_optimisation.utils import (
     expand_to_hourly_dataframe,
     identify_hourly_columns,
+    names_of_the_values,
+    only_loaded_results,
     _DEFAULT_HOURLY_START_DATE,
     _auto_year_start_date,
 )
 from accim._deprecation import accepts_legacy_kwargs, warn_deprecated
+from accim._interruption import SimulationPool, as_completed
+from accim._stack_level import find_stack_level
 import accim.sim.accis as accis
 import accim.sim.apmv as apmv
+from accim.sim.design_days import warn_mild_design_days
+from accim.sim.ems.own_names import check_own_ems_names
 from accim.sim.standards import registered_comfort_standards
 import accim.parametric_and_optimisation.funcs_for_besos.param_accis as bf_accim
 import accim.parametric_and_optimisation.funcs_for_besos.param_apmv as bf_apmv
@@ -67,9 +77,10 @@ from accim.parametric_and_optimisation.patches import (GlobalAllCapsDict, _error
                                                        _without_setpoint_hooks)
 from accim.parametric_and_optimisation.mn_filter import MNFilter, MNFilterMapping
 from accim.parametric_and_optimisation.file_cleanup import (
-    created_since, normalize_sim_file_cleanup_options, paths_in, prune_simulation_output_files, remove_paths,
-    sim_file_policy_will_remove_extension)
+    created_since, epw_label, find_moved_simulations, normalize_sim_file_cleanup_options, paths_beside, paths_in,
+    prune_simulation_output_files, remove_paths, sim_file_policy_will_remove_extension)
 from accim.parametric_and_optimisation._pareto import non_dominated_mask
+from accim.parametric_and_optimisation.results_files import check_checkpoint, read_hourly_table, read_results
 import accim.parametric_and_optimisation.params_dicts as params_dicts
 import accim.parametric_and_optimisation.set_setpoints as set_setpoints
 import accim.parametric_and_optimisation.sampling_plans as sampling_plans
@@ -87,21 +98,27 @@ from accim.parametric_and_optimisation.summary import SummaryMixin
 from accim.parametric_and_optimisation.preflight import preflight_report, PreflightMixin
 from accim.parametric_and_optimisation.sampling import _full_factorial_plan, SamplingMixin
 from accim.parametric_and_optimisation.worker import (
-    _serialize_output_func, _resolve_output_func, _readers_with_model_state, _problem_for_evaluator,
-    _restores_warning_filters, _run_single_evaluation_worker,
+    _check_parameters_can_be_sent, _check_readers_can_be_sent, _options_of_output, _serialize_output_func,
+    _resolve_output_func, _readers_with_model_state, _problem_for_evaluator, _set_up_add_outputs,
+    _tell_what_is_of_the_session, _restores_warning_filters, _run_single_evaluation_worker,
 )
 from accim.parametric_and_optimisation.idf_outputs import (
-    get_rdd_file_as_df, parse_mtd_file, get_mdd_file_as_df, IdfOutputsMixin,
+    get_rdd_file_as_df, parse_mtd_file, get_mdd_file_as_df, _readers_of_eso, IdfOutputsMixin,
 )
 from accim.parametric_and_optimisation.checkpoints import (
-    _READER_SIGNATURE_FIELDS, _reader_signature, _problem_signature, CheckpointsMixin,
+    _READER_SIGNATURE_FIELDS, _reader_signature, _reads_signature, _problem_signature, _signature_digest,
+    CheckpointsMixin,
 )
 from accim.parametric_and_optimisation.optimisation import (
     _OPTIMISATION_ALGORITHMS, _REQUIRED_ALGORITHM_OPTIONS, _GENERATION_SIZE_OPTIONS, _NUMERIC_ONLY_ALGORITHMS,
-    _MUTATION_ALGORITHMS, _check_optimisation_algorithm, OptimisationMixin,
+    _MUTATION_ALGORITHMS, _check_optimisation_algorithm, MockProblem, OptimisationMixin,
 )
 allowed_output_freqs = Literal['timestep', 'hourly', 'daily', 'monthly', 'runperiod']
 
+#: The columns that accim adds to the results of the parametric runs, whose names an output cannot have
+_COLUMNS_OF_PARAMETRIC_RUNS = ('epw', 'idf', 'output_dir', 'simulation_error')
+#: Those that accim and besos add to the results of the optimisations, besides them
+_COLUMNS_OF_OPTIMISATIONS = ('pareto-optimal', 'simulation_directory', 'simulation_output_csv_path', 'violation')
 # Default coefficients of the custom comfort model (comfort_standard 99), those of ASHRAE 55 with 80 % acceptability:
 # the baseline of 'accim custom model' takes those that the parameters do not set, and AccimPredefModelsParamSim all.
 # The keys are the names of the parameters (and of the arguments of accim.sim.accis.modify_accis).
@@ -112,6 +129,29 @@ _CUSTOM_MODEL_DEFAULTS = {'custom_slope': 0.31, 'custom_intercept': 17.8, 'custo
 # The parameters of the custom model that set the cooling and heating coefficients at once
 _CUSTOM_MODEL_COMBINED_PARAMETERS = {name: params_dicts.COMBINED_PARAMETERS[name]
                                      for name in ('custom_offset', 'custom_upper_limit', 'custom_lower_limit')}
+
+
+def _zones_without_coefficients(not_set: dict) -> str:
+    """What ``set_parameters`` says of the zones without some coefficients of the custom model, if they are not all the
+    zones of the study, or do not lack the same ones: '' otherwise.
+
+    :param not_set: The coefficients that the zones of each model do not have, ``{model: {zone: [names]}}`` (the zone
+        '' is all those of a model of accim 0.x).
+    """
+    if len({tuple(names) for zones in not_set.values() for names in zones.values()}) < 2:
+        return ''
+    every = {name for zones in not_set.values() for names in zones.values() for name in names}
+    said = []
+    for model, zones in not_set.items():
+        with_the_same = {}
+        for zone, names in zones.items():
+            if names:
+                with_the_same.setdefault(tuple(names), []).append(zone)
+        said += [('all the zones' if own == [''] else f'the zones {own}') + f' of {model}'
+                 + ('' if set(missing) == every else f" (only {', '.join(missing)})")
+                 for missing, own in with_the_same.items()]
+    return f". Only in {'; '.join(said)}: the other coefficients of the zones stay"
+
 
 #: The names of the arguments of the classes in accim 0.x -> their names since accim 1.0.0 (those of accim.sim). The
 #: old names keep working, with a DeprecationWarning.
@@ -230,7 +270,8 @@ class SimulationComparisonSession(ComparisonSessionMixin):
         compare_attrs : bool
             Whether to compare dataframe/object attrs in reports.
         ignore_attr_keys : Optional[list[str]]
-            Attr keys excluded when `compare_attrs` is enabled (by default, `'idf_backup_path'` and `'sampling'`).
+            Attr keys excluded when `compare_attrs` is enabled (by default, `'idf_backup_path'`, `'sampling'`,
+            `'constraints_names'` and `'constraint_bounds'`).
         inputs_mismatch_strategy : Literal['strict', 'auto', 'nearest', 'row_order']
             Strategy used when input rows are not aligned.
         reference_columns : Optional[list[str]]
@@ -353,11 +394,14 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
     ):
         """Initialize the simulation base instance.
         
-        :param buildings: the besos.IDF_class returned from method get_building(idfpath). The Schedule:File objects
-            whose files have relative paths (:func:`accim.sim.schedule_files.relative_schedule_files`) get the absolute
-            paths of those files, in the current folder or in that of the model, where EnergyPlus looks for them, since
-            the simulations run copies of the models in other folders (since accim 1.2.0; before, EnergyPlus stopped
-            with the severe error ``Schedule:File="...", File Name: "..." not found``).
+        :param buildings: the besos.IDF_class returned from method get_building(idfpath). The objects that read files
+            with relative paths, such as those of a Schedule:File or of a Table:Lookup, get the absolute paths of those
+            files, in the current folder or in that of the model, where EnergyPlus looks for them, since the simulations
+            run copies of the models in other folders (:func:`accim.sim.schedule_files.absolute_schedule_files`; since
+            accim 1.2.0; before, EnergyPlus stopped with an error such as ``Schedule:File="...", File Name: "..." not
+            found``). Those of the current folder keep their relative paths if EnergyPlus may not open the absolute
+            ones (with an accent or a comma): the simulations have to run from the same current folder. A warning names
+            the files that are not there, with their objects.
         :param epws: a list of .epw filenames
         :param parameters_type: to specify the type of parameters that should be used: 'accim predefined model',
             'accim custom model', 'apmv setpoints', 'epmv setpoints' or, since accim 1.2.0, 'set setpoints' (the
@@ -461,12 +505,16 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
 
         self.building = buildings[0] if isinstance(buildings, list) and len(buildings) > 0 else buildings
         self.buildings = buildings if isinstance(buildings, list) else ([buildings] if buildings is not None else [])
-        # The simulations run copies of the models in other folders, where EnergyPlus would not find the files of the
-        # relative paths of their Schedule:File objects
-        from accim.sim.schedule_files import absolute_schedule_files
+        # The simulations run copies of the models in other folders, where EnergyPlus would not find the files of their
+        # relative paths
+        from accim.sim.schedule_files import absolute_schedule_files, missing_files_message
         for b in self.buildings:
             if hasattr(b, 'idfobjects'):
-                absolute_schedule_files(b)
+                missing_files = missing_files_message(b)
+                if missing_files:
+                    warnings.warn(f'{missing_files} The simulations fail if EnergyPlus does not find them.',
+                                  UserWarning, stacklevel=find_stack_level())
+                absolute_schedule_files(b, run_folder=os.getcwd())
         self.epws = epws if isinstance(epws, list) else ([epws] if epws is not None else [])
         # Copy to avoid sharing (and mutating) the default list across instances.
         self.output_frequencies = list(output_frequencies) if isinstance(output_frequencies, (list, tuple)) else output_frequencies
@@ -544,14 +592,14 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             if keep_existing_outputs is False:
                 warnings.warn(
                     'During class initialization, existing output objects are preserved by design. '
-                    'Use clear_outputs(...) later if you want to remove them explicitly.'
+                    'Use clear_outputs(...) later if you want to remove them explicitly.', stacklevel=find_stack_level()
                 )
             if not bypass_add_accis:
-                for b in (buildings if isinstance(buildings, list) else [buildings]):
+                def add_accis_and_defaults(model):
                     # (add_accis_to_idf keeps the arguments of a model that already has the ACCIS)
-                    had_accis = bf_accim.has_accis(b)
+                    had_accis = bf_accim.has_accis(model)
                     accis.add_accis_to_idf(
-                        b,
+                        model,
                         script_type=script_type,
                         supply_air_temp_input_method=supply_air_temp_input_method,
                         output_type=output_type,
@@ -577,7 +625,16 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                     )
                     if not had_accis:
                         # The arguments that the parameters do not vary have the defaults of AddAccis (2026-12-29)
-                        bf_accim.set_default_arguments(b)
+                        bf_accim.set_default_arguments(model)
+
+                models = buildings if isinstance(buildings, list) else [buildings]
+                without_accis = [b for b in models if not bf_accim.has_accis(b)]
+                for b in models:
+                    # Before the model changes: its own EMS objects with the names of those of accim, also of those of
+                    # the defaults (the automatic opening of the windows), which add_accis_to_idf does not write
+                    check_own_ems_names(b, add_accis_and_defaults)
+                    add_accis_and_defaults(b)
+                bf_accim.warn_of_openings(without_accis)
             if is_hook_setpoints:
                 # The models with the ACCIS get the setpoints (those that already have them are left as they are)
                 set_setpoints.apply_setpoints(self.buildings, parameters_type, setpoints_arguments,
@@ -760,7 +817,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 'characters), e.g. closer to the drive root. Note that Path.resolve() expands '
                 f'junctions/symlinks to their (possibly longer) real path. out_dir: {abs_out_dir}',
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_stack_level(),
             )
 
     @staticmethod
@@ -805,6 +862,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 f"during {context}. Methods that read hourly CSV outputs (for example "
                 "get_hourly_df/get_monthly_df) may fail unless '.csv' is retained.",
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
 
     @staticmethod
@@ -928,6 +986,42 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             self.idf_backup_path = self.idf_backup_path[0]
         return self.idf_backup_path
 
+    def _find_moved_results(self, results_path: str, backups: Union[str, list, None], table: pd.DataFrame) -> None:
+        """Write where the simulations of some loaded results and the backups of their IDFs are now, beside the file of
+        the results if their folder was moved or comes from another computer (``file_cleanup.paths_beside``).
+
+        Parameters
+        ----------
+        results_path : str
+            The file of the results.
+        backups : str or list or None
+            The backups of the IDFs, as the results say them: those of the session, if there are some.
+        table : pd.DataFrame
+            The results.
+
+        Returns
+        -------
+        None
+
+        Usage
+        -----
+        Internal helper of ``load_outputs_parametric`` and ``load_outputs_optimisation``.
+
+        Examples
+        --------
+        self._find_moved_results(pickle_path, table.attrs.get('idf_backup_path'), table)
+        """
+        folder = os.path.dirname(os.path.abspath(results_path))
+        if backups:
+            found = paths_beside([backups] if isinstance(backups, str) else backups, folder)
+            self.idf_backup_path = found[0] if isinstance(backups, str) else found
+            table.attrs['idf_backup_path'] = self.idf_backup_path
+            print(f'  [info] idf_backup_path restored: {self.idf_backup_path}')
+        moved = find_moved_simulations(table, folder)
+        if moved:
+            print(f'  [info] The folders of {moved} simulations are not where the results say, but in {folder}: the '
+                  'loaded results have their new paths.')
+
     def _get_idf_identifier(self, building: Any, index: int = None) -> str:
         """Build a stable identifier for an IDF object.
 
@@ -961,6 +1055,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         """Resolve an IDF scope into ``(index, building)`` pairs.
         
         Accepted values:
+
         - 'all' (default): every IDF in ``self.buildings``.
         - 'first': only the first IDF.
         - int: zero-based IDF index.
@@ -1119,12 +1214,16 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         by_idf = self._get_buildings_by_idf()
         """
         buildings_by_idf = {}
+        same_name = {}
         for (idx, building) in enumerate(self.buildings):
             idf_name = self._get_idf_identifier(building=building, index=idx)
-            if idf_name in buildings_by_idf:
+            # Without the case of the letters: the files of a study with the names of both would be the same on Windows
+            other = same_name.setdefault(str(idf_name).casefold(), idf_name)
+            if idf_name in buildings_by_idf or other != idf_name:
                 raise ValueError(
-                    f'Duplicate IDF identifier detected: {idf_name}. '
-                    f'Please provide buildings with unique file names.'
+                    f'Duplicate IDF identifier detected: {idf_name}'
+                    + (f' and {other}, which only differ in the case of their letters' if other != idf_name else '')
+                    + '. Please provide buildings with unique file names.'
                 )
             buildings_by_idf[idf_name] = building
         return buildings_by_idf
@@ -1153,7 +1252,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         if hasattr(self, 'problem') and hasattr(self.problem, 'names'):
             return list(self.problem.names('inputs'))
         if hasattr(self, 'parameters_list'):
-            return [parameter.name for parameter in self.parameters_list]
+            return names_of_the_values(self.parameters_list)
         return []
 
     def _get_additional_problem_parameters(self) -> list:
@@ -1179,9 +1278,10 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         additional = self._get_additional_problem_parameters()
         """
         problem = getattr(self, 'problem', None)
-        parameters = getattr(problem, 'inputs', None)
+        parameters = getattr(problem, 'parameters', None)
         if not parameters:
             parameters = getattr(self, 'parameters_list', None) or []
+        params_dicts.check_additional_parameters(parameters)
         accim_names = {str(name).lower() for name in params_dicts.all_params}
         additional = []
         for parameter in parameters:
@@ -1269,6 +1369,12 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             raise TypeError('Argument df must be a pandas DataFrame.')
 
         prepared_df = df.copy()
+        for column in ('epw', 'idf') if len(self.buildings) > 1 else ('epw',):
+            if column in prepared_df.columns and prepared_df[column].isna().any():
+                empty = prepared_df.index[prepared_df[column].isna()].tolist()
+                raise ValueError(f"The column '{column}' of df is empty in {len(empty)} of its rows (the first ones, "
+                                 f'{empty[:5]}): give the {column.upper()} of every row, or leave the column out to '
+                                 f'simulate each row with every {column.upper()} of the study.')
         buildings_by_idf = self._get_buildings_by_idf()
         input_names = self._get_problem_input_names()
         allowed_external_columns = self._get_external_input_names()
@@ -1319,6 +1425,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             warnings.warn(
                 f'The following columns in df are not used by the evaluator and will be ignored: {extra_columns}',
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
 
         grouped = {}
@@ -1378,10 +1485,12 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             models, give the parameters comfort_standard, category and comfort_mode that must agree: a ValueError
             says it if the comfort standards of the study have not the category or the comfort mode of the model
             (1 and 2).
-        :param additional_params: any other additional parameter, as it would be added in besos
+        :param additional_params: any other additional parameter, as it would be added in besos. Its name cannot be
+            that of a parameter of accim, whose values the simulations write in its place (a ValueError since
+            2026-12-31; before, a parametric run did not apply it, without a message)
         :param use_default_values: only used in accim custom models: True to give the coefficients of the custom
             model that are not parameters and are not set yet (their value is 0) the default values (those of
-            ASHRAE 55 with 80 % acceptability), False to ask whether to use them or to enter other values. The models
+            ASHRAE 55 with 80 % acceptability), False to ask whether to use them or to enter other values. The zones
             that had the custom model before the first call keep their coefficients. (Its name was use_dflt_values
             before accim 1.0.0.)
         
@@ -1396,42 +1505,27 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         if accis_params_dict is None:
             accis_params_dict = {}
         # The names of the parameters (those of accim 0.x keep working, with a DeprecationWarning)
-        accis_params_dict = {params_dicts.resolve_parameter_name(k, stacklevel=4): v
-                             for k, v in accis_params_dict.items()}
-        accis_descriptors_has_options = False
-        add_descriptors_has_options = False
-        descriptors_has_options = False
-        if len(accis_params_dict) > 0 and all([type(v) == list for v in accis_params_dict.values()]):
-            accis_descriptors_has_options = True
-        if additional_params is not None:
-            if all([type(additional_params[i].value_descriptor) == CategoryParameter for i in range(len(additional_params))]):
-                add_descriptors_has_options = True
-        if accis_descriptors_has_options:
-            if additional_params is not None:
-                if add_descriptors_has_options:
-                    descriptors_has_options = True
-            else:
-                descriptors_has_options = True
-        if descriptors_has_options is True:
+        accis_params_dict = {params_dicts.resolve_parameter_name(k): v for k, v in accis_params_dict.items()}
+        params_dicts.check_additional_parameters(additional_params or [])
+        # All of them have options, or all of them ranges: those of accim (lists or tuples) and the additional ones,
+        # which can be the only ones of the study
+        types_of_accim = [type(value) for value in accis_params_dict.values()]
+        types_of_additional = [type(descriptor) for parameter in additional_params or []
+                               for descriptor in parameter.value_descriptors]
+        any_parameter = len(types_of_accim) + len(types_of_additional) > 0
+
+        def _all_are(of_accim, of_besos):
+            return any_parameter and all(kind == of_accim for kind in types_of_accim) \
+                and all(kind == of_besos for kind in types_of_additional)
+
+        descriptors_has_options = _all_are(list, CategoryParameter)
+        descriptors_has_range = _all_are(tuple, RangeParameter)
+        if descriptors_has_options:
             accis_params_dict = {k: bf_accim.option_numbers(k, v) for (k, v) in accis_params_dict.items()}
-        accis_descriptors_has_range = False
-        add_descriptors_has_range = False
-        descriptors_has_range = False
-        if len(accis_params_dict) > 0 and all([type(v) == tuple for v in accis_params_dict.values()]):
-            accis_descriptors_has_range = True
-        if additional_params is not None:
-            if all([type(additional_params[i].value_descriptor) == RangeParameter for i in range(len(additional_params))]):
-                add_descriptors_has_range = True
-        if accis_descriptors_has_range:
-            if additional_params is not None:
-                if add_descriptors_has_range:
-                    descriptors_has_range = True
-            else:
-                descriptors_has_range = True
-        if descriptors_has_options is False and descriptors_has_range is False and additional_params is None and len(accis_params_dict) == 0:
-            parameters_list = []
-        elif descriptors_has_options is False and descriptors_has_range is False:
-            raise TypeError('All Descriptors are not CategoryParameters or RangeParameters.')
+        if any_parameter and not descriptors_has_options and not descriptors_has_range:
+            raise TypeError('All Descriptors are not CategoryParameters or RangeParameters: give options to every '
+                            'parameter (lists, and CategoryParameter in additional_params) or a range to every one '
+                            '(tuples, and RangeParameter).')
         parameters = [k for k in accis_params_dict.keys()]
         available_parameters = self.get_available_parameters()
         not_allowed_parameters = []
@@ -1456,6 +1550,14 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             from accim.sim.ems.thermal_comfort_zones import check_parameters as check_options_of_fanger_zones
             check_options_of_fanger_zones(
                 getattr(self, 'buildings', None) or [getattr(self, 'building', None)], accis_params_dict)
+        if self.parameters_type in ('accim predefined model', 'accim custom model'):
+            from accim.sim.ems.thermal_comfort_zones import warn_unused_parameters
+            warn_unused_parameters(
+                getattr(self, 'buildings', None) or [getattr(self, 'building', None)], accis_params_dict)
+            # The running mean of CEN 15251 of EnergyPlus 9.5 and before is not that of the comfort standards
+            from accim.sim.ems.running_mean import warn_running_mean_of_study
+            warn_running_mean_of_study(
+                getattr(self, 'buildings', None) or [getattr(self, 'building', None)], accis_params_dict)
         # Natural ventilation with a ventilation control of mixed mode, with which EnergyPlus stops
         from accim.sim.ems.mixed_mode_control import check_parameters as check_mixed_mode_parameters
         models = getattr(self, 'buildings', None) or [getattr(self, 'building', None)]
@@ -1472,33 +1574,31 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             # Every loaded IDF gets the baseline of the custom model: each IDF is simulated from
             # its own copy, so a value set only in the first one would not reach the others.
             custom_model_buildings = [b for b in (self.buildings or [self.building]) if b is not None]
-            if getattr(self, '_own_custom_models', None) is None:
-                # The models that have the custom model before the study gives it to them keep the coefficients that the
-                # user chose (until 2026-12-29, the defaults replaced those that the study does not vary)
-                self._own_custom_models = [b for b in custom_model_buildings if bf_accim.has_custom_model(b)]
+            if getattr(self, '_own_custom_zones', None) is None:
+                # The zones that have the custom model before the study gives it to them keep the coefficients that the
+                # user chose (until 2026-12-29, the defaults replaced those that the study does not vary, and until
+                # 2027-01-01, also if another zone of the model did not have it)
+                self._own_custom_zones = [(b, bf_accim.custom_model_zones(b)) for b in custom_model_buildings]
             for building in custom_model_buildings:
-                bf_accim.modify_ComfStand(building, 99)
-                bf_accim.modify_ComfMod(building, 3)
-                bf_accim.modify_CAT(building, 80)
-                if any(building is own for own in self._own_custom_models):
-                    continue
-                bf_accim.modify_CustAST_m(building, 0)
-                bf_accim.modify_CustAST_n(building, 0)
-                bf_accim.modify_CustAST_ASToffset(building, 0)
-                bf_accim.modify_CustAST_ASTaul(building, 0)
-                bf_accim.modify_CustAST_ASTall(building, 0)
+                bf_accim.give_custom_model(building, next(
+                    (zones for own, zones in self._own_custom_zones if own is building), ()))
             # The coefficients of the custom model that are not parameters (the parameters that set the cooling and
-            # heating coefficients at once set both) and are not set yet (their value is 0), of each model
+            # heating coefficients at once set both) and are not set yet (their value is 0), of each zone
             set_by_parameters = set(parameters)
             for combined, pair in _CUSTOM_MODEL_COMBINED_PARAMETERS.items():
                 if combined in parameters:
                     set_by_parameters.update(pair)
-            not_set = [[k for k in bf_accim.custom_model_arguments_not_set(building) if k not in set_by_parameters]
+            not_set = [{zone: [k for k in names if k not in set_by_parameters]
+                        for zone, names in bf_accim.custom_model_arguments_not_set(building).items()}
                        for building in custom_model_buildings]
-            parameters_to_be_defined = [k for k in _CUSTOM_MODEL_DEFAULTS if any(k in names for names in not_set)]
+            parameters_to_be_defined = [k for k in _CUSTOM_MODEL_DEFAULTS
+                                        if any(k in names for zones in not_set for names in zones.values())]
             if len(parameters_to_be_defined) > 0:
                 print(f'The following parameters are not included in the parameters to be set, and have not been '
-                      f'defined yet (i.e. the value is 0): {parameters_to_be_defined}')
+                      f'defined yet (i.e. the value is 0): {parameters_to_be_defined}'
+                      + _zones_without_coefficients({
+                          self._get_idf_identifier(building, n): zones
+                          for n, (building, zones) in enumerate(zip(custom_model_buildings, not_set))}))
                 dflt_values = dict(_CUSTOM_MODEL_DEFAULTS)
 
                 def _emit_defaults_applied_warning(selected_params):
@@ -1520,21 +1620,10 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                     warning_text = ', '.join(formatted_items)
                     print(f"\033[93mWARNING: Default values applied -> {warning_text}\033[0m")
 
-                custast_setters = {
-                    'custom_slope': bf_accim.modify_CustAST_m,
-                    'custom_intercept': bf_accim.modify_CustAST_n,
-                    'custom_cooling_offset': bf_accim.modify_CustAST_ACSToffset,
-                    'custom_heating_offset': bf_accim.modify_CustAST_AHSToffset,
-                    'custom_cooling_upper_limit': bf_accim.modify_CustAST_ACSTaul,
-                    'custom_cooling_lower_limit': bf_accim.modify_CustAST_ACSTall,
-                    'custom_heating_upper_limit': bf_accim.modify_CustAST_AHSTaul,
-                    'custom_heating_lower_limit': bf_accim.modify_CustAST_AHSTall,
-                }
-
                 def _apply_custast_values(values):
-                    for building, names in zip(custom_model_buildings, not_set):
-                        for p in names:
-                            custast_setters[p](building, values[p])
+                    for building, zones in zip(custom_model_buildings, not_set):
+                        bf_accim.set_custom_model_arguments(building, {
+                            zone: {p: values[p] for p in names} for zone, names in zones.items()})
 
                 if use_default_values:
                     _apply_custast_values(dflt_values)
@@ -1562,6 +1651,12 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             # simulation (since accim 1.2.0)
             set_setpoints.check_parameters([b for b in (self.buildings or [self.building]) if b is not None],
                                            accis_params_dict)
+        # The values that some simulations could not have together (the models already have the coefficients
+        # of the custom model)
+        bf_accim.warn_of_pairs(models, study)
+        bf_accim.warn_of_refused_values(models, study)
+        bf_accim.warn_of_ventilation_controls(models, study)
+        bf_accim.warn_of_openings(models, study)
         if not (descriptors_has_options or descriptors_has_range):
             parameters_list = []
         else:
@@ -1586,12 +1681,18 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         :param minimize_outputs: only used in optimisation; a list containing booleans to specify if the outputs must
             be minimized (True), maximized (False), or just show the output (None): in an optimisation, the outputs
             with None are not objectives and are reported as those of add_outputs; at least one must be an objective.
+            One value for each output of set_output_readers, in their order (since 2026-12-31, an output with a row
+            for each IDF in its tables is one).
         :param constraints: only used in optimisation;
             a list containing the Output:Meter key names to be considered as constraints
         :param constraint_bounds: only used in optimisation;
             a list containing the logical expressions for the constraints
-        :param add_outputs: BESOS outputs that should be reported but not optimized
+        :param add_outputs: BESOS outputs that should be reported but not optimized. Each one needs a name of its own: a
+            ValueError if it has that of another column of the results (since 2026-12-31), unless it is the same reading,
+            which is reported once.
         :param converters: BESOS converters for outputs and constraints
+        :raises ValueError: Also if no simulation can have the output of a constraint or of add_outputs, by its
+            frequency or its key (as in set_output_readers).
         
         Usage
         -----
@@ -1602,6 +1703,11 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         result = self.set_problem(minimize_outputs=..., constraints=..., constraint_bounds=..., ...)
         """
         outputs = self.sim_outputs
+        if minimize_outputs and isinstance(outputs, (list, tuple)) and len(minimize_outputs) != len(outputs):
+            names = [getattr(output, 'name', output) for output in outputs]
+            raise ValueError(f'minimize_outputs has {len(minimize_outputs)} values and there are {len(names)} outputs, '
+                             f'which need one each, in this order: {names}. The outputs with a row for each IDF in the '
+                             f'tables of set_output_readers are one.')
         if minimize_outputs is not None and any(flag is None for flag in minimize_outputs):
             if isinstance(self, ParametricSimulation):
                 # Nothing is optimised: every output is reported, whatever its flag
@@ -1621,16 +1727,54 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 else:
                     others = list(add_outputs) if isinstance(add_outputs, (list, tuple)) else [add_outputs]
                 add_outputs = shown + others
+        parts = self._copies_of_the_parts()
         problem = EPProblem(
             inputs=self.parameters_list,
             outputs=outputs,
             minimize_outputs=minimize_outputs,
-            constraints=constraints,
+            constraints=_readers_of_eso(constraints),
             constraint_bounds=constraint_bounds,
-            add_outputs=add_outputs,
+            add_outputs=_readers_of_eso(add_outputs),
             converters=converters,
         )
+        self._keep_the_columns_apart(problem)
         self.problem = problem
+        # What it was made from: the runs and the samplings look at whether it is still that of the session
+        self._problem_made_from = (problem, parts)
+
+    def _keep_the_columns_apart(self, problem: Any) -> None:
+        """Each output of a problem has a column of its own in the results. besos numbers the names that the parameters, the
+        outputs and the constraints share, but not those of the outputs that are only shown (``add_outputs``), whose
+        values took the place of those of the column with the same name, or stopped an optimisation at its end (until
+        2026-12-31). One that is the reading of that column is left out, and any other one is an error.
+
+        :param problem: the problem that ``set_problem`` has made; its ``add_outputs`` can change.
+        :raises ValueError: if an output has the name of another one that it does not repeat, or that of a column that
+            accim adds to the results.
+        """
+        # The results of a parametric study do not have the constraints, nor the columns of the optimisations (whose
+        # studies can have parametric runs too)
+        (parts, added) = (('outputs',), _COLUMNS_OF_PARAMETRIC_RUNS) if isinstance(self, ParametricSimulation) else (
+            ('outputs', 'constraints'), (*_COLUMNS_OF_PARAMETRIC_RUNS, *_COLUMNS_OF_OPTIMISATIONS))
+        columns = {name: None for name in (*added, *problem.names('inputs'))}
+        (shown, repeated) = ([], [])
+        for (part, reader) in ((part, reader) for part in (*parts, 'add_outputs')
+                               for reader in (getattr(problem, part, None) or [])):
+            if reader.name not in columns:
+                columns[reader.name] = reader
+                if part == 'add_outputs':
+                    shown.append(reader)
+            elif part != 'add_outputs' or type(reader) is Objective or columns[reader.name] is None \
+                    or _reader_signature(reader) != _reader_signature(columns[reader.name]):
+                repeated.append(reader.name)
+        if repeated:
+            raise ValueError(
+                f'The outputs {sorted(set(repeated))} have the name of another column of the results: that of a '
+                f'parameter, of another output or constraint, or one of those that accim adds '
+                f"({', '.join(added)}). Give them another name, in the column name of the tables of "
+                f'set_output_readers() or in the argument name of their readers.')
+        if problem.add_outputs:
+            problem.add_outputs = shown
 
     def set_evaluator(self, epw: str, out_dir: str, building: Any = None) -> besos.evaluator.EvaluatorEP:
         """Used internally for setting the evaluator in run_parametric_simulation and run_optimisation methods.
@@ -1658,17 +1802,18 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         _ensure_run_building_writes_all_digits()
         # The models whose setpoints are those of a hook (those of the SET) are simulated with it (since accim 1.2.0)
         _ensure_run_energyplus_runs_setpoint_hooks()
-        problem = _problem_for_evaluator(self.problem)
+        # The objectives of an optimisation need a value in every evaluation, and the other outputs do not
+        problem = _problem_for_evaluator(
+            self.problem, idf=self._get_idf_identifier(b),
+            may_be_empty=('outputs', 'add_outputs') if isinstance(self, ParametricSimulation) else ('add_outputs',))
         evaluator = EvaluatorEP(problem=problem, building=b, epw=epw, out_dir=out_dir)
         # How eppy writes the models of its evaluations, also in the processes of platypus (_patched_eval_func)
         evaluator._accim_idf_writer = self.idf_writer
         # The IDD of the model, which eppy keeps in the class of the model of each process: those of platypus read it
         # (_patched_eval_func), for the modifiers that add objects to the model (the schedules of the People objects)
         evaluator._accim_iddname = getattr(type(b), 'iddname', None)
-        # BESOS sets up the inputs, outputs and constraints of the problem with the model of the evaluator, not its
-        # add_outputs: the readers with a setup of their own (WorstPeriodDeviation, SetComfort) are set up here
-        for reader in _readers_with_model_state(getattr(problem, 'add_outputs', None)):
-            reader.setup(b)
+        # BESOS sets up the inputs, outputs and constraints of the problem with the model of the evaluator, not these
+        _set_up_add_outputs(problem, b)
         return evaluator
 
     def _run_evaluator_df_apply(
@@ -1773,8 +1918,31 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             f'{int(failed.sum())} of the {len(results)} simulations failed: their outputs are empty (NaN), and the '
             f"column 'simulation_error' of the results says why. The error of the first one: {first_text}. {advice}",
             UserWarning,
+            stacklevel=find_stack_level(),
         )
         return results
+
+    def _tell_empty_outputs(self, results: pd.DataFrame) -> None:
+        """Warn about the outputs that only the simulations with some options have (:func:`_options_of_output`) and that
+        are empty in some that did not fail.
+
+        :param results: the table of results, with a row for each simulation.
+        """
+        done = self._without_failed_simulations(results)
+        (empty, needed) = ({}, {})
+        for part in ('outputs', 'add_outputs'):
+            readers = getattr(getattr(self, 'problem', None), part, None)
+            for reader in readers if isinstance(readers, (list, tuple)) else []:
+                options = _options_of_output(reader)
+                if options and reader.name in done.columns and done[reader.name].isna().any():
+                    empty.setdefault(int(done[reader.name].isna().sum()), []).append(repr(reader.name))
+                    needed[options] = None
+        if empty:
+            texts = [f"{', '.join(names[:3])}{' and others' if len(names) > 3 else ''} (in {number} of the {len(done)} "
+                     f'simulations)' for (number, names) in empty.items()]
+            warnings.warn(f"Empty outputs (NaN): {'; '.join(texts)}. Only the simulations with some options have them: "
+                          f"{'; '.join(needed)}. The other outputs of those simulations are right. If one is empty in "
+                          f'all of them, look at the name of its zone.', UserWarning, stacklevel=find_stack_level())
 
     @staticmethod
     def _without_failed_simulations(results: pd.DataFrame) -> pd.DataFrame:
@@ -1798,6 +1966,9 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         sim_files_extensions: Optional[tuple[str, ...]] = None,
         sim_files_policy: Literal['keep', 'delete'] = 'keep',
         additional_params: Optional[list] = None,
+        digests: Optional[dict] = None,
+        stored_signatures: Any = (),
+        stored_epws: Any = (),
     ):
         """Yield parametric tasks lazily to avoid building the full plan in memory.
         
@@ -1831,6 +2002,14 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         additional_params : Optional[list]
             BESOS parameters that are not accim parameters, passed to the worker as
             ``worker_kwargs``.
+        digests : Optional[dict]
+            The digests of the files already read: with the same dict, two calls read each file once and give the
+            same signatures.
+        stored_signatures : Any
+            The signatures of the tasks of a checkpoint. A task that has there the signature of its weather file in
+            another folder, with the same name and the same content, gets that one.
+        stored_epws : Any
+            The names of the weather files of the results of that checkpoint (epw_label).
 
         Usage
         -----
@@ -1852,15 +2031,16 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         if self.idf_writer != accis.IDF_WRITERS[0]:
             worker_kwargs['idf_writer'] = self.idf_writer
 
-        # What identifies the tasks besides their parameters, for the checkpoints: the contents of the IDF and the
-        # EPW (computed once for each file) and the names of the outputs
-        digests = {}
+        # What identifies the tasks besides their parameters, for the checkpoints: the contents of the IDF, of the files
+        # that it names and of the EPW (each file is read once), the outputs and what the parameters write
+        digests = {} if digests is None else digests
         output_names = list(problem_names_outputs or []) + list(add_output_names or [])
-
-        def _digest(path, idf=False):
-            if (path, idf) not in digests:
-                digests[(path, idf)] = self._content_digest(path, idf=idf)
-            return digests[(path, idf)]
+        reads = _reads_signature(getattr(self, 'problem', None))
+        if reads:
+            # One text for all the rows: the data that a function uses can be long
+            reads = {'reads': _signature_digest(reads)}
+        files_of_models = {name: self._schedule_files_digests(building, digests)
+                           for (name, building) in self._get_buildings_by_idf().items()}
 
         for (idf_basename, df_for_idf) in grouped_dfs.items():
             idf_backup_file = _backup_of_idf(backup_paths, idf_basename)
@@ -1869,23 +2049,38 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
 
             epws_for_idf = df_for_idf['epw'].drop_duplicates().tolist() if 'epw' in df_for_idf.columns else epws
             for epw in epws_for_idf:
-                epwname = epw.split('.epw')[0]
+                epwname = epw_label(epw)
                 if 'epw' in df_for_idf.columns:
                     evaluator_input_df = df_for_idf.loc[df_for_idf['epw'] == epw, problem_names_inputs]
                 else:
                     evaluator_input_df = df_for_idf[problem_names_inputs]
 
                 evaluator_df = evaluator_input_df.reset_index(drop=True).copy()
-                content = {'idf': _digest(idf_backup_file, idf=True), 'epw': _digest(epw), 'outputs': output_names}
+                content = {'idf': self._content_digest_once(idf_backup_file, digests, idf=True),
+                           'epw': self._content_digest_once(epw, digests), 'outputs': output_names,
+                           **reads, **files_of_models.get(idf_basename, {})}
+                elsewhere = [name + epw[len(epwname):] for name in stored_epws
+                             if name != epwname and ntpath.basename(name) == ntpath.basename(epwname)
+                             ] if content['epw'] else []
                 for (_, row) in evaluator_df.iterrows():
                     row_dict = row.to_dict()
+                    files_of_row = self._files_digests(row_dict.values(), digests)
                     task_signature = self._build_parametric_task_signature(
                         idf_basename=idf_basename,
                         epw=epw,
                         problem_names_inputs=problem_names_inputs,
                         row_dict=row_dict,
-                        content=content,
+                        content={**content, 'files': files_of_row} if files_of_row else content,
                     )
+                    if elsewhere and task_signature not in stored_signatures:
+                        before = (self._build_parametric_task_signature(
+                            idf_basename=idf_basename,
+                            epw=path,
+                            problem_names_inputs=problem_names_inputs,
+                            row_dict=row_dict,
+                            content={**content, 'files': files_of_row} if files_of_row else content,
+                        ) for path in elsewhere)
+                        task_signature = next((name for name in before if name in stored_signatures), task_signature)
                     yield {
                         'signature': task_signature,
                         'worker_args': (
@@ -1931,7 +2126,11 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         
         This method refreshes ``self.simulation_summary`` for ``df_source='parametric'``
         once the final outputs DataFrame is generated.
-        
+
+        Before the first simulation, a warning names the models whose design days are much milder than some of their
+        weather files (:class:`accim.sim.design_days.DesignDaysWarning`, since 2027-01-01): EnergyPlus sizes the HVAC
+        systems of a model with its design days, whatever the weather file is.
+
         :param epws: a list of .epw filenames
         :param out_dir: the name of the directory to store the outputs
         :param df: a pandas DataFrame which contains the values of the parameters to simulate
@@ -1952,18 +2151,28 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         :param checkpoint_every_batch: when True, save a checkpoint pickle after each
             batch at ``<out_dir>/outputs_param_simulation_checkpoint_latest.pkl``.
         :param resume_from_checkpoint: False (default) runs from scratch. Use True to
-            resume from the default checkpoint path, or provide a checkpoint pickle path.
+            resume from the default checkpoint path, or provide a checkpoint pickle path. Another
+            file, such as the results of a run, is a ``ValueError`` before anything is simulated.
             The tasks of the checkpoint are reused when they have the same IDF name, EPW and
-            parameters, the same content of the IDF (its objects, after the setup of accim)
-            and of the EPW, and the same output names; the others are simulated again.
+            parameters, the same content of the IDF (its objects, after the setup of accim), of
+            the files that its objects or the row of the plan name (such as that of a
+            Schedule:File object) and of the EPW, and the same outputs (their names, what they
+            read and their functions, with what these use); the others are simulated again. If
+            none is reused, the checkpoint gets another name, with a warning that says it.
+            The folder of the results may have been moved, or come from another computer, and
+            the weather files and the files that the models read too: each one is known by its
+            name and its content (since 2027-01-01; before, by its path), and the results have
+            the path of this call. Only the files that a parameter has as a value need the same
+            path.
         :param resume_plan_source: controls what happens when ``resume_from_checkpoint``
             finds a checkpoint whose stored sampling plan does not match the ``df``
             passed to this call (this typically happens when a non-deterministic
             sampler such as :meth:`sampling_lhs` was called again in a new session,
             producing different random values). ``'auto'`` (default) reuses the
-            ORIGINAL plan stored in the checkpoint when both plans were drawn with the
-            same random sampling method and arguments, so resume keeps working without
-            any extra action; with any other plan, the provided ``df`` is used and the
+            ORIGINAL plan stored in the checkpoint, with a warning, when both plans were
+            drawn with the same random sampling method and arguments, in the same ranges
+            and with the same m-n filter, so resume keeps working without any extra
+            action; with any other plan, the provided ``df`` is used and the
             results of its rows that are in the checkpoint are taken from it, and a
             ``ValueError`` is raised if there are none. ``'checkpoint'`` always uses the
             plan of the checkpoint. A checkpoint with other parameters is always refused.
@@ -1981,8 +2190,12 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         :param stop_at_first_failure: what to do when a simulation fails. False (default) keeps its row,
             with empty outputs (NaN) and the error in the column ``simulation_error`` (which the results only
             have if some simulation failed), goes on with the others and warns at the end. True raises the
-            error of the first simulation that fails, and the simulations of its batch are lost.
+            error of the first simulation that fails, which ends those in course with several processes, and the
+            simulations of its batch are lost.
         :return: a pandas DataFrame
+        :raises ValueError: with wrong arguments, or if EnergyPlus cannot simulate any row, because the comfort
+            standards do not have the categories or the comfort modes of the rows (since 2027-01-01; if they are only
+            some of the rows, a warning says it before the first simulation)
         :raises RuntimeError: if every simulation failed
         
         Notes::
@@ -2005,11 +2218,9 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             - Parameters that are not accim parameters (``additional_params`` of
               ``set_parameters``) are applied by BESOS in each simulation; with
               ``processes > 1`` they must be picklable.
-            - Task signatures used for resume are based on (idf, epw, exact
-              parameter values). Because ``resume_plan_source='auto'`` reconciles
-              the sampling plan automatically, calling a sampler again (e.g.
-              ``sim.sampling_lhs(...)``) before a resumed call no longer breaks
-              resume: the checkpoint's original plan silently takes precedence.
+            - Calling a random sampler again (e.g. ``sim.sampling_lhs(...)``) before a
+              resumed call does not break the resume: the plan of the checkpoint takes its
+              place, with a warning (``resume_plan_source='auto'``).
         
         Example::
         
@@ -2036,6 +2247,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                     "sim_files_extensions/sim_files_policy were provided but keep_dirs=False. "
                     'Per-file cleanup is ignored because simulation directories are not kept.',
                     UserWarning,
+                    stacklevel=find_stack_level(),
                 )
             else:
                 self._warn_if_sim_file_cleanup_can_remove_csv(
@@ -2043,6 +2255,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                     sim_files_policy=sim_files_policy_normalized,
                     context='run_parametric_simulation',
                 )
+        self._check_problem_is_that_of_the_session('run_parametric_simulation')
         if epws is None:
             epws = getattr(self, 'epws', [])
         if not epws:
@@ -2082,6 +2295,10 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             if len(checkpoint_text) == 0:
                 raise ValueError("Argument 'resume_from_checkpoint' cannot be an empty string.")
             checkpoint_path = os.path.abspath(checkpoint_text)
+            if os.path.exists(checkpoint_path):
+                # Until 2027-01-01, another file (some results, the checkpoint of an optimisation) was lost: the run
+                # started from scratch and wrote its checkpoint over it
+                check_checkpoint(checkpoint_path, 'parametric')
 
         # Update the IDF backup with the exact building state used for this run
         self._save_idf_backup(label='pre_parametric', out_dir=out_dir)
@@ -2094,11 +2311,12 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         if resume_requested:
             if os.path.exists(checkpoint_path):
                 try:
-                    checkpoint_state = self._load_parametric_checkpoint_state(checkpoint_path=checkpoint_path)
+                    checkpoint_state = self._load_parametric_checkpoint_state(checkpoint_path, epws=epws)
                 except Exception as exc:
                     warnings.warn(
                         f'Could not read checkpoint at {checkpoint_path}: {exc}. Resume will start from scratch.',
                         UserWarning,
+                        stacklevel=find_stack_level(),
                     )
                     checkpoint_state = {
                         'completed_signatures': set(),
@@ -2115,7 +2333,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 # The results folder may have been moved: its batches are then beside the checkpoint
                 moved_batches_dir = self._default_parametric_batches_dir(out_dir=os.path.dirname(checkpoint_path))
                 for pickle_path in (checkpoint_state.get('batch_pickles', []) or []):
-                    moved_path = os.path.join(moved_batches_dir, os.path.basename(os.fspath(pickle_path)))
+                    moved_path = os.path.join(moved_batches_dir, ntpath.basename(os.fspath(pickle_path)))
                     if os.path.exists(pickle_path):
                         checkpoint_batch_pickles.append(os.path.abspath(os.fspath(pickle_path)))
                     elif os.path.exists(moved_path):
@@ -2126,6 +2344,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                             f'Checkpoint references missing batch pickle: {pickle_path}. Its tasks are simulated '
                             'again.',
                             UserWarning,
+                            stacklevel=find_stack_level(),
                         )
                 if missing_batch_pickles:
                     # Only the tasks whose results can be read are completed
@@ -2145,6 +2364,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                     f'resume_from_checkpoint=True but no checkpoint was found at {checkpoint_path}. '
                     'Starting a fresh run.',
                     UserWarning,
+                    stacklevel=find_stack_level(),
                 )
 
         # Reconcile the provided 'df' with the sampling plan stored in the
@@ -2180,42 +2400,24 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             df.attrs[sampling_plans.ATTR] = dict(plan_sampling)
 
         grouped_dfs = self._prepare_dataframe_for_buildings(df=df, epws=epws)
-        
+        # What the simulations of some rows cannot do is said before the first one, and not hours later
+        buildings_by_idf = self._get_buildings_by_idf()
+        bf_accim.check_combinations([(buildings_by_idf.get(idf), rows) for (idf, rows) in grouped_dfs.items()])
+        warn_mild_design_days((idf, buildings_by_idf.get(idf), rows['epw'].unique() if 'epw' in rows.columns else epws)
+                              for (idf, rows) in grouped_dfs.items())
+
         problem_names_inputs = self._get_problem_input_names()
         problem_names_outputs = self.problem.names('outputs') if hasattr(self, 'problem') and hasattr(self.problem, 'names') else getattr(self, 'outputs_names', [])
         output_specs = self._serialize_problem_outputs()
         add_output_specs = self._serialize_problem_add_outputs()
         add_output_names = self._get_problem_add_output_names()
-        if processes > 1:
-            unresolved_funcs = [
-                spec.get('func') for spec in (output_specs + add_output_specs)
-                if spec.get('func') is not None and callable(spec.get('func'))
-            ]
-            if unresolved_funcs:
-                warnings.warn(
-                    "Some output reducer functions are not importable by path. "
-                    "With processes > 1 on Windows this may fail. "
-                    "Define reducers at module top-level and/or pass them as "
-                    "'module.submodule:callable_name'.",
-                    UserWarning,
-                )
-
         additional_params = self._get_additional_problem_parameters()
-        if processes > 1 and additional_params:
-            import pickle
-            try:
-                pickle.dumps(additional_params)
-            except Exception as exc:
-                raise ValueError(
-                    'The additional parameters of the problem cannot be sent to parallel processes '
-                    f'({type(exc).__name__}: {exc}). Define the functions of their selectors at module '
-                    'level, or run with processes=1.'
-                ) from exc
-
-        task_signatures = set()
-        # Signatures of the tasks in the order of the plan, repeated rows included: the results
-        # are returned in this order, whatever the order in which the simulations finish.
-        task_order = []
+        # What the errors of the other processes say of the functions that they may not find
+        of_the_session = ''
+        if processes > 1:
+            _check_readers_can_be_sent(output_specs + add_output_specs)
+            of_the_session = _tell_what_is_of_the_session(output_specs + add_output_specs)
+            _check_parameters_can_be_sent(additional_params)
 
         if isinstance(legacy_checkpoint_seed_df, pd.DataFrame) and len(legacy_checkpoint_seed_df) > 0:
             seed_pickle = self._save_parametric_batch_chunk(
@@ -2227,36 +2429,51 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             if seed_pickle is not None:
                 checkpoint_batch_pickles.append(seed_pickle)
 
-        for task in self._iter_parametric_task_blueprints(
-            grouped_dfs=grouped_dfs,
-            epws=epws,
-            out_dir=out_dir,
-            problem_names_inputs=problem_names_inputs,
-            problem_names_outputs=problem_names_outputs,
-            output_specs=output_specs,
-            add_output_specs=add_output_specs,
-            add_output_names=add_output_names,
-            keep_dirs=keep_dirs,
-            keep_input=keep_input,
-            sim_files_extensions=sim_files_extensions_normalized,
-            sim_files_policy=sim_files_policy_normalized,
-        ):
-            task_signature = str(task.get('signature'))
-            task_order.append(task_signature)
-            task_signatures.add(task_signature)
+        file_digests = {}
+
+        def _tasks(**more):
+            return self._iter_parametric_task_blueprints(
+                grouped_dfs=grouped_dfs,
+                epws=epws,
+                out_dir=out_dir,
+                problem_names_inputs=problem_names_inputs,
+                problem_names_outputs=problem_names_outputs,
+                output_specs=output_specs,
+                add_output_specs=add_output_specs,
+                add_output_names=add_output_names,
+                keep_dirs=keep_dirs,
+                keep_input=keep_input,
+                sim_files_extensions=sim_files_extensions_normalized,
+                sim_files_policy=sim_files_policy_normalized,
+                digests=file_digests,
+                **more,
+            )
+
+        # Signatures of the tasks in the order of the plan, repeated rows included, with the names of their weather
+        # files: the results are returned in this order, whatever the order in which the simulations finish.
+        task_order = [(task['signature'], task['worker_args'][2]) for task in _tasks()]
+        task_signatures = {signature for (signature, _) in task_order}
+        stored_tasks = {}
+        if checkpoint_completed_signatures - task_signatures and task_signatures - checkpoint_completed_signatures:
+            # The tasks of a study that was moved with its weather files have the signatures of the paths of before
+            stored_tasks = {'stored_signatures': checkpoint_completed_signatures,
+                            'stored_epws': self._weather_files_of_batches(checkpoint_batch_pickles)}
+            task_order = [(task['signature'], task['worker_args'][2]) for task in _tasks(**stored_tasks)]
+            task_signatures = {signature for (signature, _) in task_order}
         # Repeated rows of the plan (same IDF, EPW and parameter values) are simulated once.
         total_tasks = len(task_signatures)
 
         stored_signatures_count = len(checkpoint_completed_signatures)
+        signatures_of_others = checkpoint_completed_signatures - task_signatures
         checkpoint_completed_signatures = checkpoint_completed_signatures.intersection(task_signatures)
         pending_tasks_count = len(task_signatures - checkpoint_completed_signatures)
 
-        not_reused = stored_signatures_count - len(checkpoint_completed_signatures)
-        if resume_requested and not_reused > 0:
+        if resume_requested and signatures_of_others:
             print(
-                f'[run_parametric_simulation] {not_reused} of the {stored_signatures_count} tasks of the checkpoint '
-                'are not tasks of this run: another plan, or another content of the IDF, the EPW or the outputs '
-                '(or a checkpoint of an earlier version of accim). Their results are not reused.'
+                f'[run_parametric_simulation] {len(signatures_of_others)} of the {stored_signatures_count} tasks of '
+                'the checkpoint are not tasks of this run: another plan, IDF or EPW, or another content of these '
+                'files, of those that they or the plan name or of the outputs (or a checkpoint of an earlier version '
+                'of accim). Their results are not reused.'
             )
         if resume_requested and len(checkpoint_completed_signatures) > 0:
             print(
@@ -2265,13 +2482,19 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             )
 
         if resume_requested:
-            # The checkpoint that is resumed is not written over if it has results of another plan
+            # The checkpoint that is resumed is not written over if it has results of another plan, or only of others
             resumed_path = checkpoint_path
             checkpoint_path = self._checkpoint_path_of_run(
-                checkpoint_path=resumed_path, plan=df, task_signatures=task_signatures, resume_requested=True)
+                checkpoint_path=resumed_path, plan=df, task_signatures=task_signatures, resume_requested=True,
+                epws=epws)
             if checkpoint_path != resumed_path:
                 print(f'[run_parametric_simulation] The checkpoint at {resumed_path} has results of another plan and is '
                       f'kept: that of this run is {checkpoint_path}.')
+            if checkpoint_path != resumed_path or not os.path.exists(resumed_path):
+                signatures_of_others = set()  # They are in the checkpoint that is kept
+            # The others of the same plan, such as those of an EPW that this run does not have, stay in its checkpoint
+            if not checkpoint_completed_signatures and not signatures_of_others:
+                checkpoint_batch_pickles = []
 
         completed_signatures = set(checkpoint_completed_signatures)
         batch_pickles = list(dict.fromkeys(checkpoint_batch_pickles))
@@ -2289,6 +2512,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                     f'the run and correct it (stop_at_first_failure=True stops by itself). The last error: '
                     f'{_error_text(error)}',
                     UserWarning,
+                    stacklevel=find_stack_level(),
                 )
             result = self._failed_evaluation_result(task=task, error=error)
             result['_accim_task_signature'] = signature
@@ -2340,27 +2564,22 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                             completed_this_attempt.add(task_signature)
 
                         try:
-                            with concurrent.futures.ProcessPoolExecutor(max_workers=processes) as executor:
+                            # An interruption, or the first failure with stop_at_first_failure, ends the others
+                            with SimulationPool(processes) as pool:
                                 for task in remaining_tasks:
-                                    future = executor.submit(
+                                    future = pool.submit(
                                         _run_single_evaluation_worker,
                                         *task['worker_args'],
                                         **task.get('worker_kwargs', {}),
                                     )
                                     futures[future] = task
                                 for future in tqdm(
-                                    concurrent.futures.as_completed(futures),
+                                    as_completed(futures),
                                     total=len(remaining_tasks),
                                     desc=f"Executing parametric simulations (batch {current_batch_idx}/{n_batches})",
                                     unit='row',
                                 ):
-                                    try:
-                                        _keep_result(future)
-                                    except concurrent.futures.process.BrokenProcessPool:
-                                        raise
-                                    except Exception:
-                                        executor.shutdown(wait=False, cancel_futures=True)
-                                        raise
+                                    _keep_result(future)
                             # All tasks in this attempt finished without the pool breaking.
                             remaining_tasks = []
                         except concurrent.futures.process.BrokenProcessPool as exc:
@@ -2384,12 +2603,13 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                                 warnings.warn(
                                     f"A worker process died unexpectedly (BrokenProcessPool) in batch "
                                     f"{current_batch_idx}/{n_batches} and the retry budget ({max_retries}) "
-                                    "was exhausted. "
+                                    f"was exhausted. {of_the_session}"
                                     + ("Re-raising so the caller can rely on "
                                        "checkpoint_every_batch/resume_from_checkpoint to resume later."
                                        if stop else
                                        f"Its {len(remaining_tasks)} pending task(s) are recorded as failed."),
                                     UserWarning,
+                                    stacklevel=find_stack_level(),
                                 )
                                 if stop:
                                     raise
@@ -2397,11 +2617,14 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                                 break
                             warnings.warn(
                                 "A worker process died unexpectedly (BrokenProcessPool), likely due to "
-                                "a transient OS/EnergyPlus crash, in batch "
-                                f"{current_batch_idx}/{n_batches} (attempt {attempt}/{max_retries + 1}). "
+                                + ('the functions of the outputs' if of_the_session else
+                                   'a transient OS/EnergyPlus crash') +
+                                f", in batch {current_batch_idx}/{n_batches} (attempt {attempt}/{max_retries + 1}). "
+                                f"{of_the_session}"
                                 f"Retrying the {len(remaining_tasks)} pending task(s) in this batch with a "
                                 "fresh process pool...",
                                 UserWarning,
+                                stacklevel=find_stack_level(),
                             )
                             _time.sleep(2)
                 else:
@@ -2426,21 +2649,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 return batch_results
 
             scheduled_signatures = set(checkpoint_completed_signatures)
-            for task in self._iter_parametric_task_blueprints(
-                grouped_dfs=grouped_dfs,
-                epws=epws,
-                out_dir=out_dir,
-                problem_names_inputs=problem_names_inputs,
-                problem_names_outputs=problem_names_outputs,
-                output_specs=output_specs,
-                add_output_specs=add_output_specs,
-                add_output_names=add_output_names,
-                keep_dirs=keep_dirs,
-                keep_input=keep_input,
-                sim_files_extensions=sim_files_extensions_normalized,
-                sim_files_policy=sim_files_policy_normalized,
-                additional_params=additional_params,
-            ):
+            for task in _tasks(additional_params=additional_params, **stored_tasks):
                 task_signature = str(task.get('signature'))
                 if task_signature in scheduled_signatures:
                     continue
@@ -2475,7 +2684,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                         checkpoint_path=checkpoint_path,
                         total_tasks=total_tasks,
                         completed_tasks=len(completed_signatures),
-                        completed_signatures=completed_signatures,
+                        completed_signatures=completed_signatures | signatures_of_others,
                         batch_pickles=batch_pickles,
                         input_plan=df,
                     )
@@ -2509,7 +2718,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                         checkpoint_path=checkpoint_path,
                         total_tasks=total_tasks,
                         completed_tasks=len(completed_signatures),
-                        completed_signatures=completed_signatures,
+                        completed_signatures=completed_signatures | signatures_of_others,
                         batch_pickles=batch_pickles,
                         input_plan=df,
                     )
@@ -2533,13 +2742,14 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 checkpoint_path=checkpoint_path,
                 total_tasks=total_tasks,
                 completed_tasks=len(completed_signatures),
-                completed_signatures=completed_signatures,
+                completed_signatures=completed_signatures | signatures_of_others,
                 batch_pickles=batch_pickles,
                 input_plan=df,
             )
 
         outputs_param_simulation = self._merge_parametric_batch_pickles(
             batch_pickles=batch_pickles,
+            signatures=task_signatures,
         )
 
         if '_accim_task_signature' in outputs_param_simulation.columns:
@@ -2554,8 +2764,12 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             # simulations finish in any order, and repeated rows of the plan, simulated once,
             # keep a row each (the sensitivity analyses need one result per row of the sample).
             results_by_signature = outputs_param_simulation.set_index('_accim_task_signature', drop=False)
-            ordered_signatures = [signature for signature in task_order if signature in results_by_signature.index]
-            outputs_param_simulation = results_by_signature.loc[ordered_signatures].reset_index(drop=True)
+            in_order = [task for task in task_order if task[0] in results_by_signature.index]
+            outputs_param_simulation = results_by_signature.loc[[signature for (signature, _) in in_order]].reset_index(
+                drop=True)
+            if 'epw' in outputs_param_simulation.columns:
+                # Those of a checkpoint may have the path of another folder
+                outputs_param_simulation['epw'] = [epwname for (_, epwname) in in_order]
 
         outputs_param_simulation = self._report_failed_simulations(
             outputs_param_simulation,
@@ -2566,11 +2780,13 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 f"The call with resume_from_checkpoint='{checkpoint_path}' simulates only them."
             ),
         )
+        self._tell_empty_outputs(outputs_param_simulation)
 
         if total_tasks > 0 and len(outputs_param_simulation) == 0:
             warnings.warn(
                 'No parametric evaluation results were produced. The resulting DataFrame is empty.',
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
 
         if '_accim_task_signature' in outputs_param_simulation.columns:
@@ -2656,14 +2872,56 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 warnings.warn(
                     f'Could not export parametric simulation_summary JSON: {exc}',
                     UserWarning,
+                    stacklevel=find_stack_level(),
                 )
         
         return self.outputs_param_simulation
+
+    @staticmethod
+    def _read_hourly_results(csv_path: Optional[str], pickle_path: Optional[str]) -> Optional[pd.DataFrame]:
+        """The hourly table of the files that a load is given (``hourly_csv_path``, ``hourly_pickle_path``), or None."""
+        if not csv_path and not pickle_path:
+            return None
+        return params_dicts.rename_legacy_parameter_columns(
+            read_hourly_table(pickle_path or csv_path, 'pickle' if pickle_path else 'CSV'),
+            'The loaded hourly results', category=UserWarning)
+
+    def _note_names_of_loaded_results(self, table: pd.DataFrame, parameters_names: Optional[list],
+                                      outputs_names: Optional[list], minimize_outputs: Optional[list] = None) -> None:
+        """Write in the ``attrs`` of some loaded results what the call of the load says of them, which comes before what
+        their file says. In a session without a problem of its own, a stand-in with the names of both takes its place
+        (``MockProblem``).
+
+        :param table: The loaded results.
+        """
+        (parameters_names, outputs_names) = ([names] if isinstance(names, str) else names
+                                             for names in (parameters_names, outputs_names))
+        attrs = table.attrs
+        if parameters_names is not None:
+            parameters_names = [params_dicts.resolve_parameter_name(name) for name in parameters_names]
+            unknown = [name for name in parameters_names if name not in table.columns]
+            if unknown:
+                warnings.warn(f'parameters_names has names that are not columns of the loaded results: {unknown}. '
+                              f'Their columns are {list(table.columns)}.', UserWarning, stacklevel=find_stack_level())
+            if parameters_names or 'parameters_names' not in attrs:  # (an empty list: the results have no parameters)
+                attrs['parameters_names'] = parameters_names
+        if outputs_names:
+            attrs['outputs_names'] = list(outputs_names)
+        if minimize_outputs:
+            attrs['minimize_outputs'] = list(minimize_outputs)
+        if attrs.get('parameters_names') and attrs.get('outputs_names') and only_loaded_results(self):
+            (self.parameters_names, self.outputs_names) = (attrs['parameters_names'], attrs['outputs_names'])
+            self.problem = MockProblem(self.parameters_names, self.outputs_names, attrs.get('minimize_outputs'),
+                                       attrs.get('constraints_names'), attrs.get('constraint_bounds'))
 
     def load_outputs_parametric(self, csv_path: str=None, pickle_path: str=None, json_path: str=None, hourly_csv_path: str=None, hourly_pickle_path: str=None, parameters_names: list=None, outputs_names: list=None) -> pd.DataFrame:
         """Loads outputs of a previous parametric simulation from a CSV, Pickle, or JSON file.
         This allows you to resume a parametric session without rerunning the simulations.
         It also refreshes ``self.simulation_summary`` for quick inspection.
+
+        If the folder of the results was moved, or copied from another computer, the folders of the simulations
+        (``output_dir``) and the backups of the IDFs are looked for beside the file that is loaded, and the results say
+        their new paths (since 2027-01-01): load the file from that folder.
 
         The sensitivity analysis of the loaded results (``run_sensitivity_analysis`` and
         ``run_sensitivity_analysis_by_epw``) also needs the ranges of the parameters, which the results do not keep:
@@ -2676,9 +2934,14 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         :param json_path: path to the JSON file containing parametric simulation results (human-readable).
         :param hourly_csv_path: path to the CSV file containing hourly parametric simulation results.
         :param hourly_pickle_path: path to the Pickle file containing hourly parametric simulation results.
-        :param parameters_names: optional list of parameter names to reconstruct the internal problem object.
-        :param outputs_names: optional list of output names to reconstruct the internal problem object.
+        :param parameters_names: the names of the columns of the parameters. The pickle and the JSON files say them, and
+            a CSV file does not: give them with it, for the hourly tables and those of days, months and run periods to
+            have them (without them, these tables only have the parameters of accim, and a warning says so).
+        :param outputs_names: the names of the outputs, which a CSV file does not say either.
         :return: pandas DataFrame containing the loaded parametric simulation outputs.
+        :raises ValueError: If a file has no table of results, such as the checkpoint of a study (see
+            ``resume_from_checkpoint`` in ``run_parametric_simulation``); the error says what it is. The session stays
+            as it was.
         
         Usage
         -----
@@ -2688,42 +2951,22 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         --------
         result = self.load_outputs_parametric(csv_path=..., pickle_path=..., json_path=..., ...)
         """
-        import pandas as pd
         if not csv_path and (not pickle_path) and (not json_path):
             raise ValueError('A valid csv_path, pickle_path, or json_path must be provided.')
-        if pickle_path:
-            self.outputs_param_simulation = pd.read_pickle(pickle_path)
-            # Restore idf_backup_path from attrs if it was embedded at save time
-            _ibp = self.outputs_param_simulation.attrs.get('idf_backup_path')
-            if _ibp:
-                self.idf_backup_path = _ibp
-                print(f'  [info] idf_backup_path restored: {self.idf_backup_path}')
-        elif json_path:
-            import json
-            with open(json_path, 'r', encoding='utf-8') as f:
-                payload = json.load(f)
-            self.outputs_param_simulation = pd.DataFrame(payload['data'])
-            for (k, v) in payload.get('attrs', {}).items():
-                self.outputs_param_simulation.attrs[k] = v
-            # Restore the IDF backup path stored at save time
-            if payload.get('idf_backup_path'):
-                self.idf_backup_path = payload['idf_backup_path']
-                print(f'  [info] idf_backup_path restored: {self.idf_backup_path}')
-        else:
-            self.outputs_param_simulation = pd.read_csv(csv_path)
+        results_path = pickle_path or json_path or csv_path
         # The results of accim 0.x have the parameter names of accim 0.x, which are renamed
-        self.outputs_param_simulation = params_dicts.rename_legacy_parameter_columns(
-            self.outputs_param_simulation, 'The loaded results', category=UserWarning)
-        if hourly_pickle_path:
-            self.outputs_param_simulation_hourly = pd.read_pickle(hourly_pickle_path)
-        elif hourly_csv_path:
-            self.outputs_param_simulation_hourly = pd.read_csv(hourly_csv_path)
-        if hourly_pickle_path or hourly_csv_path:
-            self.outputs_param_simulation_hourly = params_dicts.rename_legacy_parameter_columns(
-                self.outputs_param_simulation_hourly, 'The loaded hourly results', category=UserWarning)
-        if hourly_pickle_path or hourly_csv_path:
+        results = params_dicts.rename_legacy_parameter_columns(
+            read_results(results_path, 'pickle' if pickle_path else 'JSON' if json_path else 'CSV'),
+            'The loaded results', category=UserWarning)
+        hourly_results = self._read_hourly_results(hourly_csv_path, hourly_pickle_path)
+        # Nothing of the session has changed until here: a file that is not one of results leaves it as it was
+        self.outputs_param_simulation = results
+        if hourly_results is not None:
+            self.outputs_param_simulation_hourly = hourly_results
             # The groups that split_by stored for the replaced hourly table do not describe the new one.
             self.outputs_param_simulation_hourly_by_category = None
+        # (the backups of the IDFs, as the results said them when they were saved)
+        self._find_moved_results(results_path, results.attrs.get('idf_backup_path'), self.outputs_param_simulation)
         # The loaded tables replace the previous ones, which may have been normalised.
         self._invalidate_normalized_df_types(
             df_types=['parametric', 'parametric_hourly'] if (hourly_pickle_path or hourly_csv_path) else ['parametric']
@@ -2731,27 +2974,11 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         self._discard_time_series_tables('parametric', keep_hourly=bool(hourly_pickle_path or hourly_csv_path))
         # The file of the last run of this session has not the loaded results: it must not be updated with them
         self.outputs_param_simulation_filepath = None
-        if parameters_names:
-            parameters_names = [params_dicts.resolve_parameter_name(n) for n in parameters_names]
-        parameters_names = parameters_names or self.outputs_param_simulation.attrs.get('parameters_names')
-        outputs_names = outputs_names or self.outputs_param_simulation.attrs.get('outputs_names')
-        if parameters_names and outputs_names and not (hasattr(self, 'problem') and type(self.problem).__name__ != 'MockProblem'):
-
-            class MockProblem:
-
-                def __init__(self, inputs, outputs):
-                    self._inputs = inputs
-                    self._outputs = outputs
-
-                def names(self, typ):
-                    if typ == 'inputs':
-                        return self._inputs
-                    elif typ == 'outputs':
-                        return self._outputs
-            self.problem = MockProblem(parameters_names, outputs_names)
-            self.parameters_names = parameters_names
-            self.outputs_names = outputs_names
-        self.epws = self.outputs_param_simulation.attrs.get('epws', [])
+        # What this call says of the results, with what their file does (until 2027-01-01, parameters_names was only
+        # taken together with outputs_names)
+        self._note_names_of_loaded_results(self.outputs_param_simulation, parameters_names, outputs_names)
+        # A CSV file does not have them: the session keeps its own (since 2026-12-31; before, it lost them)
+        self.epws = self.outputs_param_simulation.attrs.get('epws') or getattr(self, 'epws', None) or []
         self.last_run_type = 'parametric'
         # Restore category mapping rules saved in .attrs at apply_category_mapping time
         _epw_rules = self.outputs_param_simulation.attrs.get('epw_mapping_rules')
@@ -2785,12 +3012,24 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         (``building_floor_area``, ``epw_mapping_rules``, ``epw_suffix_categories``,
         etc.).  Scalar/dict metadata from ``other`` is merged only when
         ``self`` does not already have a value for that attribute.
+
+        If the sessions have results of other IDFs, each IDF keeps the floor area that it
+        has in its session, and ``set_building_floor_area()`` finds the models of all of
+        them (until 2027-01-01, the area of one of them divided the energy of the others).
         
         ``other`` can be a **single instance** or a **list of instances**;
         in the list case they are merged sequentially into ``self``.
         
         For merging from a standalone list (without a pre-existing base instance)
         see the :meth:`merge_all` classmethod.
+
+        Since 2026-12-31, ``pareto-optimal`` is computed again among the evaluations of
+        all the sessions (each one kept its own, so a candidate that another session
+        dominated stayed as optimal), the daily and run period tables are merged too, and
+        sessions with results in J and in kWh/m2 are a ``ValueError``. If the objectives or
+        the constraints of two sessions are not the same ones, or their results do not say
+        them, each one keeps its own ``pareto-optimal``, with a warning, and so do those
+        merged after them.
         
         Examples::
         
@@ -2809,6 +3048,8 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             all originals unchanged.  If ``True``, modifies ``self`` in-place and
             returns ``self``.
         :return: The merged simulation instance.
+        :raises ValueError: If ``normalize_outputs()`` has converted a table of some of the
+            sessions and not that of the others.
         
         Usage
         -----
@@ -2827,6 +3068,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                         f'merge() list elements must be SimulationBase instances, '
                         f'got {type(item).__name__}.'
                     )
+            self._check_units_of_merge([self, *other])
             target = self if inplace else copy.deepcopy(self)
             for item in other:
                 target._merge_one(item)
@@ -2838,9 +3080,167 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 f'merge() expects a SimulationBase instance or list, '
                 f'got {type(other).__name__}.'
             )
+        self._check_units_of_merge([self, other])
         target = self if inplace else copy.deepcopy(self)
         target._merge_one(other)
         return target
+
+    @classmethod
+    def _check_units_of_merge(cls, sessions: 'List[SimulationBase]') -> None:
+        """Refuse the sessions that do not have a table of results in the same units: their rows would be in two
+        columns, each one empty in the rows of the others.
+
+        Parameters
+        ----------
+        sessions : list
+            The instances to merge.
+
+        Returns
+        -------
+        None
+
+        Usage
+        -----
+        Internal helper of ``merge`` and ``merge_all``.
+
+        Examples
+        --------
+        self._check_units_of_merge([self, other])
+        """
+        for (df_type, attr) in cls._normalizable_output_df_mapping().items():
+            tables = [session for session in sessions
+                      if isinstance(getattr(session, attr, None), pd.DataFrame) and not getattr(session, attr).empty]
+            # (None: a table without energy has nothing in J)
+            if len({session._is_table_in_kwh_per_m2(df_type) for session in tables} - {None}) > 1:
+                raise ValueError(f'normalize_outputs() has converted {attr} to kWh/m2 in some of the sessions, and in '
+                                 f'the others it is in J: convert it in all of them before the merge, or in none.')
+
+    def _is_table_in_kwh_per_m2(self, df_type: str) -> Optional[bool]:
+        """Whether the energy of a table of results is in kWh/m2.
+
+        Parameters
+        ----------
+        df_type : str
+            The table, as in ``normalize_outputs``.
+
+        Returns
+        -------
+        Optional[bool]
+            True if ``normalize_outputs`` converted it in this session, or in another one that saved it: it is a
+            loaded table, and the names of all its columns of energy have the unit. None without energy.
+
+        Usage
+        -----
+        Internal helper of ``_check_units_of_merge``.
+
+        Examples
+        --------
+        self._is_table_in_kwh_per_m2('parametric')
+        """
+        if self._is_df_type_normalized(df_type):
+            return True
+        df = getattr(self, self._normalizable_output_df_mapping()[df_type])
+        parameters = params_dicts.study_parameter_names(self, df)
+        energy = [column for column in df.columns if column not in parameters and self._is_energy_like_column(column)
+                  and pd.api.types.is_numeric_dtype(df[column])]
+        return all(self._is_normalised_name(column) for column in energy) if energy else None
+
+    def _pareto_of_merge(self, other: 'SimulationBase', merged_df: pd.DataFrame) -> pd.DataFrame:
+        """``pareto-optimal`` of the evaluations of two sessions together.
+
+        Parameters
+        ----------
+        other : SimulationBase
+            The other session.
+        merged_df : pd.DataFrame
+            The rows of ``outputs_optimisation`` of both.
+
+        Returns
+        -------
+        pd.DataFrame
+            ``merged_df``, with the status of each row among all of them; if the objectives or the constraints of the
+            sessions are not the same ones, with that of its own session, and a warning, which the attribute
+            'pareto_of_each_session' of the table says for the next merges. If the results do not say their
+            constraints (those of a CSV file), only the rows that were optimal in their own session are compared: those
+            that meet the constraints, if any did.
+
+        Usage
+        -----
+        Internal helper of ``_merge_one``.
+
+        Examples
+        --------
+        merged_df = self._pareto_of_merge(other, merged_df)
+        """
+        if merged_df['pareto-optimal'].isna().any():
+            return merged_df
+        (objectives, constraints) = zip(*(self._goals_of_results(session) for session in (self, other)))
+        columns = {self._column_of_output(name, merged_df.columns): name for (name, _) in objectives[0]}
+        known = [value for value in constraints if value is not None]
+        reason = None
+        if any(session.outputs_optimisation.attrs.get('pareto_of_each_session') for session in (self, other)):
+            # The constraints that its results say are those of the first of its sessions (until 2027-01-01, the front
+            # was computed with them among the evaluations of all)
+            reason = 'one of them is the merge of sessions that keep their own'
+        elif not objectives[0] or objectives[0] != objectives[1] or None in columns:
+            reason = ('their objectives are not the same ones or the results do not say them '
+                      f'({objectives[0]}, {objectives[1]})')
+        elif len(known) == 2 and known[0] != known[1]:
+            reason = f'their constraints are not the same ones ({known[0]}, {known[1]})'
+        elif known and any(name not in session.outputs_optimisation.columns
+                           or session.outputs_optimisation[name].isna().all()
+                           for (name, _) in known[0] for session in (self, other)):
+            reason = f'the results of one of them do not have the constraints of the other ({known[0]}), or in kWh/m2'
+        if reason is not None:
+            warnings.warn("[merge] 'pareto-optimal' is still that of each session: it cannot be computed among the "
+                          f'evaluations of both, because {reason}.', UserWarning, stacklevel=find_stack_level())
+            merged_df.attrs['pareto_of_each_session'] = True
+            return merged_df
+        rows = merged_df.rename(columns=columns)
+        bounds = dict(known[0]) if known else {}
+        if not bounds and len(known) < 2:
+            rows = rows[rows['pareto-optimal'].astype(bool)]
+        problem = MockProblem(None, *zip(*objectives[0]), list(bounds), list(bounds.values()))
+        status = self._annotate_pareto_status(rows.copy(), rows, group_by=merged_df.attrs.get('pareto_group_by'),
+                                              problem=problem)
+        merged_df['pareto-optimal'] = status['pareto-optimal'].reindex(merged_df.index, fill_value=False).astype(bool)
+        return merged_df
+
+    @staticmethod
+    def _goals_of_results(session: 'SimulationBase') -> tuple:
+        """The objectives and the constraints of the evaluations of a session.
+
+        Parameters
+        ----------
+        session : SimulationBase
+            A session with the results of an optimisation.
+
+        Returns
+        -------
+        tuple
+            The name of each objective with whether it is minimised, and the name of each constraint with its bound:
+            what the results say or, if they do not, those of the problem of the session. The constraints are None if
+            neither says them.
+
+        Usage
+        -----
+        Internal helper of ``_pareto_of_merge``.
+
+        Examples
+        --------
+        (objectives, constraints) = self._goals_of_results(other)
+        """
+        (attrs, problem) = (session.outputs_optimisation.attrs, getattr(session, 'problem', None))
+        problem = problem if hasattr(problem, 'names') else MockProblem(None, None)
+        names = attrs.get('outputs_names') or problem.names('outputs') or []
+        minimised = attrs.get('minimize_outputs') or getattr(problem, 'minimize_outputs', None) or [True] * len(names)
+        objectives = [(str(name), True if value is None else bool(value)) for (name, value) in zip(names, minimised)]
+        said = 'constraints_names' in attrs
+        names = attrs['constraints_names'] if said else problem.names('constraints')
+        if names is None:
+            return objectives, None
+        bounds = (attrs.get('constraint_bounds') if said else getattr(problem, 'constraint_bounds', None)) or []
+        return objectives, [(str(name), re.sub(r'\s+', '', str(bound))) for (name, bound) in zip(names, bounds)]
 
     def _merge_one(self, other: 'SimulationBase') -> None:
         """Internal helper: merges a single ``other`` instance into ``self`` in-place.
@@ -2855,17 +3255,11 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         """
         import warnings
 
-        # ── DataFrames to concatenate ──────────────────────────────────────────
-        df_attrs = [
-            'outputs_param_simulation',
-            'outputs_param_simulation_hourly',
-            'outputs_param_simulation_monthly',
-            'outputs_optimisation',
-            'outputs_optimisation_hourly',
-            'outputs_optimisation_monthly',
-        ]
+        idfs_of_each = [session._idfs_of_the_results() for session in (self, other)]
 
-        for attr in df_attrs:
+        # ── DataFrames to concatenate ──────────────────────────────────────────
+        rows_of_each = {}
+        for (df_type, attr) in self._normalizable_output_df_mapping().items():
             self_df  = getattr(self,  attr, None)
             other_df = getattr(other, attr, None)
 
@@ -2875,10 +3269,13 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
             if other_df is not None and hasattr(other_df, 'empty') and other_df.empty:
                 other_df = None
 
+            rows_of_each[df_type] = (0 if self_df is None else len(self_df), 0 if other_df is None else len(other_df))
             if self_df is None and other_df is None:
                 continue
             elif self_df is None:
                 setattr(self, attr, other_df.copy())
+                if other._is_df_type_normalized(df_type):
+                    self._get_normalized_output_df_types().add(df_type)
             elif other_df is None:
                 pass  # keep self_df as-is
             else:
@@ -2890,29 +3287,42 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                 merged_sampling = sampling_plans.merged_sampling(self_df, other_df)
                 if merged_sampling is not None:
                     merged_df.attrs[sampling_plans.ATTR] = merged_sampling
+                for (key, joined) in (('epws', self._join_epws), ('idf_backup_path', self._join_idf_backups)):
+                    if key in merged_df.attrs or key in other_df.attrs:
+                        merged_df.attrs[key] = joined(self_df.attrs.get(key), other_df.attrs.get(key))
+                if attr == 'outputs_optimisation':
+                    merged_df = self._pareto_of_merge(other, merged_df)
                 setattr(self, attr, merged_df)
+                if other._is_df_type_normalized(df_type):  # the rows of this session are in kWh/m2 too
+                    self._get_normalized_output_df_types().add(df_type)
+        self._refresh_after_merge(rows_of_each)
 
         # ── Merge scalar / dict metadata ───────────────────────────────────────
-        # epws: ordered union without duplicates
-        self_epws  = list(getattr(self,  'epws', []) or [])
-        other_epws = list(getattr(other, 'epws', []) or [])
-        self.epws  = self_epws + [e for e in other_epws if e not in self_epws]
+        self.epws = self._join_epws(getattr(self, 'epws', None), getattr(other, 'epws', None))
+        self.idf_backup_path = self._join_idf_backups(
+            getattr(self, 'idf_backup_path', None), getattr(other, 'idf_backup_path', None))
 
         # building_floor_area: merge dicts; warn on incompatible scalars
-        self_area  = getattr(self,  'building_floor_area', None)
-        other_area = getattr(other, 'building_floor_area', None)
-        if self_area is None and other_area is not None:
-            self.building_floor_area = other_area
+        (self_area, other_area) = (getattr(session, 'building_floor_area', None) for session in (self, other))
+        if all(idfs_of_each) and set(idfs_of_each[0]) != set(idfs_of_each[1]):
+            # One area is that of the IDFs of its session, not of those that only the other one has
+            (self_area, other_area) = (
+                area if area is None or isinstance(area, dict) else dict.fromkeys(idfs, area)
+                for (area, idfs) in zip((self_area, other_area), idfs_of_each))
+        if self_area is None:
+            self_area = other_area
         elif isinstance(self_area, dict) and isinstance(other_area, dict):
-            self.building_floor_area = {**other_area, **self_area}   # self wins
-        elif self_area is not None and other_area is not None and self_area != other_area:
+            self_area = {**other_area, **self_area}   # self wins
+        elif other_area is not None and self_area != other_area:
             warnings.warn(
                 f'[merge] building_floor_area differs between instances '
                 f'(self={self_area!r}, other={other_area!r}). '
                 f'Keeping self value.',
                 UserWarning,
-                stacklevel=3,
+                stacklevel=find_stack_level(),
             )
+        if self_area is not None:
+            self.building_floor_area = self_area
 
         # epw_mapping_rules / idf_mapping_rules: self wins; warn if different
         for rule_attr in ('epw_mapping_rules', 'idf_mapping_rules'):
@@ -2925,7 +3335,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                     f'[merge] {rule_attr} differs between instances. '
                     f'Keeping self value.',
                     UserWarning,
-                    stacklevel=3,
+                    stacklevel=find_stack_level(),
                 )
 
         # epw_suffix_categories: merge dicts; self keys take priority
@@ -2933,14 +3343,100 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         other_sc = dict(getattr(other, 'epw_suffix_categories', {}) or {})
         self.epw_suffix_categories = {**other_sc, **self_sc}
 
-        _self_pdf  = getattr(self,  'outputs_param_simulation', None)
-        _other_pdf = getattr(other, 'outputs_param_simulation', None)
-        n_self  = len(_self_pdf)  if _self_pdf  is not None else 0
-        n_other = len(_other_pdf) if _other_pdf is not None else 0
-        print(
-            f'  [info] merge: now {n_self} parametric rows '
-            f'(+{n_other} from other).'
-        )
+        for (df_type, what) in (('parametric', 'parametric rows'), ('optimisation', 'evaluations of optimisations')):
+            (n_self, n_other) = rows_of_each[df_type]
+            if n_self + n_other > 0:
+                print(f'  [info] merge: now {n_self + n_other} {what} (+{n_other} from other).')
+
+    @staticmethod
+    def _join_epws(own: Any, others: Any) -> list:
+        """The weather files of two sessions, in their order and once each.
+
+        Parameters
+        ----------
+        own, others : list or None
+            Those of each session.
+
+        Returns
+        -------
+        list
+
+        Usage
+        -----
+        Internal helper of ``_merge_one``.
+
+        Examples
+        --------
+        self._join_epws(['Seville.epw'], ['Seville.epw', 'Madrid.epw'])
+        """
+        return list(dict.fromkeys([*(own or []), *(others or [])]))
+
+    def _join_idf_backups(self, own: Any, others: Any) -> Union[None, str, list]:
+        """The copies of the models of two sessions: those of the first one, and of the other one, those of the IDFs
+        that the first one does not have.
+
+        Parameters
+        ----------
+        own, others : str, list or None
+            ``idf_backup_path`` of each session.
+
+        Returns
+        -------
+        None, str or list
+            As ``idf_backup_path``: a path if there is one.
+
+        Usage
+        -----
+        Internal helper of ``_merge_one``.
+
+        Examples
+        --------
+        self._join_idf_backups('accim_idf_backup_a.idf', 'accim_idf_backup_b.idf')
+        """
+        (own, others) = ([paths] if isinstance(paths, str) else list(paths or []) for paths in (own, others))
+        names = {self._normalise_floor_area_idf_name(path) for path in own}
+        joined = own + [path for path in others if self._normalise_floor_area_idf_name(path) not in names]
+        return (joined[0] if len(joined) == 1 else joined) if joined else None
+
+    def _refresh_after_merge(self, rows_of_each: dict) -> None:
+        """What a session derives from its tables of results, after the merge of those of another one.
+
+        Parameters
+        ----------
+        rows_of_each : dict
+            The rows of each table in this session and in the other, before the merge.
+
+        Returns
+        -------
+        None
+
+        Usage
+        -----
+        Internal helper of ``_merge_one``.
+
+        Examples
+        --------
+        self._refresh_after_merge(rows_of_each)
+        """
+        for (source, prefix) in (('parametric', 'outputs_param_simulation'), ('optimisation', 'outputs_optimisation')):
+            (own, others) = rows_of_each[source]
+            if others == 0:
+                continue
+            # The groups of split_by are those of the rows of before, and the files, those of one of the sessions
+            setattr(self, f'{prefix}_hourly_by_category', None)
+            setattr(self, f'{prefix}_aggregated_by_category', {})
+            setattr(self, f'{prefix}_filepath', None)
+            partial = [f'{prefix}_{frequency}' for frequency in ('hourly', 'daily', 'monthly', 'runperiod')
+                       if own > 0 and (rows_of_each[f'{source}_{frequency}'][0] > 0)
+                       != (rows_of_each[f'{source}_{frequency}'][1] > 0)]
+            if partial:
+                warnings.warn(f'[merge] {", ".join(partial)} has only the simulations of one of the sessions, since the '
+                              'other did not have that table: make it again to have those of both.',
+                              UserWarning, stacklevel=find_stack_level())
+            if source == 'optimisation' and hasattr(self, '_set_paths_of_the_optimisation'):
+                self._set_paths_of_the_optimisation()
+            self._refresh_simulation_summary_after_results_change(df_source=source, context='merge')
+        self._refresh_outputs_normalized_flag()
 
     @classmethod
     def merge_all(
@@ -2971,7 +3467,8 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
         :param inplace: If ``True``, modifies ``instances[0]`` in-place instead
             of creating a deep copy as the base.
         :return: The merged simulation instance.
-        :raises ValueError: If ``instances`` is empty.
+        :raises ValueError: If ``instances`` is empty, or if ``normalize_outputs()`` has converted a table of
+            some of them and not that of the others.
         :raises TypeError: If any element is not a :class:`SimulationBase`.
         
         Usage
@@ -2988,6 +3485,7 @@ class SimulationBase(ComparisonMixin, CsvFilterMixin, HourlyTablesMixin, Categor
                     f'merge_all() element at index {i} must be a SimulationBase '
                     f'instance, got {type(item).__name__}.'
                 )
+        cls._check_units_of_merge(instances)
         base = instances[0] if inplace else copy.deepcopy(instances[0])
         for other in instances[1:]:
             base._merge_one(other)
@@ -3018,12 +3516,14 @@ class ParametricSimulation(SimulationBase):
     parameter values, and collecting/analyzing parametric simulation results.
     
     Parameters specific to parametric simulations:
+
     - outputs_param_simulation: main results DataFrame
     - outputs_param_simulation_hourly: hourly-level expanded results
     - outputs_param_simulation_monthly: monthly-level aggregated results
     - outputs_param_simulation_filepath: path to saved results
     
     Methods specific to parametric simulations:
+
     - sampling_*(): parameter sampling strategies
     - run_parametric_simulation(): execute parametric simulation
     - load_outputs_parametric(): restore previous parametric results
@@ -3237,6 +3737,7 @@ class OptimisationSimulation(SimulationBase):
     output management.
     
     Parameters specific to optimization:
+
     - outputs_optimisation: complete evaluation history (dominated + non-dominated)
     - outputs_optimisation_filepath: path to saved results
     - optimisation_csv_paths_non_dominated: paths to non-dominated simulation outputs
@@ -3246,6 +3747,7 @@ class OptimisationSimulation(SimulationBase):
     - evaluators: tracking of besos evaluators per IDF/EPW combination
     
     Methods specific to optimization:
+
     - run_optimisation(): execute multi-objective optimization
     - estimate_optimisation_sims(): preview expected run count
     - load_outputs_optimisation(): restore previous optimization results
@@ -3608,8 +4110,10 @@ class AccimPredefModelsParamSim(ParametricSimulation):
     `ParametricSimulation` with `parameters_type='accim predefined model'`.
     The baseline of each IDF is the custom comfort model (comfort_standard 99, category 80,
     comfort_mode 3) with the default coefficients of 'accim custom model' (those of
-    ASHRAE 55 with 80 % acceptability), which the parameters of the plan change. An IDF that
-    already has the ACCIS keeps its arguments (since 2026-12-29).
+    ASHRAE 55 with 80 % acceptability), which the parameters of the plan change, in mixed mode
+    with the automatic opening of the windows (ventilation_control 4, since 2026-12-31; 0
+    before) with script_type 'vrf_mm'. An IDF that already has the ACCIS keeps its arguments
+    (since 2026-12-29).
 
     Usage
     -----
@@ -3736,6 +4240,6 @@ class AccimPredefModelsParamSim(ParametricSimulation):
         for b in self.buildings:
             if any(b is own for own in with_accis):
                 continue
-            accis.modify_accis(b, comfort_standard=99, comfort_mode=3, category=80, hvac_mode=2, ventilation_control=0,
+            accis.modify_accis(b, comfort_standard=99, comfort_mode=3, category=80, hvac_mode=2,
                                **_CUSTOM_MODEL_DEFAULTS)
 

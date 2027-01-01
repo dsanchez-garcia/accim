@@ -13,8 +13,11 @@ from typing import Any, Iterable, List, Literal, Optional, Tuple, Union
 import warnings
 import numpy as np
 import pandas as pd
+from accim._stack_level import find_stack_level
+from accim.parametric_and_optimisation import params_dicts
 from accim.parametric_and_optimisation.utils import (
-    expand_to_hourly_dataframe, identify_hourly_columns, _DEFAULT_HOURLY_START_DATE,
+    expand_to_hourly_dataframe, identify_hourly_columns, is_empty_cell, names_of_the_values,
+    _DEFAULT_HOURLY_START_DATE,
 )
 
 
@@ -30,6 +33,13 @@ _AVERAGED_UNITS = frozenset((
     'lux', 'cd/m2', 'lum/w', 'ppm', 'met', 'clo', 'kgwater/kgdryair', 'kgwater/kgair', 'kg/kg', 'j/kg', 'kj/kg',
     'j/kgwater', 'j/kg-k', 'kg/m3', 'deg', 'rad', 'm2', 'a', 'v', 'ah', 'min'))
 _UNIT = re.compile(r'\[([^\[\]]*)\]')
+#: The name '<output>_<zone>' that the output of a zone has by default in the tables of results, when that of the zone
+#: ends with a letter or a number in brackets: 'Zone Air System Sensible Heating Energy_OFFICE [A]'
+_OUTPUT_OF_A_ZONE = re.compile(
+    r'[^_:\[]* (energy|temperature|humidity|rate|count|hours|time|pmv|ppd|factor|ratio)_[^\[]*\[([a-z]|\d+)\]'
+    r'(?:_kwh/m2)?$', re.IGNORECASE)
+#: The letters that are the unit of those outputs, and not a part of the name of the zone ('Heating energy_north [J]')
+_LETTERS_OF_UNITS = {'energy': 'j', 'temperature': 'ck', 'rate': 'w', 'hours': 'h', 'time': 'hs'}
 #: The words of the outputs of EnergyPlus that are the state of something, although their units are those of what is
 #: added up: the charge of a battery ([J]), the refrigerant of a system ([kg]), the time since something began...
 _STATE_WORDS = re.compile(r'charge state|energy stored|inventory mass|accumulation mass|storage tank volume|cumulative|'
@@ -51,20 +61,36 @@ _ADDED_UP_WORDS = re.compile(
     r'heating|cooling|energy|electricity|gas(?![a-z])|facility|district|consumption|(?<![a-z])loads?(?![a-z])')
 
 
+def _unit_match(column: Any) -> Optional[re.Match]:
+    """The unit in brackets of the name of a column, as a match of ``_UNIT`` in it; None if it has none.
+
+    The key can have brackets too: the unit is the last pair, that before the frequency (which can have the name of a
+    schedule) in 'OFFICE [A]:Zone Operative Temperature [C](Hourly)', and that before the key in the tables made from an
+    ESO file, 'Zone Operative Temperature [C] | OFFICE [A]'. The tables of results have names without units, and with
+    the zone at their end (``_OUTPUT_OF_A_ZONE``).
+    """
+    name = str(column)
+    of_a_zone = _OUTPUT_OF_A_ZONE.match(name)
+    if of_a_zone and of_a_zone.group(2).lower() not in _LETTERS_OF_UNITS.get(of_a_zone.group(1).lower(), ''):
+        return None
+    output = name.partition(' | ')[0]
+    if output.rstrip().endswith(']'):
+        name = output
+    units = list(_UNIT.finditer(name))
+    return ([u for u in units if name[u.end():].lstrip()[:1] in ('', '(')] or units or [None])[-1]
+
+
 def _default_aggregation(column: str) -> Optional[str]:
     """How the hourly values of a column are aggregated by default ('sum' or 'mean', see
     :meth:`HourlyTablesMixin._build_default_aggregation_map`), or None if neither its unit nor its words say it."""
     text = str(column).lower()
+    unit = _unit_match(text)
     # 'key:output [unit](frequency)', or 'output [unit] | key' in the tables with one column for each output
     output, _, key = text.partition(' | ')
     if output.rstrip().endswith(']'):
         text, ems = output, key.strip() == 'ems'
     else:
         ems = text.startswith('ems:')
-    # The key can have brackets too ('OFFICE [A]:Zone Operative Temperature [C](Hourly)'): the unit is the last pair,
-    # that before the frequency (which can have the name of a schedule)
-    units = list(_UNIT.finditer(text))
-    unit = ([u for u in units if text[u.end():].lstrip()[:1] in ('', '(')] or units or [None])[-1]
     if unit is not None:
         # The name of the output, without its key, whose words are those of a zone or a system. The outputs of the EMS
         # have the key 'EMS', and those that have a single word after the last colon are meters ('Electricity:Facility')
@@ -160,7 +186,7 @@ def _has_29_february(stamps: pd.Series) -> bool:
 
 def _start_date_of(stamps: pd.Series) -> Union[str, tuple]:
     """The start date of the hourly table of a simulation, from the dates of the rows of its file, in the order of the
-    simulation: the end of its first hour, with the year of :func:`_ends_of_periods`.
+    simulation: the end of its first hour, with its year, if all the dates have it, or that of :func:`_ends_of_periods`.
 
     If its hours do not all follow each other (those of several run periods), it is the start date of each stretch of
     them and its number of hours: ``(('2023-07-01 01', 72), ('2023-12-28 01', 168))``.
@@ -173,13 +199,17 @@ def _start_date_of(stamps: pd.Series) -> Union[str, tuple]:
 @lru_cache(maxsize=8)  # (the simulations of a study have the same dates, and reading them took longer than the files)
 def _start_date_of_texts(stamps: Tuple[str, ...]) -> Union[str, tuple]:
     """The start date of :func:`_start_date_of`, from the texts of the dates."""
-    hours = [text.split() for (text, ends) in zip(stamps, _ends_of_hours(pd.Series(stamps, dtype=object))) if ends]
+    hours = [text.replace('T', ' ').split()
+             for (text, ends) in zip(stamps, _ends_of_hours(pd.Series(stamps, dtype=object))) if ends]
     if not hours or any(len(hour) != 2 for hour in hours):
         raise ValueError(f'its first date is not that of an hour: {stamps[0]!r}' if stamps else 'it has no rows')
     first = [row for row in range(len(hours)) if row == 0 or hours[row][0] != hours[row - 1][0]]
-    days = [tuple(int(part) for part in hours[row][0].split('/')) for row in first]
-    dates = np.array(_ends_of_periods(days, [24] * len(days), None, in_order=True), dtype='datetime64[h]')
-    dates = np.repeat(dates, np.diff([*first, len(hours)])) \
+    days = [tuple(int(part) for part in hours[row][0].replace('-', '/').split('/')) for row in first]
+    if all(len(day) == 3 and day[0] > 0 for day in days):
+        dates = [datetime(*day) for day in days]
+    else:  # (in the files with the dates of ISO 8601, the year of the sizing periods is 0000)
+        dates = _ends_of_periods([day[-2:] for day in days], [24] * len(days), None, in_order=True)
+    dates = np.repeat(np.array(dates, dtype='datetime64[h]'), np.diff([*first, len(hours)])) \
         + np.array([int(time.split(':')[0]) for (_, time) in hours])
     starts = [0, *(np.flatnonzero(np.diff(dates).astype(int) != 1) + 1).tolist()]
     stretches = tuple((str(dates[start]).replace('T', ' '), end - start)
@@ -192,17 +222,40 @@ def _start_date_of_environments(environments: Iterable) -> Union[str, tuple, Non
     (``simulation_csv.Environment``), one after the other; None without environments."""
     from accim.data.postprocessing import simulation_csv
 
+    environments = list(environments)
     stamps = [f'{month}/{day} {hour}:00:00' for environment in environments
               for (month, day) in simulation_csv.days_of(environment) for hour in range(1, 25)]
+    years = simulation_csv.years_of(environments) or {}
+    if stamps and len(years) == len(environments):
+        stamps = _with_years(stamps, np.repeat(np.concatenate(list(years.values())), 24))
     return _start_date_of(pd.Series(stamps)) if stamps else None
 
 
-def _last_values(cell: Any, number: int, total: int) -> Any:
-    """The last values of a cell with a list or its text ('[1.0, 2.0]'), if it has the total; or the cell as it is."""
+def _with_years(stamps: Iterable, years: Any) -> List[str]:
+    """The dates of the rows of several run periods, which have no year, with it ('2023/07/01  01:00:00').
+
+    :param stamps: The dates, in the order of the simulation.
+    :param years: The year of each one, counted from any (``simulation_csv.years_of``). That of the first one is the one
+        of :func:`_first_year`.
+    """
+    (stamps, years) = ([str(stamp).strip() for stamp in stamps], np.asarray(years))
+    first = _first_year([_month_and_day(stamp) for stamp in stamps], [24] * len(stamps), years - years[0]) - years[0]
+    return [f'{first + year}/{stamp}' for (stamp, year) in zip(stamps, years.tolist())]
+
+
+def _has_years(stamps: pd.Series) -> bool:
+    """Whether the dates of the rows of a CSV file have the year (' 2022-07-01T01:00:00'): that with the ISO 8601 format
+    of the object ``OutputControl:Timestamp`` (EnergyPlus 25.1 or later)."""
+    return re.match(r'\s*\d{4}-', str(stamps.iloc[0])) is not None
+
+
+def _last_values(cell: Any, number: int, total: Optional[int]) -> Any:
+    """The last values of a cell with a list or its text ('[1.0, 2.0]'), if it has the total, or whatever it has if this
+    is None; or the cell as it is."""
     if isinstance(cell, str):
         values = cell.strip()[1:-1].split(',')
-        return f"[{','.join(values[-number:])}]" if len(values) == total else cell
-    return cell[-number:] if len(cell) == total else cell
+        return f"[{','.join(values[-number:])}]" if len(values) == (total or len(values)) else cell
+    return cell if is_empty_cell(cell) or len(cell) != (total or len(cell)) else cell[-number:]
 
 
 def _without_sizing_periods(table: pd.DataFrame, csv_path: str) -> pd.DataFrame:
@@ -215,6 +268,9 @@ def _without_sizing_periods(table: pd.DataFrame, csv_path: str) -> pd.DataFrame:
     environments were simulated; without it, the design days are told from the rows, if their hours do not follow each
     other (:func:`accim.data.postprocessing.simulation_csv.run_period_rows`). A file without outputs of hours or
     timesteps, which gives no hourly table, is returned as it is.
+
+    The dates of several run periods are returned with their years (:func:`_with_years`), if the eio file says them. A
+    file whose dates have the year (:func:`_has_years`) has that of the sizing periods, 0000, in rows of their own.
     """
     from accim.data.postprocessing import simulation_csv
 
@@ -224,30 +280,33 @@ def _without_sizing_periods(table: pd.DataFrame, csv_path: str) -> pd.DataFrame:
         return table
     eio_path = os.path.splitext(csv_path)[0] + '.eio'
     environments = simulation_csv.read_environments(eio_path) if os.path.isfile(eio_path) else []
-    if environments:
-        run_periods = [environment for environment in environments if not environment.sizing]
+    with_years = _has_years(table[dates])
+    run_periods = [environment for environment in environments if not environment.sizing]
+    if environments and not with_years:
         extra = [sizing for sizing in environments if sizing.sizing
                  and not any(run.start <= sizing.start <= sizing.end <= run.end for run in run_periods)]
         with_periods = any(_column_frequency(column) in ('monthly', 'runperiod', 'annual') for column in table.columns)
-        # (the eio file does not have the days of the weather file of the HVAC sizing simulation of a model that does
-        # not simulate its sizing periods, whose rows are in the CSV file; and it may be that of another simulation)
+        # (the eio file may be that of another simulation)
         in_order = len(run_periods) == 1 and run_periods[0].start <= run_periods[0].end \
             and not simulation_csv.repeats_dates(run_periods[0]) and _are_its_days(table[dates], run_periods[0])
         if in_order and not extra and not (with_periods and len(run_periods) < len(environments)):
             # No design days, or their rows have the values of the run period, simulated after them
             return table
-        if not run_periods:
-            warnings.warn(f"The model of '{csv_path}' does not simulate its run period (Run Simulation for Weather "
-                          "File Run Periods, in its SimulationControl): the hourly table has its sizing periods.",
-                          UserWarning)
-            return table
-    elif _hours_follow_each_other(table[dates]):
+    elif not environments and not with_years and _hours_follow_each_other(table[dates]):
         return table
-    kept = simulation_csv.run_period_rows(table[dates], environments)
-    if len(kept) == 0 or (not environments and np.array_equal(kept.index, np.arange(len(table)))):
+    kept = simulation_csv.run_period_rows(table[dates], environments,
+                                          left_out=simulation_csv.have_schedules(table.columns))
+    if len(kept) == 0 or (environments and not run_periods):
+        warnings.warn(f"The model of '{csv_path}' does not simulate its run period (Run Simulation for Weather "
+                      "File Run Periods, in its SimulationControl): the hourly table has its sizing periods.",
+                      UserWarning, stacklevel=find_stack_level())
+        return table
+    if not environments and np.array_equal(kept.index, np.arange(len(table))):
         return table
     _tell_the_notes(kept, csv_path)
     table = table.iloc[kept.index.to_numpy()].reset_index(drop=True)
+    if 'year' in kept.columns and not with_years:
+        table[dates] = _with_years(table[dates], kept['year'])
     # A design day on a day of the run period leaves the values of its month and of its run period in the file
     for (ends, frequencies) in (('ends_month', ('monthly',)), ('ends_run_period', ('runperiod', 'annual'))):
         columns = [column for column in table.columns if _column_frequency(column) in frequencies]
@@ -267,7 +326,7 @@ def _tell_the_notes(rows: pd.DataFrame, path: str) -> None:
     """Tell what could not be found out about the rows of the run periods of a file (``run_period_rows()``)."""
     if rows.attrs.get('notes'):
         warnings.warn(f"The hourly table has the rows of the run periods of '{path}', but "
-                      f"{'; '.join(rows.attrs['notes'])}.", UserWarning)
+                      f"{'; '.join(rows.attrs['notes'])}.", UserWarning, stacklevel=find_stack_level())
 
 
 def _several_run_periods(path: str) -> list:
@@ -282,12 +341,17 @@ def _several_run_periods(path: str) -> list:
 
 def _rows_of_the_run_periods(outputs: pd.DataFrame, environments: list, path: str) -> pd.DataFrame:
     """The outputs of the run periods of an ESO file, one after the other, from those of all the environments of its
-    simulation, whose index has the dates of the rows."""
+    simulation, whose index has the dates of the rows; with their years (:func:`_with_years`), if the eio file says
+    them."""
     from accim.data.postprocessing import simulation_csv
 
-    kept = simulation_csv.run_period_rows(outputs.index, environments)
+    kept = simulation_csv.run_period_rows(outputs.index, environments,
+                                          left_out=simulation_csv.have_schedules(outputs.columns))
     _tell_the_notes(kept, path)
-    return outputs.iloc[kept.index.to_numpy()]
+    outputs = outputs.iloc[kept.index.to_numpy()]
+    if 'year' in kept.columns and len(outputs):
+        outputs = outputs.set_axis(_with_years(outputs.index, kept['year']), axis=0)
+    return outputs
 
 
 def _hours_follow_each_other(stamps: pd.Series) -> bool:
@@ -317,11 +381,16 @@ def _hourly_values(table: pd.DataFrame, columns: List[str], what: str) -> pd.Dat
     timestep are not hours: those of each hour give one, with the sum of the energy and of the numbers of hours, the
     average of the other outputs of each timestep (:func:`_default_aggregation`) and the values of the outputs of
     each hour, day, month or run period that end in it. Until 2026-12-29 each row was taken for an hour, whatever it
-    was.
+    was. If the dates of the file are those in which each value begins (``OutputControl:Timestamp``), the row of each
+    hour is its first one, and the values of a day, and those of a month or a run period on its last day, are in the
+    first row of the day: here they are in its last hour, as those of the other files (:func:`_weight_the_averages`
+    counts the hours that they last from there).
 
     :param what: The file, for the messages.
     :raises ValueError: If the file has no values of hours nor of timesteps.
     """
+    from accim.data.postprocessing import simulation_csv
+
     dates = _date_column(table.columns)
     frequencies = {column: _column_frequency(column) for column in table.columns if column != dates}
     if frequencies and set(frequencies.values()) <= set(_LONGER_THAN_AN_HOUR):
@@ -331,8 +400,10 @@ def _hourly_values(table: pd.DataFrame, columns: List[str], what: str) -> pd.Dat
     if dates is None or table.empty:
         return table
     ends = _ends_of_hours(table[dates])
+    at_beginning = simulation_csv.are_beginnings(table[dates])
+    of_days = [column for column in columns if frequencies.get(column) in _LONGER_THAN_AN_HOUR]
     if ends.all():
-        return table
+        return table.assign(**table[of_days].shift(23)) if at_beginning else table
     detailed = [column for column in columns if frequencies.get(column) == 'each call']
     timestep = [column for column in columns if frequencies.get(column) in (None, 'timestep')]
     longer = [column for column in columns if column not in detailed and column not in timestep]
@@ -342,17 +413,18 @@ def _hourly_values(table: pd.DataFrame, columns: List[str], what: str) -> pd.Dat
                              f'only, whose rows do not last the same: write them hourly and simulate again.')
         warnings.warn(f'The outputs with the reporting frequency Detailed are left out of the hourly table, since '
                       f'their rows do not last the same: {detailed[:5]}{"..." if len(detailed) > 5 else ""}.',
-                      UserWarning)
+                      UserWarning, stacklevel=find_stack_level())
     if timestep:
         warnings.warn(
             'The files have outputs of each timestep: in the hourly table, those outputs have the values of each hour '
-            '(the sum of the energy and of the numbers of hours, and the average of the others).', UserWarning)
-    hours = table.groupby(ends.shift(fill_value=False).cumsum().to_numpy(), sort=False)
+            '(the sum of the energy and of the numbers of hours, and the average of the others).', UserWarning,
+            stacklevel=find_stack_level())
+    hours = table.groupby((ends if at_beginning else ends.shift(fill_value=False)).cumsum().to_numpy(), sort=False)
     added_up = [column for column in timestep if (_default_aggregation(column) or 'sum') == 'sum']
     averaged = [column for column in timestep if column not in added_up]
-    parts = [hours[[dates]].last()]
-    if longer:
-        parts.append(hours[longer].last())
+    parts = [hours[[dates, *longer]].first() if at_beginning else hours[[dates, *longer]].last()]
+    if at_beginning:
+        parts[0][of_days] = parts[0][of_days].shift(23)
     if added_up:
         parts.append(hours[added_up].sum(min_count=1))
     if averaged:
@@ -363,37 +435,49 @@ def _hourly_values(table: pd.DataFrame, columns: List[str], what: str) -> pd.Dat
 def _month_and_day(stamp: Any) -> Tuple[Optional[int], Optional[int]]:
     """The month and the day in which a period ends, from the date of its row: (7, 31) for ' 07/31  24:00:00' and for
     ' 07/31', (7, None) for ' July', and (None, None) for 'simdays=365' (a run period, in the files of ReadVarsESO)."""
-    match = re.match(r'\s*(\d{1,2})/(\d{1,2})', str(stamp))
+    match = re.match(r'\s*(?:\d{4}[/-])?(\d{1,2})[/-](\d{1,2})', str(stamp))
     if match:
         return int(match.group(1)), int(match.group(2))
     name = str(stamp).strip().lower()
     return (_MONTHS.index(name) + 1 if name in _MONTHS else None), None
 
 
-def _ends_of_periods(days: list, hours: Any, year: Optional[int], in_order: bool) -> List[pd.Timestamp]:
+def _first_year(days: list, hours: Any, years: Any) -> int:
+    """The year of the first date of a file without years: the first of 2023, 2022, 2021 and 2024 with which the years
+    of the simulation with a 29 February are leap years, and those that go from 28 February to 1 March are not (2023 if
+    none is so).
+
+    :param days: The month and the day of each row (:func:`_month_and_day`), and ``hours``, those that it lasts.
+    :param years: The year of each row, counted from that of the first one.
+    """
+    leap = {}
+    for (row, ((month, day), length, number)) in enumerate(zip(days, hours, years)):
+        if month == 2 and (day == 29 or (day is None and length == 29 * 24)):
+            leap[number] = True
+        elif month == 3 and row and days[row - 1] in ((2, 28), (2, None)):
+            # In the year after that of the beginning, EnergyPlus counts 29 February with March
+            leap.setdefault(number, day is None and length == 32 * 24)
+    return next((first for first in (2023, 2022, 2021, 2024)
+                 if all(((first + number) % 4 == 0) == has_it for (number, has_it) in leap.items())), 2023)
+
+
+def _ends_of_periods(days: list, hours: Any, year: Optional[int], in_order: bool,
+                     years: Any = None) -> List[pd.Timestamp]:
     """The dates in which some periods end, from their months and days (:func:`_month_and_day`) and the hours that they
     last: the files have no years.
 
-    The first date is of the year given or, without it, of the first of 2023, 2022, 2021 and 2024 with which the years
-    of the simulation with a 29 February are leap years, and those that go from 28 February to 1 March are not (2023 if
-    none is so). If the rows are ``in_order``, there is another year after each December.
+    The first date is of the year given or, without it, of that of :func:`_first_year`. The others are of the ``years``
+    given, counted from that one; without them, if the rows are ``in_order``, there is another year after each December.
     """
     days = [(month or 12, day) for (month, day) in days]
-    years = [0] * len(days)
-    for row in range(1, len(days)):
-        (month, day), (month_before, day_before) = days[row], days[row - 1]
-        next_year = in_order and (month, day or 31) < (month_before, day_before or 31)
-        years[row] = years[row - 1] + int(next_year)
+    if years is None:
+        years = [0] * len(days)
+        for row in range(1, len(days)):
+            (month, day), (month_before, day_before) = days[row], days[row - 1]
+            next_year = in_order and (month, day or 31) < (month_before, day_before or 31)
+            years[row] = years[row - 1] + int(next_year)
     if year is None:
-        leap = {}
-        for (row, ((month, day), length)) in enumerate(zip(days, hours)):
-            if month == 2 and (day == 29 or (day is None and length == 29 * 24)):
-                leap[years[row]] = True
-            elif month == 3 and row and days[row - 1] in ((2, 28), (2, None)):
-                # In the year after that of the beginning, EnergyPlus counts 29 February with March
-                leap.setdefault(years[row], day is None and length == 32 * 24)
-        year = next((first for first in (2023, 2022, 2021, 2024)
-                     if all(((first + number) % 4 == 0) == has_it for (number, has_it) in leap.items())), 2023)
+        year = _first_year(days, hours, years)
     ends = []
     for ((month, day), number) in zip(days, years):
         first = pd.Timestamp(year + number, month, 1)
@@ -488,7 +572,8 @@ def _periods_of_the_csv_file(table: pd.DataFrame, csv_path: str, columns: List[s
         if source_frequency != 'runperiod' or hours.notna().all():
             notes.extend(simulation.notes)  # (those of a run period whose days are not known do not change its values)
         parts.append((simulation.rows['Date/Time'].tolist(), hours.tolist(),
-                      simulation.rows[list(numbers.values())].set_axis(outputs, axis=1)))
+                      simulation.rows[list(numbers.values())].set_axis(outputs, axis=1),
+                      simulation.years, simulation.run_periods))
     return parts, list(dict.fromkeys(notes))
 
 
@@ -503,6 +588,8 @@ def _periods_of_the_eso_file(frames: dict, eso_path: str, only_run_period: bool)
     :param frames: The outputs by frequency, with the dates of their rows in the index, of all the environments.
     :raises ValueError: If the outputs do not have a value for each period of the file.
     """
+    from accim.data.postprocessing import simulation_csv
+
     periods = {frequency: [] for frequency in _ESO_TIMES.values()}
     (environment, in_data, last_days) = (-1, False, {})
     with open(eso_path, encoding='latin-1') as lines:
@@ -517,11 +604,13 @@ def _periods_of_the_eso_file(frames: dict, eso_path: str, only_run_period: bool)
                 frequency = _ESO_TIMES[fields[0]]
                 # (the record of the annual outputs has the year)
                 last_day = 365 if frequency == 'annual' else int(fields[1])
-                periods[frequency].append((environment, 24.0 * (last_day - last_days.get(frequency, 0))))
+                periods[frequency].append((environment, 24.0 * (last_day - last_days.get(frequency, 0)), last_day))
                 last_days[frequency] = last_day
     environments = _several_run_periods(eso_path) if only_run_period else []
+    (years, repeated) = (None, {})
     if len(environments) == environment + 1:
         kept = {number for (number, each) in enumerate(environments) if not each.sizing}
+        (years, repeated) = (simulation_csv.years_of(environments), simulation_csv.repeated_run_periods(environments))
     else:
         kept = {environment} if only_run_period else set(range(environment + 1))
     parts = []
@@ -530,33 +619,92 @@ def _periods_of_the_eso_file(frames: dict, eso_path: str, only_run_period: bool)
             raise ValueError(f"The {frequency} outputs of the ESO file '{eso_path}' have {len(frame)} values, and it "
                              f'has {len(periods[frequency])} periods: they may have a schedule of their own. Read the '
                              f"CSV file (file_source='csv').")
-        rows = [row for (row, (number, _)) in enumerate(periods[frequency]) if number in kept]
-        parts.append(([str(stamp) for stamp in frame.index[rows]], [periods[frequency][row][1] for row in rows],
-                      frame.iloc[rows]))
+        rows = [row for (row, (number, *_)) in enumerate(periods[frequency]) if number in kept]
+        (numbers, hours, last_days) = zip(*(periods[frequency][row] for row in rows)) if rows else ((), (), ())
+        parts.append((
+            [str(stamp) for stamp in frame.index[rows]], hours, frame.iloc[rows],
+            years and np.array([years[number][min(day, len(years[number])) - 1]
+                                for (number, day) in zip(numbers, last_days)]),
+            np.array(numbers) if repeated else None))
     return parts
 
 
 def _rows_of_periods(parts: list, year: Optional[int] = None, in_order: bool = True) -> pd.DataFrame:
     """The outputs of days, months and run periods of a file of EnergyPlus in one table: a row for each day, for each
-    month and for each run period, with the date in which it ends ('datetime') and the hours that it lasts.
+    month and for each run period, with the date in which it ends ('datetime'), the hours that it lasts and, if some
+    dates are of several run periods, its run period (``_REPETITION``; 0 otherwise).
 
     :param parts: For each frequency, from the shortest to the longest, the dates of its rows as the file has them, the
-        hours that each one lasts (NaN if they are not known) and the values.
-    :param year: The year of the first row, or None (:func:`_ends_of_periods`).
+        hours that each one lasts (NaN if they are not known), the values, and the year and the run period of each one,
+        or None (``years`` and ``run_periods`` of ``simulation_csv.SimulationRows``).
+    :param year: The year of the first row, or None: that of the file or, without it, that of :func:`_first_year`.
     :param in_order: Whether the rows are in the order of the time (without those of the design days).
     """
-    tables, shorter = [], []
-    for (stamps, hours, values) in parts:
+    tables, shorter, first = [], [], None
+    for (stamps, hours, values, years, run_periods) in parts:
         days = [_month_and_day(stamp) for stamp in stamps]
-        ends = _ends_of_shorter_periods(days, shorter) if shorter else None
-        if ends is None:
-            ends = _ends_of_periods(days, hours, year, in_order=in_order)
+        if years is not None and len(years):
+            if first is None:
+                first = int(years[0])
+                if year is None:
+                    # (the dates of ISO 8601 have their year; the others are counted from that of the first run period)
+                    year = first if first > 1000 else _first_year(days, hours, years - first)
+            ends = _ends_of_periods(days, hours, year, in_order=in_order, years=(years - first).tolist())
+        else:
+            ends = _ends_of_shorter_periods(days, shorter) if shorter else None
+            if ends is None:
+                ends = _ends_of_periods(days, hours, year, in_order=in_order)
         shorter = shorter or list(zip(days, ends))
         rows = values.reset_index(drop=True)
         rows.insert(0, _HOURS, pd.Series(hours, dtype=float).fillna(1.0))
         rows.insert(0, 'datetime', ends)
+        rows.insert(0, _REPETITION, 0 if run_periods is None else run_periods)
         tables.append(rows)
     return pd.concat([rows for rows in tables if len(rows)] or tables, ignore_index=True)
+
+
+def _weight_the_averages(aggregated: pd.DataFrame, table: pd.DataFrame, aggregation_map: dict, simulations: List[str],
+                         rows: np.ndarray) -> None:
+    """Give each value of the outputs of days, months and run periods the weight of the hours that it lasts, in the
+    averages of an aggregated table: their plain mean takes the 3 days of June of a run period for a month like July.
+
+    The tables made from those outputs alone have the hours of each row (``_HOURS``). In an hourly table, the value of a
+    longer period is in the last of its hours, so it lasts the rows of its simulation after the previous value (that of
+    a day, 24 at most: an output with a schedule of its own has no values in the days in which that is 0). The averages
+    of the outputs that are added up (the mean energy of a month, with ``agg_funcs``) stay as they are.
+
+    :param aggregated: The aggregated table, before its groups become columns, which is changed in place.
+    :param table: The table that it was made from.
+    :param aggregation_map: How each column was aggregated.
+    :param simulations: The columns of the table that tell its simulations apart.
+    :param rows: The position, in the aggregated table, of the group of each row.
+    """
+    with_hours = _HOURS in table.columns
+    averages = [(column if aggregated.columns.nlevels == 1 else (column, 'mean'), column)
+                for (column, how) in aggregation_map.items()
+                if (how == 'mean' or (isinstance(how, (list, tuple)) and 'mean' in how))
+                and (with_hours or _column_frequency(column) in _LONGER_THAN_AN_HOUR)
+                and _default_aggregation(column) != 'sum']
+    if not averages:
+        return
+    # The rows of each simulation one after another, in the order of their dates, and the first one of each simulation
+    simulation = table.groupby(simulations, dropna=False, observed=True).ngroup().to_numpy() if simulations \
+        else np.zeros(len(table), dtype=int)
+    order = np.argsort(table['datetime'].to_numpy(), kind='stable')
+    order = order[np.argsort(simulation[order], kind='stable')]
+    (simulation, rows) = (simulation[order], rows[order])
+    first = np.searchsorted(simulation, simulation)
+    for (name, column) in averages:
+        values = table[column].to_numpy()[order]
+        ends = np.flatnonzero(pd.notna(values))
+        hours = table[_HOURS].to_numpy()[order][ends] if with_hours \
+            else ends - np.maximum(np.append(-1, ends[:-1]), first[ends] - 1)
+        if not with_hours and _column_frequency(column) == 'daily':
+            hours = np.minimum(hours, 24)
+        groups = pd.DataFrame({'hours': hours, 'total': values[ends] * hours}).groupby(rows[ends])
+        # (the plain mean of values that last the same is right, to the last digit)
+        sums = groups.sum()[groups['hours'].nunique() > 1]
+        aggregated.iloc[sums.index, aggregated.columns.get_loc(name)] = (sums['total'] / sums['hours']).to_numpy()
 
 
 class HourlyTablesMixin:
@@ -641,19 +789,54 @@ class HourlyTablesMixin:
             raise ValueError(f'The applied filters resulted in an empty selection. Relax {filters}.')
         return source_df
 
+    def _names_of_the_parameters(self, source: Literal['parametric', 'optimisation']) -> Optional[list]:
+        """The names of the parameters of some results: those of the study of the session or, if the results are of
+        another one, those that they say. None if nothing says them, as in a session that only loaded a CSV file."""
+        results = getattr(self, 'outputs_param_simulation' if source == 'parametric' else 'outputs_optimisation', None)
+        said = (getattr(results, 'attrs', None) or {}).get('parameters_names')
+        of_session = None
+        if getattr(self, 'parameters_list', None) is not None:
+            of_session = names_of_the_values(self.parameters_list)
+        elif hasattr(getattr(self, 'problem', None), 'names'):
+            # An error is not hidden: without the inputs, the aggregation would mix the simulations
+            of_session = self.problem.names('inputs')
+        if said is not None and (of_session is None or set(of_session) != set(said) - {'idf'}):
+            return list(said)
+        return None if of_session is None else list(of_session)
+
+    def _parameters_of_results_without_names(self, source_df: pd.DataFrame) -> list:
+        """The parameters of accim in some parametric results that do not say which of their columns are the
+        parameters, with a warning that says which columns the tables leave out."""
+        known = params_dicts.study_parameter_names(self, source_df)
+        # (the tables have 'epw', 'idf', 'pareto-optimal' and the categories, and the others are of the simulations)
+        others = {'epw', 'idf', 'pareto-optimal', 'output_dir', 'simulation_directory', 'simulation_output_csv_path',
+                  'simulation_error', 'violation', *identify_hourly_columns(source_df),
+                  *self._get_configured_category_columns()}
+        names = [column for column in source_df.columns if column in known]
+        left_out = [column for column in source_df.columns if column not in known | others]
+        if left_out:
+            shown = f"{left_out[:10]}{' and others' if len(left_out) > 10 else ''}"
+            of_accim = f'those with the names of parameters of accim ({names})' if names else 'none of them'
+            warnings.warn(
+                'The results do not say which of their columns are the parameters, as those of a CSV file: the table '
+                f'has {of_accim}, and leaves out {shown}. If some of these are parameters, load the results with '
+                'load_outputs_parametric(..., parameters_names=[...]), with the names of all the parameters, or from '
+                'their pickle (.pkl) or JSON file, which say them.',
+                UserWarning,
+                stacklevel=find_stack_level(),
+            )
+        return names
+
     def _summary_columns_of_the_table(self, source: Literal['parametric', 'optimisation'],
                                       source_df: pd.DataFrame) -> list:
         """The columns of the results that a table repeats in each row (``include_summary_columns``): the parameters,
-        'epw', 'idf', 'pareto-optimal' and the categories."""
-        results = self.outputs_param_simulation if source == 'parametric' else self.outputs_optimisation
-        if hasattr(self, 'parameters_list'):
-            columns = [i.name for i in self.parameters_list if i.name in source_df.columns]
-        elif hasattr(self, 'problem') and hasattr(self.problem, 'names'):
-            columns = [c for c in self.problem.names('inputs') if c in source_df.columns]
-        elif results.attrs.get('parameters_names'):
-            columns = [c for c in results.attrs['parameters_names'] if c in source_df.columns]
-        elif source == 'parametric':
-            columns = []
+        'epw', 'idf', 'pareto-optimal' and the categories. All of them, in the results of an optimisation that do not
+        say which of their columns are the parameters."""
+        names = self._names_of_the_parameters(source)
+        if names is None and source == 'parametric':
+            names = self._parameters_of_results_without_names(source_df)
+        if names is not None:
+            columns = [c for c in names if c in source_df.columns]
         else:
             _known_non_param = {'epw', 'pareto-optimal', 'simulation_output_csv_path', 'simulation_directory'}
             columns = [c for c in source_df.columns if c not in _known_non_param
@@ -732,27 +915,18 @@ class HourlyTablesMixin:
         df_hourly: pd.DataFrame,
         source: Literal['parametric', 'optimisation'] = 'parametric',
     ) -> list[str]:
-        """Resolve identifier columns to preserve when aggregating/splitting hourly data."""
-        identifier_columns: list[str] = []
-
-        if hasattr(self, 'parameters_list'):
-            for p in getattr(self, 'parameters_list', []):
-                name = getattr(p, 'name', None)
-                if isinstance(name, str) and name in df_hourly.columns and name not in identifier_columns:
-                    identifier_columns.append(name)
-        elif hasattr(self, 'problem') and hasattr(self.problem, 'names'):
-            # An error is not hidden: without the inputs, the aggregation would mix the simulations
-            for name in (self.problem.names('inputs') or []):
-                if name in df_hourly.columns and name not in identifier_columns:
-                    identifier_columns.append(name)
-        else:
-            source_df = getattr(self, 'outputs_param_simulation', None) if source == 'parametric' else getattr(self, 'outputs_optimisation', None)
-            if source_df is not None and hasattr(source_df, 'attrs'):
-                param_names = source_df.attrs.get('parameters_names', [])
-                if isinstance(param_names, list):
-                    for name in param_names:
-                        if name in df_hourly.columns and name not in identifier_columns:
-                            identifier_columns.append(name)
+        """Resolve identifier columns to preserve when aggregating/splitting hourly data: the parameters, 'epw', 'idf',
+        'pareto-optimal' and the categories. If nothing says which are the parameters, all the columns that the hourly
+        table repeats from the results (until 2027-01-01, they were added up as if they were hourly values)."""
+        names = self._names_of_the_parameters(source)
+        if names is None:
+            results = getattr(
+                self, 'outputs_param_simulation' if source == 'parametric' else 'outputs_optimisation', None)
+            hourly = [] if results is None else identify_hourly_columns(results)
+            names = [] if results is None else [
+                name for name in results.columns if name in df_hourly.columns and name not in hourly
+                and df_hourly[name].isin(results[name]).all()]
+        identifier_columns: list[str] = [name for name in dict.fromkeys(names) if name in df_hourly.columns]
 
         for extra_col in ['epw', 'idf', 'pareto-optimal']:
             if extra_col in df_hourly.columns and extra_col not in identifier_columns:
@@ -839,6 +1013,7 @@ class HourlyTablesMixin:
                 "Provide agg_funcs to override if these are intensive variables. "
                 f"Columns: {unclassified_columns}",
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
 
         return default_agg
@@ -885,6 +1060,23 @@ class HourlyTablesMixin:
             return datetimes
         return datetimes - pd.Timedelta(seconds=1)
 
+    @staticmethod
+    def _numbers_of_the_run_periods(table: pd.DataFrame, frequency: str, repetition: pd.Series) -> pd.Series:
+        """A number for the rows of an hourly table that are aggregated together, besides their parameters and dates:
+        the times that these are repeated (``repetition``) or, if a simulation has run periods with the same dates, that
+        of the simulation and, for the tables of days and months, of its run period."""
+        if 'hour' not in table.columns:
+            return repetition
+        first_hour = table['hour'].diff().le(0)  # (the hours of each simulation are counted from 1)
+        simulation = first_hour.cumsum()
+        repeated = table.groupby([simulation.rename('simulation'), 'datetime']).cumcount().gt(0)
+        if not repeated.any():
+            return repetition
+        if frequency == 'runperiod':
+            return simulation
+        goes_back = table['datetime'].diff().le(pd.Timedelta(0)) & repeated.groupby(simulation).transform('any')
+        return (first_hour | goes_back).cumsum()
+
     def _aggregate_hourly_dataframe(
         self,
         df_hourly: pd.DataFrame,
@@ -917,9 +1109,10 @@ class HourlyTablesMixin:
             repetition = df_work.groupby(identifier_columns + ['datetime'], dropna=False).cumcount()
             has_repetitions = bool((repetition > 0).any())
             if has_repetitions:
-                df_work[repetition_col] = repetition
+                df_work[repetition_col] = self._numbers_of_the_run_periods(df_work, freq_token, repetition)
         if has_repetitions:
             groupby_cols.append(repetition_col)
+        simulation_cols = list(groupby_cols)
 
         if freq_token == 'daily':
             df_work['day'] = self._interval_reference_times(df_work['datetime']).dt.to_period('D')
@@ -931,14 +1124,9 @@ class HourlyTablesMixin:
         # A sum without any value is left empty, not 0: the outputs that a simulation does not
         # report (zones or meters of another model) stay empty, as in the hourly table.
         sum_columns = [col for (col, func) in aggregation_map.items() if func == 'sum']
-        if len(groupby_cols) == 0:
-            aggregated = pd.DataFrame([df_work.agg(aggregation_map)])
-            empty_sums = [col for col in sum_columns if df_work[col].count() == 0]
-            if empty_sums:
-                aggregated[empty_sums] = np.nan
-            return aggregated
-        # dropna=False keeps the simulations with a missing identifier, such as a category that no rule matches.
-        grouped = df_work.groupby(groupby_cols, dropna=False)
+        # dropna=False keeps the simulations with a missing identifier, such as a category that no rule matches. Without
+        # any column to tell the rows apart (one simulation, without its parameters), all of them are one group.
+        grouped = df_work.groupby(groupby_cols or np.zeros(len(df_work), dtype=int), dropna=False, observed=True)
         aggregated = grouped.agg(aggregation_map)
         # Lists of functions in agg_funcs give two levels of columns, which are left as they are.
         if sum_columns and aggregated.columns.nlevels == 1:
@@ -946,17 +1134,9 @@ class HourlyTablesMixin:
             empty_sums = [col for col in sum_columns if not has_values[col].all()]
             if empty_sums:
                 aggregated[empty_sums] = aggregated[empty_sums].where(has_values[empty_sums])
-        if _HOURS in df_work.columns and df_work[_HOURS].nunique() > 1:
-            # The months do not last the same: each value counts in the averages as the hours that it lasts
-            averages = {col if aggregated.columns.nlevels == 1 else (col, 'mean'): col
-                        for (col, func) in aggregation_map.items()
-                        if func == 'mean' or (isinstance(func, (list, tuple)) and 'mean' in func)}
-            values = df_work[list(averages.values())]
-            hours = values.notna().mul(df_work[_HOURS], axis=0)
-            keys = [df_work[col] for col in groupby_cols]
-            totals = values.mul(hours).groupby(keys, dropna=False).sum(min_count=1)
-            aggregated[list(averages)] = (totals / hours.groupby(keys, dropna=False).sum()).to_numpy()
-        aggregated = aggregated.reset_index()
+        _weight_the_averages(aggregated, df_work, aggregation_map, simulation_cols, grouped.ngroup().to_numpy())
+        # Copied: pandas 3 warns of a table of hundreds of columns when the others are put back in it
+        aggregated = aggregated.copy().reset_index(drop=not groupby_cols)
         if has_repetitions:
             aggregated = aggregated.drop(columns=repetition_col, level=0 if aggregated.columns.nlevels > 1 else None)
         return aggregated
@@ -972,8 +1152,9 @@ class HourlyTablesMixin:
         from accim.data.postprocessing import simulation_csv
 
         columns = [column for column in identify_hourly_columns(source_df)
-                   if source_df[column].map(lambda cell: isinstance(cell, (str, list, tuple, np.ndarray))).all()]
-        (starts, known) = ([], {})
+                   if source_df[column].map(
+                       lambda cell: isinstance(cell, (str, list, tuple, np.ndarray)) or is_empty_cell(cell)).all()]
+        (starts, errors, known) = ([], [], {})
         cells = {column: source_df[column].tolist() for column in columns}
         for (position, (_, row)) in enumerate(source_df.iterrows() if columns else ()):
             try:
@@ -983,20 +1164,26 @@ class HourlyTablesMixin:
             environments = tuple(simulation_csv.read_environments(eio_path)) if os.path.isfile(eio_path) else ()
             if environments not in known:
                 kept = [environment for environment in environments if not (only_run_period and environment.sizing)]
-                known[environments] = (_start_date_of_environments(kept), *(
-                    24 * sum(len(simulation_csv.days_of(environment)) for environment in group)
-                    for group in (kept, environments)))
+                (hours, total) = (24 * sum(len(simulation_csv.days_of(environment)) for environment in group)
+                                  for group in (kept, environments))
+                if not all(environment.dated for environment in environments):
+                    total = None  # The first values are those of an HVAC sizing simulation of days that are not known
+                known[environments] = (_start_date_of_environments(kept), hours, total)
             (start, hours, total) = known[environments]
+            if total is None and not only_run_period:
+                start = _DEFAULT_HOURLY_START_DATE
+                errors.append(f"'{eio_path}' (it does not have the days of the HVAC sizing simulation)")
+            elif start is not None and (total is None or hours < total):
+                for values in cells.values():
+                    values[position] = _last_values(values[position], hours, total)
             starts.append(start)
-            for values in cells.values() if hours < total and start is not None else ():
-                values[position] = _last_values(values[position], hours, total)
         first = next((start for start in starts if start is not None), None)
         if first is None:
             return source_df
         table = source_df.copy()
         for (column, values) in cells.items():
             table[column] = pd.Series(values, index=table.index, dtype=object)
-        table.attrs[_START_DATES] = ([first if start is None else start for start in starts], [])
+        table.attrs[_START_DATES] = ([first if start is None else start for start in starts], errors)
         return table
 
     def _start_date_of_simulation_files(self, source_df: pd.DataFrame) -> Union[str, list]:
@@ -1016,6 +1203,7 @@ class HourlyTablesMixin:
                 f'The date of the first hour could not be read from {errors[0]}{others}, so the hourly table starts on '
                 '1 January. If the run period starts on another date, give it with start_date.',
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
         known = [start for start in starts if start is not None]
         if known and not errors and isinstance(known[0], str) and all(start == known[0] for start in known):
@@ -1044,6 +1232,7 @@ class HourlyTablesMixin:
                     f'{error}), so the hourly table starts on 1 January. If the run period starts on another date, '
                     'give it with start_date.',
                     UserWarning,
+                    stacklevel=find_stack_level(),
                 )
                 break
         return _DEFAULT_HOURLY_START_DATE
@@ -1098,8 +1287,11 @@ class HourlyTablesMixin:
         start_date : Any
             Start of the hourly index ('YYYY-MM-DD HH', the end of the first hour), with its year; the
             other hours follow it one after the other. When None, the hours of each simulation have
-            the dates of its file, which has no years: the first one is of 2023, or of the year (2022,
-            2021 or 2024) with which only the years with a 29 February in the file are leap years.
+            the dates of its file. If it has no years, the first one is of 2023, or of the year (2022,
+            2021 or 2024) with which only the years with a 29 February in the file are leap years. The
+            years of the other run periods are counted from it as the model says them; if it does not,
+            a run period that goes back in the calendar is of the next year, unless it has dates of an
+            earlier one in the years that EnergyPlus gives them.
         skip_confirmation : Any
             If True, the method does not ask before making the table of every simulation and column (False by
             default).
@@ -1165,7 +1357,7 @@ class HourlyTablesMixin:
             )
         if start_date is None:
             start_date = self._start_date_of_simulation_files(expanded_source_df)
-        sample = expanded_source_df[hourly_cols[0]].iloc[0]
+        sample = next((cell for cell in expanded_source_df[hourly_cols[0]] if not is_empty_cell(cell)), None)
         n_steps = 8760
         if isinstance(sample, (list, tuple, np.ndarray)):
             n_steps = len(sample)
@@ -1249,9 +1441,12 @@ class HourlyTablesMixin:
         start_date : Any
             Start of the hourly index ('YYYY-MM-DD HH', the end of the first hour), with its year; the
             other hours follow it one after the other. By default (None), the hours have the dates of
-            the files of the simulations, or start on 1 January without them. The files have no years:
-            the first one is of 2023, or of the year (2022, 2021 or 2024) with which only the years
-            with a 29 February in the file are leap years.
+            the files of the simulations, or start on 1 January without them. If the files have no
+            years, the first hour is of 2023, or of the year (2022, 2021 or 2024) with which only the
+            years with a 29 February in the file are leap years. The years of the other run periods are
+            counted from it as the model says them; if it does not, a run period that goes back in the
+            calendar is of the next year, unless it has dates of an earlier one in the years that
+            EnergyPlus gives them.
         normalize_per_m2 : Any
             Boolean or mode flag controlling behaviour.
         split_by : Any
@@ -1307,10 +1502,15 @@ class HourlyTablesMixin:
 
         The files without hourly outputs give the table too (since 2026-12-29; until then, a ``ValueError``): from their
         daily, monthly and run period outputs, with their names (``'Electricity:Facility [J](Daily)'``). The daily ones
-        are aggregated to months and to the run period, and the monthly ones to the run period, each month with the
-        weight of its days in the averages. An output cannot be split: a ``ValueError`` is raised if all of them are of
-        longer periods than those of the table, and the value of one of them is in the row in which its period ends, as
-        in the files of EnergyPlus. ``start_date`` only gives the year of those files.
+        are aggregated to months and to the run period, and the monthly ones to the run period. An output cannot be
+        split: a ``ValueError`` is raised if all of them are of longer periods than those of the table, and the value of
+        one of them is in the row in which its period ends, as in the files of EnergyPlus. ``start_date`` only gives the
+        year of those files.
+
+        In the averages, the value of each month has the weight of the days of the month in the run period, also in the
+        files with hourly outputs (since 2026-12-31 in these; until then, all the months counted the same). The other
+        functions are those of the values as they are: ``'max'`` of a monthly temperature is that of the warmest month,
+        and ``'mean'`` of a monthly energy, the mean energy of a month.
         """
         freq_token = self._normalize_aggregation_frequency(frequency)
         (aggregated_df, normalized_already) = self._aggregated_outputs(
@@ -1612,6 +1812,7 @@ class HourlyTablesMixin:
                 f"Some requested CSV columns were not found in '{path}': {missing}. "
                 f"Continuing with {len(selected_cols)} matched columns.",
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
         return selected_cols
 
@@ -1706,6 +1907,7 @@ class HourlyTablesMixin:
                 f"Some requested ESO columns were not found in '{path}': {missing}. "
                 f"Continuing with available matches.",
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
         requested_map = _HourlyOutputs({c: flattened_map[c] for c in file_output_columns if c in flattened_map})
         requested_map.start_date = flattened_map.start_date
@@ -1717,7 +1919,9 @@ class HourlyTablesMixin:
         'The files may not have been kept by the storage options of the run: keep_dirs '
         '(run_parametric_simulation), keep_sim_files (run_optimisation), and sim_files_extensions/'
         "sim_files_policy, which must keep the '.csv' files ('.eso' with file_source='eso'). Re-run "
-        'the simulations keeping these files to analyse their hourly values.'
+        'the simulations keeping these files to analyse their hourly values. If their folder is now in another place, '
+        'they are not needed again: load the results from that folder (load_outputs_parametric, '
+        'load_outputs_optimisation).'
     )
 
     @staticmethod
@@ -1760,13 +1964,34 @@ class HourlyTablesMixin:
             f'Simulations left out of the {table} because their {file_source.upper()} file cannot '
             f'be read ({len(failures)} of {number}):\n{details}{hint}',
             UserWarning,
+            stacklevel=find_stack_level(),
         )
+
+    @staticmethod
+    def _tell_files_without_the_outputs(without: list, number: int, file_source: str, table: str) -> None:
+        """Tell the simulations whose files have none of the outputs asked for (``output_columns``), such as those of
+        natural ventilation if they are the ones of the automatic opening of the windows: with a warning or, if no file
+        has them, with the error of the first one.
+
+        :param without: The label of the row of each one, and its error.
+        :param number: The number of simulations whose files could be read.
+        :param table: The table that they are left out of.
+        """
+        if not without:
+            return
+        if len(without) == number:
+            raise without[0][1]
+        shown = ', '.join(str(label) for (label, _) in without[:10]) + (', ...' if len(without) > 10 else '')
+        warnings.warn(f'Simulations left out of the {table} because their {file_source.upper()} files have none of the '
+                      f'outputs asked for ({len(without)} of {number}; rows: {shown}).', UserWarning,
+                      stacklevel=find_stack_level())
 
     def _attach_hourly_outputs_from_simulation_files(self, df: pd.DataFrame, file_source: Literal['csv', 'eso'], file_output_columns: Optional[List[str]]=None, eplus_install_dir: Optional[str]=None, only_run_period: bool=True) -> pd.DataFrame:
         """Attach per-row hourly output lists extracted from simulation files.
 
-        Rows whose file cannot be found or read are left without hourly values, with a warning
-        that names them; if no row has a readable file, a ValueError explains why.
+        Rows whose file cannot be found or read, or has none of the outputs asked for, are left
+        without hourly values, with a warning that names them; if no row has a readable file, a
+        ValueError explains why, and if no file has the outputs, a KeyError.
 
         Parameters
         ----------
@@ -1799,17 +2024,25 @@ class HourlyTablesMixin:
         # A dict keeps the order of the files (a set follows string hashing, which changes
         # with every Python process).
         all_output_cols = {}
-        failures = []
+        (failures, without) = ([], [])
         for (idx, row) in df_augmented.iterrows():
             try:
                 row_outputs = self._extract_hourly_outputs_from_file(row=row, file_source=file_source, file_output_columns=file_output_columns, eplus_install_dir=eplus_install_dir, only_run_period=only_run_period)
             except (ValueError, FileNotFoundError) as e:
                 failures.append((idx, e))
                 row_outputs = {}
+            except KeyError as e:
+                without.append((idx, e))
+                row_outputs = {}
             per_row_outputs.append(row_outputs)
             all_output_cols.update(dict.fromkeys(row_outputs))
+        if len(failures) + len(without) == len(df_augmented) \
+                and any(isinstance(error, LongerOutputsError) for (_, error) in failures):
+            # No file has hourly values, but some have outputs of days or months, which get_output_df() reads then
+            (failures, without) = (failures + without, [])
         self._tell_simulation_file_failures(failures, len(df_augmented), file_source, 'hourly table',
                                             'hourly values to expand')
+        self._tell_files_without_the_outputs(without, len(df_augmented) - len(failures), file_source, 'hourly table')
         new_columns = {}
         for col in all_output_cols:
             target_col = f'{col}__from_{file_source}' if col in df_augmented.columns else col
@@ -1878,7 +2111,7 @@ class HourlyTablesMixin:
                 raise KeyError(f"Requested ESO columns not found in '{path}': {missing}")
             if missing:
                 warnings.warn(f"Some requested ESO columns were not found in '{path}': {missing}. "
-                              f'Continuing with available matches.', UserWarning)
+                              f'Continuing with available matches.', UserWarning, stacklevel=find_stack_level())
             columns = [name for frame in frames.values() for name in frame.columns]
             frequencies = set(frames)
         frequencies = [name for name in _LONGER_THAN_AN_HOUR if name in frequencies]
@@ -1895,7 +2128,7 @@ class HourlyTablesMixin:
         rows = _rows_of_periods(parts, year=year, in_order=only_run_period) if parts else pd.DataFrame()
         if rows.empty:
             raise ValueError(f"The {file_source.upper()} file '{path}' has no values.")
-        return rows[['datetime', _HOURS] + columns], notes
+        return rows[[_REPETITION, 'datetime', _HOURS] + columns], notes
 
     def _table_of_longer_outputs(
         self,
@@ -1915,7 +2148,7 @@ class HourlyTablesMixin:
                                                    selection.get('only_pareto_optimal', False))
         summary = self._summary_columns_of_the_table(source, source_df) if selection['include_summary_columns'] else []
         start_date = selection['start_date']
-        tables, failures, doubts = [], [], {}
+        tables, positions, failures, without, doubts = [], [], [], [], {}
         for (position, (label, row)) in enumerate(source_df.iterrows()):
             try:
                 (rows, notes) = self._extract_longer_outputs_from_file(
@@ -1923,22 +2156,31 @@ class HourlyTablesMixin:
                     eplus_install_dir=eplus_install_dir, only_run_period=selection['only_run_period'],
                     year=None if start_date is None else datetime.strptime(start_date, '%Y-%m-%d %H').year)
             except KeyError as error:
-                raise ValueError(f'Failed to resolve requested output_columns: {error}') from error
+                without.append((label, error))
+                continue
             except (ValueError, FileNotFoundError) as error:
                 failures.append((label, error))
                 continue
-            rows.insert(0, _REPETITION, position)
+            # A number for each simulation and, in the tables of days and months, for each one of its run periods, if
+            # some dates are of several of them
+            numbers = 0 if frequency == 'runperiod' else pd.factorize(rows[_REPETITION], sort=True)[0]
+            rows[_REPETITION] = numbers + (tables[-1][_REPETITION].max() + 1 if tables else 0)
             tables.append(rows)
+            positions.extend([position] * len(rows))
             for note in notes:
                 doubts.setdefault(note, []).append(label)
         self._tell_simulation_file_failures(failures, len(source_df), file_source, f'{frequency} table', 'values')
+        try:
+            self._tell_files_without_the_outputs(without, len(source_df) - len(failures), file_source,
+                                                 f'{frequency} table')
+        except KeyError as error:
+            raise ValueError(f'Failed to resolve requested output_columns: {error}') from error
         for (note, labels) in doubts.items():
             shown = ', '.join(str(label) for label in labels[:10]) + (', ...' if len(labels) > 10 else '')
             warnings.warn(f"The {file_source.upper()} file of {'the row' if len(labels) == 1 else 'each of the rows'} "
-                          f'{shown} was read, but {note}.', UserWarning)
+                          f'{shown} was read, but {note}.', UserWarning, stacklevel=find_stack_level())
         outputs = pd.concat(tables, ignore_index=True)
-        return pd.concat([source_df[summary].iloc[outputs[_REPETITION].to_numpy()].reset_index(drop=True), outputs],
-                         axis=1)
+        return pd.concat([source_df[summary].iloc[positions].reset_index(drop=True), outputs], axis=1)
 
     def _aggregated_outputs(
         self,
@@ -2034,9 +2276,12 @@ class HourlyTablesMixin:
         :param start_date: start date and time for the hourly index in
             ``'YYYY-MM-DD HH'`` format, with its year; the other hours follow it one after
             the other. When None (default), the hours of each simulation have the dates of
-            its file, which has no years: the first one is of 2023, or of the year (2022,
+            its file. If it has no years, the first one is of 2023, or of the year (2022,
             2021 or 2024) with which only the years with a 29 February in the file are
-            leap years.
+            leap years. The years of the other run periods are counted from it as the model
+            says them; if it does not, a run period that goes back in the calendar is of the
+            next year, unless it has dates of an earlier one in the years that EnergyPlus
+            gives them.
         :param skip_confirmation: if True, skips the interactive size-confirmation
             prompt that is shown when ``epw_filter`` and ``output_columns`` are both
             left at their defaults. Useful for running in non-interactive environments
@@ -2075,7 +2320,7 @@ class HourlyTablesMixin:
         n_rows = len(source_df)
         n_hourly = len(hourly_cols)
         if n_hourly > 0:
-            sample = source_df[hourly_cols[0]].iloc[0]
+            sample = next((cell for cell in source_df[hourly_cols[0]] if not is_empty_cell(cell)), None)
             n_steps = len(sample) if isinstance(sample, (list, tuple)) else 8760
         else:
             n_steps = 8760

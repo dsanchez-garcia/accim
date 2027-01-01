@@ -76,6 +76,7 @@ import re
 import warnings
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
+from accim._stack_level import find_stack_level
 from accim.sim.ems.design_day_mean import (FIRST_TIMESTEP, INIT_LINE, SIZING_DONE, VARIABLE as DESIGN_DAY_MEAN,
                                            add_design_day_mean)
 from accim.sim.ems.erl import format_number
@@ -217,10 +218,10 @@ def check_outdoor_metric_arguments(metric: Any, alpha: Any, days: Any, where: st
     if code == OUTDOOR_METRICS['rmot_alpha'] and not ALPHA_RANGE[0] <= alpha <= ALPHA_RANGE[1]:
         warnings.warn(f'custom_alpha {alpha}{suffix} is outside {ALPHA_RANGE[0]} to {ALPHA_RANGE[1]}, the ratio '
                       f'between the weights of consecutive days of ASHRAE 55-2020 (5.4.2.1); EN 16798-1 recommends '
-                      f'0.8.')
+                      f'0.8.', stacklevel=find_stack_level())
     if code == OUTDOOR_METRICS['ndrm'] and not DAYS_RANGE[0] <= days <= DAYS_RANGE[1]:
         warnings.warn(f'custom_days {days}{suffix} is outside the {DAYS_RANGE[0]} to {DAYS_RANGE[1]} days of ASHRAE '
-                      f'55-2020 (5.4.2.1).')
+                      f'55-2020 (5.4.2.1).', stacklevel=find_stack_level())
     return code
 
 
@@ -1003,16 +1004,21 @@ def _remove_outdoor_metric_code(idf, zone_programs: Mapping[str, Any]) -> None:
                 set_program_lines(run_program, [line for line in lines if line != run_line])
 
 
+def _run_period_dates(idf) -> List[str]:
+    """The first days (dd/mm) of the RunPeriod objects of a model, without those repeated."""
+    return list(dict.fromkeys(f'{int(run_period.Begin_Day_of_Month):02d}/{int(run_period.Begin_Month):02d}'
+                              for run_period in idf.idfobjects['RunPeriod']))
+
+
 def _run_period_start(idf) -> int:
     """The first day (of the year) of the first RunPeriod of a model."""
     from accim.sim.arguments import to_day_of_year
 
-    run_periods = idf.idfobjects['RunPeriod']
-    if not run_periods:
+    dates = _run_period_dates(idf)
+    if not dates:
         raise ValueError('The model has no RunPeriod: the outdoor metric of the custom model cannot begin with the '
                          'values of the weather file.')
-    return to_day_of_year(f'{int(run_periods[0].Begin_Day_of_Month):02d}/{int(run_periods[0].Begin_Month):02d}',
-                          'the first day of the RunPeriod')
+    return to_day_of_year(dates[0], 'the first day of the RunPeriod')
 
 
 def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = None, rewrite: bool = False) -> None:
@@ -1034,16 +1040,18 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
 
     The daily means kept are those of :func:`ring_days` for the ``CustAST_days`` of the zones. With a weather file,
     the programs begin with its values on the first day of the first RunPeriod of the model (:func:`initial_values`);
-    without it, with the running mean of ASHRAE 55 of EnergyPlus (PMOT, decision D3), with a warning if a zone has a
-    metric that EnergyPlus does not calculate. If a zone has 'te_ref_nl', with a weather file the model also gets the
-    Schedule:File object :data:`MID_RANGE_SCHEDULE` (its CSV file in the folder of the model) and the sensor
-    :data:`MID_RANGE_SENSOR`, with which T0 is the mean of the maximum and minimum of the day itself; without it, T0 is
-    that of the previous day, with a warning (task H2 of the review of accim 1.2.0). The programs read the sensor if
-    and only if they begin with the values of a weather file and a zone had 'te_ref_nl' when they were written: if a
-    zone gets 'te_ref_nl' without the weather file in a model whose programs begin with the values of one and do not
-    read it, they are written again, beginning with PMOT. Without a weather file and ``rewrite``, a model that
-    already has the programs keeps them (and the values of the weather file with which they begin) if they keep enough
-    daily means (and the monthly means, if a zone needs them).
+    without it, and in the run periods that begin on other days, with the running mean of ASHRAE 55 of EnergyPlus (PMOT,
+    decision D3), with a warning in both cases if a zone has a metric that EnergyPlus does not calculate.
+
+    If a zone has 'te_ref_nl', with a weather file the model also gets the Schedule:File object
+    :data:`MID_RANGE_SCHEDULE` (its CSV file in the folder of the model) and the sensor :data:`MID_RANGE_SENSOR`, with
+    which T0 is the mean of the maximum and minimum of the day itself; without it, T0 is that of the previous day, with
+    a warning (task H2 of the review of accim 1.2.0). The programs read the sensor if and only if they begin with the
+    values of a weather file and a zone had 'te_ref_nl' when they were written: if a zone gets 'te_ref_nl' without the
+    weather file in a model whose programs begin with the values of one and do not read it, they are written again,
+    beginning with PMOT. Without a weather file and ``rewrite``, a model that already has the programs keeps them (and
+    the values of the weather file with which they begin) if they keep enough daily means (and the monthly means, if a
+    zone needs them).
 
     Without ``enabled``, all of them are removed, and the programs of the custom model use PMOT: the model is as
     before accim 1.2.0. :func:`accim.sim.ems.programs.set_comfort_standard_code` calls this function with
@@ -1130,7 +1138,7 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
             warnings.warn('The programs of the outdoor metric of the custom model are written again with the outdoor '
                           'metrics of its regimes, beginning with the running mean of ASHRAE 55 of EnergyPlus (PMOT), '
                           'without the weather file of the simulation (argument epw): give it to begin with its '
-                          'values.')
+                          'values.', stacklevel=find_stack_level())
         if monthly and epw is None:
             raise ValueError("custom_outdoor_metric 'monthly_mean' needs the weather file of the simulation (argument "
                              "epw), whose monthly means the EMS programs keep (also the outdoor metric of a regime of "
@@ -1142,6 +1150,16 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
             alphas.update({f'{zone}#{number}': alpha for zone, specs in regime_metrics.items()
                            for number, alpha in _own_running_means(specs)})
             initial = initial_values(epw, _run_period_start(idf), ring, alphas)
+            # The values are those of one day of the year: the other run periods begin as without the weather file
+            first, *others = _run_period_dates(idf)
+            if others and metrics & _NEEDS_INITIAL_VALUES:
+                names = sorted(metric_name(code) for code in metrics & _NEEDS_INITIAL_VALUES)
+                warnings.warn(f'The outdoor metric {names} begins with the values of the weather file (argument epw) '
+                              f'only on the first day of the first RunPeriod of the model ({first}, dd/mm). In the '
+                              f'run periods that begin on {others}, it begins with the running mean of ASHRAE 55 that '
+                              f'EnergyPlus calculates (PMOT, the mean of 30 days), which can be some degrees away '
+                              f'from it for a week or more: use one model for each run period '
+                              f'({_of_built_in_standards(values, earlier)}).', stacklevel=find_stack_level())
         # T0 of 'te_ref_nl', from the weather file
         mid_range = epw is not None and te_ref
         if mid_range:
@@ -1162,7 +1180,7 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
             warnings.warn(f'The outdoor metric {names} begins with the running mean of ASHRAE 55 that EnergyPlus '
                           f'calculates (PMOT, the mean of 30 days), without a weather file (argument epw): give the '
                           f'weather file of the simulation to begin with its values '
-                          f'({_of_built_in_standards(values, earlier)}).')
+                          f'({_of_built_in_standards(values, earlier)}).', stacklevel=find_stack_level())
 
         def write(name: str, lines: List[str]) -> None:
             program = idf.getobject('EnergyManagementSystem:Program', name)
@@ -1186,7 +1204,7 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
     if te_ref and not reads_mid_range(idf):
         warnings.warn("The outdoor metric 'te_ref_nl' takes as T0 the mean of the maximum and minimum of the previous "
                       "day without the weather file of the simulation (argument epw): give it to take that of the day "
-                      "itself, as van der Linden et al. (2006) define it.")
+                      "itself, as van der Linden et al. (2006) define it.", stacklevel=find_stack_level())
 
     # 3. RunACCIS_<zone> runs SetOutdoorMetric_<zone> after the inputs of the zone
     for zone in zones:

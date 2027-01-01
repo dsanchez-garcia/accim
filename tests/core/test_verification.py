@@ -25,13 +25,18 @@ import pytest
 from accim.energyplus import find_energyplus
 from accim.utils.verification import (
     AccimSimulationVerifier,
+    _atmosphere,
     _compute_setpoints_arguments,
     _dates_and_times,
     _environment_starts,
     _find_column,
+    _first_day_of_the_outdoor_metric,
     _key_and_variable,
+    _outdoor_air_of_the_zone,
+    _Outputs,
     _pmv_index_mismatches,
     _setpoint_mismatches,
+    _timesteps_per_hour,
     _weighted_mean,
     _window_opening,
     verify_accim_simulation,
@@ -103,6 +108,50 @@ def test_dates_and_times():
     assert _dates_and_times([' 02/29  01:00:00'])[0][0] == pd.Timestamp('2008-02-29 01:00')
     with pytest.raises(ValueError, match='is not a date and time of the outputs of EnergyPlus'):
         _dates_and_times(['July'])
+
+
+def test_the_dates_of_a_run_period_over_the_new_year():
+    # 1 January after 31 December is of the next year (until 2026-12-31, all the rows were of 2007, so check 4 did not
+    # check such a run period, and checks 2, 3 and 6 did not check the first row of 1 January)
+    timestamps = _timestamps(begin='12/30', days=3, timesteps_per_hour=1)
+    datetimes, dates = _dates_and_times(timestamps)
+    assert datetimes.tolist() == pd.date_range('2007-12-30 01:00', periods=72, freq='h').tolist()
+    assert dates[[47, 48]].tolist() == [pd.Timestamp('2007-12-31'), pd.Timestamp('2008-01-01')]
+    assert _environment_starts(datetimes).sum() == 1
+    # After a design day and before another run period, whose years begin again
+    rows = _timestamps(begin='12/30', days=3, timesteps_per_hour=1, design_day='07/21')
+    rows += _timestamps(begin='01/20', days=2, timesteps_per_hour=1)
+    datetimes, _ = _dates_and_times(rows)
+    assert [str(time) for time in datetimes[[0, 24, 72, 96]]] == [
+        '2007-07-21 01:00:00', '2007-12-30 01:00:00', '2008-01-01 01:00:00', '2008-01-20 01:00:00']
+    assert np.flatnonzero(_environment_starts(datetimes)).tolist() == [0, 24, 96]
+    datetimes, _ = _dates_and_times(rows + _timestamps(begin='01/10', days=1, timesteps_per_hour=1))
+    assert datetimes[-1] == pd.Timestamp('2007-01-11')
+    # Two years without 29 February, as EnergyPlus simulates them with the weather files that do not observe leap
+    # years: 1 March follows 28 February, and is the day 60 of both years
+    days = pd.date_range('2006-01-01', '2007-12-31', freq='D').strftime('%m/%d').tolist()
+    two_years = [f' {day}  {hour:02d}:00:00' for day in days for hour in range(1, 25)]
+    outputs = _Outputs(_frame(two_years, {('EMS', 'x', ''): np.zeros(len(two_years))}))
+    assert np.flatnonzero(outputs.starts).tolist() == [0] and outputs.dates[-1] == pd.Timestamp('2008-12-31')
+    assert outputs.days_of_the_year().tolist() == np.tile(np.repeat(np.arange(1, 366), 24), 2).tolist()
+    # With 29 February in the second year, which is then a leap one
+    days = pd.date_range('2007-12-30', '2008-03-02', freq='D').strftime('%m/%d').tolist()
+    outputs = _Outputs(_frame([f'{day}  24:00:00' for day in days], {('EMS', 'x', ''): np.zeros(len(days))}))
+    assert outputs.dates.tolist() == pd.date_range('2007-12-30', '2008-03-02', freq='D').tolist()
+    assert outputs.days_of_the_year()[[0, 2, -3, -1]].tolist() == [364, 1, 60, 62] and outputs.starts.sum() == 1
+
+
+@pytest.mark.parametrize('timesteps_per_hour', [1, 4, 6, 12])
+def test_the_timesteps_per_hour_of_a_model_without_them(timesteps_per_hour):
+    # Those of the outputs at timestep frequency (with pandas 3, whose dates are not in nanoseconds, they were not
+    # known, so check 4 was not done)
+    from types import SimpleNamespace
+
+    timestamps = _timestamps(days=2, timesteps_per_hour=timesteps_per_hour)
+    outputs = _Outputs(_frame(timestamps, {('EMS', 'x', ''): np.zeros(len(timestamps))}))
+    building = SimpleNamespace(idfobjects={'Timestep': []})
+    assert _timesteps_per_hour(building, outputs) == timesteps_per_hour
+    assert _timesteps_per_hour(building, None) is None
 
 
 def test_environment_starts():
@@ -292,14 +341,18 @@ def test_the_metabolic_correction_of_a_people_object_of_several_zones(tmp_path):
             f"'{base_schedule}' at timestep frequency.") in lines
 
 
-def _add_accis(tmp_path, frequency, zone_arguments, **arguments):
-    """An output IDF of AddAccis of the sample model."""
+def _add_accis(tmp_path, frequency, zone_arguments, source=None, **arguments):
+    """An output IDF of AddAccis of the sample model, or of the model ``source`` (eppy)."""
     import os
     from accim.sim.accis import AddAccis, load_idf
 
     if _energyplus() is None or not SAMPLE_IDF.exists():
         pytest.skip('needs EnergyPlus 25.1 and the sample IDFs of the repository')
-    shutil.copy(SAMPLE_IDF, tmp_path / 'TestModel.idf')
+    if source is None:
+        shutil.copy(SAMPLE_IDF, tmp_path / 'TestModel.idf')
+    else:
+        source.outputtype = 'compressed'
+        source.saveas(str(tmp_path / 'TestModel.idf'))
     cwd = os.getcwd()
     os.chdir(tmp_path)
     values = dict(script_type='vrf_ac', supply_air_temp_input_method='temperature difference',
@@ -326,10 +379,12 @@ def test_the_setpoints_against_compute_setpoints(tmp_path):
     run_period.Begin_Month, run_period.Begin_Day_of_Month = 3, 10
     # The outputs that EnergyPlus would give: those of compute_setpoints, after a design day
     timestamps = _timestamps(begin='03/10', days=4, timesteps_per_hour=1, design_day='07/21')
-    def outputs(epw):
-        previews = {'Block1_Zone1': compute_setpoints(epw, 1, 2, 3, start_date='10/03'),
-                    'Block1_Zone2': compute_setpoints(epw, 2, 80, 3, start_date='10/03')}
-        means = energyplus_running_means(epw, start_date='10/03')
+
+    def outputs(epw, timestamps=timestamps, **run_period):
+        run_period = run_period or dict(start_date='10/03')
+        previews = {'Block1_Zone1': compute_setpoints(epw, 1, 2, 3, **run_period),
+                    'Block1_Zone2': compute_setpoints(epw, 2, 80, 3, **run_period)}
+        means = energyplus_running_means(epw, **run_period)
         columns = {}
         for zone, preview in previews.items():
             for output, (variable, _) in ZONE_SETPOINT_OUTPUT_VARIABLES.items():
@@ -374,6 +429,23 @@ def test_the_setpoints_against_compute_setpoints(tmp_path):
     rows, lines = _setpoint_mismatches(building, data, str(EPW), 1e-3)
     assert rows == [] and lines == ['  Not checked: the last environment of the outputs begins on 10/03, not on the '
                                     'first day of the RunPeriod (11/03).']
+    # A run period over the new year, that of the second RunPeriod object of the model: all its days are checked (until
+    # 2026-12-31, "Not checked: the last environment of the outputs begins on 01/01...")
+    second = building.copyidfobject(run_period)
+    second.Name, second.Begin_Month, second.Begin_Day_of_Month = 'Winter', 12, 30
+    over = _timestamps(begin='12/30', days=4, timesteps_per_hour=1, design_day='07/21')
+    rows, lines = _setpoint_mismatches(building, outputs(EPW, over, start_date='30/12', number_of_days=4), str(EPW),
+                                       1e-9)
+    assert rows == [] and lines[0] == f'  Hourly outputs from 30/12, 6 timesteps per hour, weather file {EPW}'
+    assert len(lines) == 1 + 2 + 2 * 5 and all(line.endswith('0 mismatch(es) in 96 timesteps') for line in lines[1:])
+    # The setpoints of a January whose running means began again on 1 January are wrong
+    again = outputs(EPW, over, start_date='30/12', number_of_days=4)
+    january = outputs(EPW, _timestamps(begin='01/01', days=4, timesteps_per_hour=1, design_day='07/21'), start_date=1)
+    again['Hourly'].iloc[72:] = january['Hourly'].iloc[24:72].to_numpy()
+    rows, _ = _setpoint_mismatches(building, again, str(EPW), 1e-3)
+    assert {row['check'] for row in rows} >= {'Check4_RMOT', 'Check4_PMOT', 'Check4_ComfTemp'}
+    assert {row['timestep'][:2] for row in rows} == {'01'}
+    building.removeidfobject(second)
     # The zones whose setpoints a hook of the API backend sets are not checked with the hourly outputs (task G1 of the
     # review of 1.2.0): with those at timestep frequency, the hook that the model keeps is calculated again (the entry
     # "A4 and A6" of TODO.md, done on 2026-12-10: tests/core/test_verify_hook_setpoints.py)
@@ -385,6 +457,101 @@ def test_the_setpoints_against_compute_setpoints(tmp_path):
     assert rows == [] and sorted(lines[3:]) == [
         f"  '{zone}': not checked (its setpoints are those of a hook of the API backend, ApplyHookSetpoints_{zone}: "
         f"they are checked with the outputs at timestep frequency)." for zone in ('Block1_Zone1', 'Block1_Zone2')]
+
+
+@pytest.mark.parametrize('comfort_standard, category, comfort_mode', [(0, 1, 0), (1, 2, 1), (2, 80, 1), (1, 2, 3)])
+def test_the_targets_of_the_limiter_of_the_drift_at_the_end_of_the_day(tmp_path, comfort_standard, category,
+                                                                       comfort_mode):
+    # The programs of ESP CTE and those of comfort mode 1 of INT EN16798 and INT ASHRAE55 have no setpoints by hour for
+    # the last timestep of the day, in which the zone keeps those of the timestep before: with the limiter of the drift,
+    # those that it applied, which are then its targets. The setpoints applied are right, and check 4 said that the
+    # target was wrong once a day (17.44 °C instead of 17, in 9 of 10 days of April in Tampa, measured with EnergyPlus
+    # 25.1 on 2027-01-01)
+    from accim.sim.preview import compute_setpoints
+
+    building = _add_accis(tmp_path, 'timestep', None, comfort_standard=[comfort_standard], category=[category],
+                          comfort_mode=[comfort_mode], drift_mode='rate')
+    run_period = building.idfobjects['RunPeriod'][0]
+    run_period.Begin_Month, run_period.Begin_Day_of_Month = 1, 10
+    preview = compute_setpoints(EPW, comfort_standard, category, comfort_mode, start_date='10/01', number_of_days=2,
+                                timesteps_per_hour=6, frequency='timestep')
+    timestamps = _timestamps(begin='01/10', days=2, timesteps_per_hour=6)
+    zone = 'Block1_Zone1'
+
+    def mismatches(targets, hourly=False):
+        columns = {('EMS', f'Comfort Temperature_{zone}', 'C'): np.nan_to_num(preview['ComfTemp'].to_numpy()),
+                   ('EMS', f'DriftTargetAHST_{zone}', 'C'): targets}
+        data = {'Timestep': _frame(timestamps, columns)}
+        if hourly:
+            data = {'Hourly': _frame(_timestamps(begin='01/10', days=2, timesteps_per_hour=1), {
+                column: np.reshape(np.asarray(values), (-1, 6)).mean(axis=1) for column, values in columns.items()})}
+        rows, lines = _setpoint_mismatches(building, data, str(EPW), 1e-3)
+        [about] = [line for line in lines if f"'{zone}': the limiter of the drift of the setpoints" in line]
+        return [(row['timestep'], row['check']) for row in rows], about
+
+    right = preview['AHSTnoTol'].to_numpy(dtype=float)
+    kept = right.copy()
+    kept[[143, 287]] += 0.44
+    left_out = (comfort_standard, comfort_mode) != (1, 3)
+    for hourly, name in ((False, 'timestep'), (True, 'hour')):
+        assert mismatches(right, hourly)[0] == []
+        found, about = mismatches(kept, hourly)
+        assert (f'The targets of the last {name} of each day are not' in about) == left_out
+        assert found == ([] if left_out else [('01/10  24:00:00', 'Check4_DriftTargetAHST'),
+                                              ('01/11  24:00:00', 'Check4_DriftTargetAHST')])
+    # The target of another timestep is checked
+    kept[142] += 0.44
+    assert mismatches(kept)[0][0] == ('01/10  23:50:00', 'Check4_DriftTargetAHST')
+    # A program with setpoints for that timestep too
+    for program in building.idfobjects['EnergyManagementSystem:Program']:
+        for number, line in enumerate(program.fieldvalues[2:], start=1):
+            if 'CurrentTime < 24' in str(line):
+                program[f'Program_Line_{number}'] = 'else'
+    assert ('01/10  24:00:00', 'Check4_DriftTargetAHST') in mismatches(kept)[0]
+
+
+def test_check_4_of_a_run_period_changed_after_the_weather_file(tmp_path):
+    # The programs of an outdoor metric that the EMS calculates have the values of the weather file of the first day of
+    # the RunPeriod that the model had with them, so the metric begins with PMOT in another run period. Check 4 took
+    # the values of the weather file, and every timestep was wrong for it (6,048 mismatches in seven days, measured
+    # with EnergyPlus 25.1 on 2026-12-31)
+    from accim.sim.accis import load_idf
+    from accim.sim.preview import compute_setpoints
+
+    custom = dict(custom_slope=0.31, custom_intercept=17.8, custom_cooling_offset=3.5, custom_heating_offset=-3.5,
+                  custom_cooling_upper_limit=33.5, custom_cooling_lower_limit=5, custom_heating_upper_limit=33.5,
+                  custom_heating_lower_limit=5, custom_outdoor_metric='ndrm', custom_days=7)
+    zone = 'Block1_Zone1'
+
+    def model(month, day, **arguments):
+        if _energyplus() is None or not SAMPLE_IDF.exists():
+            pytest.skip('needs EnergyPlus 25.1 (its IDD) and the sample IDFs of the repository')
+        source = load_idf(SAMPLE_IDF)
+        run_period = source.idfobjects['RunPeriod'][0]
+        run_period.Begin_Month, run_period.Begin_Day_of_Month = month, day
+        return _add_accis(tmp_path, 'timestep', None, source=source, comfort_standard=[99], category=[80],
+                          comfort_mode=[3], **custom, **arguments)
+
+    def check(building, metric_start):
+        # The outputs of two days from 10 March
+        run_period = building.idfobjects['RunPeriod'][0]
+        run_period.Begin_Month, run_period.Begin_Day_of_Month = 3, 10
+        preview = compute_setpoints(EPW, 99, 80, 3, start_date='10/03', number_of_days=2, timesteps_per_hour=6,
+                                    frequency='timestep', outdoor_metric_start=metric_start, **custom)
+        frame = _frame(_timestamps(begin='03/10', days=2), {
+            ('EMS', f'Tout_metric_{zone}', 'C'): preview['Tout_metric'],
+            ('EMS', f'Comfort Temperature_{zone}', 'C'): preview['ComfTemp']})
+        rows, lines = _setpoint_mismatches(building, {'Timestep': frame}, str(EPW), 1e-3)
+        return {row['check'] for row in rows}, any('begins with the running mean of ASHRAE 55 (PMOT), not with the '
+                                                   'values of the weather file' in line for line in lines)
+
+    wrong = {'Check4_Tout_metric', 'Check4_ComfTemp'}
+    changed, same = model(1, 5, epw=str(EPW)), model(3, 10, epw=str(EPW))
+    assert [_first_day_of_the_outdoor_metric(building) for building in (changed, same)] == [5, 69]
+    assert check(changed, 'pmot') == (set(), True) and check(changed, 'epw') == (wrong, True)
+    assert check(same, 'epw') == (set(), False) and check(same, 'pmot') == (wrong, False)
+    # Without the weather file, its programs have no day
+    assert _first_day_of_the_outdoor_metric(model(3, 10)) is None
 
 
 def _run_energyplus(tmp_path, building, begin, end):
@@ -435,6 +602,49 @@ def test_verify_accim_simulation_against_compute_setpoints(tmp_path):
     zones = set(wrong['zone_or_window'])
     assert 'Block1_Zone1' in zones and 'Block1_Zone2' not in zones
     assert {'Check4_RMOT', 'Check4_PMOT', 'Check4_ACST', 'Check4_AHST'} <= set(wrong['check'])
+
+
+@pytest.mark.skipif(_energyplus() is None or not EPW.exists(),
+                    reason='needs EnergyPlus 25.1 and the sample files of the repository')
+def test_verify_accim_simulation_over_the_new_year(tmp_path, capsys):
+    # From 30 December to 2 January, in mixed mode with the rule and outdoor metrics that the EMS calculates (the mean
+    # of the 7 previous days of the custom model, and that of JPN Rijal, with the weather file): all the timesteps are
+    # checked, also the first one of 1 January
+    from accim.sim.accis import load_idf
+
+    building = load_idf(SAMPLE_IDF)
+    run_period = building.idfobjects['RunPeriod'][0]
+    run_period.Begin_Month, run_period.Begin_Day_of_Month, run_period.Begin_Year = 12, 30, ''
+    run_period.End_Month, run_period.End_Day_of_Month, run_period.End_Year = 1, 2, ''
+    building.idfobjects['Timestep'][0].Number_of_Timesteps_per_Hour = 4
+    building = _add_accis(tmp_path, 'timestep', {'Block1:Zone2': {'comfort_standard': 3, 'category': 80}},
+                          source=building, script_type='vrf_mm', output_type='detailed', epw=str(EPW),
+                          comfort_standard=[99], category=[80], comfort_mode=[3], hvac_mode=[2],
+                          ventilation_control=[4], mixed_mode_control='rule', custom_slope=0.31, custom_intercept=17.8,
+                          custom_cooling_offset=3.5, custom_heating_offset=-3.5, custom_cooling_upper_limit=33.5,
+                          custom_cooling_lower_limit=5, custom_heating_upper_limit=33.5, custom_heating_lower_limit=5,
+                          custom_outdoor_metric='ndrm', custom_days=7)
+    eso, model = _run_energyplus(tmp_path, building, (12, 30), (1, 2))
+    capsys.readouterr()
+    result = verify_accim_simulation(str(eso), str(model), eplus_install_dir=str(_energyplus()), epw=str(EPW),
+                                     calculation_tolerance=1e-6)
+    text = capsys.readouterr().out
+    assert result.empty and result.attrs['not_checked'] == []
+    for zone in ZONES:
+        assert f"'{zone}' Check4_Tout_metric (Tout_metric_{zone} of compute_setpoints): 0 mismatch(es) in 384" in text
+        assert (f"'{zone}' Check4_ACST (Adaptive Cooling Setpoint Temperature of compute_setpoints): 0 mismatch(es) in "
+                f"384") in text
+    openings = [line for line in text.splitlines() if 'Check2_OpeningFactor' in line]
+    assert openings and all('0 mismatch(es) in 383 timesteps' in line for line in openings)
+    # The run period of the output IDF changed later: the outdoor metric of both zones begins with PMOT, as the summary
+    # says, and check 4 calculates it so (until 2026-12-31, all the timesteps were wrong)
+    eso, model = _run_energyplus(tmp_path, building, (1, 5), (1, 7))
+    result = verify_accim_simulation(str(eso), str(model), eplus_install_dir=str(_energyplus()), epw=str(EPW),
+                                     calculation_tolerance=1e-6)
+    text = capsys.readouterr().out
+    assert result.empty and result.attrs['not_checked'] == []
+    assert 'Note: the outdoor metric that the EMS calculates begins with the running mean of ASHRAE 55 (PMOT)' in text
+    assert 'it has those of a run period that begins on 30/12' in text
 
 # ─────────────────────────────────────────────────────────────────────────────
 # CHECKS 1 AND 2: THE SETPOINTS WHILE THE SYSTEMS ARE ON, AND THE OPERATION OF THE WINDOWS
@@ -518,6 +728,15 @@ def _zone_columns(rows, keys=('BLOCK1:ZONE2', 'BLOCK1:ZONE1'), coils='VRF INDOOR
     return columns
 
 
+def _other_setpoints(rows, keys=('BLOCK1:ZONE2', 'BLOCK1:ZONE1')):
+    """The outputs that those of :func:`_zone_columns` lack of what check 2 (the ventilation setpoint and the minimum
+    outdoor temperature) and check 7 (the thermostats) compare since 2027-01-01, with the same numbers."""
+    values = {'Adaptive Heating Setpoint Temperature': 20.0, 'Adaptive Heating Setpoint Temperature_No Tolerance': 19.9,
+              'Comfort Temperature': 23.0, 'Ventilation Hours': 0.0}
+    return {('EMS', f"{name}_{key.replace(':', '_').title()}", ''): np.full(rows, value)
+            for key in keys for name, value in values.items()}
+
+
 def _verify_outputs(monkeypatch, tmp_path, frames, **arguments):
     """verify_accim_simulation of the output IDF of tmp_path with made-up outputs ({frequency: (timestamps,
     columns)}): its result, and its warnings."""
@@ -538,7 +757,7 @@ def test_check_1_reports_the_setpoints_that_the_systems_do_not_hold_apart(tmp_pa
     timestamps = _timestamps(begin='07/01', days=1, timesteps_per_hour=1)
     # Zone 2 with the coils of the VRF system of accim, which its EMS sensors read; zone 1 with other coils, found by
     # their names (the key of the zone in theirs)
-    columns = {**_zone_columns(len(timestamps), keys=('BLOCK1:ZONE2',)),
+    columns = {**_zone_columns(len(timestamps), keys=('BLOCK1:ZONE2',)), **_other_setpoints(len(timestamps)),
                **_zone_columns(len(timestamps), keys=('BLOCK1:ZONE1',), coils='PTAC')}
     temperature = columns[('BLOCK1:ZONE2', 'Zone Operative Temperature', 'C')]
     cooling = columns[('BLOCK1:ZONE2 VRF INDOOR UNIT DX COOLING COIL', 'Cooling Coil Total Cooling Rate', 'W')]
@@ -574,8 +793,11 @@ def test_check_1_reports_the_setpoints_that_the_systems_do_not_hold_apart(tmp_pa
     assert summary.format('Block1_Zone1', 'Cooling', 'cooled and above its cooling', 1) in output
     assert ("4 timestep(s) with the HVAC system of a zone on and the zone beyond its setpoint (check 1): they are not "
             "mismatches of the EMS, and they are in attrs['setpoints_not_met'] of the result.") in output
+    # The hour at 14:00, with the system off (since 2027-01-01)
+    assert ("  'Block1_Zone2': above its cooling setpoint with its HVAC system off in 1 of 24 hours (up to 2.0 K)."
+            in output)
 
-    # setpoints_not_met=True adds them to the result, as until accim 1.2.0
+    # setpoints_not_met=True adds them to the result, as before accim 1.2.0
     result, _ = _verify_outputs(monkeypatch, tmp_path, {'Hourly': (timestamps, columns)}, setpoints_not_met=True)
     pd.testing.assert_frame_equal(result, not_met)
     # With another tolerance
@@ -747,7 +969,7 @@ def test_check_2_compares_the_opening_factor_of_each_window_with_that_of_its_pro
     assert "  Note: the outputs lack the outdoor air temperature and the wind speed of the zones of the windows, " \
         "which their programs read ('Zone Outdoor Air Drybulb Temperature' and 'Zone Outdoor Air Wind Speed', which " \
         "output_type='detailed' adds): those of the site are taken instead, so a mismatch may be the difference " \
-        "between them." in output
+        "between them (the eio file of the simulation" in output
     columns[('Environment', 'Site Wind Speed', 'm/s')][130] = 60
     result, _ = _verify_outputs(monkeypatch, tmp_path, {'Timestep': (timestamps, columns)})
     capsys.readouterr()
@@ -762,6 +984,150 @@ def test_check_2_compares_the_opening_factor_of_each_window_with_that_of_its_pro
     assert result.empty and ('  Not checked: it needs the outputs at timestep frequency, since the EMS opens and '
                              'closes each window with the operative temperature and the HVAC system of the previous '
                              'timestep.') in output
+
+
+def _eio(path, heights, station='10.000,0.140,270.000,1.500,1.586,9.750E-003',
+         site='0.220,370.000,6.500000E-003'):
+    """An eio file with the lines that EnergyPlus writes of the site and of its zones ({zone: height of its centroid,
+    m})."""
+    zones = ''.join(f' Zone Information, {zone},0.0,0.00,0.00,0.00,5.09,-0.86,{height:.2f},1,1,1\n'
+                    for zone, height in heights.items())
+    path.write_text(
+        'Program Version,EnergyPlus, Version 25.1.0\n'
+        '! <Environment:Weather Station>,Wind Sensor Height Above Ground {m},Wind Speed Profile Exponent {}\n'
+        f'Environment:Weather Station,{station}\n'
+        '! <Environment:Site Atmospheric Variation>,Wind Speed Profile Exponent {}\n'
+        f'Environment:Site Atmospheric Variation,{site}\n'
+        '! <Zone Information>,Zone Name,North Axis {deg},Origin X-Coordinate {m},Origin Y-Coordinate {m},'
+        'Origin Z-Coordinate {m},Centroid X-Coordinate {m},Centroid Y-Coordinate {m},Centroid Z-Coordinate {m},Type,'
+        f'Zone Multiplier,Zone List Multiplier\n{zones}')
+    return str(path)
+
+
+def _site(**objects):
+    """The objects of a model that _atmosphere reads."""
+    from types import SimpleNamespace
+
+    kinds = ('Site:WeatherStation', 'Site:HeightVariation', 'ZoneProperty:LocalEnvironment')
+    return SimpleNamespace(idfobjects={kind: [SimpleNamespace(fieldvalues=[kind, *objects[kind]])]
+                                       if kind in objects else [] for kind in kinds})
+
+
+def test_the_outdoor_air_of_the_zones_is_that_of_energyplus(tmp_path):
+    # The outputs of EnergyPlus 25.1 of the sample model 9 m up (the height of its centroids is 10.75 m), 10 and 13
+    # April in Seville: those of the site, and those of the zones
+    air, wind = 'Zone Outdoor Air Drybulb Temperature', 'Zone Outdoor Air Wind Speed'
+    site_air, site_wind = np.array([16.066666666666666, 23.066666666666666, 17.75]), np.array([3.6, 7.7, 5.0])
+    eio = _eio(tmp_path / 'run.eio', {'BLOCK1:ZONE1': 10.75, 'BASEMENT': -1.2, 'GROUND': 0.0})
+    atmosphere = _atmosphere(_site(), eio)
+    values, rounding = _outdoor_air_of_the_zone(atmosphere, 'Block1:Zone1', air, site_air)
+    np.testing.assert_allclose(values, [16.006541782546147, 23.006541782546147, 17.68987511587948], rtol=0, atol=1e-12)
+    # What the two decimals of the height can change: 0.005 m
+    np.testing.assert_allclose(rounding, 0.0065 * 0.0051)
+    values, rounding = _outdoor_air_of_the_zone(atmosphere, 'Block1:Zone1', wind, site_wind)
+    np.testing.assert_allclose(values, [2.621796084834603, 5.607730514785124, 3.641383451159171], rtol=1e-12)
+    np.testing.assert_allclose(rounding, values * 0.22 * 0.0051 / 10.75)
+    # A zone below the ground: no wind, and the temperature of the ground level; at the ground, and a zone that the
+    # file does not have, not known
+    assert _outdoor_air_of_the_zone(atmosphere, 'Basement', wind, site_wind)[0].tolist() == [0, 0, 0]
+    np.testing.assert_allclose(_outdoor_air_of_the_zone(atmosphere, 'Basement', air, site_air)[0],
+                               site_air + 0.0065 * 1.5, atol=1e-8)
+    for zone in ('Ground', 'Attic'):
+        assert _outdoor_air_of_the_zone(atmosphere, zone, wind, site_wind) is None
+    assert _outdoor_air_of_the_zone(None, 'Block1:Zone1', wind, site_wind) is None
+
+    # With the objects of the site, whose numbers the eio file rounds, a zone at 2.286 m
+    objects = {'Site:WeatherStation': [12.5, 0.1234, 300, 2.1], 'Site:HeightVariation': [0.2468, 412.5, 0.0098]}
+    eio = _eio(tmp_path / 'objects.eio', {'ZONE ONE': 2.29}, '12.500,0.123,300.000,2.100,1.480,1.365E-002',
+               '0.247,412.500,9.800000E-003')
+    atmosphere = _atmosphere(_site(**objects), eio)
+    for variable, site, zone in ((air, 12.9, 12.891247203547481), (wind, 2.5, 1.026576827583296)):
+        values, rounding = _outdoor_air_of_the_zone(atmosphere, 'Zone One', variable, np.array([site]))
+        assert abs(values[0] - zone) <= rounding[0] and rounding[0] < 2e-3
+        # ... and exact with the height that the file rounds
+        exact, _ = _outdoor_air_of_the_zone(dict(atmosphere, heights={'ZONE ONE': 2.286}), 'Zone One', variable,
+                                            np.array([site]))
+        assert exact[0] == pytest.approx(zone, abs=1e-9)
+    # A field left blank is that of the eio file
+    assert _atmosphere(_site(**{'Site:HeightVariation': ['', 412.5, '']}), eio)['Environment:Site Atmospheric '
+                                                                                'Variation'] == [0.247, 412.5, 0.0098]
+    # Without the variation with the height, the site's
+    atmosphere = _atmosphere(_site(**{'Site:HeightVariation': [0, 370, 0]}), eio)
+    for variable, site in ((air, site_air), (wind, site_wind)):
+        values, rounding = _outdoor_air_of_the_zone(atmosphere, 'Zone One', variable, site)
+        assert values.tolist() == site.tolist() and not rounding.any()
+
+    # Without the file or its lines, or with zones that can have the outdoor air of a node, not known
+    (tmp_path / 'other.eio').write_text('Program Version,EnergyPlus\n')
+    (tmp_path / 'cut.eio').write_text((tmp_path / 'run.eio').read_text().replace('0.220,370.000,6.5', '0.220,'))
+    assert _atmosphere(_site(), None) is None and _atmosphere(_site(), str(tmp_path / 'none.eio')) is None
+    assert _atmosphere(_site(), str(tmp_path / 'other.eio')) is None
+    assert _atmosphere(_site(), str(tmp_path / 'cut.eio')) is None
+    assert _atmosphere(_site(**{'ZoneProperty:LocalEnvironment': ['x', 'Zone One']}), eio) is None
+
+
+def test_check_2_with_the_standard_outputs_and_the_eio_file_of_the_simulation(tmp_path, monkeypatch, capsys):
+    # The standard outputs lack the outdoor air temperature and the wind speed of the zones. Until 2027-01-01 check 2
+    # took those of the site, so it said that windows were wrong that were not (294 openings in a week of the sample
+    # model 9 m up, and 60 in ten days of a case with a maximum wind speed of 2 m/s): now it calculates them, as
+    # EnergyPlus does, with the height of the zones in the eio file beside the ESO file
+    building = _add_accis(tmp_path, 'timestep', None, script_type='vrf_mm', comfort_standard=[1], category=[2],
+                          comfort_mode=[3], hvac_mode=[2], ventilation_control=[0], max_wind_speed=[2],
+                          min_outdoor_temp_offset=[10])
+    surfaces = _window_surfaces(building)
+    timestamps = _timestamps(begin='05/01', days=1, timesteps_per_hour=6)
+    rows = len(timestamps)
+    columns = {**_zone_columns(rows), **_other_setpoints(rows)}
+    for key in ('BLOCK1:ZONE1', 'BLOCK1:ZONE2'):
+        del columns[(key, 'Zone Outdoor Air Drybulb Temperature', 'C')]
+        del columns[(key, 'Zone Outdoor Air Wind Speed', 'm/s')]
+    # The zones have 0.48849 of the wind speed of the site at 1.75 m: 2 m/s with 4.0943 m/s, which 0.01 m of height
+    # change in 0.005 m/s. At 10.75 m they have 0.72828 of it: 2 m/s with 2.7462 m/s
+    wind = np.full(rows, 3.5)
+    wind[20:30], wind[40] = 4.3, 4.095
+    columns[('Environment', 'Site Wind Speed', 'm/s')] = wind
+    opening = np.ones(rows)
+    opening[20:30] = 0
+    for surface in surfaces.values():
+        columns[(surface.upper(), 'AFN Surface Venting Window or Door Opening Factor', '')] = opening.copy()
+    note = "  Note: the outputs lack the outdoor air temperature and the wind speed of the zones of the windows, " \
+        "which their programs read ('Zone Outdoor Air Drybulb Temperature' and 'Zone Outdoor Air Wind Speed', which " \
+        "output_type='detailed' adds): "
+
+    def check():
+        result, _ = _verify_outputs(monkeypatch, tmp_path, {'Timestep': (timestamps, columns)})
+        return result, capsys.readouterr().out
+
+    # Without the file, those of the site: all the open windows would be wrong
+    result, output = check()
+    assert len(result) == 6 * (rows - 11) and set(result['value_found']) == {1.0}
+    assert note + 'those of the site are taken instead, so a mismatch may be the difference between them (the eio ' \
+        'file of the simulation, beside its ESO file, has the height of the zones to calculate them with).' in output
+    # With it, none; the opening in which the rounding of the height decides is not compared
+    _eio(tmp_path / 'run.eio', {'BLOCK1:ZONE1': 1.75, 'BLOCK1:ZONE2': 1.75})
+    result, output = check()
+    assert result.empty and result.attrs['compared'] and result.attrs['not_checked'] == []
+    assert note + 'they are calculated from those of the site and the height of each zone in the eio file of the ' \
+        'simulation, as EnergyPlus does; 6 opening(s) that the rounding of that height could decide are not ' \
+        'compared.\n' in output
+    assert 'those of the site are taken instead' not in output
+    assert output.count(f'0 mismatch(es) in {rows - 2} timesteps') == 6
+    # A window that is open when the wind speed of its zone is above the maximum is wrong
+    window, surface = sorted(surfaces.items())[0]
+    columns[(surface.upper(), 'AFN Surface Venting Window or Door Opening Factor', '')][25] = 1
+    result, _ = check()
+    assert result[['timestep', 'zone_or_window', 'value_found', 'value_expected']].values.tolist() == [
+        [timestamps[25].strip(), window, 1.0, 0.0]]
+    assert 'outdoor air 18.00 °C (minimum 10.00 °C), wind speed 2.10 m/s (maximum 2 m/s)' in result['description'][0]
+    # The windows of a zone on a third floor are closed with those 3.5 m/s of the site
+    _eio(tmp_path / 'run.eio', {'BLOCK1:ZONE1': 10.75, 'BLOCK1:ZONE2': 1.75})
+    result, output = check()
+    zones = result['zone_or_window'].str[:len('Block1_Zone1')].value_counts().to_dict()
+    assert zones == {'Block1_Zone1': 3 * (rows - 11) + 1}
+    # A zone that the file does not have, with those of the site: both notes
+    _eio(tmp_path / 'run.eio', {'BLOCK1:ZONE2': 1.75})
+    result, output = check()
+    assert note + 'they are calculated' in output and note + 'those of the site are taken instead' in output
 
 
 def test_the_detailed_outputs_of_mixed_mode_have_what_the_programs_of_the_windows_read(tmp_path):
@@ -895,6 +1261,44 @@ def test_check_2_of_a_simulation_of_the_sample_model_in_mixed_mode(tmp_path, cap
     result = verify_accim_simulation(str(eso), str(model), eplus_install_dir=str(_energyplus()))
     assert result[['zone_or_window', 'check', 'value_found', 'value_expected']].values.tolist() == [
         [window, 'Check2_OpeningFactor', 1.0, 0.0]]
+
+
+@pytest.mark.skipif(_energyplus() is None or not EPW.exists(),
+                    reason='needs EnergyPlus 25.1 and the sample files of the repository')
+def test_check_2_of_a_simulation_of_a_third_floor_with_the_standard_outputs(tmp_path, capsys):
+    # The sample model 9 m up, with an opening factor that depends on the outdoor air temperature (ventilation control
+    # 2): 0.06 K less than at the site change it in 0.009, above the tolerance of the check
+    building = _add_accis(tmp_path, 'timestep', None, script_type='vrf_mm', comfort_standard=[1], category=[2],
+                          comfort_mode=[3], hvac_mode=[2], ventilation_control=[2])
+    for kind in ('BuildingSurface:Detailed', 'FenestrationSurface:Detailed'):
+        for surface in building.idfobjects[kind]:
+            for vertex in range(1, 5):
+                height = f'Vertex_{vertex}_Zcoordinate'
+                surface[height] = float(surface[height]) + 9
+    eso, model = _run_energyplus(tmp_path, building, (4, 10), (4, 11))
+    heights = _atmosphere(building, str(eso.with_suffix('.eio')))['heights']
+    assert heights == {'BLOCK1:ZONE1': 10.75, 'BLOCK1:ZONE2': 10.75}
+    lack = 'Note: the outputs lack the outdoor air temperature and the wind speed of the zones of the windows'
+    for name in ('verify_accim_simulation', 'AccimSimulationVerifier'):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            if name == 'verify_accim_simulation':
+                result = verify_accim_simulation(str(eso), str(model), eplus_install_dir=str(_energyplus()))
+            else:
+                result = AccimSimulationVerifier(str(eso), str(model),
+                                                 eplus_install_dir=str(_energyplus())).violations['window']
+        output = capsys.readouterr().out
+        assert result.empty and output.count('0 mismatch(es) in 287 timesteps; open in ') == 6
+        assert lack in output and 'they are calculated from those of the site' in output
+    # Without the eio file, with the temperature of the site: mismatches that are not so
+    eso.with_suffix('.eio').unlink()
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        result = verify_accim_simulation(str(eso), str(model), eplus_install_dir=str(_energyplus()))
+    output = capsys.readouterr().out
+    assert set(result['check']) == {'Check2_OpeningFactor'} and len(result) > 20
+    assert (result['value_found'] - result['value_expected']).abs().max() < 0.011
+    assert lack in output and 'those of the site are taken instead' in output
 
 
 @pytest.mark.skipif(_energyplus() is None or not EPW.exists(),

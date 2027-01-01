@@ -10,6 +10,8 @@
 - :mod:`accim.sim.pmv_index`: the engine of the setpoints based on indices derived from the PMV.
 - :mod:`accim.sim.preview`: the setpoints of the ACCIS and the outdoor temperatures of reference of the adaptive
   comfort models, calculated from a weather file without EnergyPlus.
+- :mod:`accim.sim.design_days`: the warning of the models whose design days, with which EnergyPlus sizes their HVAC
+  systems, are much milder than the weather files.
 - :mod:`accim.sim.energyplus_api`: runs the ACCIS with the Python API of EnergyPlus instead of its EMS.
 - :mod:`accim.sim.standards`: the comfort standards, and those defined by their data
   (:func:`~accim.sim.standards.load_comfort_standards` and :func:`~accim.sim.standards.register_comfort_standard`).

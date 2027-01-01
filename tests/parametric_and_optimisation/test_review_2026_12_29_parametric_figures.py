@@ -321,11 +321,14 @@ def test_the_density_of_the_same_group_and_of_a_single_value(closed, tmp_path):
               for k, (group, epw) in enumerate([('g1', 'A'), ('g2', 'A'), ('g2', 'B'), ('g3', 'B')])]
     frames.append(pd.DataFrame({'x': [1.0] * 5, 'y': [2.0] * 5, 'group': 'g1', 'epw': 'C'}))
     results = pd.concat(frames, ignore_index=True)
-    _Session(results).plot_parametric_density_2d(x='x', y='y', kind='kde', hue='group', col='epw',
+    _Session(results).plot_parametric_density_2d(x='x', y='y', kind='kde', hue='group', col='epw', fill=False,
                                                  out_dir=str(tmp_path))
-    legends = [{text.get_text(): to_hex(handle.get_facecolor()) for text, handle in
-                zip(ax.get_legend().get_texts(), ax.get_legend().legend_handles)} for ax in _last_figure().axes[:2]]
-    assert legends[0]['g2'] == legends[1]['g2'] and len(set(legends[0].values())) == 3
+    (legend,) = _last_figure().legends  # (that of all the panels)
+    legend = {text.get_text(): to_hex(handle.get_color()) for text, handle in
+              zip(legend.get_texts(), legend.legend_handles)}
+    drawn = [{to_hex(contour.get_edgecolor()[0]) for contour in ax.collections} for ax in _last_figure().axes[:2]]
+    assert len(set(legend.values())) == 3
+    assert drawn == [{legend['g1'], legend['g2']}, {legend['g2'], legend['g3']}]
     single = _last_figure().axes[2]
     assert single.get_title() == 'epw=C\nFallback scatter (no density for these points)'
     assert single.collections[0].get_offsets().tolist() == [[1.0, 2.0]] * 5
@@ -359,6 +362,24 @@ def test_the_radar_leaves_out_the_metrics_that_do_not_tell_the_groups_apart(clos
     session.outputs_param_simulation = results.iloc[:1]
     with pytest.raises(ValueError, match=r"in the groups of 'epw' \(1\)"):
         session.plot_parametric_radar(metrics=['heating', 'cooling', 'hours'], out_dir=str(tmp_path))
+
+
+def test_the_default_metrics_of_the_radar_leave_out_the_variable_of_the_groups(closed, tmp_path):
+    """Until 2026-12-31 pandas stopped the figure: "cannot insert custom_offset, already exists"."""
+    rng = np.random.default_rng(2)
+    results = pd.DataFrame({'custom_offset': [2.0, 2.0, 3.0, 3.0], 'epw': list('abab'), HEAT: rng.random(4) * KWH,
+                            COOL: rng.random(4) * KWH, 'hours': [1.0, 2.0, 3.0, 5.0], 'peak': rng.random(4)})
+    session = _Session(results)
+    # With fewer than 3 columns of energy, the numeric ones, and one of them is that of the groups
+    table = session.plot_parametric_radar(group_by='custom_offset', out_dir=str(tmp_path))
+    assert list(table.columns) == ['custom_offset', HEAT, COOL, 'hours', 'peak']
+    assert table['custom_offset'].tolist() == [2.0, 3.0] and table['hours'].tolist() == [1.5, 4.0]
+    # With 3 or more, those of energy: the same with one of them
+    session.outputs_param_simulation = results.assign(**{f'Electricity:{k}': rng.random(4) * KWH for k in 'ab'})
+    table = session.plot_parametric_radar(group_by=HEAT, out_dir=str(tmp_path))
+    assert list(table.columns) == [HEAT, COOL, 'Electricity:a', 'Electricity:b'] and len(table) == 4
+    with pytest.raises(ValueError, match=r"'hours' is the variable of the groups \(group_by\)"):
+        session.plot_parametric_radar(metrics=[HEAT, COOL, 'hours'], group_by='hours', out_dir=str(tmp_path))
 
 
 @pytest.mark.parametrize('number', [3, 4, 5, 8])
@@ -400,8 +421,8 @@ def test_the_sizes_of_the_front_are_those_of_its_legend(column, areas, closed, t
     legend = [(text.get_text(), handle.get_markersize() ** 2) for text, handle in
               zip(ax.get_legend().get_texts(), ax.get_legend().legend_handles) if '=' in text.get_text()]
     assert [area for _, area in legend] == pytest.approx(areas)
-    # Energy in the unit of the axes
-    assert colour_bar.get_ylabel() == 'Total Energy (kWh)' and colour_bar.get_ylim() == (1.0, 4.0)
+    # Energy in the unit of the axes, from the lowest to the highest value of the front
+    assert colour_bar.get_ylabel() == 'Total Energy (kWh)' and colour_bar.get_ylim() == (1.0, 3.0)
     assert points.get_array().tolist() == [1.0, 2.0, 3.0]
     if column == 'Total Energy':
         assert [text for text, _ in legend] == [f'Total Energy (kWh) = {k}.00' for k in (1, 2, 3)]

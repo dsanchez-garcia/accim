@@ -122,7 +122,7 @@ def _hourly(xs, values, days=1):
 
 def _session_with_hourly(xs, values, **kwargs):
     sim = _new_parametric()
-    sim.parameters_list = [SimpleNamespace(name='x')]
+    sim.parameters_list = [Parameter(value_descriptors=RangeParameter(0, 2, name='x'))]
     sim.outputs_param_simulation_hourly = _hourly(xs, values, **kwargs)
     return sim
 
@@ -583,6 +583,69 @@ def test_the_robustness_analysis_simulates_each_solution_with_its_model(tmp_path
 
     with pytest.raises(ValueError, match=r"not loaded: \['office_z'\]"):
         sim.run_robustness_analysis(solutions.assign(idf='office_z'), ['Oslo.epw'], out_dir=str(tmp_path))
+    # Also with one IDF: the solutions of another one, as after a merge, were simulated with it until 2027-01-01
+    sim.buildings = sim.buildings[:1]
+    with pytest.raises(ValueError, match=r"not loaded: \['office_b'\]"):
+        sim.run_robustness_analysis(solutions, ['Oslo.epw'], out_dir=str(tmp_path))
+    sim.outputs_param_simulation = solutions
+    with pytest.raises(ValueError, match=r"not loaded: \['office_b'\]"):
+        sim.run_robustness_analysis(solutions.iloc[1:], ['Oslo.epw'], out_dir=str(tmp_path))
+    robustness = sim.run_robustness_analysis(solutions.iloc[:1], ['Oslo.epw'], out_dir=str(tmp_path))
+    assert robustness['Total_Energy_kWh'].tolist() == [1.0] and 'idf' not in robustness.columns
+
+
+def test_a_simulation_of_the_robustness_analysis_that_fails_does_not_stop_the_others(tmp_path, monkeypatch):
+    # Until 2027-01-01, its error stopped the analysis, and the results of the other simulations were lost
+    sim = _robustness_session(monkeypatch)
+    set_evaluator = ParametricSimulation.set_evaluator
+
+    def with_a_failure(self, epw, out_dir, building=None):
+        evaluator = set_evaluator(self, epw, out_dir, building)
+
+        def df_apply(df, **kwargs):
+            if epw == 'Oslo.epw' and df['x'].tolist() == [2.0] or epw == 'Bergen.epw':
+                raise RuntimeError('made-up failure')
+            return evaluator.df_apply(df, **kwargs)
+        return SimpleNamespace(df_apply=df_apply)
+
+    monkeypatch.setattr(ParametricSimulation, 'set_evaluator', with_a_failure)
+    solutions = pd.DataFrame({'x': [1.0, 2.0, 3.0]})
+    with pytest.warns(UserWarning, match=r"1 of the 6 simulations failed: .*'simulation_error'.*made-up failure"):
+        robustness = sim.run_robustness_analysis(solutions, ['Oslo.epw', 'Lima.epw'], out_dir=str(tmp_path))
+    written = pd.read_csv(tmp_path / 'results_robustness.csv')
+    for table in (robustness, written):
+        assert table['Total_Energy_kWh'].fillna(-1).tolist() == [1.0, -1.0, 3.0, 1.0, 2.0, 3.0]
+        assert table['simulation_error'].fillna('').tolist() == ['', 'RuntimeError: made-up failure', '', '', '', '']
+        assert table['Solution_ID'].tolist() == ['Sol_0', 'Sol_1', 'Sol_2'] * 2
+    assert not (tmp_path / 'BESOS_Output').exists()
+
+    with pytest.raises(RuntimeError, match=r'All the simulations \(3\) failed.*made-up failure'):
+        sim.run_robustness_analysis(solutions, ['Bergen.epw'], out_dir=str(tmp_path))
+
+
+def test_the_robustness_analysis_tells_apart_its_climates_and_its_solutions(tmp_path, monkeypatch):
+    sim = _robustness_session(monkeypatch)
+    # The solutions of two tables put together, with the same labels, which were one solution in the figure
+    front = pd.DataFrame({'x': [1.0, 2.0]})
+    solutions = pd.concat([front.assign(idf='office_a'), front.assign(idf='office_b')])
+    # The files of two folders with the same name, which were one climate
+    robustness = sim.run_robustness_analysis(
+        solutions, ['now/Oslo.epw', 'then/Oslo.epw', 'then/Lima.epw'], out_dir=str(tmp_path))
+
+    assert robustness['Robustness_EPW'].tolist() == ['now/Oslo'] * 4 + ['then/Oslo'] * 4 + ['Lima'] * 4
+    assert robustness['Solution_ID'].tolist() == ['Sol_0', 'Sol_1', 'Sol_2', 'Sol_3'] * 3
+    assert robustness['Total_Energy_kWh'].tolist() == [1.0, 2.0, 10.0, 20.0] * 3
+    # The labels of the table name the solutions
+    robustness = sim.run_robustness_analysis(solutions.iloc[[1, 2]], ['Oslo.epw'], out_dir=str(tmp_path))
+    assert robustness['Solution_ID'].tolist() == ['Sol_1', 'Sol_0']
+
+
+def test_the_robustness_analysis_of_loaded_results_needs_the_problem(tmp_path, monkeypatch):
+    # Until 2027-01-01, that of besos: "'MockProblem' object is not iterable"
+    sim = _robustness_session(monkeypatch)
+    sim.problem = main_module.MockProblem(['x'], ['Heating:Electricity', 'Cooling:Electricity'])
+    with pytest.raises(ValueError, match=r'only has loaded results: .*set_problem\(\)'):
+        sim.run_robustness_analysis(pd.DataFrame({'x': [1.0]}), ['Oslo.epw'], out_dir=str(tmp_path))
 
 
 def test_the_sensitivity_analysis_warns_about_the_results_of_several_cases(monkeypatch):

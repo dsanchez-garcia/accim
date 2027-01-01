@@ -432,7 +432,8 @@ def test_check_2_expects_what_the_program_gives(load, rule):
     thermostat = [np.r_[given['thermostat'][1:, side], np.nan] for side in (0, 1)]
     values = dict(
         given, low=np.full(count, LOW), high=np.full(count, HIGH), occupied=given['occupants'] * STEP,
-        hvac_off=(cooling == 0) & (heating == 0), cooled=cooling, heated=heating, found=opening, thermostat=thermostat)
+        hvac_off=(cooling == 0) & (heating == 0), cooled=cooling, heated=heating, found=opening, hours=STEP,
+        thermostat=thermostat)
     if rule:
         values.update(low_temperature=found['mm_low_t_Z'], high_temperature=found['mm_high_t_Z'],
                       ventilation_temperature=found['mm_vsp_t_Z'], growth=found['index_per_k_Z'])
@@ -454,13 +455,20 @@ def test_check_2_expects_what_the_program_gives(load, rule):
         reported = dict(values, decision=found['WinReason_Z'])
         np.testing.assert_allclose(_pmv_mixed_mode_opening(reported, inputs, starts)[0], opening, atol=1e-9)
         # ... and it sees a zone whose windows never open: in all the timesteps in which the rule opens them but a few,
-        # where it takes them for closed in the previous one, as they are, and knows that it would not
+        # where it takes them for closed in the previous one, as they are, and knows that it would not; and it expects
+        # them open in a few others, since it forgets what kept them closed, and the program measured it again
         never = dict(values, found=np.zeros(count))
         alone = _pmv_mixed_mode_opening(never, inputs, starts)[0]
         expected = _pmv_mixed_mode_opening(dict(never, decision=found['WinReason_Z']), inputs, starts)[0]
-        assert not np.nansum(alone) and (expected > 0).sum() > 200
+        assert (expected > 0).sum() > 200
         np.testing.assert_allclose(expected[np.isnan(alone)], opening[np.isnan(alone)], atol=1e-9)
-        assert (np.abs(expected - opening) > 1e-9).mean() < 0.02
+        assert (np.abs(expected - opening) > 1e-9).mean() < 0.05
+        # ... and without that decision, once they have been closed for the hours after which the rule forgets what kept
+        # them so
+        closed = round(wr.FORGETS_AFTER / STEP)
+        for start in (0, first or 0):
+            assert not np.nansum(alone[start:start + closed])
+        assert (alone > 0).sum() > 200
         growth, temperatures = _pmv_setpoint_temperatures(values, setpoint, starts)
         measured = np.isfinite(growth)
         np.testing.assert_allclose(growth[measured], found['index_per_k_Z'][measured])

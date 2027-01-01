@@ -16,7 +16,9 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+import accim.sim.accis
 from accim.data.postprocessing import zone_geometry
+from accim.data.postprocessing.main import Table
 from accim.data.postprocessing.zone_geometry import (
     AIR_VOLUME, FLOOR_AREA, GeometryCheck, IdfGeometry, accis_geometry_of_idf, add_missing_geometry, check_geometry_outputs,
     correct_geometry_outputs, geometry_columns, geometry_warning, read_zone_information)
@@ -416,6 +418,165 @@ def test_table_leaves_the_areas_when_it_is_told_that_they_are_not_halved(tmp_pat
     assert _areas(table) == [[10.0, 10.0], [20.0, 20.0]]
 
 
+# The concatenated CSV files -----------------------------------------------------------------------------------------
+
+CONCATENATED = 'all[srcfreq-hourly[freq-hourly[frequency_agg_func-sum[standard_outputs-True[CSVconcatenated.csv'
+
+
+def _model_with_areas(*areas):
+    """The model of the tests of Table with the floor areas of its two zones."""
+    building = table_tests._model_without_spaces(['Block1:Zone1', 'Block1:Zone2'])['building']
+    for zone, area in zip(building.idfobjects['ZONE'], areas):
+        zone.Floor_Area = area
+    return building
+
+
+def _written_by_accim_1_1_0(folder):
+    """Turn the concatenated CSV file that Table has written into one of accim 1.1.0, which put the column of the
+    simulations before those of the dates and of the number of rows."""
+    rows = pd.read_csv(folder / CONCATENATED, index_col=0, dtype=str)
+    last = ['Source', 'Month/Day', 'Hour', 'Month', 'Day', 'Minute', 'Second', 'count']
+    rows[[column for column in rows.columns if column not in last] + last].to_csv(folder / CONCATENATED)
+
+
+def _read_concatenated(monkeypatch, building, **kwargs):
+    monkeypatch.setattr(accim.sim.accis, 'load_idf', lambda idf_path: building)
+    return Table(source_concatenated_csv_filepath=CONCATENATED, level=['building'], level_agg_func=['sum'],
+                 idf_path='model.idf', **kwargs)
+
+
+def test_table_doubles_the_halved_areas_of_a_concatenated_csv_file_of_accim_1_1_0(tmp_path, monkeypatch):
+    # The CSV file of the tests of Table has 10 and 20 m2, half the areas of the zones of the model. No message said
+    # that the energy per floor area of the table was twice the real one
+    _table(tmp_path, monkeypatch, concatenated_csv_name='all', halved_floor_areas=False)
+    _written_by_accim_1_1_0(tmp_path)
+
+    with pytest.warns(UserWarning) as caught:
+        table = _read_concatenated(monkeypatch, _model_with_areas(20.0, 40.0))
+
+    [message] = [str(w.message) for w in caught if w.category is UserWarning]
+    assert message.startswith(f'The concatenated CSV file {CONCATENATED!r} has half the floor area and half the air '
+                              f'volume of the zones of 1 simulation(s), because accim 1.1.0 or earlier wrote it')
+    assert repr(table_tests.CSV_NAME) in message
+    assert _areas(table) == [[20.0, 20.0], [40.0, 40.0]]
+    assert table.df['Building_Total_Zone Air Volume (m3) (summed)'].tolist() == [180.0, 180.0]
+    # The demand of the two zones, 150 + 200 Wh in the first hour, per m2 of the building
+    demand = table.df['Building_Total_Total Energy Demand (kWh/m2) (summed)'].tolist()
+    assert demand == pytest.approx([0.350 / 60.0, 0.800 / 60.0])
+    [check] = table.geometry_checks
+    assert (check.factor, check.evidence, os.path.basename(check.csv)) == (2.0, 'model', table_tests.CSV_NAME)
+
+
+def test_the_concatenated_csv_files_of_this_version_are_not_corrected_twice(tmp_path, monkeypatch):
+    # The IDF beside the CSV file has the programs of accim 1.1.0, and Table corrects the areas when it writes the file
+    (tmp_path / (table_tests.CSV_NAME.rsplit('[', 1)[0] + '.idf')).write_text(_idf_text('/2'), encoding='latin-1')
+    with pytest.warns(UserWarning, match='They are multiplied by 2 here'):
+        _table(tmp_path, monkeypatch, concatenated_csv_name='all')
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        table = _read_concatenated(monkeypatch, _model_with_areas(20.0, 40.0))
+        # Nor is there a message if the model has no areas to compare: there was one when the file was written
+        other = _read_concatenated(monkeypatch, _model_with_areas('', ''))
+
+    assert _areas(table) == _areas(other) == [[20.0, 20.0], [40.0, 40.0]]
+    assert [(check.factor, check.evidence) for check in table.geometry_checks] == [(1.0, 'model')]
+    assert [(check.factor, check.evidence) for check in other.geometry_checks] == [(1.0, 'none')]
+
+
+def test_table_tells_that_it_cannot_check_a_concatenated_csv_file_of_accim_1_1_0(tmp_path, monkeypatch):
+    _table(tmp_path, monkeypatch, concatenated_csv_name='all', halved_floor_areas=False)
+    _written_by_accim_1_1_0(tmp_path)
+    # Neither the areas of the file nor twice them
+    building = _model_with_areas(33.0, 40.0)
+
+    with pytest.warns(UserWarning, match='could not be checked, and are left as they are') as caught:
+        table = _read_concatenated(monkeypatch, building)
+
+    assert 'halved_floor_areas=True' in str(caught[0].message) and CONCATENATED in str(caught[0].message)
+    assert _areas(table) == [[10.0, 10.0], [20.0, 20.0]]
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        halved, whole = (_read_concatenated(monkeypatch, building, halved_floor_areas=value) for value in (True, False))
+    assert _areas(halved) == [[20.0, 20.0], [40.0, 40.0]] and _areas(whole) == _areas(table)
+
+
+def test_each_simulation_of_a_concatenated_csv_file_is_checked_with_its_eio_file(tmp_path):
+    # Of three simulations, two have an eio file: one with the areas halved in the CSV file, and the other one with them
+    # whole (those of a model of this version). The third one is compared with the model
+    names = ['halved.csv', 'whole.csv', 'without_eio.csv']
+    for name in names[:2]:
+        (tmp_path / name.replace('.csv', '.eio')).write_text(EIO, encoding='latin-1')
+    df = pd.concat([pd.DataFrame({'Source': [name] * 2, **{c: [v] * 2 for c, v in _values(factor).items()},
+                                  'count': [1, 1]}) for name, factor in zip(names, (0.5, 1.0, 0.5))], ignore_index=True)
+
+    corrected, checks = zone_geometry.correct_concatenated_geometry(df, tmp_path / CONCATENATED, lambda: AREAS)
+
+    assert [(check.factor, check.evidence) for check in checks] == [(2.0, 'eio'), (1.0, 'eio'), (2.0, 'model')]
+    for column, value in _values().items():
+        assert corrected[column].tolist() == pytest.approx([value] * 6)
+    # The table given is not changed
+    assert df['EMS:Zone Floor Area_BLOCK1_ZONE1 [m2](Hourly)'].tolist()[:2] == [15.04765, 15.04765]
+
+
+@pytest.mark.parametrize('old, factors, expected', [
+    # The CSV file of this version has the areas right: those of a building half as large were multiplied by 2
+    (False, {'Model': 1.0, 'Half': 0.5}, {'Model': (1.0, 'model'), 'Half': (1.0, 'none')}),
+    # In a file of accim 1.1.0, the halves of a building twice as large are the areas of the model: no message said it
+    (True, {'Twice': 1.0, 'Model': 0.5}, {'Twice': (1.0, 'none'), 'Model': (2.0, 'model')}),
+    # The simulations of a variant of the building, with the same areas, are corrected as those of the model
+    (True, {'Model': 0.5, 'Insulated': 0.5}, {'Model': (2.0, 'model'), 'Insulated': (2.0, 'model')}),
+    # If none is of a model with the name of the IDF, all of them are compared with it
+    (True, {'A': 0.5, 'B': 0.5}, {'A': (2.0, 'model'), 'B': (2.0, 'model')}),
+], ids=['this version', 'accim 1.1.0', 'variant', 'other names'])
+def test_the_model_is_not_that_of_another_building_of_a_concatenated_csv_file(tmp_path, old, factors, expected):
+    sources = {name: f'{name}[CS_INT EN16798[CA_3[Seville.csv' for name in factors}
+    df = pd.concat([pd.DataFrame({**{c: [v] * 2 for c, v in _values(factor).items()}, 'count': [1, 1],
+                                  'Source': [sources[name]] * 2}) for name, factor in factors.items()],
+                   ignore_index=True)
+    if old:
+        df = df[['Source', *(column for column in df.columns if column != 'Source')]]
+
+    corrected, checks = zone_geometry.correct_concatenated_geometry(
+        df, tmp_path / CONCATENATED, lambda: AREAS, idf_path='folder/Model.idf')
+
+    assert [(check.factor, check.evidence) for check in checks] == list(expected.values())
+    for name, factor in factors.items():
+        rows = corrected[corrected['Source'] == sources[name]]
+        for column, value in _values(factor * expected[name][0]).items():
+            assert rows[column].tolist() == pytest.approx([value] * 2)
+    warning = geometry_warning(checks, CONCATENATED)
+    assert (warning is not None) is old
+    if expected.get('Twice'):
+        assert ("'Twice[CS_INT EN16798[CA_3[Seville.csv' (there is no eio file with its zones beside it, and the "
+                'model of idf_path is of another building)') in warning
+
+
+def test_table_leaves_the_areas_of_another_building_of_a_concatenated_csv_file(tmp_path, monkeypatch):
+    # 10 and 20 m2 in the building of idf_path, and half of them in another one with the same names of zones
+    other = table_tests.CSV_NAME.replace('Model[', 'Half[')
+    half = {f'EMS:Zone Floor Area_Block1_Zone{zone} [m2](Hourly)': [area] * 2 for zone, area in ((1, 5.0), (2, 10.0))}
+    _table(tmp_path, monkeypatch, csv_name=other, extra_columns=half, halved_floor_areas=False)
+    _table(tmp_path, monkeypatch, datasets=[table_tests.CSV_NAME, other], concatenated_csv_name='all',
+           halved_floor_areas=False)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        table = _read_concatenated(monkeypatch, _model_with_areas(10.0, 20.0))
+
+    assert _areas(table) == [[10.0, 10.0, 5.0, 5.0], [20.0, 20.0, 10.0, 10.0]]
+
+
+def test_a_concatenated_csv_file_saved_with_other_separators_is_told(tmp_path, monkeypatch):
+    # As a spreadsheet program saves it where the decimals have commas: the error was KeyError: 'count'
+    _table(tmp_path, monkeypatch, concatenated_csv_name='all', halved_floor_areas=False)
+    text = (tmp_path / CONCATENATED).read_text(encoding='utf-8')
+    (tmp_path / CONCATENATED).write_text(text.replace(',', ';').replace('.', ','), encoding='utf-8')
+
+    with pytest.raises(ValueError, match="has no column 'Source' nor 'count'.* separated by commas"):
+        _read_concatenated(monkeypatch, _model_with_areas(10.0, 20.0))
+
+
 # The simulations whose CSV files do not have the outputs ----------------------------------------------------------
 
 #: The zones of the eio file above, by the suffixes of their EMS objects
@@ -467,6 +628,18 @@ def test_only_the_occupied_zones_with_outputs_get_their_areas(tmp_path):
                             'EMS:Zone Floor Area_Block1_Zone10 [m2](Hourly)']
     # Zone10 is not occupied
     assert areas(ZONES) == ['EMS:Zone Floor Area_Block1_Zone2 [m2](Hourly)']
+
+
+def test_the_letter_in_the_name_of_a_zone_is_not_the_units_of_its_outputs(tmp_path):
+    # Until 2027-01-01, the zone of this column was 'OFFICE', which the simulation does not have
+    eio = EIO.replace('BLOCK1:ZONE1', 'OFFICE [A]')
+    (tmp_path / PMV_CSV.replace('.csv', '.eio')).write_text(eio, encoding='latin-1')
+    rows = _rows(['OFFICE [A]:Zone Operative Temperature [C](Hourly)'])
+
+    filled, _ = add_missing_geometry(rows, GeometryCheck(str(tmp_path / PMV_CSV), 1.0, 'none'), 'Hourly',
+                                     lambda: {'Office__A_': 'Office [A]'})
+
+    assert filled['EMS:Zone Floor Area_Office__A_ [m2](Hourly)'].tolist() == [30.10, 30.10]
 
 
 def test_the_zones_are_those_of_the_accis_of_the_idf_beside_the_csv_file(tmp_path):

@@ -28,6 +28,10 @@ F, copied in ``notes/decisions.md``):
   (``alpha_indoor`` 0.8 by default, as the running mean of EN 16798-1); the limiter is inactive until one full
   occupied day has been accumulated, and T_rm_in starts with the mean of that day, unless ``initial_T_rm_in`` gives
   its start (then the limiter is active from the first day). The days without occupied hours do not change T_rm_in.
+  Where the comfort band is out of the window, or only a small part of it is within, what is left between both setpoints
+  is less than twice the tolerance: the thermostats then get its middle, and the setpoints without the tolerance are the
+  middle minus and plus the tolerance (since 2027-01-01: until then, the setpoints of the thermostats crossed and
+  EnergyPlus stopped, in a year of the sample model in Seville in mixed mode on 27 September).
 
 The EMS calculates it without TrendVariable objects, so that the backend of the Python API also runs it: the program
 ``ApplyDriftLimiter_<zone>`` of each zone, which RunACCIS_<zone> runs right after the setpoints of the comfort standard
@@ -41,7 +45,9 @@ flushes them at the change of DayOfYear, when it updates T_rm_in and the state o
 are the setpoints without the tolerance (AHST − AHSTtol and ACST − ACSTtol); where the limiter changes them, it sets
 AHST and ACST to the limited setpoints plus the tolerance and rounds them again
 (:data:`accim.sim.ems.setpoint_lines.ROUNDING`), so the thermostats, the setpoints without the tolerance, the hour
-counters and the outputs of the ACCIS follow them. The program ``InitDriftLimiter`` resets its variables at the
+counters and the outputs of the ACCIS follow them. In mixed mode, the windows of the zones with the limiter open above
+the middle of both setpoints where the comfort temperature is not between them (the program ``ApplyLimitsVST_<zone>`` of
+:mod:`accim.sim.ems.setpoint_limits`, since 2027-01-01). The program ``InitDriftLimiter`` resets its variables at the
 beginning of each environment. The outputs of each zone: ``T_rm_in_<zone>`` (°C), the targets
 ``DriftTargetAHST_<zone>`` and ``DriftTargetACST_<zone>`` and the setpoints applied by the limiter
 ``DriftAppliedAHST_<zone>`` and ``DriftAppliedACST_<zone>`` (°C, without the tolerance, before the minimum and maximum
@@ -159,7 +165,7 @@ def check_drift_arguments(drift_mode: Any = None, max_drift_rate: Any = None, al
     :param where: The zone, for the messages.
     :raises ValueError: If they are not valid.
     """
-    if drift_mode is not None and drift_mode not in DRIFT_MODES:
+    if drift_mode is not None and drift_mode not in list(DRIFT_MODES):
         suffix = f' (zone {where!r})' if where else ''
         raise ValueError(f"drift_mode must be None, 'rate' or 'window'{suffix}, not {drift_mode!r}.")
     if max_drift_rate is not None:
@@ -285,7 +291,14 @@ def program_lines(zone: str, initial: bool = False) -> List[str]:
         f'if (DriftAppliedAHST_{z} <> DriftTargetAHST_{z}) || (DriftAppliedACST_{z} <> DriftTargetACST_{z})',
         f'set AHST = DriftAppliedAHST_{z}+AHSTtol',
         f'set ACST = DriftAppliedACST_{z}+ACSTtol',
-        *ROUNDING,
+        # EnergyPlus stops with a heating setpoint above the cooling one. The thermostats get these in full
+        # air-conditioning, and the rounded ones in mixed mode
+        *(line for prefix in ('', 'rounded') for line in (
+            *(ROUNDING if prefix else ()),
+            f'if {prefix}AHST > {prefix}ACST',
+            f'set {prefix}AHST = (AHST+ACST)/2',
+            f'set {prefix}ACST = {prefix}AHST',
+            'endif')),
         f'if Occ_count_{z} > 0',
         f'set DriftLimitedHours_{z} = 1*ZoneTimeStep',
         'else',
@@ -335,19 +348,22 @@ def set_drift_limiter_code(idf, frequencies=()) -> None:
     their programs SetInputData_<zone> (see the module): the program ApplyDriftLimiter_<zone> (and the line that runs
     it in RunACCIS_<zone>, right before SetASTnoTol), the EMS global variables, the EMS output variables of the zone
     (with Output:Variable objects at the frequencies given) and the program InitDriftLimiter with its program calling
-    manager at the beginning of each environment; the EMS global variables of the inputs are declared. The zones without
-    the limiter have none of its objects (and nothing is added to a model without it).
+    manager at the beginning of each environment; the EMS global variables of the inputs are declared. In mixed mode,
+    also the program that keeps the ventilation setpoint between the setpoints
+    (:func:`accim.sim.ems.setpoint_limits.set_setpoint_limits_code`). The zones without the limiter have none of its
+    objects (and nothing is added to a model without it).
 
     :param frequencies: The reporting frequencies of the Output:Variable objects of its outputs ('Hourly'...).
     """
     from accim.sim.ems.inputs import input_programs, read_inputs
     from accim.sim.ems.programs import add_program, set_program_lines
-    from accim.sim.ems.setpoint_limits import _declared
+    from accim.sim.ems.setpoint_limits import _declared, set_setpoint_limits_code
 
     zones = {zone: read_inputs(program) for zone, program in input_programs(idf).items()
              if 'DriftMode' in read_inputs(program)}
     if not zones:
         return
+    set_setpoint_limits_code(idf)
     declared = _declared(idf)
     new_inputs = [name for name in INPUTS if name.upper() not in declared]
     if new_inputs:

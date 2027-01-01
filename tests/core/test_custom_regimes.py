@@ -495,7 +495,9 @@ def test_modify_accis_sets_keeps_and_removes_the_regimes(tmp_path):
     with pytest.raises(ValueError, match='custom_regimes needs the custom model: no zone has comfort_standard 99'):
         modify_accis(idf, custom_regimes=[WARM])
     assert not cr.has_custom_regimes(idf)
-    modify_accis(idf, comfort_standard=99, category=80, comfort_mode=3, custom_regimes=[COLD, WARM], **SCALAR)
+    # (with the ventilation control of before: the default of mixed mode adds its own programs)
+    modify_accis(idf, comfort_standard=99, category=80, comfort_mode=3, ventilation_control=0,
+                 custom_regimes=[COLD, WARM], **SCALAR)
     assert cr.custom_regimes_of(idf) == {zone: (COLD, WARM) for zone in ZONES}
     # None keeps them
     modify_accis(idf, setpoint_tolerance=0.2, **SCALAR)

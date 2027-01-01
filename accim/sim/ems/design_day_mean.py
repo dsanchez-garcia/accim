@@ -6,7 +6,7 @@
 
 The adaptive setpoints need a mean outdoor temperature of the previous days, and most comfort standards read one of the
 two that EnergyPlus calculates (the sensors RMOT, of CEN 15251, and PMOT, of ASHRAE 55). EnergyPlus does not calculate
-them in its zone sizing calculations, where both are 0: until accim 1.2.0, the systems were sized with the setpoints of
+them in its zone sizing calculations, where both are 0: before accim 1.2.0, the systems were sized with the setpoints of
 an outdoor mean of 0 °C, those of the coldest weather, so they were too big for the cooling (the decision of the author
 of 2026-12-29, ``notes/decisions.md``: in a year of the sample model in Seville with ASHRAE 55, 17 % less cooling
 capacity and 11 % less electricity with those of the design day).

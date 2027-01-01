@@ -28,7 +28,8 @@ SALib.
 This page explains the concepts and the steps of a study. The notebooks of
 :doc:`jupyter_notebooks/parametric_and_optimisation_examples/index` apply them to the sample models
 of accim, and the :doc:`API reference <api/accim.parametric_and_optimisation>` documents every
-argument.
+argument. The dates of this page (such as *since 2026-12-29*) are those of the changes in the code of
+accim. accim 1.1.0 was released on 2026-11-08: what has a later date is new in accim 1.2.0.
 
 The steps of a study
 --------------------
@@ -77,7 +78,9 @@ memory: the IDF file is never modified. A parametric study also takes the models
 
 - :func:`~accim.utils.reduce_runtime` shortens each simulation. By default it also shortens the
   run period to 1 January, so give it the run period of the whole year if you want annual
-  results. Fewer timesteps change the annual energy slightly: remove the call for final results.
+  results. A period whose end date comes before its begin date ends in the next year (from 30
+  December to 2 January, 4 days). Fewer timesteps change the annual energy slightly: remove the
+  call for final results.
 - If the model simulates its design days (``Run Simulation for Sizing Periods = Yes``), they are
   simulated as additional environments, and the annual results read after each simulation include
   them (8,928 hours instead of 8,760 in the sample models). With ``'No'``, the design days are
@@ -151,7 +154,7 @@ the object does to each model when it is created:
        ``delta_cool``, ``delta_heat`` and ``initial_T_rm_in``; and, in mixed mode, what decides when the
        windows open, ``mixed_mode_control`` (0, ``'default'``; 1, ``'rule'``: section 4.2.8 of
        :doc:`4_detailed use`; as options); ``ventilation_control`` 4 (the automatic opening of the windows,
-       section 4.2.8.2); and ``hvac_off_with_windows_open`` (1, neither heating nor cooling in a zone while
+       the default of mixed mode: section 4.2.8.2); and ``hvac_off_with_windows_open`` (1, neither heating nor cooling in a zone while
        its windows are open; 0, without it: section 4.2.9; as options). Since 2026-12-26, ``mixed_mode_control`` and
        ``hvac_off_with_windows_open`` with a value other than 0 are a ``ValueError``, when the parameters are
        set, for a model whose zones have thermal comfort (Fanger) thermostats, which do not follow the
@@ -307,31 +310,53 @@ it do not come back with these parameters (``pmv_mixed_mode_control`` requests t
 automatic opening).
 
 The arguments of the ACCIS that a study does not vary keep the values that the models have. In those that the
-object prepares, they are comfort standard 1, category 1, comfort mode 2, HVAC mode 2 and ventilation control 0 (with
-the custom model, comfort standard 99, category 80 and comfort mode 3), and the default values of ``AddAccis`` for the
-others: a tolerance of the setpoints of 0.1 K, a minimum outdoor temperature offset of 50 K, a maximum wind speed of
-50 m/s... Until 2026-12-29, these three were those of :func:`~accim.sim.accis.add_accis_to_idf`, 0.25 K, 7 K and
-6 m/s, with which the windows stay closed in cold or windy weather: in a year in Seville, the HVAC system of the sample
-model of two zones in mixed mode uses 10,253 kWh (864 for heating and 7,848 for cooling) with the present ones, and
-10,194 kWh (55 and 8,590) with those (EnergyPlus 25.1). For other values, set them before the simulations, or give each
-one as a parameter with one option (the custom model has no parameters for these three, nor for the ventilation control):
+object prepares, they are comfort standard 1, category 1, comfort mode 2 and HVAC mode 2 (with the custom model, comfort
+standard 99, category 80 and comfort mode 3), and the default values of ``AddAccis`` for the others: the automatic
+opening of the windows, with which they open only as much as each zone needs (``ventilation_control`` 4, section 4.2.8.2
+of :doc:`4_detailed use`), a tolerance of the setpoints of 0.1 K, a minimum outdoor temperature offset of 50 K, a maximum
+wind speed of 50 m/s... Until accim 1.1.0, these four were those of :func:`~accim.sim.accis.add_accis_to_idf`:
+ventilation control 0, which opens the windows in full, 0.25 K, and 7 K and 6 m/s, with which they stay closed in cold or
+windy weather. (The models of ``AccimPredefModelsParamSim`` already had the other three as now: only their ventilation
+control was 0, so ``ventilation_control=0`` alone gives the former one.) In a year in Seville, the HVAC system of the sample model of two zones in mixed mode uses 7,405 kWh of
+electricity with the present ones and 10,167 kWh with those; and 10,211 kWh with ventilation control 0 and the other three
+as now, since the windows then cool the zones too much in cold weather: its coils give them 1,964 kWh of heat, instead of
+2 kWh with the present ones and 143 with those (EnergyPlus 25.1). For other values, set them before the simulations, or
+give each one as a parameter with one option (the custom model has no parameters for these four):
 
 .. code-block:: python
 
     from accim.sim.accis import modify_accis
 
     for building in sim.buildings:
-        modify_accis(building, setpoint_tolerance=0.25, min_outdoor_temp_offset=7, max_wind_speed=6)
+        modify_accis(building, ventilation_control=0, setpoint_tolerance=0.25, min_outdoor_temp_offset=7,
+                     max_wind_speed=6)
 
-The other way to keep the windows from cooling the zones too much in cold weather is the ventilation control 4, with
-which they open only as much as each zone needs (section 4.2.8.2 of :doc:`4_detailed use`):
-``modify_accis(building, ventilation_control=4)``. The examples in mixed mode use it: those of the custom model with
-``modify_VentCtrl(building, 4)``, which does the same, and those of the predefined model with the parameter
-``ventilation_control`` and one option, 4.
+Natural ventilation (``hvac_mode`` 1) does not have the automatic opening: its simulations have ventilation control 0,
+unless the study or the model has 1. The arguments of the opening factor (``opening_factor_max_temp_diff``,
+``opening_factor_min_temp_diff`` and ``min_opening_factor``) are for natural ventilation and for the ventilation controls
+2 and 3 of mixed mode: ``set_parameters`` warns if a study varies them and no simulation has any of these.
 
 A model that already has the ACCIS when the object is created (from :func:`~accim.sim.accis.add_accis_to_idf` and
 :func:`~accim.sim.accis.modify_accis`, or an output IDF of ``AddAccis``) keeps its arguments, with
-``bypass_add_accis=True`` and without it.
+``bypass_add_accis=True`` and without it. If ``hvac_mode`` is a parameter of the study, the zones that get another HVAC
+mode in a simulation also get the arguments of its natural ventilation that ``modify_accis(building, hvac_mode=...)``
+gives them (since 2027-01-01):
+
+- The output IDFs in full air-conditioning have a minimum outdoor temperature offset of 7 K and a maximum wind speed of
+  6 m/s, which they do not use. In natural ventilation and in mixed mode, their zones get the defaults of ``AddAccis``,
+  50 K and 50 m/s, unless the user gave them other values. Before, those of a study kept 7 K and 6 m/s, with which the
+  windows stay closed in cold or windy weather.
+- The zones with ventilation control 0, the default of full air-conditioning and of natural ventilation, get that of
+  mixed mode with ``hvac_mode`` 2: the automatic opening of the windows, 4. ``set_parameters`` warns of it. Before, they
+  kept 0, with which their windows open in full: give ``ventilation_control=[0]`` as a parameter too to keep it.
+
+In a year of the sample model of two zones in Seville (ASHRAE 55, EnergyPlus 25.1), the HVAC system of the simulations in
+mixed mode uses 6,463 kWh of electricity. Before, it used 8,389 kWh in a study of the output IDF in full
+air-conditioning, and 7,707 kWh in one of the output IDF in natural ventilation. The simulation in natural ventilation of
+the first study has some window open for 6,511 hours, and for 6,211 before.
+
+A model that is already in mixed mode with ventilation control 0, such as that of
+:func:`~accim.sim.accis.add_accis_to_idf`, keeps it in such a study, with another warning.
 
 The other arguments are passed to :func:`~accim.sim.accis.add_accis_to_idf`, which has the same
 names (those of accim 0.x, such as ``ScriptType`` or ``output_freqs``, still work, with a
@@ -348,7 +373,8 @@ With ``'vrf_ac'`` and ``'ex_ac'``, accim does not change the natural ventilation
 the windows that are open in it stay open, except on the design days, when they are closed so that
 EnergyPlus sizes the HVAC systems with them closed (section 4.1.3 of :doc:`4_detailed use`): to
 simulate such a model fully air-conditioned with its windows closed on all the days, use ``'vrf_mm'``
-and ``hvac_mode`` 0 (as WF1 and WF4 do), or close them in the model (as the aPMV examples do).
+and ``hvac_mode`` 0 (as WF1 and WF4 do), or close them in the model (as the aPMV examples do). The custom
+model has no parameter ``hvac_mode``: give it to the models with ``modify_accis(building, hvac_mode=0)``, as above.
 
 Several models can be simulated in the same study (``buildings=[building_a, building_b]``): each one
 is identified by its file name, and the plan gets an ``idf`` column.
@@ -493,10 +519,7 @@ default method, the table of the setpoints) and about 2 min with ``'sun2026 setp
 with EnergyPlus alone; two days of July took 11 to 12 s and 17 s, against 2.2 s (since 2026-12-23,
 the hook of ``'set setpoints'`` also calculates the SET of each zone in each timestep with its table,
 and reports its inputs: some 7 s more in a year of a model with two zones and 6 timesteps per hour,
-section 4.9.2 of :doc:`4_detailed use`). Until that day,
-``'sun2026 setpoints'`` took 7 min 30 s and 50 s: accim calculated each SET with ``set_tmp`` of
-pythermalcomfort, and it now calls the function of its two-node model, which gives the same SET
-(*The function of the SET*, in section 4.9.2 of :doc:`4_detailed use`). In a parametric simulation of
+section 4.9.2 of :doc:`4_detailed use`). In a parametric simulation of
 four rows, each row took 13 s for those two days and 61 s for the year with ``'set setpoints'``
 (measured on 2026-12-09). Simulate one row first, and plan the size of the study with its time.
 
@@ -514,7 +537,8 @@ With ``'sun2026 setpoints'`` and ``setpoints_arguments={'ems_fallback': True}``,
 hook: their EMS code gives the setpoints from the SET of the Pierce model of EnergyPlus (section 4.9.3
 of :doc:`4_detailed use`, which measures how they differ from those of the hook), EnergyPlus runs them
 alone, and their simulations take as long as those of the other parameters types (37 s for that year,
-and 44 to 46 s for each row of a parametric simulation of it). It is the route for the large studies and the
+and 44 to 46 s for each row of a parametric simulation of it, some seconds less since 2027-01-01, when
+the copy of the model of each row became faster). It is the route for the large studies and the
 optimisations of comfort standard 24:
 
 .. code-block:: python
@@ -793,17 +817,52 @@ Two different things are set here:
   single value. ``sum_results`` skips missing values; ``checked_sum_results`` stops with an error
   instead when a series is empty or has missing or infinite values, so that a failed simulation does
   not give a valid objective.
+- Write the frequencies in any capitals: ``'hourly'``, as in ``output_frequencies``, or ``'Hourly'``.
+  Until 2026-12-31, a study with another word than that of the ESO files (``TimeStep``, ``Hourly``,
+  ``Daily``, ``Monthly``, ``RunPeriod``, ``Annual``) stopped after all its simulations. So did, until
+  2027-01-01, one with other capitals in the name of an output (``'electricity:hvac'``), which
+  EnergyPlus takes: now it is found, and its column has the name as you write it. A frequency that
+  besos does not read, such as ``'Detailed'``, is a ``ValueError`` of ``set_output_readers``, and so is
+  the key ``'*'`` of a variable: it asks a model for the outputs of all the zones, and each row reads
+  that of one, as in the selection of ``select_outputs``.
 - The same variable of several zones, without a ``name``, has the name of each zone after its own
   (``Zone Operative Temperature_BLOCK1:ZONE1``). Until 2026-12-29 besos numbered them (``Zone Operative
   Temperature``, ``Zone Operative Temperature_1``...), and the results of an optimisation kept only the
   last one of those that are not objectives: to go on with results or with a checkpoint that have
   those names, give them in the column ``name``. An output that is read twice in the same zone (with
   two functions, for example) needs a ``name`` in each row.
+- In a study of several IDFs, the selection has a row for each IDF that has the output, and the
+  simulations of all the IDFs read all the outputs. The rows with the same output, name, frequency and
+  function are read once, and ``set_output_readers`` says so in a message: the results have one column
+  for each output, and the column ``idf`` tells the simulations of each IDF apart. Until 2026-12-31,
+  they had one for each row (``Heating:Electricity``, ``Heating:Electricity_1``...), with the same
+  values in all of them.
+- An output that only some of the IDFs have, such as the gas of one model or the temperature of a zone
+  that the others do not have, is empty (NaN) in the simulations of the others (until 2026-12-31, they
+  failed). ``set_output_readers`` names those outputs, with the IDFs of their rows. The objectives and
+  the constraints of an optimisation cannot be empty: the evaluations of an IDF without one of them
+  fail.
+- Some outputs of the EMS only exist in the simulations with some options: those of the automatic opening
+  of the windows and of the rule of mixed mode (``Automatic Opening Factor_<zone>``, ``Window
+  Decision_<zone>``...), with ``ventilation_control=4`` or ``mixed_mode_control='rule'``; those of the
+  limiter of the drift (``DriftLimitedHours_<zone>``...), with ``drift_mode``; and ``Tout_metric``, with
+  the comfort models whose outdoor temperature the EMS calculates. In a study that varies those options,
+  such as one with ``hvac_mode=[1, 2]`` or ``drift_mode=[0, 1]``, they are empty (NaN) in the other
+  simulations, and a warning names them at the end of the run (until 2026-12-31, those simulations
+  failed). The tables of step 7 that ask for them in ``output_columns`` leave out the simulations without
+  them, with a warning.
 - Meters are read in J; step 7 converts them to kWh/m².
 - ``set_output_readers`` also takes readers of besos given as objects, ``readers=[...]`` (since accim
   1.2.0), which follow those of the data frames in the columns of the results: so the readers that read
   several outputs in each evaluation, such as ``SetComfort`` (step 5), can be objectives of an
-  optimisation.
+  optimisation. A reader of a class of your own (a subclass of ``MeterReader``, ``VariableReader`` or
+  ``Objective``) reads in its own way, also in the parametric runs since 2026-12-31. With several
+  processes, define its class, and the functions of the outputs, in a module of your own and with a
+  name: Python cannot send a ``lambda`` to another process.
+- If you call ``set_output_readers`` or ``set_parameters`` again with other values, call ``set_problem``
+  again: the problem still has those of before, so the runs stop with a ``ValueError``, and so do the
+  samplings if the parameters are others (until 2026-12-31, a parametric run gave the values of the new
+  outputs under the names of the old ones).
 - To analyse hourly values afterwards (comfort screening, hourly plots), the variables must be
   written hourly (``output_frequencies=['hourly']``) and the files of the simulations must be kept
   (step 6).
@@ -822,9 +881,13 @@ Two different things are set here:
   has each of those outputs in the table of its frequency, with its key and its variable (before, under
   the frequency ``'Other'``). When the file has the same output without a schedule too, as that of a
   model to which accim adds its outputs, the one with the schedule has the name of the schedule after
-  the variable (``'Zone Operative Temperature (ON)'``). Read them so if the schedule leaves values out:
-  in its CSV file, EnergyPlus writes the others one after another from the first row, with dates that
-  are not theirs, and the methods that read it give a warning.
+  the variable (``'Zone Operative Temperature (ON)'``). If the schedule leaves values out, EnergyPlus
+  writes the others in its CSV file one after another from the first row, with dates that are not
+  theirs. The methods that read that file take those outputs from the ESO file of the simulation, if
+  it and the ``.eio`` file are beside it with its name (``eplusout.eso`` and ``eplusout.eio``), where the
+  values left out are missing. Without them, they are as in the CSV file, with a warning; so are always
+  the outputs of each step of the systems (``Each Call``), and those of a file with the dates of
+  ``OutputControl:Timestamp``.
 
 **Hours within the setpoints.** The percentage of the occupied hours in which each zone is within
 its setpoints (without tolerance) shows whether the HVAC system or the natural ventilation keeps the
@@ -1016,10 +1079,19 @@ shows the other methods for output objects, for example to find and remove dupli
 - The comfort standards have different categories and comfort modes, and the predefined models have comfort
   standard 1, category 1 and comfort mode 2. Give with ``comfort_standard`` the ``category`` and the
   ``comfort_mode`` that its options need: ``{'comfort_standard': [1, 2], 'category': [1, 2, 80, 90]}``, of
-  which ``sampling_full_set`` keeps the combinations that are valid. With a category or a comfort mode that
-  the comfort standard does not have, EnergyPlus stops; since 2026-12-29, ``set_parameters`` says it before
-  any simulation (``ValueError``) when the category or the comfort mode of the models is not one of those of
-  the options.
+  which ``sampling_full_set`` keeps the combinations that are valid, those of
+  :func:`~accim.parametric_and_optimisation.funcs_for_besos.param_accis.get_valid_param_combinations`. With a
+  category or a comfort mode that the comfort standard does not have, EnergyPlus stops; since 2026-12-29,
+  ``set_parameters`` says it before any simulation (``ValueError``) when the category or the comfort mode of
+  the models is not one of those of the options.
+- A plan of your own and an optimisation with these parameters can have combinations that are not valid. Since
+  2027-01-01, ``run_parametric_simulation`` and ``run_optimisation`` warn of them before the first simulation,
+  with what the comfort standards have (a ``ValueError`` if no simulation can be made), and their simulations
+  fail before EnergyPlus runs, as those of the values below. EnergyPlus can simulate some of them, which go on
+  with a warning: with some comfort standards, such as 1 and 2, the categories that they do not have in comfort
+  mode 1, while the mean outdoor temperature is out of the applicability limits (it stops when it is within
+  them); and the category 85 of the comfort standards 9 and 10 in comfort mode 0. In a model with the ACCIS of
+  accim 0.x, comfort standard 11 has no setpoints in comfort mode 0 either: its simulations fail in the same way.
 - The simulations apply the parameters one after the other, in the order in which they are given. A
   parameter that sets two values (``custom_offset``, ``custom_lower_limit``, ``custom_upper_limit``,
   ``adaptive_coefficient``, ``pmv_setpoint``, ``clothing_insulation``, ``activity_level``,
@@ -1027,24 +1099,76 @@ shows the other methods for output objects, for example to find and remove dupli
   ``pmv_heating_setpoint``...); in the other order it would replace its value, and since 2026-12-29 it is
   a ``ValueError``. So does ``comfort_standard`` before ``custom_outdoor_metric``, ``custom_alpha`` and
   ``custom_days``, which are those of the custom model.
-- The two values of a pair can come in any order, whatever the models have: the minimum heating setpoint and
-  the maximum cooling setpoint (``heating_setpoint_minimum`` and ``cooling_setpoint_maximum``), and the static
-  setpoints (``static_heating_setpoint`` and ``static_cooling_setpoint``). Each simulation looks at them when
-  its model has all its parameters: if they cross each other, it fails with a ``ValueError`` that says both, and
-  EnergyPlus does not run (since 2026-12-29; before, a valid pair whose first value crossed the second one of
-  the model failed too).
+- Some values have to agree with each other: see *The values that have to agree* below. The parameters of such a
+  pair can come in any order, whatever the models have.
 - With ``use_default_values=True``, the parameters of the custom model that are not varied take the
   values of the ASHRAE 55 adaptive model with 80 % acceptability (m = 0.31, n = 17.8 °C, offsets
   of ±3.5 K, applicability limits of 10 and 33.5 °C), and accim prints them. Since 2026-12-29, a model that
   already has the custom model (comfort standard 99, from ``AddAccis`` or
   :func:`~accim.sim.accis.modify_accis`) keeps its coefficients: only those that it does not have take these
-  values (the slope and the intercept, both offsets, or both limits of a setpoint, if the two are 0).
+  values (the slope and the intercept, both offsets, or both limits of a setpoint, if the two are 0). If only
+  some of its zones have the custom model, these keep theirs, and the others take these values (since
+  2027-01-01; before, all the zones took them).
 - ``additional_params`` adds besos parameters that change any other field of the model, for
   example the thickness of the insulation (see
   :doc:`jupyter_notebooks/parametric_and_optimisation_examples/06_multi_idf_multi_epw_and_custom_plan`).
 - :meth:`~accim.parametric_and_optimisation.main.SimulationBase.set_problem` registers the
   parameters and the readers as the inputs and outputs of the problem. In an optimisation, it also
   sets the objectives (step 5).
+
+**The values that have to agree.** When the model of a simulation has all its parameters, accim looks at the
+values of the table. If they do not agree in a zone, the simulation fails with a ``ValueError`` that says
+them, and EnergyPlus does not run: in a parametric study, its row has no results and has the message in
+``simulation_error`` (see *Failed simulations* in step 6), and in an optimisation the candidate has no
+objectives. It is the same whether both values are parameters or one of them is that of the model, and
+whatever the order of the parameters is. The setpoints are looked at since 2026-12-29, the comfort standard
+with its category and its comfort mode since 2027-01-01, and the other values since 2026-12-31.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 42 58
+
+   * - Values
+     - What happens if they do not agree
+   * - ``heating_setpoint_minimum`` and ``cooling_setpoint_maximum``, or ``static_heating_setpoint`` and
+       ``static_cooling_setpoint``, with ``setpoint_tolerance``: the thermostats get the heating one plus it and the
+       cooling one minus it (the static ones with it since 2027-01-01)
+     - The heating setpoint is above the cooling one, and EnergyPlus stops
+   * - ``comfort_standard``, ``category`` and ``comfort_mode``
+     - The EMS has no setpoints, and EnergyPlus stops
+   * - ``hvac_mode`` 1 (natural ventilation) and ``ventilation_control`` 2, 3 or 4, which are of mixed mode
+     - EnergyPlus stops. If the parameters of the study do not include ``ventilation_control``, the zones with 4
+       get 0 in natural ventilation, and the simulation runs
+   * - ``opening_factor_max_temp_diff`` and ``opening_factor_min_temp_diff``
+     - EnergyPlus stops if they are equal. If the maximum is below the minimum, the opening factor goes from 1
+       to its minimum at once: only looked at where the windows use it, in natural ventilation and with
+       ``ventilation_control`` 2 or 3
+   * - ``delta_heat`` plus ``delta_cool``, which have to be at least twice ``setpoint_tolerance``, with
+       ``drift_mode`` 2 (``'window'``)
+     - The heating setpoint is above the cooling one, and EnergyPlus stops (not in natural ventilation)
+   * - ``custom_lower_limit`` and ``custom_upper_limit``, those of one setpoint
+       (``custom_cooling_lower_limit``...) or those of a regime (``custom_regime_1_cooling_lower_limit``...)
+     - If the lower one is above the upper one, the setpoint does not follow the outdoor temperature: it only has
+       the values of the two limits (not looked at with a slope of 0, with which the setpoint is constant anyway)
+
+``sampling_full_set`` leaves out the combinations whose values do not agree, if the plan has all of them.
+``set_parameters`` warns when two ranges overlap, such as ``'custom_lower_limit': (5.0, 25.0)`` with
+``'custom_upper_limit': (20.0, 35.0)``, and when some value of a parameter does not agree with the other value
+of the pair, which the models have. Change them before a sensitivity analysis, which needs the results of all
+the rows of its plan. Since 2027-01-01, it also warns of:
+
+- a ``heating_setpoint_minimum`` and a ``cooling_setpoint_maximum``, or two static setpoints, that are closer than
+  twice the tolerance of the setpoints, which the full set does not leave out;
+- the limits of the custom model that the models have, if the lower one is above the upper one and the study gives
+  the slope (``custom_slope``) or the custom model (``comfort_standard`` 99), without which they change nothing;
+- the values that a model with the ACCIS of an earlier version of accim cannot have, such as ``ventilation_control`` 4
+  in one of accim 0.x;
+- the windows with which the automatic opening does not settle (section 4.2.8.2 of :doc:`4_detailed use`), if the
+  parameters can give it to their zones. The studies warn of them too when they add the ACCIS to the models.
+
+A simulation also fails if a parameter gives it a negative ``max_wind_speed`` or ``min_outdoor_temp_offset``, which
+``AddAccis`` refuses too: no window opens with the first one, and with the second one they only open with an outdoor
+temperature above the heating setpoint.
 
 **The m-n filter (custom model).** Independent ranges of the slope ``custom_slope`` and the
 intercept ``custom_intercept`` include many pairs that no published adaptive model has, such as a high slope with a
@@ -1118,7 +1242,11 @@ compared with the same parameter values.
     print('Simulations:', len(plan))
 
 Each row of the plan is one EnergyPlus simulation. Estimate the time before running: rows x time
-of one simulation / number of parallel processes.
+of one simulation / number of parallel processes. Besides EnergyPlus, each simulation takes what besos
+and accim need to copy, write and read its model and its results: 3.5 s of processor for each row of a
+parametric simulation of the sample model with the ACCIS, and 1.6 s for each evaluation of an
+optimisation (measured on 2027-01-01 with hourly outputs of three days, in a computer busy with other
+work; 6 to 8 s until that day, when the copy of the model alone took 4.3 s).
 
 Some parameters of the accim models change nothing with some values of others, so the combinations that only
 differ in them are the same model. ``sampling_full_set`` keeps one of them, with the first of the options of
@@ -1166,7 +1294,7 @@ changes nothing, so they repeat a model (1)``. The full set of ``{'hvac_mode': [
 
 They are looked at when the parameter on the left is in the plan too: if it is not, its value is that of the
 models, which the plan does not know. The other plans (``sampling_custom``, those of ranges) are simulated as
-they are.
+they are, but for the rows whose values do not agree, which fail (step 4).
 
 The plans of ``sampling_sobol`` and ``sampling_morris`` are random too, and take a ``seed`` (since
 accim 1.2.0), with which a plan is the same in every run: ``sim.sampling_morris(num_samples=10,
@@ -1191,12 +1319,15 @@ reported, those of ``add_outputs``:
 
     from besos.objectives import MeterReader
 
+    # two outputs in set_output_readers (step 3), such as Electricity:HVAC and a number of hours
     reported = [MeterReader(key_name=name, frequency='Hourly', func=sum_results, name=name)
                 for name in ['Heating:Electricity', 'Cooling:Electricity']]
     optim.set_problem(minimize_outputs=[True, True], add_outputs=reported)
 
 ``None`` in ``minimize_outputs`` also makes an output of step 3 one that is only reported, and not an
-objective (``minimize_outputs=[True, None]``); at least one of them must be an objective.
+objective (``minimize_outputs=[True, None]``); at least one of them must be an objective. It has one
+value for each output of ``set_output_readers``, first those of the meters, then those of the variables
+and then those of ``readers``. An output with a row for each IDF is one.
 
 ``constraints`` and ``constraint_bounds`` are passed to the besos ``EPProblem``. An evaluation that
 meets the constraints dominates any that does not (as the algorithms of platypus compare them), so
@@ -1333,18 +1464,31 @@ as an objective and two as constraints, and a parametric simulation with one of 
 **The table of results** has one row per simulation, with the parameters, ``idf``, ``epw``, the
 columns of the readers and ``output_dir`` (the folder of the simulation). It is stored in
 ``sim.outputs_param_simulation`` or ``optim.outputs_optimisation``, and saved in ``out_dir`` as
-``outputs_param_simulation_<date>_<time>`` or ``outputs_optimisation_<date>_<time>`` (CSV, pickle
-and JSON). ``load_outputs_parametric`` and ``load_outputs_optimisation`` load it again in a new
+``outputs_param_simulation_<date>_<time>`` or ``outputs_optimisation_<date>_<time>`` (CSV, Excel,
+pickle and JSON). ``load_outputs_parametric`` and ``load_outputs_optimisation`` load it again in a new
 session, so the results can be analysed without simulating again (their sensitivity analysis also
-needs the parameters of the study in that session: see *Sensitivity analysis* below).
+needs the parameters of the study in that session: see *Sensitivity analysis* below). If you move the
+whole folder, or copy it to another computer, load the file from its new place: the simulations are
+found beside it, also for the hourly tables. Load the pickle or the JSON file, which say which columns
+are the parameters and which the outputs. A CSV file does not say it, so give ``parameters_names`` and
+``outputs_names`` with it: without them, the hourly tables of a parametric study only have the
+parameters with the names of those of accim, and a warning says which columns they leave out; and the
+figures and the analyses that need the names are a ``ValueError`` that asks for them. The checkpoints and
+the summaries of the same folder are not results: an error says what they are.
+
+.. code-block:: python
+
+    sim = ParametricSimulation()    # without arguments, only to analyse results
+    sim.load_outputs_parametric(pickle_path='param_results/outputs_param_simulation_20270101_120000.pkl')
 
 **Failed simulations.** A simulation that fails does not stop the study: its row has empty outputs and
 the error in the column ``simulation_error``, which the results only have if some simulation failed,
 and a warning at the end says how many failed. In an optimisation, the algorithm takes that candidate
 for one much worse than the others. A ``RuntimeError`` is raised if all the simulations fail.
-``stop_at_first_failure=True`` raises the error of the first one instead (and the simulations of its
-batch are lost). After correcting the cause, the same call of ``run_parametric_simulation`` with
-``resume_from_checkpoint=True`` simulates only those that failed. To leave them out of the analysis:
+``stop_at_first_failure=True`` raises the error of the first one instead, and ends the simulations in
+course if there are several processes (the simulations of its batch are lost). After correcting the cause,
+the same call of ``run_parametric_simulation`` with ``resume_from_checkpoint=True`` simulates only those
+that failed. To leave them out of the analysis:
 
 .. code-block:: python
 
@@ -1352,14 +1496,29 @@ batch are lost). After correcting the cause, the same call of ``run_parametric_s
         results = results[results['simulation_error'].isna()]
 
 ``run_sensitivity_analysis`` needs the outputs of all the rows of the plan, so it refuses the results
-with failed simulations.
+with failed simulations. It leaves out, with a warning, an output that is empty in some of them, such as
+one that only some of the IDFs have (step 3): analyse those IDFs with ``run_sensitivity_analysis_by_epw``
+and its ``data_filter``.
 
 **Optimisation.** The algorithm runs separately for each weather file (and each model).
 ``evaluations`` stops it, but NSGA-II completes the current generation first, so it can simulate
 more cases; ``estimate_optimisation_sims`` gives the number before running. The results include
 all the evaluations (``keep_df='all'``), with a ``pareto-optimal`` column that marks the
-non-dominated solutions of each weather file. WF4 and WF5 call ``random.seed(...)`` before the
-run to repeat the same optimisation.
+non-dominated solutions of each weather file. WF4, WF5 and notebook 11 call ``random.seed(...)``
+before the run to repeat the same optimisation. Since accim 1.2.0 the rows are in the order in which the
+algorithm asked for the evaluations, also with several processes, so the same seed gives the same
+table (before, they were in the order of the processes, which changed from one run to the next),
+whatever ``processes`` and ``keep_sim_files`` are (before, they changed the candidates).
+
+**Other algorithms.** ``algorithm`` takes those of platypus, and ``algorithm_options`` their options:
+``'GDE3'`` has its differential evolution if all the parameters are ranges (and ``population_size`` is 4 or
+more); ``'MOEAD'`` compares the objectives in fractions of their ranges, so an energy in J and a number
+of hours count the same (its fronts are still a little worse than those of ``'NSGAII'``, the default), and
+``'CMAES'`` moves each parameter in fractions of its range. An optimisation
+that the algorithm cannot solve is an error before it starts: maximised objectives with ``'NSGAIII'``,
+``'MOEAD'`` or ``'CMAES'`` with one objective, and constraints with ``'IBEA'`` or ``'CMAES'`` with one
+objective. A simulation that fails counts as an objective of 1e30, which ``'IBEA'`` divides the others by:
+it searches worse where simulations fail.
 
 **Disk space.** Each simulation writes its own folder, and hourly CSV files are what make it heavy:
 
@@ -1369,16 +1528,53 @@ run to repeat the same optimisation.
   the files with these extensions in each folder;
 - :doc:`filter_output_csvs` writes copies of the CSV files with only some columns.
 
+The hourly tables need the ``.csv`` and the ``.eio`` files, and the ``.eso`` ones too if some outputs have
+a schedule of their own that leaves values out (step 3).
+
 A light alternative, used in WF2 and WF4: run the study with annual results only, then simulate
 again, with hourly outputs, only the cases you want to examine, by passing their rows as ``df`` to
 ``run_parametric_simulation`` (also available in ``OptimisationSimulation``).
 
+**Stopping a study.** The button that interrupts a notebook (or ``Ctrl+C`` in a console) stops the
+study in a few seconds: the simulations in course are ended, and those that wait do not begin. The results
+of the batch in course are lost, and the batch is the whole study by default: with ``batch_size`` and
+``checkpoint_every_batch``, those of the batches that had ended can be resumed. The folders of the
+simulations stay in ``out_dir`` (with ``keep_dirs=True``), also those of the simulations that were ended,
+whose files are not complete.
+
 **Long runs.** ``batch_size``, ``checkpoint_every_batch`` and ``resume_from_checkpoint`` (parametric)
 or ``checkpoint_every_case`` and ``resume_from_checkpoint`` (optimisation) save the progress and
 continue an interrupted run. A resumed parametric run reuses the simulations of the checkpoint
-whose model (its objects, after the setup of accim), weather file, parameters and output names
-are the same, and simulates the others again: changing the model or the outputs between the two
-runs is safe. ``preflight_report_parametric`` and ``preflight_report_optimisation``
+whose model (its objects, after the setup of accim), weather file, parameters and outputs (their names,
+what they read and their functions) are the same, and simulates the others again, so the model and the
+outputs can change between the two runs. It also sees a change in:
+
+- the content of the files that the objects of the model name (the CSV file of a ``Schedule:File`` or a
+  ``Table:Lookup`` object, the module of a Python plugin...) and of those that a parameter has as a value;
+- the code of your functions and classes, with the variables, the functions and the modules of yours that
+  they name, as they are when the run starts.
+
+It does not see what these do not name, such as the content of a file that a function opens or a module that
+a plugin imports, and it can miss another version of the installed packages, accim among them: after such a
+change, run the study from scratch. A function that keeps something of each simulation (a counter, a list) is
+another one in the next run of the session, which simulates everything again, and so are your functions in
+another version of Python.
+
+A plan drawn again by the same random sampling
+(``sampling_lhs``, ``sampling_sobol`` or ``sampling_morris``) is another one, so the run takes that of the
+checkpoint, with a warning, if the ranges of the parameters and the m-n filter are the same; if they are
+not, it is an error. If the checkpoint has none of the simulations of the run, it is that of another study:
+it gets another name, which a warning tells, and can still be resumed with its path. A path of
+``resume_from_checkpoint`` that is not that of a checkpoint, such as a table of results, is an error before
+the first simulation. The simulations of a weather file or a model that the call does not have stay in the
+checkpoint. A weather file is known by its name and its content, and so are the files that the objects of the
+models name, so a study can go on in another folder or computer, where it was moved with them: the results
+have the paths that the call gives. Only the files that a parameter has as a value need the same path, and the
+models with Python plugins are simulated again. A resumed optimisation reuses its finished cases (a model with
+a weather file) in the same way, if the problem and the settings of the algorithm are also the same; if they
+are not, the checkpoint is that of another study.
+
+``preflight_report_parametric`` and ``preflight_report_optimisation``
 check the plan and estimate the number of simulations before running. On Windows, keep ``out_dir``
 short: EnergyPlus fails when a path reaches 260 characters, and accim warns when ``out_dir`` is too
 long.
@@ -1395,13 +1591,22 @@ Energy per floor area
     sim.normalize_outputs(df_types=['parametric'])
 
 :meth:`~accim.parametric_and_optimisation.analysis.AnalysisMixin.normalize_outputs` converts the
-energy columns from J to kWh/m², in place. They are those with ``[J]`` in their names and, among those
+energy columns from J to kWh/m², in place. They are those with the unit ``[J]`` and, among those
 without a unit, the ones that name an energy, with capitals or without them (``Heating:Electricity``,
-``HVAC energy``) and without another unit (``heating_kwh``). The plotting methods also accept
+``HVAC energy``) and without another unit (``heating_kwh``). The brackets of the name of a zone
+(``OFFICE [A]``) are not taken for a unit: that of a column is the last one of its name
+(``OFFICE [A]:Zone Operative Temperature [C](Hourly)``). The meters of water (m³) and of emissions
+(kg) keep their values (``Water:Facility``, ``CO2:Facility``). The plotting methods also accept
 ``normalize_per_m2=True``, which normalises only the plotted values: use one or the other. The floor
 area counts the multipliers of the zones and of the zone groups, as the meters of EnergyPlus do. A mode
 that finds no floor (``'air-conditioned'`` in a model without HVAC systems, for example) gives an area of
 0, with a warning, and ``normalize_outputs`` refuses it.
+
+The converted columns have the unit in their names (``Heating:Electricity_kWh/m2``,
+``Heating:Electricity [kWh/m2](Hourly)``). Keep it there: it is how accim knows it when the results are
+saved and loaded in another session. A total in kWh/m² that you add to them needs it too
+(``Total energy [kWh/m2]``), since a column with a word of energy and without a unit is taken for J in the
+loaded results.
 
 Plots of the table of results
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1424,8 +1629,12 @@ Plots of the table of results
      - density of points (hexbin or KDE)
    * - ``plot_parametric_radar``
      - several metrics of a few groups
-   * - ``plot_pareto_front``, ``plot_parallel_coordinates``, ``plot_pairwise_scatter_matrix``
-     - optimisation results: Pareto front, parameters of the solutions
+   * - ``plot_pareto_front``
+     - optimisation results: the Pareto front in the plane of the electricity of heating and cooling
+       (``Heating:Electricity`` and ``Cooling:Electricity``). For other objectives,
+       ``plot_parametric_scatter(df_source='optimisation', x=..., y=..., hue='pareto-optimal')``
+   * - ``plot_parallel_coordinates``, ``plot_pairwise_scatter_matrix``
+     - optimisation results: parameters of the solutions
    * - ``plot_mn_filter``
      - the m-n band and the simulated pairs
 
@@ -1435,10 +1644,35 @@ groups (``hue``, ``col``, ``row``), ``data_filter`` (rows to include or exclude)
 panels). What each method returns (the figure, the paths of the files or a table) is given in the
 API reference.
 
-The panels of a heat map or of a contour plot share one colour scale, so the same colour is the same
-value in all of them; ``share_color_scale=False`` gives each one its own, as until 2026-12-29. The
-radar leaves out the metrics that do not tell the groups apart, those without values and those with the
-same value in all the groups, and says which they are; it needs three of the others.
+The panels of a heat map, of a contour plot or of hexagons share one colour scale, so the same colour is
+the same value in all of them; ``share_color_scale=False`` gives each one its own, as until 2026-12-29
+(the hexagons, until 2026-12-31). The radar leaves out the metrics that do not tell the groups apart, those
+without values and those with the same value in all the groups, and says which they are; it needs three of
+the others. Without ``metrics``, it takes up to six columns of energy or, with fewer than three, the first six
+numeric ones, except that of the groups (``group_by``).
+
+The colours of the first twelve groups (``hue``) can be told apart with the common colour vision
+deficiencies, and each group also has a marker, a dash or a hatch, in the figure and in its legend (the
+points of ``plot_hourly_scatter``, if their ``marker_size`` is 9 or more). Those that you choose come
+first: ``style``, or the colours of matplotlib
+(``plt.rcParams['axes.prop_cycle'] = plt.cycler(color=['black', 'tab:red'])``). In ``plot_hourly_scatter``
+and ``plot_hourly_lines``, ``scatter_kws`` and ``line_kws`` take the arguments of seaborn, such as
+``palette``.
+
+A column of numbers in ``hue``, such as a parameter of the study, has a scale from light to dark instead,
+without markers. To see its values as groups, make a column with them as texts:
+
+.. code-block:: python
+
+    results = sim.outputs_param_simulation
+    results['offset'] = results['custom_offset'].astype(str) + ' K'
+    sim.plot_parametric_scatter(x='custom_intercept', y='Electricity:HVAC', hue='offset')
+
+In the methods of this table, the legend of the groups is at the right of the panels, and the image is as wide
+as their names need; in ``plot_parametric_distributions``, ``legend_out=False`` draws it inside the first panel,
+where it can hide some boxes. In ``plot_parametric_density_2d(kind='kde')``, a group with fewer than three
+simulations in a panel, or with all of them in a line (the same heating energy, for example), has no density
+there: its simulations are drawn as points, and a message names the group.
 
 Compromise solutions
 ^^^^^^^^^^^^^^^^^^^^
@@ -1451,7 +1685,9 @@ Compromise solutions
 
 Each Pareto front (by default, one per weather file) gives one compromise solution: the knee point
 is the solution closest to the utopia point after a min-max normalisation of the objectives, and
-TOPSIS ranks the solutions with weights for the objectives.
+TOPSIS ranks the solutions with weights for the objectives. The solutions without a value in some
+objective are left out, with a warning. A front without others, such as that of a weather file whose
+simulations all failed, has no compromise solution.
 
 Hourly results
 ^^^^^^^^^^^^^^
@@ -1469,13 +1705,25 @@ The hourly tables need the hourly outputs of the files. Those with the outputs o
 the values of each hour too (the energy and the hours are added up, and the others averaged), with a
 warning; those with daily, monthly or run period outputs only cannot give them, and are refused; and
 the design days, if the model simulates them, are left out. (Until 2026-12-29, each row of a file was
-taken for an hour, whatever it was.)
+taken for an hour, whatever it was.) The daily, monthly and run period outputs of a file that has hourly
+ones too have their values in the last hour of each day, month or run period, and none in the others.
 
 Each hour has its date in the simulation, also with several run periods or with one that goes over the
 end of the year. EnergyPlus writes the CSV file in the order of the dates, so keep its ``.eio`` file
 beside it: it says which periods were simulated, and in which order. The CSV file only has the last time
 that each date is simulated, so the hours of a run period of more than a year are only in the ESO file
 (``file_source='eso'``).
+
+The files have no years. The first hour is of 2023, or of the year (2022, 2021 or 2024) with which only
+the years with a 29 February in the simulation are leap years. The years of the other run periods are
+counted from that one as the model says them (``Begin Year`` of ``RunPeriod``, in the ``.eio`` file from
+EnergyPlus 9.0 on). If it does not, a run period whose first day is before the last one of the period
+before it is of the next year, unless both have some dates in common in the years that EnergyPlus gives
+them (2017, or one in which each run period begins on its day of the week). The ESO file has all the
+hours of two run periods with the same dates, for example one within the other: the tables of days and
+months have a row for each run period, and that of the run period, one for the simulation. The files
+whose dates have the year (the ISO 8601 format of the object ``OutputControl:Timestamp``, EnergyPlus 25.1
+or later) give the tables with those years.
 
 ``get_output_df`` reads those files too: a study that only needs the days or the months can write its
 outputs daily or monthly (``output_frequencies=['daily']``: the CSV files are about 20 times smaller).
@@ -1486,7 +1734,10 @@ outputs daily or monthly (``output_frequencies=['daily']``: the CSV files are ab
     monthly = sim.get_output_df(frequency='monthly')      # from those of each hour, day or month
     annual = sim.get_output_df(frequency='runperiod')     # from any of them
 
-The monthly outputs count in the averages of the run period as the days of each month in it. Nothing is
+The monthly outputs count in the averages of the run period as the days of each month in it, whether or
+not the file has hourly outputs too (until 2026-12-31, all the months counted the same if it had them).
+The other functions of ``agg_funcs`` take the values as they are: ``'max'`` of a monthly temperature is
+that of the warmest month, and ``'mean'`` of a monthly energy, the mean energy of a month. Nothing is
 split: with monthly outputs only, ``frequency='daily'`` is a ``ValueError``; and if a file has outputs
 at several frequencies, the value of a longer one is in the row in which its period ends, as in the
 files of EnergyPlus. In a CSV file without daily outputs, only its ``.eio`` file tells the design days
@@ -1568,17 +1819,24 @@ Decision support and sessions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - ``run_clustering`` groups the solutions into families (KMeans) by parameters or by objectives, and
-  returns them in a table with the column ``Cluster_ID``; the stored results do not change.
+  returns them in a table with the column ``Cluster_ID``; the stored results do not change. With
+  ``pareto_only=False``, the simulations that failed and the rows without a value in some of those
+  objectives are left out, with a warning that says how many.
 - ``run_robustness_analysis`` simulates chosen solutions again with other weather files. It needs a
   session with the model, outputs and parameters of the study.
-- ``merge`` and ``merge_all`` join the results of several sessions, and ``compare_with`` checks
-  whether two runs give the same results (the sampling that the results say is not compared, unless
-  its ``ignore_attr_keys`` leaves ``'sampling'`` out). The ``equal`` of its report is ``None``, and not
+- ``merge`` and ``merge_all`` join the results of several sessions. Those of two optimisations with the
+  same objectives and constraints get one front, ``pareto-optimal`` among the evaluations of both; with
+  other ones, each row keeps the status that it has in its session, and a warning says why. If the sessions
+  are of other models, ``set_building_floor_area`` after the merge finds the floor area of each of them.
+- ``compare_with`` checks whether two runs give the same results (the sampling and the constraints that
+  the results say are not compared, unless its ``ignore_attr_keys`` leaves ``'sampling'``,
+  ``'constraints_names'`` and ``'constraint_bounds'`` out). The ``equal`` of its report is ``None``, and not
   ``True``, when nothing differs but no output could be compared (two studies with other outputs, for
   example): the ``messages`` of the report say why.
 - ``set_category_mapping`` adds columns derived from the names of the weather files and models (for
-  example city and scenario) to group the results, and ``build_simulation_summary`` summarises what
-  was simulated.
+  example city and scenario) to group the results; ``preview_category_mapping`` shows them before any
+  simulation, and ``add_epw_suffix_category`` makes one from the last part of the names of the weather
+  files (``_tmy``, for example). ``build_simulation_summary`` summarises what was simulated.
 
 Practical advice
 ----------------
@@ -1590,16 +1848,23 @@ Practical advice
 - Hourly analysis needs hourly outputs and the CSV files of the simulations: plan it before
   running, or simulate the chosen cases again.
 - Save the plan of a Latin hypercube if you need to repeat it.
+- Give each model the design days of the place of its weather files: EnergyPlus sizes the HVAC systems with those of
+  the IDF, whatever the weather file is, and the VRF systems of accim sized with those of a cooler place cannot keep
+  the setpoints of a hotter one (section 4.2 of :doc:`4_detailed use`, *The design days have to be those of the place
+  of the weather file*). A study with weather files of several climates, or of the present and the future, needs one
+  model for each climate. ``run_parametric_simulation()``, ``run_optimisation()`` and ``run_robustness_analysis()`` warn
+  of it (``DesignDaysWarning``) before the first simulation, if the design days of a model are more than 3 K milder than
+  the hottest hours of a weather file, or 6 K milder than the coldest ones.
 - Use the same weather files and models for all the cases you compare; the sampling methods do
   this for you.
 - For aPMV setpoints, check the inputs of the People objects (activity, clothing, air velocity and
   work efficiency), and the dates of the cooling season for the hemisphere of the weather file.
 - For the setpoints of the SET, time one simulation before the study: those that need the hook of the
-  Python API take longer (in a year of the sample model, 1.7 times with ``'set setpoints'`` and 13 to 14 times
+  Python API take longer (in a year of the sample model, about 2 times with ``'set setpoints'`` and 3.5 times
   with comfort standard 24). The fallback of the EMS (``'ems_fallback': True``, with comfort standard 24
   and with the setpoints of the SET whose hook reads the occupants from the People objects) runs with
   EnergyPlus alone. The same goes for the setpoints of the ATHB and of the PMV of a hook (in that year,
-  about 5 and 7 times), which have no fallback.
+  about 4 and 5.5 times), which have no fallback.
 
 Where each topic is in the notebooks
 ------------------------------------

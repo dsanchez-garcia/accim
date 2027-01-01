@@ -76,12 +76,11 @@ results of a simulation have all the data of the SET of each zone, and :func:`st
 inputs of a timestep is its ``SET_<zone>``) and the hours in
 which a setpoint of a zone is at a limit of the range of the bisection
 (``SETsaturated_<zone>``), and warns of them after the simulation, as that of the ATHB. ``set_tmp`` is compiled by
-numba: in the development environment of accim 1.2.0 (Python 3.14.3, numba 0.68.1, pythermalcomfort 4.8.1, EnergyPlus
-25.1), its first call in a process stopped it with an access violation when the library of the API of EnergyPlus had
-been loaded in the process before (in a callback of the API, or before the simulation), and worked when it was made
-before loading that library, after which it also works in the callbacks; the review of 1.2.0 ran it inside the
-callbacks with Python 3.12 and numba 0.68.1 without such a call. So ``run_simulation`` calls the method ``prepare`` of
-the hooks in the process of the simulation before it loads the library (:meth:`SetSetpointHook.prepare`). Since
+numba in its first call of a process, so ``run_simulation`` calls the method ``prepare`` of the hooks in the process of
+the simulation before it loads the library of the API of EnergyPlus (:meth:`SetSetpointHook.prepare`). Until
+2026-12-31, that first call stopped the process with an access violation if it was made after loading that library, in
+a callback or not, with a Python other than 3.12, that of EnergyPlus 25.1 to 26.2
+(:func:`accim.sim.energyplus_api.load_energyplus_api` avoids it since then). Since
 2026-12-10, accim calculates the SET with the function of the two-node model that ``set_tmp`` calls for each set of
 inputs, which numba compiles too, once the first SET of the process has compared both: the same SET, bit by bit, in
 about a seventh of the time of each call (:func:`standard_effective_temperature`). Those of the
@@ -112,7 +111,7 @@ with the Fanger thermostats of EnergyPlus instead, in models without the ACCIS.
 
 The models can have full air-conditioning or be in mixed mode (script types 'vrf_mm' and 'ex_mm'; decision of the
 author of 2026-11-24, before which the hooks needed full air-conditioning): in mixed mode, the windows follow the
-setpoints of the hook as the thermostats do, and with the ventilation controls 0 and 2 their ventilation setpoint is
+setpoints of the hook as the thermostats do, and with the ventilation controls 0, 2 and 4 their ventilation setpoint is
 the midpoint of the setpoints of the hook (:mod:`accim.sim.ems.hook_setpoints`).
 
 The models keep the arguments of their hooks (since accim 1.2.0; the task "A4 and A6" of 2026-12-10): the functions
@@ -144,6 +143,7 @@ import os
 import warnings
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from accim._stack_level import find_stack_level
 from accim.constants import PMV_BODY_SURFACE_AREA, PMV_INPUT_RANGES, PMV_MET_RANGE
 from accim.sim.ems.design_day_mean import SIZING_DONE, VARIABLE as DESIGN_DAY_MEAN
 from accim.sim.ems.hook_setpoints import HUMIDITY_PREFIX
@@ -468,12 +468,12 @@ def _warn_pmv_ranges(met: Optional[float], air_speed: Optional[float], where: st
     low, high = PMV_MET_RANGE
     if met is not None and not low <= met <= high:
         warnings.warn(f'met is {met} met{where}, out of the range of {low} to {high} met within which ISO 7730:2025 '
-                      f'(section 4) uses the PMV.', UserWarning, stacklevel=3)
+                      f'(section 4) uses the PMV.', UserWarning, stacklevel=find_stack_level())
         warned = True
     highest = PMV_INPUT_RANGES['air_velocity'][1]
     if air_speed is not None and air_speed > highest:
         warnings.warn(f'air_speed is {air_speed} m/s{where}, above the relative air speed of {highest} m/s up to which '
-                      f'ISO 7730:2025 (section 4) uses the PMV.', UserWarning, stacklevel=3)
+                      f'ISO 7730:2025 (section 4) uses the PMV.', UserWarning, stacklevel=find_stack_level())
         warned = True
     return warned
 
@@ -790,7 +790,7 @@ class AthbSetpointHook:
                           f'(their ATHB_PMV setpoints are out of it) in '
                           + ', '.join(f'{zone}: {value:.2f} h' for zone, value in hours.items())
                           + ' (the outputs ATHB_saturated_<zone>): widen temperature_range, or check the setpoints and '
-                            'the running mean outdoor temperature.', UserWarning, stacklevel=2)
+                            'the running mean outdoor temperature.', UserWarning, stacklevel=find_stack_level())
 
     def __call__(self, controller, calling_point: str) -> None:
         if calling_point != _CALLING_POINT:
@@ -1226,7 +1226,7 @@ def _choose_set_function():
                   f'{getattr(pythermalcomfort, "__version__", "")} in every call, and not with the function of its '
                   f'two-node model that set_tmp calls, with which it calculates the same SET in about a seventh of '
                   f'the time: {problem}. The setpoints and the results are the same; the hooks that calculate the '
-                  f'SET by bisection in each timestep take longer.', UserWarning, stacklevel=3)
+                  f'SET by bisection in each timestep take longer.', UserWarning, stacklevel=find_stack_level())
     return _set_tmp_set
 
 
@@ -1336,16 +1336,14 @@ class SetSetpointHook:
       that the hook reads in every timestep (:mod:`accim.sim.ems.hook_setpoints`), is not one of them: it changes
       in the timesteps without a SET too.
 
-    ``set_tmp`` of pythermalcomfort is compiled by numba: in the development
-    environment of accim 1.2.0 (Python 3.14.3, numba 0.68.1, pythermalcomfort 4.8.1, EnergyPlus 25.1), its first
-    call in a process stopped it with an access violation (exit code -1073741819) when the library of the API of
-    EnergyPlus had been loaded in the process before, inside a callback or not, and worked when it was made before
-    loading the library, after which it also works in the callbacks (the review of 1.2.0 ran it inside the callbacks
-    with Python 3.12 and numba 0.68.1 without such a call; with NUMBA_DISABLE_JIT=1, pythermalcomfort 4.8.1 fails).
-    So :func:`accim.sim.energyplus_api.run_simulation` calls :meth:`prepare` in the process of the simulation before
-    it loads the library. The first call compiles the functions of pythermalcomfort the first time (16 s with an
-    empty cache of numba in that environment: 13.6 s to import pythermalcomfort and 2.3 s for the first SET; 7 s in
-    that of the review), which numba keeps in its cache on disk for the next processes.
+    ``set_tmp`` of pythermalcomfort is compiled by numba (with NUMBA_DISABLE_JIT=1, pythermalcomfort 4.8.1 fails), in
+    its first call of a process: :func:`accim.sim.energyplus_api.run_simulation` calls :meth:`prepare` in the process
+    of the simulation before it loads the library of the API of EnergyPlus. (Until 2026-12-31, the first call after
+    loading that library stopped the process with an access violation, exit code -1073741819, with a Python other than
+    3.12: see :func:`accim.sim.energyplus_api.load_energyplus_api`.) The first call compiles the functions of
+    pythermalcomfort the first time (16 s with an empty cache of numba, Python 3.14.3 and numba 0.68.1: 13.6 s to
+    import pythermalcomfort and 2.3 s for the first SET; 7 s in another computer), which numba keeps in its cache on
+    disk for the next processes.
 
     With ``method='bisection'`` (task F1 of block F), the inputs can also be those of the zones in each timestep:
 
@@ -1496,7 +1494,7 @@ class SetSetpointHook:
                                          ('air_speed_heating', self.air_speed_heating, (0.0, 2.0))):
             if value is not None and not low <= value <= high:
                 warnings.warn(f'{name} = {value} is out of the range of the SET of pythermalcomfort ({low} to {high}).',
-                              UserWarning, stacklevel=2)
+                              UserWarning, stacklevel=find_stack_level())
         if position not in ('standing', 'sitting', None):
             raise ValueError(f"position must be 'standing', 'sitting' or None, not {position!r}.")
         # The posture as it was given, which the model keeps (kept_arguments): with None, a hook made again from the
@@ -1799,7 +1797,7 @@ class SetSetpointHook:
                           + ', '.join(f'{zone}: {value:.2f} h' for zone, value in hours.items())
                           + ' (the outputs SETsaturated_<zone>): widen temperature_range, or check the setpoints of '
                             'the SET, the inputs of the occupants and the mean radiant temperature of the zones.',
-                          UserWarning, stacklevel=2)
+                          UserWarning, stacklevel=find_stack_level())
 
     def _saturation(self, controller, zone: str, saturated: bool) -> None:
         """Report whether a setpoint of a zone is at a limit of ``temperature_range`` in a timestep: the output
@@ -1981,7 +1979,7 @@ def _sun2026_tsv_limit(tsv_limit: Optional[float], category: Optional[int], warn
         warnings.warn(f'tsv_limit = {value} is a linear extrapolation of the causal SET model of Sun, Brager & '
                       f'Schiavon (2026), which publishes the band of TSV ±{SUN2026_TSV_LIMIT} only: SET = '
                       f'(±tsv_limit + 2.6)/0.11 gives the band {band[0]} to {band[1]} °C of SET.', UserWarning,
-                      stacklevel=3)
+                      stacklevel=find_stack_level())
     return value
 
 
@@ -2133,7 +2131,7 @@ class Sun2026SetpointHook(SetSetpointHook):
                       f'{heating:.2f} °C, below {SET_HEATING_WARNING_TEMPERATURE} °C, and the zone has no minimum '
                       f'heating setpoint: give heating_setpoint_minimum (AddAccis, modify_accis or zone_arguments) '
                       f'before apply_sun2026_setpoints to bound it (the inverted heating setpoint falls below 18 °C '
-                      f'from about 0.73 clo at 0.1 m/s).', UserWarning, stacklevel=2)
+                      f'from about 0.73 clo at 0.1 m/s).', UserWarning, stacklevel=find_stack_level())
 
     def _report(self, controller, zone: str, value: float) -> None:
         controller.set(f'TSV_causal_{zone}', causal_tsv(value))
@@ -3592,7 +3590,7 @@ class PmvSetpointHook(SetSetpointHook):
                           + ', '.join(f'{zone}: {value:.2f} h' for zone, value in hours.items())
                           + ' (the outputs HookPMVsaturated_<zone>): widen temperature_range, or check the setpoints '
                             'of the PMV, the inputs of the occupants and the mean radiant temperature of the zones.',
-                          UserWarning, stacklevel=2)
+                          UserWarning, stacklevel=find_stack_level())
 
 
 _KEPT_HOOKS[PmvSetpointHook.kept_kind] = PmvSetpointHook

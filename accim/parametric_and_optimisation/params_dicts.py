@@ -53,6 +53,7 @@ import functools
 import re
 import warnings
 
+from accim._stack_level import find_stack_level
 from accim.parametric_and_optimisation.funcs_for_besos import param_accis, param_apmv, param_hooks, param_set
 from accim.sim.arguments import DEPRECATED_ARGUMENT_NAMES
 from accim.sim.ems.custom_regimes import REGIME_INPUTS
@@ -394,14 +395,49 @@ def custom_regime_modifier(name):
 #: and the maximum of the cooling one, and the static setpoints
 SETPOINT_PAIRS = (('heating_setpoint_minimum', 'cooling_setpoint_maximum'),
                   ('static_heating_setpoint', 'static_cooling_setpoint'))
+#: The parameters of the ventilation whose value ``hvac_mode`` gives too, if the study does not
+OF_THE_VENTILATION = ('ventilation_control', 'ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed')
+
+
+def check_additional_parameters(parameters) -> None:
+    """Refuse the parameters of the user that have the name of one of accim, for which the parametric simulations write
+    that one: the modifier of accim would run, and never the selector of the user.
+
+    :param parameters: Parameters of besos (``additional_params`` of ``set_parameters``, or those of a problem).
+    :raises ValueError: If the selector of one of them is not that of accim
+        (:func:`accim.parametric_and_optimisation.parameters.accis_parameter`).
+    """
+    names = {str(name).lower() for name in all_params}
+    for parameter in parameters:
+        selector = getattr(parameter, 'selector', None)
+        setter = getattr(selector, '_set', None)
+        while isinstance(setter, functools.partial):
+            setter = setter.func
+        if selector is None or type(selector).__name__ == 'DummySelector' \
+                or str(getattr(setter, '__module__', '')).split('.')[0] == 'accim':
+            continue
+        for descriptor in getattr(parameter, 'value_descriptors', None) or []:
+            if str(getattr(descriptor, 'name', '')).lower() in names:
+                raise ValueError(f'The parameter {descriptor.name!r} of additional_params has the name of one of accim, '
+                                 f'which the simulations would write in its place: give it another name, or give the '
+                                 f'values of that of accim in accis_params_dict.')
 
 
 def study_modifier(name):
     """The modifier with which a study applies a parameter of :data:`all_params`: that of :data:`all_params`, but for
-    the parameters of :data:`SETPOINT_PAIRS`, which it writes without looking at the other value of the pair
-    (``check_pair=False``, a ``functools.partial``, which can be sent to other processes). The parameters are applied
-    one after the other, so the first value of a valid pair can cross the value that the model has for the second one
-    (until 2026-12-29, a ValueError that depended on the order of the parameters).
+    two kinds of them (a ``functools.partial``, which can be sent to other processes):
+
+    - the parameters of :data:`SETPOINT_PAIRS`, which it writes without looking at the other value of the pair
+      (``check_pair=False``). The parameters are applied one after the other, so the first value of a valid pair can
+      cross the value that the model has for the second one (until 2026-12-29, a ValueError that depended on the order
+      of the parameters);
+    - the arguments of the ventilation that another HVAC mode gives to the zones if nobody gives them
+      (:data:`OF_THE_VENTILATION`): the model keeps the values that its zones had (``of_study=True``), so that
+      ``hvac_mode`` gives the same model before and after these parameters
+      (:func:`accim.parametric_and_optimisation.funcs_for_besos.param_accis.modify_HVACmode`). Also a combination that
+      does not exist, natural ventilation with ``ventilation_control`` 4 (until 2026-12-31, its simulation had 0 in one
+      of the two orders, without a message, and EnergyPlus stopped in the other one).
+
     :func:`accim.parametric_and_optimisation.funcs_for_besos.param_accis.check_setpoint_pairs` looks at the pairs of
     the model of each simulation, when it has all the parameters.
 
@@ -411,6 +447,8 @@ def study_modifier(name):
     modifier = all_params[name]
     if any(name in pair for pair in SETPOINT_PAIRS):
         return functools.partial(modifier, check_pair=False)
+    if name in OF_THE_VENTILATION:
+        return functools.partial(modifier, of_study=True)
     return modifier
 
 
@@ -467,13 +505,12 @@ def legacy_parameter_name(name):
     return _LEGACY_BY_LOWER.get(name.lower())
 
 
-def resolve_parameter_name(name, stacklevel: int = 3):
+def resolve_parameter_name(name):
     """The name of a parameter: its name in :data:`all_params` (case-insensitive), or the new name of a name of
     accim 0.x, with a DeprecationWarning. Other names (those of the additional parameters, for instance) are
     returned unchanged.
 
     :param name: The name of the parameter.
-    :param stacklevel: The stack level of the warning (that of the caller of the public function by default).
     """
     if not isinstance(name, str):
         return name
@@ -484,12 +521,11 @@ def resolve_parameter_name(name, stacklevel: int = 3):
         return name
     version = _LEGACY_VERSIONS.get(name.lower(), '1.0.0')
     warnings.warn(f'The parameter name {name!r} is deprecated since accim {version} and will be removed in a future '
-                  f'version; use {new!r} instead.', DeprecationWarning, stacklevel=stacklevel)
+                  f'version; use {new!r} instead.', DeprecationWarning, stacklevel=find_stack_level())
     return new
 
 
-def rename_legacy_parameter_columns(df, context: str = 'The DataFrame', category=DeprecationWarning,
-                                    stacklevel: int = 3):
+def rename_legacy_parameter_columns(df, context: str = 'The DataFrame', category=DeprecationWarning):
     """The DataFrame with the columns named as the parameters of accim 0.x renamed to their names since accim
     1.0.0 (the same DataFrame if it has none), with a warning.
 
@@ -497,7 +533,6 @@ def rename_legacy_parameter_columns(df, context: str = 'The DataFrame', category
     :param context: The description of the DataFrame in the warning.
     :param category: The category of the warning (DeprecationWarning for the plans given in the code, UserWarning
         for the results of earlier versions read from files).
-    :param stacklevel: The stack level of the warning.
     """
     columns = getattr(df, 'columns', None)
     if columns is None:
@@ -522,7 +557,7 @@ def rename_legacy_parameter_columns(df, context: str = 'The DataFrame', category
         else:
             message = (f'{context}: the columns {list(renamed)} have the names of the parameters in accim 0.x, so they '
                        f'are renamed to {list(renamed.values())} (their names since accim 1.0.0).')
-        warnings.warn(message, category, stacklevel=stacklevel)
+        warnings.warn(message, category, stacklevel=find_stack_level())
     out = df.rename(columns=renamed)
     # The attributes of the DataFrame (the names of the parameters and outputs of the results...)
     out.attrs = attrs

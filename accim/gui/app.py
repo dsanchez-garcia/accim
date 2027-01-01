@@ -32,6 +32,7 @@ from tkinter.scrolledtext import ScrolledText
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from accim import __version__
+from accim._stack_level import find_stack_level
 from accim.gui import forms, tasks
 
 __all__ = ['AccimApp', 'main']
@@ -903,9 +904,9 @@ class AddAccisTab(_Tab):
                                               self.vars['long_term_range'], ('', *forms.LONG_TERM_RANGE_CHOICES),
                                               width=34))
         ttk.Label(frame, text='The heating setpoint is not lower than the minimum, and the cooling setpoint not '
-                              'higher than the maximum, whatever the comfort standard and comfort mode, with and '
-                              'without the tolerance (the setpoints that they bound are the minimum and the maximum). '
-                              'The PMV-based setpoints have neither. '
+                              'higher than the maximum, whatever the comfort standard and comfort mode. They bound the '
+                              'setpoints without the tolerance: the thermostats get the minimum plus the tolerance and '
+                              'the maximum minus it. The PMV-based setpoints have neither. '
                               'The long-term discomfort reports the occupied hours and degree hours of each zone '
                               'and of the building above the cooling setpoint and below the heating setpoint '
                               'without the tolerance, or outside the constant range of EN 16798-1, Table B.2, chosen '
@@ -1849,9 +1850,7 @@ class RunTab(_Tab):
         if not pairs:
             self.app.show_error('Run the simulations', 'The folder has no IDFs or no EPWs to simulate.')
             return False
-        names = tasks.file_names_warning(self.folder.get(), pairs, arguments['backend'])
-        if not self.app.ask_yes_no('Run the simulations', (f'{names}\n\n' if names else '')
-                                   + f'Run {len(pairs)} simulations in {self.folder.get()}?'):
+        if not self.app.ask_yes_no('Run the simulations', f'Run {len(pairs)} simulations in {self.folder.get()}?'):
             return False
 
         def done(messages):
@@ -3011,4 +3010,5 @@ def main(force_exit: bool = False) -> None:
     if force_exit:
         os._exit(0)
     warnings.warn(f'The window of accim is closed, but its last task has not stopped yet: the thread {app.thread_name!r} '
-                  f'is still running, and ends when its present step does.', RuntimeWarning, stacklevel=2)
+                  f'is still running, and ends when its present step does.', RuntimeWarning,
+                  stacklevel=find_stack_level())

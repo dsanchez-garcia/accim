@@ -1,94 +1,58 @@
 """The run of an optimisation, and its results.
 
-The algorithms of platypus with their options, and the mixin with ``run_optimisation``,
-``load_outputs_optimisation`` and the methods that go with them, a base of
+The mixin with ``run_optimisation``, ``load_outputs_optimisation`` and the methods that go with them, a base of
 :class:`accim.parametric_and_optimisation.main.SimulationBase`.
 """
 
+import copy
 import os
 import re
 import json
 import hashlib
+import itertools
 import glob as pyglob
+from concurrent.futures.process import BrokenProcessPool
 from typing import Literal, Union, Optional, Sequence
 import warnings
 import numpy as np
 import pandas as pd
 from besos.evaluator import EvaluatorEP
 import besos.optimizer as optimizer
+from accim._interruption import SimulationPool
+from accim._stack_level import find_stack_level
+from accim.sim.design_days import warn_mild_design_days
 from accim.sim.standards import registered_comfort_standards
 from accim.parametric_and_optimisation.patches import (
-    GlobalAllCapsDict, without_failed_solutions, _from_besos, _patched_to_platypus,
+    FoldersOfDominated, GlobalAllCapsDict, without_failed_solutions, _from_besos, _patched_to_platypus,
 )
 from accim.parametric_and_optimisation.file_cleanup import (
-    created_since, normalize_sim_file_cleanup_options, paths_in, remove_paths,
+    created_since, epw_label, normalize_sim_file_cleanup_options, paths_in, remove_paths,
+)
+from accim.parametric_and_optimisation.optimisation_algorithms import (
+    _GENERATION_SIZE_OPTIONS, _MUTATION_ALGORITHMS, _NUMERIC_ONLY_ALGORITHMS, _OPTIMISATION_ALGORITHMS,
+    _REQUIRED_ALGORITHM_OPTIONS, _check_optimisation_algorithm, algorithm_arguments,
 )
 from accim.parametric_and_optimisation._pareto import non_dominated_mask
+import accim.parametric_and_optimisation.funcs_for_besos.param_accis as bf_accim
 import accim.parametric_and_optimisation.params_dicts as params_dicts
-from accim.parametric_and_optimisation.checkpoints import _problem_signature
-
-# The algorithms of platypus that run_optimisation runs (through besos.optimizer)
-_OPTIMISATION_ALGORITHMS = ['GeneticAlgorithm', 'EvolutionaryStrategy', 'NSGAII', 'EpsMOEA', 'GDE3', 'SPEA2', 'MOEAD',
-                            'NSGAIII', 'OMOPSO', 'SMPSO', 'CMAES', 'IBEA', 'PAES', 'PESA2', 'EpsNSGAII']
-
-# Options of algorithm_options without a default in platypus
-_REQUIRED_ALGORITHM_OPTIONS = {'EpsMOEA': 'epsilons', 'OMOPSO': 'epsilons', 'EpsNSGAII': 'epsilons',
-                               'NSGAIII': 'divisions_outer'}
-
-# Options with the number of solutions that these algorithms evaluate in each generation (100 by default), which
-# platypus takes instead of population_size (it ignores population_size for the swarms and CMA-ES)
-_GENERATION_SIZE_OPTIONS = {'GeneticAlgorithm': 'offspring_size', 'EvolutionaryStrategy': 'offspring_size',
-                            'OMOPSO': 'swarm_size', 'SMPSO': 'swarm_size', 'CMAES': 'offspring_size'}
-
-# Algorithms that only work with numeric ranges: they move the parameters, which categorical ones cannot do
-_NUMERIC_ONLY_ALGORITHMS = ('OMOPSO', 'SMPSO', 'CMAES')
-
-# Algorithms that evolve each solution from one parent, so their variator is a mutation (besos gives every algorithm
-# a crossover, which takes two)
-_MUTATION_ALGORITHMS = ('EvolutionaryStrategy', 'PAES')
+from accim.parametric_and_optimisation.checkpoints import _problem_signature, _value_signature
+from accim.parametric_and_optimisation.worker import (
+    _check_parameters_can_be_sent, _check_readers_can_be_sent, _tell_what_is_of_the_session,
+)
+from accim.parametric_and_optimisation.results_files import read_results
 
 
-def _check_optimisation_algorithm(algorithm: str, algorithm_options: dict, population_size: int, problem=None) -> None:
-    """Raise a clear error, before the optimisation starts, if platypus cannot run the algorithm with these settings.
+class MockProblem:
+    """What the results that a session loads say of their problem: the names of the parameters and of the outputs,
+    whether each objective is minimised and, since accim 1.2.0, the constraints with their bounds.
+    ``names('constraints')`` is None if they do not say them, as those of a CSV file."""
 
-    :param problem: the besos problem, to check the number of objectives and the types of the parameters.
-    :raises KeyError: if the algorithm is not available.
-    :raises ValueError: if it needs other settings.
-    """
-    if algorithm == 'ParticleSwarm':
-        raise ValueError("ParticleSwarm is the abstract base class of the particle swarm algorithms of platypus, without "
-                         "a fitness function, so it cannot run: use OMOPSO (with algorithm_options={'epsilons': [...]}) "
-                         "or SMPSO.")
-    if algorithm not in _OPTIMISATION_ALGORITHMS:
-        raise KeyError(f'Input algorithm {algorithm} not found. Available algorithms are: {_OPTIMISATION_ALGORITHMS}')
-    option = _REQUIRED_ALGORITHM_OPTIONS.get(algorithm)
-    if option is not None and option not in algorithm_options:
-        example = '[0.01, 0.01] (one value per objective)' if option == 'epsilons' else '4'
-        raise ValueError(f"{algorithm} needs the option {option} of platypus: for instance, "
-                         f"algorithm_options={{'{option}': {example}}}.")
-    if algorithm == 'SPEA2':
-        k = algorithm_options.get('k', 1)
-        if population_size < k + 2:
-            raise ValueError(f'SPEA2 needs a population_size of at least {k + 2} (k + 2, where k is the nearest '
-                             f'neighbour of its density estimate, {k}).')
-    try:
-        platypus_problem = problem.to_platypus()
-        n_objectives, types = platypus_problem.nobjs, list(platypus_problem.types)
-        directions = list(platypus_problem.directions)
-    except Exception:
-        return
-    if algorithm in ('GeneticAlgorithm', 'EvolutionaryStrategy') and n_objectives != 1:
-        raise ValueError(f'{algorithm} is a single-objective algorithm, and the problem has {n_objectives} objectives.')
-    if algorithm in _NUMERIC_ONLY_ALGORITHMS and not all(hasattr(t, 'min_value') and hasattr(t, 'max_value')
-                                                         for t in types):
-        raise ValueError(f'{algorithm} only works with numeric ranges (tuples), and some parameters are categorical '
-                         f'(lists).')
-    if algorithm == 'NSGAIII':
-        import platypus
-        minimize = getattr(platypus, 'Direction', platypus.Problem).MINIMIZE
-        if any(getattr(d, 'value', d) != getattr(minimize, 'value', minimize) for d in directions):
-            raise ValueError('NSGAIII only minimises: set minimize_outputs to True for every objective in '
-                             'set_problem().')
+    def __init__(self, inputs, outputs, minimize_outputs=None, constraints=None, constraint_bounds=None):
+        self._names = {'inputs': inputs, 'outputs': outputs, 'constraints': constraints}
+        (self.minimize_outputs, self.constraint_bounds) = (minimize_outputs, constraint_bounds)
+
+    def names(self, typ):
+        return self._names.get(typ)
 
 
 class OptimisationMixin:
@@ -122,7 +86,11 @@ class OptimisationMixin:
         
         This method refreshes ``self.simulation_summary`` for ``df_source='optimisation'``
         once the final outputs DataFrame is generated.
-        
+
+        Before the first simulation, a warning names the models whose design days are much milder than some of their
+        weather files (:class:`accim.sim.design_days.DesignDaysWarning`, since 2027-01-01): EnergyPlus sizes the HVAC
+        systems of a model with its design days, whatever the weather file is.
+
         :param epws: a list of .epw filenames
         :param out_dir: the directory name to save the outputs
         :param evaluations: the algorithm will be stopped once it uses more than this many
@@ -143,24 +111,33 @@ class OptimisationMixin:
         :param algorithm: the optimisation algorithm of platypus; default is 'NSGAII'. 'NSGAII', 'GDE3', 'MOEAD',
             'IBEA' and 'PESA2' need no other settings (IBEA stops, with "objective with empty range", when all the
             solutions of a generation have the same objectives, which is likely with small populations and few
-            categorical options). 'EpsMOEA', 'EpsNSGAII' and 'OMOPSO' need
+            categorical options; and it searches worse if some simulations fail, because it divides the objectives by
+            their ranges and a failed one has 1e30). 'MOEAD' only takes objectives that are minimised, and 'IBEA'
+            problems without constraints. 'EpsMOEA', 'EpsNSGAII' and 'OMOPSO' need
             ``algorithm_options={'epsilons': [...]}`` (one value per objective), and 'NSGAIII'
             ``algorithm_options={'divisions_outer': ...}`` and objectives that are all minimised. 'SPEA2' needs a
             ``population_size`` of at least 3 (k + 2, with its option k, 1 by default). 'OMOPSO', 'SMPSO' and
-            'CMAES' only work with numeric ranges (tuples), not with categorical parameters (lists).
+            'CMAES' only work with numeric ranges (tuples), not with categorical parameters (lists), and 'CMAES' with
+            one objective only minimises it, without constraints. The option ``sigma`` of 'CMAES', the size of its
+            first steps, is a fraction of the range of each parameter (0.5 by default; since 2026-12-31, before it was
+            in their units, so it never ended with a range narrower than 0.02). 'GDE3' has the differential evolution of
+            platypus with numeric ranges and a ``population_size`` of 4 or more, and a crossover of two parents
+            otherwise. 'MOEAD' divides each objective by its range, so those in J and in hours count the same.
             'GeneticAlgorithm' and 'EvolutionaryStrategy' are single-objective. 'PAES' evolves one solution, so
             ``population_size`` does not apply to it. The variator of 'PAES' and 'EvolutionaryStrategy', which
             evolve each solution from one parent, is a mutation (unless ``algorithm_options`` gives one).
             'ParticleSwarm', the abstract base class of the particle swarms of platypus, cannot run: use 'OMOPSO'
             or 'SMPSO'. These requirements are checked before the optimisation starts.
         :param processes: number of CPU cores to use for parallel evaluation of individuals
-            within each generation.  Uses ``platypus.ProcessPoolEvaluator`` internally.
+            within each generation, each one in a process of its own.
             Default is 1 (sequential).  Values > 1 are useful when ``population_size`` is
             large and each simulation is independent.
         :param keep_sim_files: specifies which simulation results directories to keep:
             'all' (keeps everything), 'non-dominated' (deletes directories of dominated solutions to save space),
             or 'none' (keeps no simulation files).
-        :param keep_sim_files_batch_size: number of evaluations per worker to wait before running the local pareto batch cleanup.
+        :param keep_sim_files_batch_size: with ``keep_sim_files='non-dominated'``, how many evaluations to wait before
+            deleting the folders of the dominated ones while the optimisation runs (with several processes, at the end
+            of the generation in which there are that many).
         :param sim_files_extensions: optional extension selector applied inside each
             kept simulation subdirectory generated by BESOS (typically inside
             ``BESOS_Output*``). Accepts one string or a list/tuple of strings.
@@ -182,7 +159,16 @@ class OptimisationMixin:
         :param checkpoint_every_case: when True, persist an optimisation checkpoint after each
             IDF/EPW case so already completed cases can be reused after interruptions.
         :param resume_from_checkpoint: False (default) runs all cases from scratch. Use True
-            to resume from the default checkpoint path, or provide an explicit checkpoint path.
+            to resume from the default checkpoint path, or provide an explicit checkpoint path. Another
+            file, such as the results of a run, is a ``ValueError`` before anything is simulated. The
+            checkpoint of another study (with another problem, algorithm or settings) is not used:
+            it is renamed, with a warning, and this run saves its own. The cases of the checkpoint
+            are taken as they are, also those with simulations that failed (``run_parametric_simulation``
+            simulates these again): to optimise them again, run without ``resume_from_checkpoint``.
+            The folder of the results may have been moved, or come from another computer, and the
+            weather files and the files that the models read too: each one is known by its name and
+            its content (since 2027-01-01; before, by its path), and the results have the path of
+            this call. Only the files that a parameter has as a value need the same path.
         :param export_summary_json: when True, exports ``self.simulation_summary``
             automatically to a JSON file at the end of the run.
         :param summary_json_path: optional path for the summary JSON export. Ignored
@@ -198,8 +184,11 @@ class OptimisationMixin:
             takes that candidate for one much worse than the others (which does not meet the constraints), and
             its row of the results has empty outputs (NaN) and the error in the column ``simulation_error``
             (which the results only have if some simulation failed), with a warning at the end. True raises
-            the error of the first simulation that fails.
+            the error of the first simulation that fails, which ends those in course with several processes.
         :return: a pandas DataFrame
+        :raises ValueError: with wrong arguments, or if EnergyPlus cannot simulate any combination of the options of
+            the parameters, because the comfort standards do not have the categories or the comfort modes (since
+            2027-01-01; if they are only some of them, a warning says it before the first simulation)
         :raises RuntimeError: if every simulation failed
         
         Notes::
@@ -233,7 +222,30 @@ class OptimisationMixin:
             raise ValueError("No EPWs provided and no default EPWs found in class instance.")
         if not getattr(self, 'buildings', None):
             raise ValueError('No buildings were configured in this simulation instance.')
-        _check_optimisation_algorithm(algorithm, algorithm_options, population_size, getattr(self, 'problem', None))
+        self._check_problem_is_that_of_the_session('run_optimisation')
+        _check_optimisation_algorithm(algorithm, algorithm_options, population_size, getattr(self, 'problem', None),
+                                      evaluations)
+        # What the simulations of some candidates cannot do is said before the first one, and not hours later
+        options = {descriptor.name: descriptor.options
+                   for descriptor in getattr(getattr(self, 'problem', None), 'value_descriptors', None) or []
+                   if descriptor.name in bf_accim.COMBINATION and hasattr(descriptor, 'options')}
+        combinations = pd.DataFrame(itertools.product(*options.values()), columns=list(options))
+        bf_accim.check_combinations([(building, combinations) for building in self.buildings],
+                                    'combinations of the options of the parameters')
+        warn_mild_design_days((self._get_idf_identifier(building, index), building, epws)
+                              for (index, building) in enumerate(self.buildings))
+        # What the error of a process that dies says of the functions that the others may not find
+        of_the_session = ''
+        if processes > 1:
+            # The evaluations take the problem to the other processes: what cannot go there stopped the run with an
+            # error that did not name it, or left it waiting for ever
+            readers = [reader for part in ('outputs', 'constraints', 'add_outputs')
+                       for reader in (getattr(self.problem, part, None) or [])]
+            specs = [{'output_name': getattr(reader, 'name', None), 'func': getattr(reader, '_process', None),
+                      'reader': reader} for reader in readers]
+            _check_readers_can_be_sent(specs)
+            of_the_session = _tell_what_is_of_the_session(specs)
+            _check_parameters_can_be_sent(self._get_additional_problem_parameters())
         self.epws = epws
 
         (sim_files_extensions_normalized, sim_files_policy_normalized) = normalize_sim_file_cleanup_options(
@@ -246,6 +258,7 @@ class OptimisationMixin:
                     "sim_files_extensions/sim_files_policy were provided but keep_sim_files='none'. "
                     'Per-file cleanup is ignored because simulation directories are removed entirely.',
                     UserWarning,
+                    stacklevel=find_stack_level(),
                 )
             else:
                 self._warn_if_sim_file_cleanup_can_remove_csv(
@@ -263,11 +276,11 @@ class OptimisationMixin:
             'algorithm': str(algorithm),
             'evaluations': int(evaluations),
             'population_size': int(population_size),
-            'algorithm_options': algorithm_options,
-            'pareto_separate_by_epw': bool(pareto_separate_by_epw),
-            'pareto_separate_by_idf': bool(pareto_separate_by_idf),
-            'keep_df': str(keep_df),
+            'algorithm_options': _value_signature(algorithm_options),
         }
+        if registered_comfort_standards():
+            resume_signature_payload['comfort_standards'] = _value_signature(
+                list(registered_comfort_standards().values()))
         if getattr(self, 'mn_filter', None) is not None:
             resume_signature_payload['mn_filter'] = self.mn_filter.to_dict()
         # The problem too: a resume with other objectives, constraints or parameters starts from scratch
@@ -285,24 +298,25 @@ class OptimisationMixin:
 
         resume_requested = bool(resume_from_checkpoint)
         checkpoint_cases = {}
+        cases_of_other_files = {}
         if resume_requested:
             if os.path.exists(checkpoint_path):
                 checkpoint_payload = self._load_optimisation_checkpoint(checkpoint_path=checkpoint_path)
                 checkpoint_cases = checkpoint_payload.get('cases', {}) if isinstance(checkpoint_payload, dict) else {}
                 checkpoint_cases = checkpoint_cases if isinstance(checkpoint_cases, dict) else {}
                 checkpoint_signature = checkpoint_payload.get('resume_signature') if isinstance(checkpoint_payload, dict) else None
-                if checkpoint_signature is None:
+                if checkpoint_signature != resume_signature:
+                    # That of another study is kept beside the one of this run, which takes its name
+                    kept_path = self._set_checkpoint_aside(checkpoint_path)
                     warnings.warn(
-                        'Checkpoint found but it does not contain a compatibility signature. '
-                        'For safety, this optimisation run will start from scratch.',
+                        ('Checkpoint found but it does not contain a compatibility signature. '
+                         if checkpoint_signature is None else
+                         'Checkpoint found but optimisation settings do not match this run (or an earlier version of '
+                         'accim wrote it). ')
+                        + 'For safety, this optimisation run will start from scratch. The checkpoint that was there is '
+                          f'now {kept_path}: to resume that study, give its path in resume_from_checkpoint.',
                         UserWarning,
-                    )
-                    checkpoint_cases = {}
-                elif checkpoint_signature != resume_signature:
-                    warnings.warn(
-                        'Checkpoint found but optimisation settings do not match this run. '
-                        'For safety, this optimisation run will start from scratch.',
-                        UserWarning,
+                        stacklevel=find_stack_level(),
                     )
                     checkpoint_cases = {}
                 else:
@@ -317,6 +331,7 @@ class OptimisationMixin:
                     f'resume_from_checkpoint=True but no checkpoint was found at {checkpoint_path}. '
                     'Starting a fresh optimisation run.',
                     UserWarning,
+                    stacklevel=find_stack_level(),
                 )
 
         outputs_dict = {}
@@ -335,45 +350,73 @@ class OptimisationMixin:
         first_error = None
         self._warn_if_out_dir_too_long_for_energyplus(out_dir, 'run_optimisation')
         # Save an IDF backup into the results folder before starting
-        self._save_idf_backup(label='pre_optimisation', out_dir=out_dir)
+        backups = self._save_idf_backup(label='pre_optimisation', out_dir=out_dir)
         mn_filter_mapping = self._build_mn_filter_mapping()
         from besos.evaluator import AbstractEvaluator
         if not hasattr(AbstractEvaluator, '_original_to_platypus'):
             AbstractEvaluator._original_to_platypus = _from_besos(AbstractEvaluator, 'to_platypus')
             _from_besos(AbstractEvaluator, 'package_for_platypus')  # used by the patch in each evaluation
-        AbstractEvaluator.to_platypus = _patched_to_platypus
+        pool = None
         platypus_evaluator = None
         original_evaluator = None
         PlatypusConfig = None
         progress_reporter = None
-        if processes > 1 or show_progress:
-            import platypus
-            from platypus.config import PlatypusConfig
-            original_evaluator = PlatypusConfig.default_evaluator
-            if processes > 1:
-                platypus_evaluator = platypus.ProcessPoolEvaluator(processes)
-                PlatypusConfig.default_evaluator = platypus_evaluator
         total_cases = 0
         try:
-            buildings_by_idf = self._get_buildings_by_idf()
-            total_cases = int(len(buildings_by_idf) * len(epws))
-            planned_case_ids = {
-                f"{idf_basename}::{epw.split('.epw')[0]}"
-                for idf_basename in buildings_by_idf.keys()
-                for epw in epws
-            }
-            if len(checkpoint_cases) > 0:
-                checkpoint_cases = {
-                    case_id: case_payload
-                    for (case_id, case_payload) in checkpoint_cases.items()
-                    if case_id in planned_case_ids
-                }
-            if show_progress:
+            AbstractEvaluator.to_platypus = _patched_to_platypus
+            if processes > 1 or show_progress:
+                import platypus
+                from platypus.config import PlatypusConfig
                 from accim.parametric_and_optimisation.optimisation_progress import (
                     OptimisationProgressReporter,
                     ProgressReportingEvaluator,
                     estimate_case_simulations,
                 )
+                original_evaluator = PlatypusConfig.default_evaluator
+                if processes > 1:
+                    pool = SimulationPool(processes)
+                    platypus_evaluator = platypus.SubmitEvaluator(pool.submit)
+                    # It numbers the evaluations, for the order of the rows of the results; with show_progress, it
+                    # also reports them (below)
+                    PlatypusConfig.default_evaluator = ProgressReportingEvaluator(platypus_evaluator)
+            buildings_by_idf = self._get_buildings_by_idf()
+            total_cases = int(len(buildings_by_idf) * len(epws))
+            # What identifies the cases besides their names, for the checkpoints: the contents of the IDF (its backup)
+            # and of the EPW, as in the parametric runs
+            idf_digests = [self._content_digest(path, idf=True)
+                           for path in (backups if isinstance(backups, list) else [backups])]
+            epw_digests = {epw: self._content_digest(epw) for epw in epws}
+            case_contents = {
+                f"{idf_basename}::{epw_label(epw)}": {'idf': idf_digest, 'epw': epw_digests[epw], **schedule_files}
+                for (idf_basename, idf_digest, schedule_files) in zip(
+                    buildings_by_idf, idf_digests, map(self._schedule_files_digests, buildings_by_idf.values()))
+                for epw in epws
+            }
+            if len(checkpoint_cases) > 0:
+                checkpoint_cases = self._cases_with_the_names_of(checkpoint_cases, case_contents)
+                # Those of the models and the weather files that this call does not have stay in the checkpoint
+                cases_of_other_files = {case_id: case_payload for (case_id, case_payload) in checkpoint_cases.items()
+                                        if case_id not in case_contents}
+                checkpoint_cases = {
+                    case_id: case_payload
+                    for (case_id, case_payload) in checkpoint_cases.items()
+                    if case_id in case_contents
+                }
+                changed_cases = [case_id for (case_id, case_payload) in checkpoint_cases.items()
+                                 if isinstance(case_payload, dict)
+                                 and case_payload.get('content') != case_contents[case_id]]
+                if changed_cases:
+                    warnings.warn(
+                        f'The model or the weather file of {len(changed_cases)} case(s) of the checkpoint '
+                        f'({", ".join(changed_cases)}) is not the one of this run with the same name, or an earlier '
+                        'version of accim, which did not record it, saved the checkpoint: these cases are optimised '
+                        'again.',
+                        UserWarning,
+                        stacklevel=find_stack_level(),
+                    )
+                    checkpoint_cases = {case_id: case_payload for (case_id, case_payload) in checkpoint_cases.items()
+                                        if case_id not in changed_cases}
+            if show_progress:
                 pop = max(1, int(population_size))
                 (sims_per_case, _, _) = estimate_case_simulations(evaluations, pop)
                 resumed_cases = len(checkpoint_cases)
@@ -384,7 +427,7 @@ class OptimisationMixin:
                     processes=processes,
                 )
                 PlatypusConfig.default_evaluator = ProgressReportingEvaluator(
-                    inner=PlatypusConfig.default_evaluator,
+                    inner=platypus_evaluator if platypus_evaluator is not None else original_evaluator,
                     reporter=progress_reporter,
                 )
                 progress_reporter.start_run(
@@ -395,9 +438,10 @@ class OptimisationMixin:
                 )
             case_counter = 0
             for (idf_basename, b) in buildings_by_idf.items():
+                model = None
                 for epw in epws:
                     case_counter += 1
-                    epwname = epw.split('.epw')[0]
+                    epwname = epw_label(epw)
                     key = f"{idf_basename}_{epwname}" if len(self.buildings) > 1 else epwname
                     case_id = f'{idf_basename}::{epwname}'
 
@@ -427,11 +471,18 @@ class OptimisationMixin:
                         warnings.warn(
                             f'Checkpoint case {case_id} is invalid and will be recomputed.',
                             UserWarning,
+                            stacklevel=find_stack_level(),
                         )
 
                     if progress_reporter is not None:
                         progress_reporter.start_case(case_counter, idf_basename, epwname)
-                    evaluator = self.set_evaluator(epw=epw, out_dir=out_dir, building=b)
+                    if model is None:
+                        # The readers of the problem add to the model of their evaluator the outputs that it lacks, and
+                        # some parameters change it too: in a copy, since a resume in the same session took the models
+                        # of the session for other ones, and optimised their cases again (until 2027-01-01)
+                        model = copy.deepcopy(b)
+                    evaluator = self.set_evaluator(epw=epw, out_dir=out_dir, building=model)
+                    evaluator._accim_algorithm = algorithm
                     evaluator._keep_sim_files = keep_sim_files
                     evaluator._mn_filter_map = mn_filter_mapping
                     evaluator._keep_sim_files_batch_size = keep_sim_files_batch_size
@@ -455,22 +506,29 @@ class OptimisationMixin:
                             pass
                     if processes > 1 and hasattr(evaluator, '_building') and hasattr(evaluator._building, 'idfobjects'):
                         evaluator._building.idfobjects = GlobalAllCapsDict(evaluator._building.idfobjects)
-                    options = {}
-                    if algorithm != 'PAES':
-                        # PAES evolves one solution, so it has no population size
-                        options['population_size'] = population_size
-                        if algorithm in _GENERATION_SIZE_OPTIONS:
-                            options[_GENERATION_SIZE_OPTIONS[algorithm]] = population_size
-                    if algorithm in _MUTATION_ALGORITHMS:
-                        options['variator'] = optimizer.get_operator(evaluator.to_platypus(), mutation=True)
-                    options.update(algorithm_options)
+                    if platypus_evaluator is not None and keep_sim_files == 'non-dominated':
+                        PlatypusConfig.default_evaluator.after_generation = FoldersOfDominated(
+                            self.problem, evaluator._optimisation_log_base, keep_sim_files_batch_size)
+                    options = algorithm_arguments(algorithm, algorithm_options, population_size, evaluator)
                     algorithm_error = None
                     try:
                         outputs_optimisation = getattr(optimizer, algorithm)(evaluator, evaluations=evaluations, **options)
+                    except BrokenProcessPool as exc:
+                        # No other simulation can run in these processes
+                        raise BrokenProcessPool(
+                            'A process of the simulations died, so the optimisation cannot go on. '
+                            + (of_the_session
+                               or 'It may be the lack of memory (with fewer processes, it needs less) or a function of '
+                                  'an additional parameter that the other processes do not find (with processes=1, '
+                                  'there are none). ')
+                            + ('The cases that had finished are in the checkpoint.' if checkpoint_every_case else
+                               'With checkpoint_every_case=True, the cases that finish are not lost.')) from exc
                     except Exception as exc:
                         if stop_at_first_failure:
                             raise
                         algorithm_error = exc
+                    if platypus_evaluator is not None:
+                        evaluator._accim_repeated = PlatypusConfig.default_evaluator.repeated
                     full_outputs_optimisation = self._build_full_optimisation_outputs_df(evaluator=evaluator, epwname=epwname)
                     full_outputs_optimisation['idf'] = idf_basename
                     case_failed = (
@@ -503,12 +561,13 @@ class OptimisationMixin:
                         'idf': idf_basename,
                         'epw': epwname,
                         'key': key,
+                        'content': case_contents[case_id],
                         'outputs_non_dominated': outputs_optimisation.copy(),
                         'outputs_full': full_outputs_optimisation.copy(),
                     }
                     if checkpoint_every_case:
                         saved_cases = self._save_optimisation_checkpoint(
-                            checkpoint_cases=checkpoint_cases,
+                            checkpoint_cases={**cases_of_other_files, **checkpoint_cases},
                             checkpoint_path=checkpoint_path,
                             total_cases=total_cases,
                             completed_cases=len(checkpoint_cases),
@@ -519,15 +578,16 @@ class OptimisationMixin:
                             f'({saved_cases} case(s), {len(checkpoint_cases)}/{total_cases}).'
                         )
         finally:
-            if platypus_evaluator is not None:
-                platypus_evaluator.close()
+            if pool is not None:
+                # With the simulations that are left, if one has failed (stop_at_first_failure) or the user interrupts
+                pool.end()
             if PlatypusConfig is not None:
                 PlatypusConfig.default_evaluator = original_evaluator
             if hasattr(AbstractEvaluator, '_original_to_platypus'):
                 AbstractEvaluator.to_platypus = AbstractEvaluator._original_to_platypus
         if checkpoint_every_case or resume_requested:
             self._save_optimisation_checkpoint(
-                checkpoint_cases=checkpoint_cases,
+                checkpoint_cases={**cases_of_other_files, **checkpoint_cases},
                 checkpoint_path=checkpoint_path,
                 total_cases=total_cases,
                 completed_cases=len(checkpoint_cases),
@@ -538,6 +598,7 @@ class OptimisationMixin:
             warnings.warn(
                 'No optimisation evaluation results were produced. The resulting DataFrame is empty.',
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
             outputs_optimisation_non_dominated = pd.DataFrame()
             outputs_optimisation = pd.DataFrame()
@@ -549,6 +610,7 @@ class OptimisationMixin:
             if len(epws) > 1 or len(self.buildings) > 1:
                 outputs_optimisation = outputs_optimisation.reset_index(drop=True)
         outputs_optimisation = self._report_failed_simulations(outputs_optimisation, first_error=first_error)
+        self._tell_empty_outputs(outputs_optimisation)
         outputs_optimisation = self._annotate_pareto_status(
             outputs_optimisation_full=outputs_optimisation,
             outputs_optimisation=outputs_optimisation_non_dominated,
@@ -568,9 +630,13 @@ class OptimisationMixin:
                 outputs_optimisation.at[idx, 'simulation_directory'] = pd.NA
                 outputs_optimisation.at[idx, 'simulation_output_csv_path'] = pd.NA
         elif keep_sim_files == 'none':
-            remove_paths(created_since(existing_paths, *pyglob.glob(simulation_folders)))
             log_files = [log_file for log_base in log_bases
                          for log_file in pyglob.glob(f'{pyglob.escape(log_base)}_*.jsonl')]
+            # Each process has its folder and its log, with its number at the end of their names: the other folders are
+            # of another session that writes in the same out_dir
+            own_processes = {os.path.splitext(log_file)[0].rsplit('_', 1)[-1] for log_file in log_files}
+            remove_paths(created_since(existing_paths, *(
+                folder for folder in pyglob.glob(simulation_folders) if folder.rsplit('_', 1)[-1] in own_processes)))
             for log_file in log_files:
                 try:
                     os.remove(log_file)
@@ -578,6 +644,13 @@ class OptimisationMixin:
                     pass
             outputs_optimisation['simulation_directory'] = pd.NA
             outputs_optimisation['simulation_output_csv_path'] = pd.NA
+        # The folder that besos makes with its evaluator is empty: the simulations are in those of the processes
+        empty_folder = os.path.abspath(os.path.join(out_dir, 'BESOS_Output'))
+        if empty_folder not in existing_paths:
+            try:
+                os.rmdir(empty_folder)
+            except OSError:
+                pass  # Something is in it
 
         if (
             keep_sim_files != 'none'
@@ -630,6 +703,7 @@ class OptimisationMixin:
                 warnings.warn(
                     f'Could not export optimisation simulation_summary JSON: {exc}',
                     UserWarning,
+                    stacklevel=find_stack_level(),
                 )
 
         return self.outputs_optimisation
@@ -673,7 +747,17 @@ class OptimisationMixin:
                                 'sim_dir': payload['sim_dir'],
                                 'add_outputs_values': tuple(payload.get('add_outputs_values', [])),
                                 'error': payload.get('error'),
+                                'evaluation': payload.get('evaluation'),
                             })
+                # The candidates that had been evaluated: they have not run again, as with one process
+                by_number = {record['evaluation']: record for record in records}
+                records.extend({**by_number[first], 'evaluation': number}
+                               for (number, first) in getattr(evaluator, '_accim_repeated', {}).items()
+                               if first in by_number)
+                # Each process has its own file: the rows are in the order in which the algorithm asked for the
+                # evaluations, so that the same seed gives the same table (since 2026-12-31)
+                if all(record['evaluation'] is not None for record in records):
+                    records.sort(key=lambda record: record['evaluation'])
         input_names = evaluator.problem.names('inputs')
         output_names = evaluator.problem.names('outputs')
         constraint_names = evaluator.problem.names('constraints')
@@ -718,6 +802,7 @@ class OptimisationMixin:
                 f"The additional outputs {missing} of the optimisation with the EPW '{epwname}' could not be added to "
                 f'its results ({type(error).__name__}: {error}).',
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
         return full_df
 
@@ -757,6 +842,7 @@ class OptimisationMixin:
         outputs_optimisation_full: pd.DataFrame,
         outputs_optimisation: pd.DataFrame,
         group_by: Optional[list[str]] = None,
+        problem=None,
     ) -> pd.DataFrame:
         """Recomputes the Pareto front from scratch on the full evaluation history, grouped per EPW (or by
         ``group_by``), with the constraints of the problem.
@@ -779,6 +865,8 @@ class OptimisationMixin:
             The non-dominated evaluations of the algorithm (not used: the front is computed again).
         group_by : list of str, optional
             The columns whose values make the groups with a front each ('epw' by default, if present).
+        problem : optional
+            The problem of the evaluations, if it is not that of the session.
 
         Returns
         -------
@@ -792,12 +880,14 @@ class OptimisationMixin:
         if outputs_optimisation_full.empty:
             outputs_optimisation_full['pareto-optimal'] = pd.Series(dtype=bool)
             return outputs_optimisation_full
-        output_names = list(self.problem.names('outputs'))
-        constraint_names = list(self.problem.names('constraints'))
+        problem = self.problem if problem is None else problem
+        output_names = list(problem.names('outputs'))
+        # (the results that a session loads may not say the constraints)
+        constraint_names = list(problem.names('constraints') or [])
         missing = [name for name in constraint_names if name not in outputs_optimisation_full.columns]
         if missing:
             warnings.warn(f'The Pareto status ignores the constraints {missing}, which are not in the results.',
-                          UserWarning)
+                          UserWarning, stacklevel=find_stack_level())
             constraint_names = []
         if group_by is None:
             group_by = ['epw'] if 'epw' in outputs_optimisation_full.columns and outputs_optimisation_full['epw'].notna().any() else []
@@ -809,7 +899,7 @@ class OptimisationMixin:
         for (_, group) in groups:
             constraints = group[constraint_names].to_numpy() if constraint_names else None
             pareto_mask[group.index.to_numpy()] = non_dominated_mask(
-                self.problem, group[output_names].to_numpy(), constraints)
+                problem, group[output_names].to_numpy(), constraints)
         outputs_optimisation_full['pareto-optimal'] = pareto_mask
         return outputs_optimisation_full
 
@@ -857,6 +947,11 @@ class OptimisationMixin:
             outputs_optimisation_full.attrs['parameters_names'] = self._get_all_input_names()
             outputs_optimisation_full.attrs['outputs_names'] = self.problem.names('outputs')
             outputs_optimisation_full.attrs['minimize_outputs'] = getattr(self.problem, 'minimize_outputs', [])
+            constraint_names = self.problem.names('constraints')
+            if constraint_names is not None:
+                outputs_optimisation_full.attrs['constraints_names'] = list(constraint_names)
+                outputs_optimisation_full.attrs['constraint_bounds'] = [
+                    str(bound) for bound in getattr(self.problem, 'constraint_bounds', None) or []]
         elif hasattr(self, 'parameters_names') and hasattr(self, 'outputs_names'):
             outputs_optimisation_full.attrs['parameters_names'] = self.parameters_names + self._get_external_input_names()
             outputs_optimisation_full.attrs['outputs_names'] = self.outputs_names
@@ -867,17 +962,45 @@ class OptimisationMixin:
         self._discard_time_series_tables('optimisation')
         if 'epw' not in self.outputs_optimisation.columns:
             self.outputs_optimisation['epw'] = pd.NA
-        self.optimisation_csv_paths_non_dominated = self.outputs_optimisation[self.outputs_optimisation['pareto-optimal']]['simulation_output_csv_path'].dropna().drop_duplicates().tolist()
+        self._set_paths_of_the_optimisation()
+
+    def _set_paths_of_the_optimisation(self) -> None:
+        """The lists of the CSV files of the evaluations that are pareto-optimal and of those that are not, of all the
+        table ``outputs_optimisation`` and by weather file (``optimisation_csv_paths_*``).
+
+        Parameters
+        ----------
+        None
+
+        Returns
+        -------
+        None
+
+        Usage
+        -----
+        Internal helper called after an optimisation, the load of its results or a merge.
+
+        Examples
+        --------
+        self._set_paths_of_the_optimisation()
+        """
+        table = self.outputs_optimisation
+        optimal = table['pareto-optimal'].astype(bool)
+        paths = table['simulation_output_csv_path'] if 'simulation_output_csv_path' in table.columns \
+            else pd.Series(pd.NA, index=table.index, dtype=object)
+
+        def _paths(rows):
+            return paths[rows].dropna().drop_duplicates().tolist()
+
+        self.optimisation_csv_paths_non_dominated = _paths(optimal)
+        self.optimisation_csv_paths_dominated = _paths(~optimal)
         self.optimisation_csv_paths_non_dominated_by_epw = {}
         self.optimisation_csv_paths_dominated_by_epw = {}
-        if 'epw' in outputs_optimisation_full.columns:
-            non_dominated_df = outputs_optimisation_full[outputs_optimisation_full['pareto-optimal']].copy()
-            dominated_df = outputs_optimisation_full[~outputs_optimisation_full['pareto-optimal']].copy()
-            epws = sorted({str(epw) for epw in outputs_optimisation_full['epw'].dropna().unique().tolist()})
-            for epw in epws:
-                self.optimisation_csv_paths_non_dominated_by_epw[epw] = non_dominated_df.loc[non_dominated_df['epw'].astype(str) == epw, 'simulation_output_csv_path'].dropna().drop_duplicates().tolist()
-                self.optimisation_csv_paths_dominated_by_epw[epw] = dominated_df.loc[dominated_df['epw'].astype(str) == epw, 'simulation_output_csv_path'].dropna().drop_duplicates().tolist()
-        self.optimisation_csv_paths_dominated = outputs_optimisation_full[~outputs_optimisation_full['pareto-optimal']]['simulation_output_csv_path'].dropna().drop_duplicates().tolist()
+        if 'epw' in table.columns:
+            of_epw = table['epw'].astype(str)
+            for epw in sorted({str(epw) for epw in table['epw'].dropna().unique().tolist()}):
+                self.optimisation_csv_paths_non_dominated_by_epw[epw] = _paths(optimal & (of_epw == epw))
+                self.optimisation_csv_paths_dominated_by_epw[epw] = _paths(~optimal & (of_epw == epw))
 
     def _save_outputs_optimisation_full(self, out_dir: str):
         """Persist optimisation outputs to CSV/XLSX/PKL/JSON artifacts.
@@ -928,16 +1051,23 @@ class OptimisationMixin:
         previously generated by :meth:`run_optimisation`, and rebuilds the related
         internal attributes without rerunning simulations.
         It also refreshes ``self.simulation_summary`` for quick inspection.
+
+        If the folder of the results was moved, or copied from another computer, the folders of the simulations
+        (``simulation_directory`` and ``simulation_output_csv_path``) and the backup of the IDF are looked for beside
+        the file that is loaded, and the results say their new paths (since 2027-01-01): load the file from that folder.
         
         :param csv_path: path to a CSV file with full optimisation outputs.
         :param pickle_path: path to a Pickle file with full optimisation outputs (recommended).
         :param json_path: path to a JSON file with full optimisation outputs (human-readable).
         :param hourly_csv_path: path to a CSV file with hourly optimisation outputs.
         :param hourly_pickle_path: path to a Pickle file with hourly optimisation outputs.
-        :param parameters_names: optional list of parameter names to reconstruct the internal problem object.
-        :param outputs_names: optional list of output names to reconstruct the internal problem object.
+        :param parameters_names: the names of the columns of the parameters. The pickle and the JSON files say them, and
+            a CSV file does not: give them with it, for the figures and the analyses that need them.
+        :param outputs_names: the names of the objectives, which a CSV file does not say either.
         :param minimize_outputs: optional list of booleans indicating if outputs should be minimized.
         :return: pandas DataFrame containing full optimisation outputs (dominated + non-dominated)
+        :raises ValueError: If a file has no table of results, such as the checkpoint of an optimisation (see
+            ``resume_from_checkpoint`` in ``run_optimisation``); the error says what it is. The session stays as it was.
         
         Usage
         -----
@@ -950,66 +1080,31 @@ class OptimisationMixin:
         target_path = pickle_path or json_path or csv_path or self.outputs_optimisation_filepath
         if target_path is None:
             raise ValueError('No path was provided and no previous outputs_optimisation file is available. Run run_optimisation first or provide a valid csv_path/pickle_path/json_path.')
-        if pickle_path or str(target_path).endswith('.pkl') or str(target_path).endswith('.pickle'):
-            outputs_optimisation = pd.read_pickle(target_path)
-            # Restore idf_backup_path from attrs if it was embedded at save time
-            _ibp = outputs_optimisation.attrs.get('idf_backup_path')
-            if _ibp:
-                self.idf_backup_path = _ibp
-                print(f'  [info] idf_backup_path restored: {self.idf_backup_path}')
-        elif json_path or str(target_path).endswith('.json'):
-            import json
-            with open(target_path, 'r', encoding='utf-8') as f:
-                payload = json.load(f)
-            outputs_optimisation = pd.DataFrame(payload['data'])
-            for (k, v) in payload.get('attrs', {}).items():
-                outputs_optimisation.attrs[k] = v
-            # Restore the IDF backup path stored at save time
-            if payload.get('idf_backup_path'):
-                self.idf_backup_path = payload['idf_backup_path']
-                print(f'  [info] idf_backup_path restored: {self.idf_backup_path}')
-        else:
-            outputs_optimisation = pd.read_csv(target_path)
         # The results of accim 0.x have the parameter names of accim 0.x, which are renamed
         outputs_optimisation = params_dicts.rename_legacy_parameter_columns(
-            outputs_optimisation, 'The loaded results', category=UserWarning)
+            read_results(target_path, 'pickle' if pickle_path else 'JSON' if json_path else 'CSV'),
+            'The loaded results', category=UserWarning)
         if 'pareto-optimal' not in outputs_optimisation.columns:
             raise KeyError("Column 'pareto-optimal' not found in the provided file. Please load a file generated from outputs_optimisation.")
+        hourly_results = self._read_hourly_results(hourly_csv_path, hourly_pickle_path)
+        # (the backups of the IDFs, as the results said them when they were saved)
+        self._find_moved_results(target_path, outputs_optimisation.attrs.get('idf_backup_path'), outputs_optimisation)
         self.outputs_optimisation_filepath = target_path
+        # What the file says of its problem, and what this call says: they are of these results, whatever the problem of
+        # the session is (until 2026-12-31, a second file had the names and the directions of the first one)
+        self._note_names_of_loaded_results(outputs_optimisation, parameters_names, outputs_names, minimize_outputs)
+        stored = {name: outputs_optimisation.attrs[name]
+                  for name in ('parameters_names', 'outputs_names', 'minimize_outputs', 'constraints_names',
+                               'constraint_bounds') if name in outputs_optimisation.attrs}
         self._set_optimisation_outputs(outputs_optimisation_full=outputs_optimisation)
-        if hourly_pickle_path:
-            self.outputs_optimisation_hourly = pd.read_pickle(hourly_pickle_path)
-        elif hourly_csv_path:
-            self.outputs_optimisation_hourly = pd.read_csv(hourly_csv_path)
-        if hourly_pickle_path or hourly_csv_path:
-            self.outputs_optimisation_hourly = params_dicts.rename_legacy_parameter_columns(
-                self.outputs_optimisation_hourly, 'The loaded hourly results', category=UserWarning)
+        self.outputs_optimisation.attrs.update(stored)
+        if hourly_results is not None:
+            self.outputs_optimisation_hourly = hourly_results
             self._invalidate_normalized_df_types(df_types=['optimisation_hourly'])
             # The groups that split_by stored for the replaced hourly table do not describe the new one.
             self.outputs_optimisation_hourly_by_category = None
-        if parameters_names:
-            parameters_names = [params_dicts.resolve_parameter_name(n) for n in parameters_names]
-        parameters_names = parameters_names or outputs_optimisation.attrs.get('parameters_names')
-        outputs_names = outputs_names or outputs_optimisation.attrs.get('outputs_names')
-        minimize_outputs = minimize_outputs or outputs_optimisation.attrs.get('minimize_outputs')
-        if parameters_names and outputs_names and not (hasattr(self, 'problem') and type(self.problem).__name__ != 'MockProblem'):
-
-            class MockProblem:
-
-                def __init__(self, inputs, outputs, minimize_flags):
-                    self._inputs = inputs
-                    self._outputs = outputs
-                    self.minimize_outputs = minimize_flags
-
-                def names(self, typ):
-                    if typ == 'inputs':
-                        return self._inputs
-                    elif typ == 'outputs':
-                        return self._outputs
-            self.problem = MockProblem(parameters_names, outputs_names, minimize_outputs)
-            self.parameters_names = parameters_names
-            self.outputs_names = outputs_names
-        self.epws = self.outputs_optimisation.attrs.get('epws', [])
+        # A CSV file does not have them: the session keeps its own (since 2026-12-31; before, it lost them)
+        self.epws = self.outputs_optimisation.attrs.get('epws') or getattr(self, 'epws', None) or []
         self.last_run_type = 'optimisation'
         # Re-apply category mapping if rules are already set on this instance
         if getattr(self, 'epw_mapping_rules', {}) or getattr(self, 'idf_mapping_rules', {}):

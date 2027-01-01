@@ -25,13 +25,13 @@ def _rule(existing_hvac=False, windows=('Z_Win',), cooling=True, **state):
 
 
 def _timestep(erl, operative, outdoor, radiant, air, cooling=0.0, heating=0.0, before=None, occupants=2.0, wind=3.0,
-              control=0.0, mode=2.0, design_day=0.0, minimum_factor=0.25, windows=('Z_Win',), high=ACST):
-    """Run the rule for a timestep, after programs of accim that decided something else (55, -55, 9 and 9); with
-    ``before``, the operative temperature of the previous timestep (for the trend)."""
+              control=0.0, mode=2.0, design_day=0.0, minimum_factor=0.25, windows=('Z_Win',), high=ACST, hours=STEP):
+    """Run the rule for a timestep (of ``hours``), after programs of accim that decided something else (55, -55, 9 and
+    9); with ``before``, the operative temperature of the previous timestep (for the trend)."""
     values = dict(Z_OpT=operative, Z_OutT=outdoor, Z_RadT=radiant, Z_AirT=air, Z_WindSpeed=wind, Z_CoolCoil=cooling,
                   Z_HeatCoil=heating, Z_LoadToSetpoint=heating - cooling, Occ_count_Z=occupants, roundedACST=high,
                   roundedAHST=AHST, VST=VST, MinOutTemp=10.0, MaxWindSpeed=10.0, VentCtrl=control, HVACmode=mode,
-                  DesignDay=design_day, ZoneTimeStep=STEP, MultiplierVOF=minimum_factor, MinTempDiffVOF=1.0,
+                  DesignDay=design_day, ZoneTimeStep=hours, MultiplierVOF=minimum_factor, MinTempDiffVOF=1.0,
                   MaxTempDiffVOF=6.0, ACST_Act_Z=55.0, AHST_Act_Z=-55.0, VentHours_Z=9.0)
     for window in windows:
         values.update({f'{window}_OpT': operative, f'{window}_OutT': outdoor, f'{window}_VentOpenFact': 9.0})
@@ -201,6 +201,76 @@ def test_what_the_rule_measures_in_an_opening():
     assert erl.get('WinEffect_Z') == 0.25 and erl.get('WinFrom_Z') == 1 and erl.get('AirOver_Z') == 2.0
     assert _timestep(erl, 25.7, 20.5, 27.95, 24.0) == OPENED
     assert erl.get('WinEffect_Z') == pytest.approx(2.25 / 7.05) and erl.get('WinFrom_Z') == 0
+
+
+@pytest.mark.parametrize('existing_hvac', [False, True])
+def test_a_bad_measurement_does_not_keep_the_windows_closed_for_ever(existing_hvac):
+    # The rule measures with the windows open, so what keeps them closed was never measured again until 2026-12-31: in a
+    # sample house in Seville, an opening of ten minutes on a windy 13 January, in which its surfaces fell 4 K, kept
+    # them closed for the rest of the year. After some hours with occupants and the windows closed, no less is expected
+    # of them than at the beginning
+    cooled = 28.0, 22.0, 29.0, 27.0
+    hours = round(wr.FORGETS_AFTER / STEP)
+    for state, reason in ((dict(RadTDrop=4.0), 3), (dict(AirOver=5.9), 5), (dict(WinEffect=-0.04), 5),
+                          (dict(WinEffect=0.05, EffectAt=0.25), 5),
+                          (dict(RadTDrop=4.0, AirOver=5.9, WinEffect=-0.04, OpenPrev=1.0), 3)):
+        erl = _rule(existing_hvac, **state)
+        for step in range(hours):
+            assert _timestep(erl, *cooled, cooling=800.0) == CLOSED and erl.get('WinReason_Z') == reason, (state, step)
+        assert _timestep(erl, *cooled, cooling=800.0) == OPENED, state
+        assert (erl.get('WinEffect_Z'), erl.get('EffectAt_Z')) == (0.25, 1) and erl.get('WinShut_Z') == 0
+    # The hours without occupants and the design days do not count, since the windows are closed in them whatever the
+    # rule expects: an office does not forget on Monday what it measured on Friday
+    erl = _rule(existing_hvac, RadTDrop=4.0)
+    for step in range(hours - 1):
+        assert _timestep(erl, *cooled, cooling=800.0) == CLOSED
+    for step in range(2 * hours):
+        assert _timestep(erl, *cooled, occupants=0.0) == (100.0, -100.0, 0.0, 0.0)
+        assert _timestep(erl, *cooled, design_day=1.0)[2:] == (0.0, 0.0)
+    assert erl.get('RadTDrop_Z') == 4.0 and _timestep(erl, *cooled, cooling=800.0) == CLOSED
+    assert erl.get('RadTDrop_Z') == 0 and _timestep(erl, *cooled, cooling=800.0) == OPENED
+    # The count begins again when the windows open
+    assert _timestep(erl, 24.0, 22.0, 24.6, 23.0) == CLOSED and erl.get('RadTDrop_Z') == pytest.approx(4.4)
+    for step in range(hours - 2):
+        _timestep(erl, *cooled, cooling=800.0)
+    assert erl.get('RadTDrop_Z') == pytest.approx(4.4) and _timestep(erl, *cooled, cooling=800.0) == CLOSED
+    assert erl.get('RadTDrop_Z') == 0 and _timestep(erl, *cooled, cooling=800.0) == OPENED
+
+
+@pytest.mark.parametrize('steps', [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60])
+def test_it_forgets_after_24_hours_with_every_timestep(steps):
+    # A timestep of a third of an hour is not a binary number: the sum of 24 hours of them is not exactly 24
+    cooled = dict(operative=28.0, outdoor=22.0, radiant=29.0, air=27.0, cooling=800.0, hours=1 / steps)
+    erl = _rule(RadTDrop=4.0)
+    for step in range(24 * steps - 1):
+        assert _timestep(erl, **cooled) == CLOSED and erl.get('RadTDrop_Z') == 4.0, step
+    assert _timestep(erl, **cooled) == CLOSED and erl.get('RadTDrop_Z') == 0
+    assert _timestep(erl, **cooled) == (100.0, -100.0, 1 / steps, 1.0)
+
+
+def test_what_opens_the_windows_is_not_forgotten():
+    # An effect larger than the initial one, for the opening with which it was measured, is kept: if it was too large,
+    # the opening that it brings measures it again
+    for effect, opening, left in ((0.4, 1.0, (0.4, 1.0)), (0.1, 0.25, (0.1, 0.25)), (0.25, 1.0, (0.25, 1.0)),
+                                  (0.24, 1.0, (0.25, 1.0)), (0.06, 0.25, (0.25, 1.0))):
+        erl = _rule(WinEffect=effect, EffectAt=opening, WinShut=wr.FORGETS_AFTER)
+        assert _timestep(erl, 24.0, 22.0, 24.0, 24.0) == CLOSED
+        assert (erl.get('WinEffect_Z'), erl.get('EffectAt_Z')) == left
+    # In a zone that nothing cools the rule has the drop only
+    lines = wr.rule_program_lines('Z', ['A'], True, cooling=False)
+    assert 'set RadTDrop_Z = 0' in lines and not any('WinEffect_Z' in line or 'AirOver_Z' in line for line in lines)
+
+
+def test_the_effect_needs_a_difference_of_temperatures():
+    # With the outdoor air at nearly the temperature of the surfaces, the effect is a quotient of two small numbers that
+    # are not of the same moment: in a heavy building in Tampa, -0.15 with a difference of 0.18 K kept the windows
+    # closed for 158 hours of June (until 2026-12-31)
+    for difference, measured in ((0.18, False), (0.99, False), (1.01, True), (3.0, True)):
+        erl = _rule(WinSteps=1, WinFrom=2, WinEffect=0.4, EffectAt=1.0, OpenPrev=1.0, OutTPrev=27.0 - difference,
+                    OpTPrev=27.0, RadTPrev=27.0)
+        assert _timestep(erl, 27.02, 27.0 - difference, 27.0, 27.0) == OPENED
+        assert erl.get('WinEffect_Z') == pytest.approx(-0.02 / difference if measured else 0.4)
+        assert erl.get('WinFrom_Z') == (0 if measured else 2)
 
 
 def test_the_windows_that_would_open_less_than_when_they_were_measured():

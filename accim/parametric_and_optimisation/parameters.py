@@ -22,6 +22,7 @@ specifications and to apply parameter values directly to IDF objects.
 Usage
 -----
 Typical workflows are:
+
 1. Build BESOS parameters with :func:`accis_parameter`.
 2. Inspect available parameter names with ``get_available_*`` helpers.
 3. Apply one parameter directly to an IDF with wrapper classes.

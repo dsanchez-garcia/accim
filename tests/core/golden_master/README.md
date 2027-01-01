@@ -54,11 +54,23 @@ program `SetVST` of every model in mixed mode loses the condition of comfort sta
 the same (four lines, and the only ones that change in 13 of the 27); and `b01` and `b03` have three output IDFs
 more, those of that comfort mode. `SetOutdoorMetric` also calculates the mean of the design day for the zone sizing
 calculations, in every model that has it. In `b08`, whose electric radiators cannot cool its zones, `ApplyAST_<zone>` and
-`SetWindowOperation_<window>` are those of such zones (`accim.sim.hvac.existing.zones_without_cooling`). Since accim 1.1.0,
-`AddAccis` reads the models with eppy instead of besos,
-and eppy writes some numbers of the input models in another way (`2.0` as `2`, `0.00000001` as `1e-08`), with the
-same values: the golden files of the 19 `AddAccis` configurations whose numbers changed were written again then,
-after checking that only these numbers changed and that EnergyPlus gives the same results (`b02`, `b11` and `b17`).
+`SetWindowOperation_<window>` are those of such zones (`accim.sim.hvac.existing.zones_without_cooling`). On 2026-12-31,
+the golden files of the 24 configurations that have the program `SetVST` were written again, after checking that only
+one line changed in each of the 222 output IDFs with it: the last branch of the hours of comfort standard 0 is `else` (it
+was `elseif (CurrentTime < 24)`, without a value for the last timestep of the day). The comments that the programs lost
+that day do not show here, since the canonical text has none. On the same day, the rule of the windows with ventilation controls 0 to 3 got what it forgets after 24 hours with
+occupants and with them closed, and the least difference of temperatures with which it measures their effect
+(`FORGETS_AFTER` and `LEAST_DIFFERENCE` of `accim.sim.ems.window_rule`): the golden files of the four configurations
+with it (`b27`, `b29`, `b31` and `s10`) were written again, after checking that only this changed: in each zone with
+it, one line of its program, twelve lines more, one more in `InitWindowRule` (or `init_mixed_mode`) and the EMS global
+variable `WinShut_<zone>`. On 2027-01-01, the zones with a minimum or a maximum of their setpoints got in mixed mode the
+program `ApplyLimitsVST_<zone>`, which keeps their ventilation setpoint between both setpoints
+(`accim.sim.ems.setpoint_limits`): the golden file of `b24`, the only configuration with one, was written again, after
+checking that its six output IDFs only got that program and the line that runs it, in each zone. Since accim 1.1.0,
+`AddAccis` reads the models with eppy instead of besos, and eppy writes
+some numbers of the input models in another way (`2.0` as `2`, `0.00000001` as `1e-08`), with the same values: the
+golden files of the 19 `AddAccis` configurations whose numbers changed were written again then, after checking that
+only these numbers changed and that EnergyPlus gives the same results (`b02`, `b11` and `b17`).
 In accim 1.2.0, the models of the in-memory functions with the EMS code of all the comfort standards (`s01` to `s06`
 and `s09`) got that of the new comfort standard JPN Aqilah 2025 (23, at the end of the chains): their golden files
 were written again after checking that only its code was added (the output IDFs of `AddAccis`, which only have the

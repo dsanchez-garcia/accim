@@ -246,6 +246,42 @@ def test_its_static_setpoints_are_arguments(comfort_mode):
     assert get_setpoint_ems_code(1, 2, 0, static_heating_setpoint=28) == get_setpoint_ems_code(1, 2, 0)
 
 
+def _static_inputs(heating, cooling, tolerance=0.1, accuracy=10000, **others):
+    """The inputs of a zone of JPN Aqilah 2025 in comfort mode 0, by EMS variable."""
+    return {'ComfStand': 23, 'CAT': 80, 'ComfMod': 0, 'HVACmode': 0, 'StaticAHST': heating, 'StaticACST': cooling,
+            'AHSTtol': tolerance, 'ACSTtol': -tolerance, 'SetpointAcc': accuracy, **others}
+
+
+def test_its_static_setpoints_do_not_cross_with_the_tolerance():
+    # The thermostats get the heating one plus the tolerance, rounded up, and the cooling one minus it, rounded down. In
+    # EnergyPlus 25.1 (the sample model on 1 July), those of the first list stopped with 'Effective heating set-point
+    # higher than effective cooling set-point', also in natural ventilation (on the design days), and the others did not
+    from accim.sim.ems.static_setpoints import check_thermostat_setpoints
+
+    for inputs in (_static_inputs(24, 24.1), _static_inputs(24, 24.2), _static_inputs(20, 20.2),
+                   _static_inputs(20, 28, 5), _static_inputs(24, 25, accuracy=1), _static_inputs(24, 24.1, ComfMod=1),
+                   _static_inputs(24, 24.1, HVACmode=1), _static_inputs(24, 24.1, HVACmode=2)):
+        with pytest.raises(ValueError, match=r"is too close to static_heating_setpoint \(2.\) \(zone 'Zone1'\) for the "
+                                             r'tolerance of the setpoints .* which cross, and EnergyPlus stops'):
+            check_thermostat_setpoints(inputs, 'Zone1')
+    # (24.3 - 0.15 is 24.150000000000002, so both thermostats get 24.15 °C, with which EnergyPlus does not stop)
+    for inputs in (_static_inputs(24, 24.2001), _static_inputs(24, 24.3), _static_inputs(24, 24.3, 0.15),
+                   _static_inputs(24, 26, accuracy=1),
+                   _static_inputs(24, 24.1, -0.1), _static_inputs(24, 24.1, ComfMod=2),
+                   _static_inputs(24, 24.1, ComfMod=3)):
+        check_thermostat_setpoints(inputs)
+    with pytest.raises(ValueError, match=r'static_cooling_setpoint \(24.2\) is too close to static_heating_setpoint '
+                                         r'\(24\) .* \(0.1 K\): .* get 24.1 °C for heating and 24.0999 °C for cooling'):
+        check_thermostat_setpoints(_static_inputs(24, 24.2))
+    # INT Sun2026 SET has them in the timesteps without those of its hook; the other comfort standards ignore them, and
+    # only EnergyPlus knows the value of an expression
+    with pytest.raises(ValueError, match='is too close to'):
+        check_thermostat_setpoints(_static_inputs(24, 24.1, ComfStand=24, ComfMod=3))
+    for inputs in (_static_inputs(24, 24.1, ComfStand=2), _static_inputs(24, 'MyVariable'),
+                   _static_inputs(24, 24.1, AHSTtol='MyVariable')):
+        check_thermostat_setpoints(inputs)
+
+
 def test_the_valid_combinations_of_the_parametric_module():
     pytest.importorskip('besos')
     from accim.parametric_and_optimisation.funcs_for_besos import param_accis
@@ -406,6 +442,52 @@ def test_add_accis_without_the_weather_file_warns(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match=r"must be lower than static_cooling_setpoint \(18\) \(zone 'Block1:Zone1'\)"):
         _add_accis(tmp_path / 'wrong_zone', monkeypatch, comfort_standard=[23], category=[90],
                    zone_arguments={'Block1:Zone1': {'static_cooling_setpoint': 18}})
+
+
+@needs_idd
+def test_the_static_setpoints_that_cross_with_the_tolerance_are_not_written(tmp_path, monkeypatch):
+    from accim.sim.accis import load_idf, modify_accis
+    from accim.sim.ems.inputs import input_programs, read_inputs
+
+    close = dict(comfort_standard=[23], category=[80], comfort_mode=[0], static_heating_setpoint=24,
+                 static_cooling_setpoint=24.3)
+    message = r'static_cooling_setpoint \({}\) is too close to static_heating_setpoint \({}\){} .* \({} K\)'
+    for changes, values in (
+            (dict(static_cooling_setpoint=24.2), ('24.2', '24', '', '0.1')),
+            # The largest tolerance of the output IDFs, and the arguments of a zone
+            (dict(setpoint_tolerance_end=0.2), ('24.3', '24', '', '0.2')),
+            (dict(zone_arguments={'Block1:Zone1': {'setpoint_tolerance': 0.16}}),
+             ('24.3', '24', r" \(zone 'Block1_Zone1'\)", '0.16')),
+            (dict(comfort_standard=[2], comfort_mode=[3], zone_arguments={'Block1:Zone2': {
+                'comfort_standard': 23, 'comfort_mode': 1, 'static_cooling_setpoint': 24.1}}),
+             ('24.1', '24', r" \(zone 'Block1_Zone2'\)", '0.1'))):
+        with pytest.raises(ValueError, match=message.format(*values)):
+            _add_accis(tmp_path / 'wrong', monkeypatch, **{**close, **changes})
+    assert not list((tmp_path / 'wrong').glob('*[[]*'))
+    # Not in comfort mode 3, which does not use them, nor of the zones of another comfort standard
+    assert len(_add_accis(tmp_path / 'adaptive', monkeypatch, **{**close, 'comfort_mode': [3],
+                                                                 'static_cooling_setpoint': 24.1})) == 1
+    [path] = _add_accis(tmp_path / 'right', monkeypatch, **close).values()
+    idf = load_idf(path)
+    before = _programs(idf)
+    for given, values in ((dict(setpoint_tolerance=0.16), ('24.3', '24', r" \(zone 'Block1_Zone2'\)", '0.16')),
+                          (dict(static_heating_setpoint=24.15), ('24.3', '24.15', r" \(zone 'Block1_Zone2'\)", '0.1')),
+                          (dict(comfort_mode=3, zone_arguments={'Block1:Zone2': dict(comfort_mode=0,
+                                                                                     setpoint_tolerance=0.2)}),
+                           ('24.3', '24', r" \(zone 'Block1_Zone2'\)", '0.2'))):
+        with pytest.raises(ValueError, match=message.format(*values)):
+            modify_accis(idf, **given)
+        assert _programs(idf) == before
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        modify_accis(idf, comfort_mode=3, setpoint_tolerance=0.2)
+    assert all((read_inputs(p)['AHSTtol'], read_inputs(p)['StaticACST']) == (0.2, 24.3)
+               for p in input_programs(idf).values())
+    with pytest.raises(ValueError, match=message.format('24.3', '24', '', '0.2')):
+        modify_accis(idf, comfort_mode=1)
+    # The function that prints the EMS code
+    with pytest.raises(ValueError, match=message.format('24.2', '24', '', '0.1')):
+        get_setpoint_ems_code(23, 80, 0, static_heating_setpoint=24, static_cooling_setpoint=24.2)
 
 
 @needs_idd
@@ -628,6 +710,12 @@ def test_the_parameters_of_its_static_setpoints(tmp_path, monkeypatch):
     assert all(read_inputs(p)['StaticACST'] == 25 for p in input_programs(idf).values())
     with pytest.raises(ValueError, match=r'static_heating_setpoint \(25\) must be lower than static_cooling_setpoint'):
         param_accis.modify_StaticAHST(idf, 25)
+    # With the tolerance of the zones (0.1 K), if their thermostats get them: not in comfort mode 3, that of the model
+    param_accis.modify_StaticAHST(idf, 24.9)
+    param_accis.modify_StaticAHST(idf, 19)
+    param_accis.modify_ComfMod(idf, 0)
+    with pytest.raises(ValueError, match=r'static_cooling_setpoint \(25\) is too close to .* \(24.9\) \(zone .*0.1 K'):
+        param_accis.modify_StaticAHST(idf, 24.9)
     plan = pd.DataFrame({'comfort_standard': [23, 23], 'category': [80, 80], 'comfort_mode': [1, 1],
                          'static_heating_setpoint': [19, 26], 'static_cooling_setpoint': [27, 26]})
     assert param_accis.drop_invalid_param_combinations(plan)['static_heating_setpoint'].tolist() == [19]
@@ -761,6 +849,30 @@ def test_a_zone_switched_to_jpn_aqilah_2025_by_hand_runs_in_energyplus(tmp_path,
     api_results = pd.read_csv(tmp_path / 'api' / 'run.csv')
     assert list(api_results.columns) == list(results.columns)
     pd.testing.assert_frame_equal(api_results, results, check_exact=True)
+
+
+@needs_energyplus
+@pytest.mark.parametrize('cooling, runs', [(24.2, False), (24.2001, True)])
+def test_energyplus_stops_with_the_static_setpoints_that_accim_refuses(tmp_path, monkeypatch, cooling, runs):
+    # With a tolerance of 0.1 K and the heating one at 24 °C: the check has the rounding of the EMS
+    from accim.sim.accis import load_idf
+    from accim.sim.ems.inputs import input_programs, read_inputs, set_inputs
+    from accim.sim.ems.static_setpoints import check_thermostat_setpoints
+
+    model = _output_idf(tmp_path / 'model', monkeypatch, (7, 1), (7, 1), 'hourly', comfort_mode=[0], hvac_mode=[1])
+    idf = load_idf(model)
+    for program in input_programs(idf).values():
+        assert set_inputs(program, {'StaticAHST': 24, 'StaticACST': cooling}) == []
+    idf.save()
+    if runs:
+        check_thermostat_setpoints(read_inputs(program))
+        assert len(_run_energyplus(model, tmp_path / 'out')) == 24
+        return
+    with pytest.raises(ValueError, match='is too close to'):
+        check_thermostat_setpoints(read_inputs(program))
+    with pytest.raises(AssertionError):
+        _run_energyplus(model, tmp_path / 'out')
+    assert 'Effective heating set-point higher than effective cooling' in (tmp_path / 'out' / 'run.err').read_text()
 
 
 @needs_energyplus

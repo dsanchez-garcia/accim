@@ -1004,7 +1004,7 @@ def test_set_output_readers_does_not_mutate_input_dataframes():
 
     df_meter = pd.DataFrame([{'key_name': 'Heating:Electricity', 'frequency': 'hourly'}])
     df_var = pd.DataFrame([
-        {'key_value': '*', 'variable_name': 'Zone Mean Air Temperature', 'frequency': 'hourly'},
+        {'key_value': 'ZONE_1', 'variable_name': 'Zone Mean Air Temperature', 'frequency': 'hourly'},
     ])
     sim.set_output_readers(df_output_meter=df_meter, df_output_variable=df_var)
 

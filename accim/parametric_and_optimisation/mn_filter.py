@@ -30,6 +30,8 @@ from typing import Optional, Sequence, Tuple, Union
 import numpy as np
 import pandas as pd
 
+from accim._stack_level import find_stack_level
+
 # Models to leave out (row ids or author labels) and models to add.
 ModelSelection = Union[int, str, Sequence[Union[int, str]]]
 ModelRows = Union[pd.DataFrame, dict, Sequence]
@@ -381,7 +383,7 @@ class MNFilter:
         if not_numbers:
             warnings.warn(f'MNFilter: {len(not_numbers)} of the {len(df)} models of the data are left out of the band, '
                           f'because their m or n is not a number: the rows {not_numbers[:10]}'
-                          f'{"..." if len(not_numbers) > 10 else ""}.', UserWarning, stacklevel=2)
+                          f'{"..." if len(not_numbers) > 10 else ""}.', UserWarning, stacklevel=find_stack_level())
         df = df.dropna(subset=['m', 'n'])
         if source is None:
             source = 'user data, ' + str(len(df)) + ' models'

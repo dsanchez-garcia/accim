@@ -141,9 +141,16 @@ import warnings
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from accim._stack_level import find_stack_level
 from accim.sim.arguments import OPENING_FACTOR_ARGUMENTS
 from accim.sim.ems import auto_opening
-from accim.sim.ems.auto_opening import AUTOMATIC_OPENING, OpeningNames, opening_lines
+from accim.sim.ems.auto_opening import (
+    AUTOMATIC_OPENING,
+    OpeningNames,
+    opening_lines,
+    openings_out_of_proportion,
+    warn_openings_out_of_proportion,
+)
 from accim.sim.ems.mixed_mode_control import CONTROLS, RULE, _gives, check_control, check_no_changeover
 from accim.sim.ems.own_names import check_own_ems_names
 from accim.sim.ems.window_rule import AUTOMATIC_OUTPUTS as _RULE_AUTOMATIC_OUTPUTS
@@ -415,7 +422,8 @@ def _zone_arguments(arguments: Mapping[str, Any], keys: Sequence[str]) -> Dict[s
             dropped = [key for key in value if key not in by_zone]
             if dropped:
                 warnings.warn(f"The following keys in '{name}' were not found in the model and will be ignored: "
-                              f"{dropped}")
+                              f"{dropped} (the names of its zones are {list(keys)})",
+                              stacklevel=find_stack_level())
             for key in keys:
                 given = value.get(key, default)
                 by_zone[key][name] = default if given is None else given
@@ -507,7 +515,8 @@ def _warn_unused_opening_factor(arguments: Mapping[str, Any], by_zone: Mapping[s
                       f'ventilation_control={_BY_TEMPERATURES} (the opening factor of the windows by the difference '
                       f'between the indoor and outdoor temperatures), and these zones have '
                       f'ventilation_control={AUTOMATIC_OPENING}, the automatic opening, which is the default. Give '
-                      f'them ventilation_control={_BY_TEMPERATURES} to use them.', UserWarning, stacklevel=3)
+                      f'them ventilation_control={_BY_TEMPERATURES} to use them.', UserWarning,
+                      stacklevel=find_stack_level())
 
 
 def _input_lines(suffix: str, values: Mapping[str, Any]) -> List[str]:
@@ -990,6 +999,15 @@ def _zone_windows(program) -> List[str]:
     return [match.group(1) for match in (_SET_ACTUATOR.match(line) for line in _lines(program)) if match]
 
 
+def _warn_openings(building: IDF) -> None:
+    """Warn of the openings with which the automatic opening does not settle, in the zones that have it
+    (:func:`accim.sim.ems.auto_opening.openings_out_of_proportion`)."""
+    programs = _programs(building)
+    warn_openings_out_of_proportion(openings_out_of_proportion(building, [
+        window for zone, inputs in mixed_mode_zones(building).items() if _automatic(inputs)
+        for window in _zone_windows(programs[f'{PROGRAM_PREFIX}{zone}'.upper()])]).values())
+
+
 def _declare(building: IDF, names: Iterable[str]) -> None:
     """Declare the EMS global variables that the model does not declare yet, one in each object, as those of the
     setpoints of the index."""
@@ -1265,7 +1283,7 @@ def check_parameters(buildings: Iterable[Any], parameters: Mapping[str, Any]) ->
                       f'temperatures), and its zones have the automatic opening ({AUTOMATIC_OPENING}), which is the '
                       f"default. Add the parameter 'pmv_ventilation_control' with {_BY_TEMPERATURES}, or give "
                       f'ventilation_control={_BY_TEMPERATURES} to the function of the setpoints of the model.',
-                      UserWarning, stacklevel=3)
+                      UserWarning, stacklevel=find_stack_level())
 
 
 def _sets_one_of(line: str, names: Iterable[str]) -> bool:
@@ -1370,6 +1388,7 @@ def add_mixed_mode(
     """
     call = dict(locals())
     from accim.sim.ems.design_days import _design_day_sensor
+    from accim.sim.hvac.schedules import find_schedule
     from accim.sim.model import AccimModel
     from accim.sim.pmv_index import _resolve_targets
 
@@ -1410,7 +1429,9 @@ def add_mixed_mode(
                     if coil is not None:
                         building.removeidfobject(coil)
                 _add_sensor(building, f'{_LOAD_SENSOR}_{suffix}', target['zone_name'], _LOAD_OUTPUT)
-        return set_mixed_mode_code(building, output_frequencies=output_frequencies)
+        written = set_mixed_mode_code(building, output_frequencies=output_frequencies)
+        _warn_openings(building)
+        return written
 
     # 1. The windows: those of the occupied zones, which the EMS takes (the program CloseWindowsOnDesignDays of the
     # model gives them up when accim scans it: accim.sim.model.AccimModel)
@@ -1423,7 +1444,8 @@ def add_mixed_mode(
         actuator = f'{ACTUATOR_PREFIX}{window}'
         if building.getobject('EnergyManagementSystem:Actuator', actuator) is None:
             if model.natural_ventilation_type == 'Scheduled':
-                component, kind, control = model.scheduled_ventilation[original], 'Schedule:Constant', 'Schedule Value'
+                component, control = model.scheduled_ventilation[original], 'Schedule Value'
+                kind = find_schedule(building, component)[0]
             else:
                 component, kind, control = original, 'AirFlow Network Window/Door Opening', 'Venting Opening Factor'
             building.newidfobject('EnergyManagementSystem:Actuator', Name=actuator,
@@ -1435,7 +1457,7 @@ def add_mixed_mode(
                       'exterior windows, doors or glass doors with AirflowNetwork openings (with an AirflowNetwork '
                       'that simulates the multizone airflows) nor natural ventilation objects '
                       '(ZoneVentilation:WindandStackOpenArea, or ZoneVentilation:DesignFlowRate of the type Natural). '
-                      'The model stays fully air-conditioned.', UserWarning, stacklevel=3)
+                      'The model stays fully air-conditioned.', UserWarning, stacklevel=find_stack_level())
         # (as it was: without the limits of the schedules of the windows, which the scan of the model adds)
         limits = building.getobject('ScheduleTypeLimits', 'Fractional')
         if limits is not None and not had_limits:
@@ -1472,6 +1494,7 @@ def add_mixed_mode(
 
     # 4. The programs, with their variables, calling managers and outputs; and the outputs of the windows
     written = set_mixed_mode_code(building, windows, output_frequencies)
+    _warn_openings(building)
     scheduled = model.natural_ventilation_type == 'Scheduled'
     zone_names = {target['ems_suffix']: target['zone_name'] for target in targets}
     for suffix in written:

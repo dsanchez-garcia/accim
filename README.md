@@ -32,7 +32,7 @@ If you use this package, please cite us:
 ## 2.0 Requirements
 To use accim, the following must be installed:
 - Python 3.9 or newer
-- EnergyPlus (any version between 9.1 and 26.2 those included). To run the simulations through the Python API of EnergyPlus (section 2.2.3), EnergyPlus 24.2 or later
+- EnergyPlus (any version between 9.1 and 26.2 those included; 9.6 or later is recommended, since the running mean outdoor temperature of EN 16798-1 is not right in the earlier ones). To run the simulations through the Python API of EnergyPlus (section 2.2.3), EnergyPlus 24.2 or later
 
 ## 2.1 Installation
 First of all, you need to install the package. There are two options:
@@ -89,7 +89,7 @@ You can also read the notebooks, with their outputs, without running them: in th
 
 ## 2.2 Usage
 
-Since accim 1.0.0, the names of the classes, functions and arguments follow the naming conventions of Python (PEP 8): `addAccis` is `AddAccis`, `ScriptType` is `script_type`, `ComfStand` is `comfort_standard`, `runEp` is `run_ep`, and so on. Each argument has the same name in the whole package, also in the aPMV functions and in `accim.parametric_and_optimisation`, whose parameters are named as the arguments of `AddAccis` (`comfort_standard`, `custom_slope`...). The names of previous versions still work, with a `DeprecationWarning` that gives the new name, so the scripts written for them run without changes; the EMS variables of the output IDFs (`ComfStand`...) and the columns of `Table` keep their names. The migration guide lists all the new names: https://accim.readthedocs.io/en/master/9_migration_guide.html
+Since accim 1.0.0, the names of the classes, functions and arguments follow the naming conventions of Python (PEP 8): `addAccis` is `AddAccis`, `ScriptType` is `script_type`, `ComfStand` is `comfort_standard`, `runEp` is `run_ep`, and so on. Each argument has the same name in the whole package, also in the aPMV functions and in `accim.parametric_and_optimisation`, whose parameters are named as the arguments of `AddAccis` (`comfort_standard`, `custom_slope`...). The names of previous versions still work, with a `DeprecationWarning` that gives the new name, so the scripts written for them run without changes; the EMS variables of the output IDFs (`ComfStand`...) and the columns of `Table` keep their names. The migration guide lists all the new names: https://accim.readthedocs.io/en/master/9_migration_guide.html. If you used accim 1.0 or 1.1, read its section 9.5: many results change in accim 1.2.0, and it says which ones, why and how much.
 
 ### 2.2.1 Transforming PMV-based into adaptive setpoint temperatures
 
@@ -126,13 +126,13 @@ Once you run this code, you will be asked to enter some information at the termi
         cooling_season_start=dd/mm date in string format or integer to represent the day of the year, # it is the start date for the cooling season
         cooling_season_end=dd/mm date in string format or integer to represent the day of the year, # it is the end date for the cooling season
         hvac_mode=list, # it is the HVAC mode. 0 for Full AC, 1 for NV and 2 for MM. For instance: hvac_mode=[0, 2],
-        ventilation_control=list, # it is the Ventilation Control. Can be 0, 1, 2, 3 or 4 (4: the windows open as much as the zone needs to stay at its ventilation setpoint). For instance: ventilation_control=[0, 1],
+        ventilation_control=list, # it is the Ventilation Control. Can be 0, 1, 2, 3 or 4 (4: the windows open as much as the zone needs to stay at its ventilation setpoint). By default, 4 with hvac_mode 2 and 0 with hvac_mode 1. For instance: ventilation_control=[0, 1],
         opening_factor_max_temp_diff=float, # When the difference of operative and outdoor temperature exceeds opening_factor_max_temp_diff, windows will be opened the fraction of min_opening_factor. For instance: opening_factor_max_temp_diff=20,
         opening_factor_min_temp_diff=float, # When the difference of operative and outdoor temperature is smaller than opening_factor_min_temp_diff, windows will be fully opened. Between min and max, windows will be linearly opened. For instance: opening_factor_min_temp_diff=1,
         min_opening_factor=float, # Fraction of window to be opened when temperature difference exceeds opening_factor_max_temp_diff. For instance: min_opening_factor=0.2,
         ventilation_setpoint_offset=list, # it is the offset for the ventilation setpoint. Can be any number, float or int. For instance: ventilation_setpoint_offset=[-1.5, -1, 0, 1, 1.5],
-        min_outdoor_temp_offset=list, # it is the offset for the minimum outdoor temperature to ventilate. Can be any positive number, float or int. For instance: min_outdoor_temp_offset=[0.5, 1, 2],
-        max_wind_speed=list, # it is the maximum wind speed allowed for ventilation. Can be any positive number, float or int. For instance: max_wind_speed=[2.5, 5, 10],
+        min_outdoor_temp_offset=list, # it is the offset for the minimum outdoor temperature to ventilate. Can be any number, 0 or more, float or int. For instance: min_outdoor_temp_offset=[0.5, 1, 2],
+        max_wind_speed=list, # it is the maximum wind speed allowed for ventilation. Can be any number, 0 or more, float or int. For instance: max_wind_speed=[2.5, 5, 10],
         setpoint_tolerance_start=float, # it is the start of the tolerance sequence. For instance: setpoint_tolerance_start=0,
         setpoint_tolerance_end=float, # it is the end of the tolerance sequence. For instance: setpoint_tolerance_end=2,
         setpoint_tolerance_step=float, # these are the steps of the tolerance sequence. For instance: setpoint_tolerance_step=0.25,
@@ -140,6 +140,8 @@ Once you run this code, you will be asked to enter some information at the termi
         verbose=bool, # True to print all process in screen, False to not to print it. Default is True. For instance: verbose=True,
         confirm=bool, # True to confirm automatically the generation of IDFs; if omitted, you'll be asked to confirm in command prompt. For instance: confirm=True,
     )
+
+`AddAccis()` has other arguments, all of them optional: those of the custom model (`custom_slope`, `custom_intercept`...), of each zone (`zone_arguments`) and of the existing HVAC systems (`existing_hvac_...`) and, since accim 1.2.0, when the windows of mixed mode open (`mixed_mode_control`), the minimum heating setpoint and the maximum cooling setpoint (`heating_setpoint_minimum`, `cooling_setpoint_maximum`), the limiter of the drift of the setpoints (`drift_mode`) and the long-term discomfort (`report_long_term_discomfort`), among others. Section 4.2 of the documentation explains all of them.
 
 Since accim 1.1.0, `AddAccis()` prints the estimated size of the results of the simulations of the output IDFs before writing them (also kept in its attribute `results_size`), so that other outputs can be chosen, and each output IDF only has the EMS code of the comfort standards of its zones: `accim.sim.accis.modify_accis()` changes the arguments of an output IDF, also its comfort standard. To read the EMS code with which the ACCIS calculates the setpoints of a comfort standard, category and comfort mode before adding it to a model (which setpoints apply, and what they are out of the applicability limits), see https://accim.readthedocs.io/en/master/4_detailed%20use.html#setpoint-ems-code
 
@@ -220,9 +222,9 @@ The whole chain in one script, to run in a folder with the IDF and the EPW files
     table = Table(source_frequency='hourly', frequency='runperiod', frequency_agg_func='sum', standard_outputs=True,
                   level=['building'], level_agg_func=['sum'], split_epw_names=True, verbose=False)
     print(table.df[['ComfMod', 'Building_Total_Cooling Energy Demand (kWh/m2) (summed)',
-                    'Building_Total_Heating Energy Demand (kWh/m2) (summed)']])
+                    'Building_Total_Heating Energy Demand (kWh/m2) (summed)']].to_string())
 
-With the sample model `TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf` and the weather file of Seville of the sample files, named `Spain_Seville_Present.epw`, it takes about a minute with EnergyPlus 25.1 and prints a cooling and a heating demand of 218.0 and 24.8 kWh/m2 with the static setpoints (`CM_0`), and of 90.1 and 12.1 kWh/m2 with the adaptive ones (`CM_3`).
+With the sample model `TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf` and the weather file `Seville_Present.epw` of the root folder of the repository, renamed `Spain_Seville_Present.epw`, it takes about a minute with EnergyPlus 25.1 and prints a cooling and a heating demand of 218.0 and 24.8 kWh/m2 with the static setpoints (`CM_0`), and of 90.1 and 12.1 kWh/m2 with the adaptive ones (`CM_3`).
 
 You can also see a Jupyter Notebook in the link below:  
 https://github.com/dsanchez-garcia/accim/blob/master/accim/sample_files/jupyter_notebooks/full_example_IBPSA/full_example_IBPSA.ipynb

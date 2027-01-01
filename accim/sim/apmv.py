@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 from accim._deprecation import accepts_legacy_kwargs
+from accim._stack_level import find_stack_level
 from accim.sim.pmv_index import (_resolve_targets, apply_pmv_index_setpoints, arguments_table,
                                  both_adaptive_coefficients, get_adaptive_coefficients, metabolic_correction_names,
                                  resolve_adaptive_coefficients)
@@ -176,10 +177,13 @@ def apply_apmv_setpoints(
         ``adaptive_coefficients`` to use the two coefficients of an entry (a key on one side with the numeric default
         on the other, which has no source, warns). The keys of the grade 'literature' warn.
     :param pmv_cooling_setpoint: Target aPMV setpoint for cooling. Float or Dict. Default is 0.5. The PMV setpoint
-        applied to the thermostat is obtained with the inverse aPMV formula, PMV = aPMV/(1 - lambda*aPMV). With
-        ``adaptive_coefficient_by='pmv_sign'``, it must be >= 0 (a ``ValueError`` otherwise).
+        applied to the thermostat is obtained with the inverse aPMV formula, PMV = aPMV/(1 - lambda*aPMV). No PMV has
+        an aPMV of 1/lambda or more, so a warning names the zones with such a setpoint: with 100, to leave a zone
+        without cooling, give it a coefficient of 0. With ``adaptive_coefficient_by='pmv_sign'``, it must be >= 0 (a
+        ``ValueError`` otherwise).
     :param pmv_heating_setpoint: Target aPMV setpoint for heating. Float or Dict. Default is -0.5. Converted to PMV in
-        the same way. With ``adaptive_coefficient_by='pmv_sign'``, it must be <= 0.
+        the same way, and above 1/lambda, with a lambda below 0. With ``adaptive_coefficient_by='pmv_sign'``, it must be
+        <= 0.
     :param cooling_setpoint_tolerance_cooling_season: Tolerance added to the cooling setpoint in the cooling
         season.
     :param cooling_setpoint_tolerance_heating_season: Tolerance added to the cooling setpoint in the heating
@@ -687,25 +691,20 @@ def get_input_template_dictionary(building: IDF) -> Dict[str, str]:
 def set_zones_always_occupied(building: IDF, verbose: bool = True):
     """
     Sets the occupancy schedule of all 'People' objects (and 'People:Instance' objects, in
-    EnergyPlus 26.2) to 'On' (always occupied). If the 'On' schedule does not exist, it creates it.
+    EnergyPlus 26.2) to 'On' (always occupied). If the 'On' schedule does not exist, it creates it
+    (:func:`accim.sim.hvac.schedules.give_schedule`: with a warning if that of the model is not always 1).
 
     :param building: The BESOS/eppy IDF object.
     :param verbose: If True, prints success messages. Warnings are always printed.
     """
+    from accim.sim.hvac.schedules import give_schedule
+
     # Create 'On' schedule if missing
-    if building.getobject('Schedule:Compact', 'On') is None:
-        building.newidfobject(
-            'Schedule:Compact',
-            Name='On',
-            Schedule_Type_Limits_Name="Any Number",
-            Field_1='Through: 12/31',
-            Field_2='For: AllDays',
-            Field_3='Until: 24:00,1'
-        )
+    if give_schedule(building, 'On', 'Through: 12/31', 'For: AllDays', 'Until: 24:00,1'):
         if verbose:
             print("Added Schedule: On")
     else:
-        warnings.warn("Schedule 'On' already exists. Using existing schedule.")
+        warnings.warn("Schedule 'On' already exists. Using existing schedule.", stacklevel=find_stack_level())
 
     # Apply to all People and People:Instance objects
     for i in get_people_objects(building):
@@ -749,7 +748,8 @@ def add_vrf_system(
         'temperature difference').
     :param vrf_eer: Energy Efficiency Ratio for cooling: a number (a ValueError otherwise, before anything changes).
     :param vrf_cop: Coefficient of Performance for heating: a number, too.
-    :param vrf_availability_schedule: Name of the availability schedule for the VRF system.
+    :param vrf_availability_schedule: Name of the availability schedule for the VRF system: a schedule of the model, or
+        'On 24/7' (the default), which accim adds (always 1); another name is a ValueError.
     :param verbose: If True, prints the process.
 
     The arguments had other names before accim 1.0.0 (SupplyAirTempInputMethod, eer, cop, VRFschedule,
@@ -803,7 +803,7 @@ def change_adaptive_coeff(building: IDF, df_arguments: pd.DataFrame):
               if old in df_arguments.columns and new not in df_arguments.columns}
     if legacy:
         warnings.warn(f'The names of the columns {list(legacy)} of df_arguments are deprecated since accim 1.0.0; '
-                      f'use {list(legacy.values())} instead.', DeprecationWarning, stacklevel=2)
+                      f'use {list(legacy.values())} instead.', DeprecationWarning, stacklevel=find_stack_level())
         df_arguments = df_arguments.rename(columns=legacy)
     for i in df_arguments.index:
         zonename = df_arguments.loc[i, 'underscore_zonename']
@@ -831,6 +831,7 @@ def add_ems_debug_output(building: IDF, verbose: bool = True):
     available actuators, internal variables, and runtime errors.
 
     Configuration applied:
+
     - Actuator Availability: Verbose
     - Internal Variable Availability: Verbose
     - EMS Runtime Language Debug Output Level: Verbose
@@ -852,7 +853,8 @@ def add_ems_debug_output(building: IDF, verbose: bool = True):
             print("Added Output:EnergyManagementSystem object (Verbose Debugging)")
     else:
         # Warn if it already exists, as it might have different settings
-        warnings.warn("Output:EnergyManagementSystem object already exists. Skipping creation.")
+        warnings.warn("Output:EnergyManagementSystem object already exists. Skipping creation.",
+                      stacklevel=find_stack_level())
 
 
 def _day_of_year(name: str, value: Union[float, str]) -> int:
@@ -966,17 +968,20 @@ def _give_fanger_model(target: Any) -> None:
         setattr(target, field, 'Fanger')
 
 
-def _write_compact_schedule(building: IDF, name: str, fields: List[str]) -> None:
-    """Adds a Schedule:Compact object with these fields (after its type limits), replacing the one with this name (or
-    the Schedule:File object of a function of the clothing insulation, :func:`_write_clothing_schedule`)."""
-    from accim.sim.schedule_files import remove_schedule_file
+def _remove_schedule(building: IDF, name: str) -> None:
+    """Remove the schedule with a name, of any type, if the model has one: EnergyPlus stops with two."""
+    from accim.sim.hvac.schedules import find_schedule
 
-    # Only the models with Schedule:File objects can have one with this name (eppy gives an empty sequence otherwise)
-    if building.idfobjects.get('SCHEDULE:FILE'):
-        remove_schedule_file(building, name)
-    existing = building.getobject('Schedule:Compact', name)
+    _, existing = find_schedule(building, name)
     if existing is not None:
         building.removeidfobject(existing)
+
+
+def _write_compact_schedule(building: IDF, name: str, fields: List[str]) -> None:
+    """Adds a Schedule:Compact object with these fields (after its type limits), replacing the schedule with this name,
+    of any type (that of a function of the clothing insulation is a Schedule:File object,
+    :func:`_write_clothing_schedule`)."""
+    _remove_schedule(building, name)
     building.newidfobject('Schedule:Compact', Name=name, Schedule_Type_Limits_Name='Any Number',
                           **{f'Field_{n}': field for n, field in enumerate(fields, start=1)})
 
@@ -1032,29 +1037,46 @@ def clothing_insulation_values(function: Callable, epw: Union[str, os.PathLike],
     if values.min() < low or values.max() > high:
         warnings.warn(f'The clothing insulation of the function {name} goes from {values.min():.2f} to '
                       f'{values.max():.2f} clo, outside {low} to {high} clo, the range in which ISO 7730:2025 '
-                      f'(section 4) uses the PMV.')
+                      f'(section 4) uses the PMV.', stacklevel=find_stack_level())
     elif values.max() > ASHRAE55_MAX_CLOTHING_INSULATION:
         warnings.warn(f'The clothing insulation of the function {name} reaches {values.max():.2f} clo, above '
-                      f'{ASHRAE55_MAX_CLOTHING_INSULATION} clo, with which ASHRAE 55-2020 does not use the PMV.')
+                      f'{ASHRAE55_MAX_CLOTHING_INSULATION} clo, with which ASHRAE 55-2020 does not use the PMV.',
+                      stacklevel=find_stack_level())
     return pd.Series(values, index=temperatures.index, name='clothing_insulation')
 
 
 def _write_clothing_schedule(building: IDF, name: str, values: pd.Series, epw: Union[str, os.PathLike]) -> Path:
     """Write the hourly clothing insulation of a function as a Schedule:File object of the model
-    (:func:`accim.sim.schedule_files.write_schedule_file`), replacing the Schedule:Compact object with its name: a CSV
+    (:func:`accim.sim.schedule_files.write_schedule_file`), replacing the schedule with its name, of any type: a CSV
     file in the folder of the model, named after the schedule, the weather file and its values (so that the files of
     other values, or of other models in the folder, are not replaced)."""
     from accim.sim.schedule_files import write_schedule_file
 
-    existing = building.getobject('Schedule:Compact', name)
-    if existing is not None:
-        building.removeidfobject(existing)
     digest = hashlib.sha1(','.join(repr(float(value)) for value in values).encode('utf-8')).hexdigest()[:8]
     return write_schedule_file(building, name, values.to_numpy(), f'{name}_{Path(os.fspath(epw)).stem}_{digest}.csv',
                                epw=epw)
 
 
-@_accepts_legacy_arguments
+def _people_number(value: Any, name: str, zone: str = '') -> Any:
+    """An input of the PMV of the occupants as a number if it is a text with one ('0.5'), as in the other arguments; the
+    numbers, None, 'dynamic_ashrae55', the functions and the dictionaries by season, as they are.
+
+    :raises ValueError: If it is something else. Until 2027-01-01 it was written in the schedule, with which EnergyPlus
+        stops.
+    """
+    from accim.sim.arguments import as_numbers
+
+    number = isinstance(value, numbers.Real) and not isinstance(value, bool)
+    dynamic = isinstance(value, str) and value.strip().lower() == _DYNAMIC_CLOTHING
+    if value is None or number or dynamic or callable(value) or isinstance(value, dict):
+        return value
+    try:
+        return as_numbers({name: value}, zone)[name]
+    except ValueError as error:
+        text = f" (its only text is '{_DYNAMIC_CLOTHING}')" if name == 'clothing_insulation' else ''
+        raise ValueError(f'{str(error)[:-1]}{text}.') from None
+
+
 def _check_people_input(value: Any, name: str) -> None:
     """Stop with a value of an input of the PMV of the occupants that cannot be (since 2026-12-29): EnergyPlus would
     calculate the PMV with it, or stop. What is not a number is not looked at here.
@@ -1069,6 +1091,7 @@ def _check_people_input(value: Any, name: str) -> None:
         raise ValueError(f'{name} must be {wanted}, not {value!r}.')
 
 
+@_accepts_legacy_arguments
 def set_pmv_input_parameters(
         building: IDF,
         activity_level: Optional[Union[float, Dict[str, Any]]] = None,
@@ -1149,7 +1172,8 @@ def set_pmv_input_parameters(
     :raises ValueError: If an activity level is given for a People object whose activity level has the metabolic
         correction of :func:`apply_epmv_setpoints`, which reads it from its schedule: set it before applying them.
         Also, if a dictionary by season does not have the keys 'heating_season' and 'cooling_season' only, or has a
-        value that is not a number, if a dictionary with one season is given for a People object whose schedule is not
+        value that is not a number (since 2027-01-01, also a value without seasons that is not one), if a dictionary
+        with one season is given for a People object whose schedule is not
         one that this function writes with the same days, if 'dynamic_ashrae55' or a function is given for another
         parameter, if the days of the cooling season are not days of the year or are the same day, if a function of
         the clothing insulation has no weather file or does not give valid values
@@ -1196,17 +1220,18 @@ def set_pmv_input_parameters(
             return _DYNAMIC_CLOTHING
         return value
 
-    def check_value(value, name):
+    def check_value(value, name, zone=''):
         # Only the clothing insulation can be a function of an outdoor temperature (task H6 of the review of 1.2.0)
         if callable(value) and name != 'clothing_insulation':
             raise ValueError(f'A function (of an outdoor temperature of the weather file) is a value of '
                              f'clothing_insulation, not of {name}.')
+        value = _people_number(value, name, zone)
         for number in (value.values() if isinstance(value, dict) else [value]):
             _check_people_input(number, name)
         return value
 
     # Helper to map input args (Float, Dict, or None) to a lookup dictionary
-    def map_arg_to_lookup(arg_val, label, arg_name=None, name=None):
+    def map_arg_to_lookup(arg_val, arg_name=None, name=None):
         # arg_name: the name of the argument if it takes values by season ('dynamic_ashrae55' for the clothing)
         name = name or arg_name
         data = {}
@@ -1217,10 +1242,13 @@ def set_pmv_input_parameters(
             # Validate keys
             dropped = [k for k in arg_val if k not in df_keys]
             if dropped:
-                warnings.warn(f"Keys dropped from {label}: {dropped}")
+                seasons = f', and the keys of a dictionary by season are {list(_SEASONS)}' if arg_name else ''
+                warnings.warn(f'These keys of {name} are not zones of the model, and their values are not used: '
+                              f'{dropped}. The names of its zones are {df_keys}{seasons}.',
+                              stacklevel=find_stack_level())
 
             for k in df_keys:
-                value = check_value(arg_val.get(k, None), name)  # None if key missing in user dict
+                value = check_value(arg_val.get(k, None), name, k)  # None if key missing in user dict
                 data[k] = normalize(value, arg_name) if arg_name and value is not None else value
         else:
             # Apply single value to all targets
@@ -1230,10 +1258,10 @@ def set_pmv_input_parameters(
                 data[k] = value
         return data
 
-    val_map_activity = map_arg_to_lookup(activity_level, 'activity', 'activity_level')
-    val_map_clo = map_arg_to_lookup(clothing_insulation, 'clo', 'clothing_insulation')
-    val_map_vel = map_arg_to_lookup(air_velocity, 'vel', 'air_velocity')
-    val_map_eff = map_arg_to_lookup(work_efficiency, 'eff', name='work_efficiency')
+    val_map_activity = map_arg_to_lookup(activity_level, 'activity_level')
+    val_map_clo = map_arg_to_lookup(clothing_insulation, 'clothing_insulation')
+    val_map_vel = map_arg_to_lookup(air_velocity, 'air_velocity')
+    val_map_eff = map_arg_to_lookup(work_efficiency, name='work_efficiency')
     dynamic = [target['zone_name'] for target in target_data if val_map_clo.get(target['df_key']) == _DYNAMIC_CLOTHING]
     if dynamic:
         from accim.sim.ems.thermal_comfort_zones import check_dynamic_clothing, thermal_comfort_thermostats
@@ -1314,7 +1342,7 @@ def set_pmv_input_parameters(
             if len({val_map.get(k) for k in people_keys}) > 1:
                 warnings.warn(f"People object '{p_name}' applies to several targets ({people_keys}) with different "
                               f"values of {arg_name}. It can only have one schedule, so the value of "
-                              f"'{target_key}' is used.")
+                              f"'{target_key}' is used.", stacklevel=find_stack_level())
 
         # --- B. Retrieve Values ---
         # If the user didn't provide the arg, these will be None
@@ -1382,7 +1410,8 @@ def set_pmv_input_parameters(
                 definition = get_people_definition(building, people)
                 if definition is None:
                     warnings.warn(f"People:Definition '{people.People_Definition_Name}' of People:Instance "
-                                  f"'{p_name}' not found: the Fanger model could not be set.")
+                                  f"'{p_name}' not found: the Fanger model could not be set.",
+                                  stacklevel=find_stack_level())
                 else:
                     _give_fanger_model(definition)
             else:

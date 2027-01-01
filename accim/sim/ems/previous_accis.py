@@ -122,7 +122,8 @@ def check_previous_accis(idf, script_type: str, new_arguments: bool = False) -> 
     if kind == EARLIER_VERSION:
         raise ValueError('The model has the ACCIS of an earlier version of accim (1.1.0 or before), whose EMS programs '
                          'are not those of this version, and would be mixed with them. Add the ACCIS with this version '
-                         'of accim to the model without it.')
+                         'of accim to the model without it. A study (accim.parametric_and_optimisation) simulates it '
+                         'with the ACCIS that it has if it is made with bypass_add_accis=True.')
     if script_type not in SCRIPT_TYPES[kind]:
         own = ' or '.join(repr(name) for name in SCRIPT_TYPES[kind])
         raise ValueError(f'The model already has the ACCIS of {kind} (script_type {own}), whose EMS programs and '

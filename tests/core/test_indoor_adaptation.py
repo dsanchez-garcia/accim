@@ -472,14 +472,20 @@ def test_the_indicators_of_the_set_of_pythermalcomfort(tmp_path, monkeypatch, re
         OCCUPIED[(standing >= wide[0]) & (standing <= wide[1])].sum())
 
 
+@pytest.mark.parametrize('dates', ['end', 'beginning', 'iso end', 'iso beginning'])
 @pytest.mark.parametrize('frequency', ['hourly', 'timestep'])
-def test_the_set_of_pythermalcomfort_of_the_timesteps_of_each_row(tmp_path, monkeypatch, frequency):
+def test_the_set_of_pythermalcomfort_of_the_timesteps_of_each_row(tmp_path, monkeypatch, frequency, dates):
+    from accim.data.postprocessing.main import _row_dates
     from accim.sim import comfort_hooks as ch
 
     model = DESIGNBUILDER
-    # Two timesteps per hour: EnergyPlus labels each with its end, so the second is the hour of the hourly outputs
-    labels = [f' {date}  {hour + minute // 60:02d}:{minute % 60:02d}:00' for date, hour in zip(DATES, HOUR)
-              for minute in (30, 60)]
+    # Two timesteps per hour: EnergyPlus labels each with its end, so the second is the hour of the hourly outputs; with
+    # the object OutputControl:Timestamp, with its beginning or with the year too
+    first, second = (30, 60) if 'end' in dates else (0, 30)
+    labels = [f'{hour + minute // 60:02d}:{minute % 60:02d}:00' for hour in HOUR for minute in (first, second)]
+    days = [date for date in DATES for _ in range(2)]
+    labels = [f" 2022-{date.replace('/', '-')}T{label}" if 'iso' in dates else f' {date}  {label}'
+              for date, label in zip(days, labels)]
     occupied = np.repeat(OCCUPIED / 2, 2)
     step = np.tile([0.0, 0.2], 48)
     columns, tops = {}, {}
@@ -490,8 +496,12 @@ def test_the_set_of_pythermalcomfort_of_the_timesteps_of_each_row(tmp_path, monk
         for key in target.instance_keys:
             columns[f'{key.upper()}:{ia._SET_OUTPUT} [C](TimeStep)'] = list(tops[zone])
     conditions = _add_set_conditions(columns, model, tops, frequency='TimeStep')
-    lines = [','.join(['Date/Time', *columns])]
-    lines.extend(','.join([label, *(str(v[row]) for v in columns.values())]) for row, label in enumerate(labels))
+    # And an output of each step of the systems, with a value more 7 minutes after the date of each row
+    lines = [','.join(['Date/Time', *columns, 'COIL:Cooling Coil Total Cooling Rate [W](Each Call)'])]
+    for row, label in enumerate(labels):
+        lines.append(','.join([label, *(str(v[row]) for v in columns.values()), '100.0']))
+        if '24:00' not in label:
+            lines.append(','.join([f'{label[:-4]}7:00', *('' for _ in columns), '100.0']))
     (tmp_path / CSV_NAME).write_text('\n'.join(lines) + '\n', encoding='utf-8')
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(accim.sim.accis, 'load_idf', lambda idf_path: model['building'])
@@ -499,6 +509,9 @@ def test_the_set_of_pythermalcomfort_of_the_timesteps_of_each_row(tmp_path, monk
                   standard_outputs=True, level=['building'], level_agg_func=['sum', 'mean'], level_excluded_zones=[],
                   idf_path='model.idf')
     assert len(table.df) == (48 if frequency == 'hourly' else 96)
+    # The hour is that in which each row begins, whatever the dates of the file
+    assert table.df['Hour'].astype(int).tolist() == list(HOUR if frequency == 'hourly' else np.repeat(HOUR, 2))
+    assert _row_dates(table.df, frequency).is_monotonic_increasing
     monkeypatch.setattr(ch, 'standard_effective_temperature', _fake_set)
     row = ia.table_indicators(table.df, table.occupied_zone_list, pythermalcomfort_set=SET_INPUTS).iloc[0]
     for zone, (air, radiant, humidity) in conditions.items():

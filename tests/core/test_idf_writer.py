@@ -454,7 +454,7 @@ def test_run_ep_writes_the_copies_in_the_context(run_folder, monkeypatch):
     monkeypatch.setattr(run, 'IDF', FakeIDF)
     monkeypatch.setattr(run, 'find_energyplus', lambda version: run_folder)
     monkeypatch.setattr(run, 'get_iddfile_from_idfs', lambda names: None)
-    monkeypatch.setattr('accim.sim.schedule_files.absolute_schedule_files', lambda model: {})
+    monkeypatch.setattr('accim.sim.schedule_files.absolute_schedule_files', lambda model, **kwargs: {})
     # The copies are written in this process, with threads that run EnergyPlus or without them
     run.run_ep(only_accim_idfs=True, confirm=True, processes=2, energyplus_version='auto')
     run.run_ep(only_accim_idfs=True, confirm=True, processes=0, energyplus_version='auto', idf_writer='eppy')
@@ -498,7 +498,8 @@ def test_run_simulations_gives_the_idf_writer_to_each_simulation(tmp_path, monke
 
     monkeypatch.setattr(runner, 'run_simulation', run_simulation)
     (tmp_path / 'model.idf').write_text('Version, 25.1;\n')
-    runner.run_simulations([(tmp_path / 'model.idf', None), (tmp_path / 'model.idf', None, {'idf_writer': 'eppy'})],
+    runner.run_simulations([(tmp_path / 'model.idf', None),
+                            (tmp_path / 'model.idf', None, {'idf_writer': 'eppy', 'output_prefix': 'eppy'})],
                            processes=0)
     runner.run_simulations([(tmp_path / 'model.idf', None)], processes=0, idf_writer='eppy')
     assert [call.get('idf_writer') for call in calls] == [None, 'eppy', 'eppy']
@@ -556,7 +557,7 @@ def test_the_new_process_of_a_simulation_with_the_kept_hook_gets_the_idf_writer(
         commands.append(json.loads(command[-1]))
         return subprocess.CompletedProcess(command, 0, stdout='', stderr='')
 
-    monkeypatch.setattr(model_hooks.subprocess, 'run', run)
+    monkeypatch.setattr(model_hooks, 'run_program', run)
     model = tmp_path / 'model.idf'
     model_hooks.run_kept_hook_simulation(model, raise_errors=False)
     model_hooks.run_kept_hook_simulation(model, raise_errors=False, idf_writer='eppy')

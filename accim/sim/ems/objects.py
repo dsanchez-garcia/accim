@@ -11,7 +11,7 @@ from accim.sim.ems.design_day_mean import VARIABLES as DESIGN_DAY_MEAN_VARIABLES
 from accim.sim.ems.own_names import taken_names
 from accim.sim.ems.programs import add_program, zone_variables
 from accim.sim.ems.static_setpoints import set_static_setpoint_variables
-from accim.sim.hvac.schedules import DESIGN_DAY_SCHEDULE, add_design_day_schedule
+from accim.sim.hvac.schedules import DESIGN_DAY_SCHEDULE, add_design_day_schedule, find_schedule
 from accim.sim.model import AccimModel
 from accim.sim.targets import begins_as_ems_name, sanitize_ems_name
 
@@ -281,17 +281,22 @@ def _add_actuator(model: AccimModel, name: str, component: str, component_type: 
     model.log(f'Added - {name} Actuator')
 
 
+def _add_schedule_actuator(model: AccimModel, name: str, schedule: str) -> None:
+    """Add an EMS actuator of the value of a schedule, with the type that the schedule has: a model can have those of
+    accim as schedules of another type."""
+    object_type, _ = find_schedule(model.idf, schedule)
+    _add_actuator(model, name, schedule, object_type or 'Schedule:Compact', 'Schedule Value')
+
+
 def add_actuators(model: AccimModel) -> None:
     """Add the EMS actuators of the setpoint schedules of each zone and, in mixed mode, of the windows."""
     for name in model.ems_names:
         for setpoint in ('AHST', 'ACST'):
-            _add_actuator(model, f'{setpoint}_Act_{name}', f'{setpoint}_Sch_{name}', 'Schedule:Compact',
-                          'Schedule Value')
+            _add_schedule_actuator(model, f'{setpoint}_Act_{name}', f'{setpoint}_Sch_{name}')
     if model.is_mixed_mode:
         for window, window_orig in zip(model.windows, model.windows_orig):
             if model.natural_ventilation_type == 'Scheduled':
-                _add_actuator(model, f'{window}_VentOpenFact', model.scheduled_ventilation[window_orig],
-                              'Schedule:Constant', 'Schedule Value')
+                _add_schedule_actuator(model, f'{window}_VentOpenFact', model.scheduled_ventilation[window_orig])
             else:
                 _add_actuator(model, f'{window}_VentOpenFact', window_orig, 'AirFlow Network Window/Door Opening',
                               'Venting Opening Factor')

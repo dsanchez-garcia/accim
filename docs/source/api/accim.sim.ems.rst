@@ -20,6 +20,14 @@ accim.sim.ems.custom\_regimes module
    :show-inheritance:
    :undoc-members:
 
+accim.sim.ems.design\_day\_mean module
+--------------------------------------
+
+.. automodule:: accim.sim.ems.design_day_mean
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.ems.design\_days module
 ---------------------------------
 
@@ -136,6 +144,14 @@ accim.sim.ems.programs module
 -----------------------------
 
 .. automodule:: accim.sim.ems.programs
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.sim.ems.running\_mean module
+-----------------------------------
+
+.. automodule:: accim.sim.ems.running_mean
    :members:
    :show-inheritance:
    :undoc-members:

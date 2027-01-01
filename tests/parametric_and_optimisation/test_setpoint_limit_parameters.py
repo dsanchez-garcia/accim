@@ -112,7 +112,12 @@ CROSSED = [(dict(zip(LIMITS, (25, 24))), r'heating_setpoint_minimum \(25\) must 
            # With the tolerance of the setpoints of the simulation, which another parameter can change
            ({**dict(zip(LIMITS, (22, 22.5))), 'setpoint_tolerance': 0.3},
             r'cooling_setpoint_maximum \(22.5\) must be at least twice the tolerance of the setpoints \(0.3 K\) above '
-            r'heating_setpoint_minimum \(22\)')]
+            r'heating_setpoint_minimum \(22\)'),
+           ({**dict(zip(STATICS, (22, 22.5))), 'setpoint_tolerance': 0.3},
+            r'static_cooling_setpoint \(22.5\) is too close to static_heating_setpoint \(22\) \(zone .*\) for the '
+            r'tolerance of the setpoints \(0.3 K\)'),
+           # That of the model is 0.1 K
+           (dict(zip(STATICS, (22, 22.1))), r'static_cooling_setpoint \(22.1\) is too close to .*\(0.1 K\)')]
 
 
 @pytest.fixture(scope='module')
@@ -197,7 +202,9 @@ def test_the_valid_pairs_work_in_any_order(model, without_energyplus, evaluate, 
 @needs_idd
 @pytest.mark.filterwarnings('ignore')
 @pytest.mark.parametrize('evaluate', [_parametric, _optimisation])
-@pytest.mark.parametrize('values, message', CROSSED, ids=['the limits', 'the static setpoints', 'the tolerance'])
+@pytest.mark.parametrize('values, message', CROSSED, ids=[
+    'the limits', 'the static setpoints', 'the tolerance', 'the static setpoints with the tolerance',
+    'the static setpoints with the tolerance of the model'])
 def test_a_pair_that_crosses_is_not_simulated(model, without_energyplus, evaluate, values, message):
     with pytest.raises(ValueError, match=message):
         evaluate(model, values)

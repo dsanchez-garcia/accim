@@ -6,6 +6,7 @@ new name, so the scripts written for accim 0.x still run.
 import builtins
 import importlib
 import inspect
+import re
 import subprocess
 import sys
 import warnings
@@ -173,6 +174,36 @@ def test_the_old_apmv_argument_names_are_arguments_of_the_new_functions():
 
     assert set(apmv._LEGACY_ARGUMENTS.values()) <= new_names
     assert not set(apmv._LEGACY_ARGUMENTS) & new_names
+
+
+def _old_arguments_of_the_migration_guide():
+    """The rows of the second table of the old arguments of the migration guide: each function and an old name."""
+    text = (REPO / 'docs' / 'source' / '9_migration_guide.md').read_text(encoding='utf-8')
+    table = text.split('| Function | accim 0.x | accim 1.0.0 |', 1)[1].split('\n\n', 1)[0]
+    functions, found = [], []
+    for row in table.splitlines()[2:]:
+        cells = [re.findall('`([^`]+)`', cell) for cell in row.split('|')[1:4]]
+        # (a row without a function is of that of the row before; 'runEp', the old function, has the old names)
+        functions = ['runEp'] if 'runEp' in cells[0] else cells[0] or functions
+        found += [(function, old) for function in functions for old in cells[1] if '<' not in old]
+    return found
+
+
+@pytest.mark.parametrize('function, old', _old_arguments_of_the_migration_guide())
+def test_the_functions_of_the_migration_guide_accept_the_old_arguments(function, old):
+    """``set_pmv_input_parameters(verbose_mode=...)`` was a TypeError from 2026-12-29 to 2026-12-31: another function
+    had been written between it and its decorator."""
+    from accim.data.postprocessing import main as postprocessing
+    from accim.run import run
+    from accim.utils import versions
+
+    [place] = [place for place in (apmv, postprocessing, run, versions) if hasattr(place, function)]
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        # The warning of the old name, as an error: nothing runs after it
+        warnings.filterwarnings('error', message=f'.*{old}', category=DeprecationWarning)
+        with pytest.raises(DeprecationWarning, match=old):
+            getattr(place, function)(**{old: None})
 
 
 def test_generate_df_from_args_accepts_the_names_of_accim_0x():

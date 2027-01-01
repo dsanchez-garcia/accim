@@ -51,6 +51,7 @@ import re
 import warnings
 from typing import Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
+from accim._stack_level import find_stack_level
 from accim.sim.ems.objects import add_sensor
 from accim.sim.hvac.schedules import (
     ALWAYS_ON_SCHEDULE,
@@ -58,6 +59,7 @@ from accim.sim.hvac.schedules import (
     RADIATIVE_FRACTION_SCHEDULE,
     add_compact_schedule,
     add_radiative_fraction_schedule,
+    has_schedule,
     is_always_on,
 )
 from accim.sim.hvac.thermostats import (
@@ -116,6 +118,13 @@ _OPERATIVE_TEMPERATURE = 'ZoneControl:Thermostat:OperativeTemperature'
 #: which do not keep the zones at their setpoints.
 _AVAILABILITY_TYPES = ('ZONEHVAC:', 'AIRTERMINAL:', 'AIRLOOPHVAC:', 'FAN:', 'COIL:', 'COILSYSTEM:', 'AIRCONDITIONER:',
                        'EVAPORATIVECOOLER:')
+#: The fields of those objects with their availability schedule: that of most of them, that of the terminal units of the
+#: VRF systems, that of their heating coils and that of the four pipe beams
+_AVAILABILITY_FIELDS = ('Availability_Schedule_Name', 'Terminal_Unit_Availability_Schedule', 'Availability_Schedule',
+                        'Primary_Air_Availability_Schedule_Name')
+#: Those of their heating and of their cooling alone, in the ideal loads air systems (the models of DesignBuilder have
+#: both) and in the four pipe beams: without them, they are available when the object is
+_PARTIAL_AVAILABILITY_FIELDS = ('Heating_Availability_Schedule_Name', 'Cooling_Availability_Schedule_Name')
 _NOT_AVAILABILITY_TYPES = {'FAN:ZONEEXHAUST', 'ZONEHVAC:ENERGYRECOVERYVENTILATOR', 'ZONEHVAC:OUTDOORAIRUNIT',
                            'AIRLOOPHVAC:DEDICATEDOUTDOORAIRSYSTEM', 'ZONEHVAC:DEHUMIDIFIER:DX',
                            'ZONEHVAC:EXHAUSTCONTROL', 'ZONEHVAC:REFRIGERATIONCHILLERSET'}
@@ -219,7 +228,7 @@ _NOT_LIMIT_WORDS = ('Crankcase', 'Defrost', 'Heat_Recovery', 'Schedule', 'Wet')
 
 def _add_setpoint_schedule(model: AccimModel, name: str, value: int) -> None:
     """Add a setpoint schedule of a zone (AHST_Sch_<zone> or ACST_Sch_<zone>), which the EMS actuates."""
-    add_compact_schedule(model, name, 'Through: 12/31', 'For: AllDays', f'Until: 24:00,{value}')
+    add_compact_schedule(model, name, 'Through: 12/31', 'For: AllDays', f'Until: 24:00,{value}', any_values=True)
 
 
 def add_setpoint_schedules(model: AccimModel) -> None:
@@ -357,7 +366,7 @@ def set_staged_thermostat_setpoints(model: AccimModel) -> List[str]:
             f'The {_STAGED} objects {_listed(skipped)} of the model {_model_label(model)} control the zones of '
             f'ZoneLists with occupied zones, so they keep their own setpoints: give each zone its own staged '
             f'thermostat.',
-            stacklevel=4)
+            stacklevel=find_stack_level())
     return changed
 
 
@@ -429,9 +438,9 @@ def remove_thermal_comfort_thermostats(model: AccimModel, given: Sequence[str] =
             f'{_model_label(model)} have been removed: EnergyPlus would control their zones with the PMV of Fanger '
             f'instead of the setpoints of accim.'
             + (f' The zones {_listed(list(given))}, which had no other thermostat, have got one with those setpoints.'
-               if given else ''), stacklevel=4)
+               if given else ''), stacklevel=find_stack_level())
     if partial:
-        warnings.warn(own_thermal_comfort_warning(model, partial), stacklevel=4)
+        warnings.warn(own_thermal_comfort_warning(model, partial), stacklevel=find_stack_level())
     return [str(c.Name) for c in whole]
 
 
@@ -551,8 +560,10 @@ def set_operative_temperature_thermostats(model: AccimModel) -> None:
         warnings.warn(
             f'The occupied zones {missing} of the model {_model_label(model)} have no thermostat '
             f'(ZoneControl:Thermostat), so their existing HVAC systems do not follow the setpoints of accim, which '
-            f'cannot keep their operative temperature between them.',
-            stacklevel=3,
+            f'cannot keep their operative temperature between them. Give each one a thermostat, whose setpoints accim '
+            f"then replaces. If they have no HVAC system, the script types 'vrf_ac' and 'vrf_mm' add one to each, "
+            f'with its thermostat.',
+            stacklevel=find_stack_level(),
         )
     remove_thermal_comfort_thermostats(model, given)
     set_staged_thermostat_setpoints(model)
@@ -561,9 +572,10 @@ def set_operative_temperature_thermostats(model: AccimModel) -> None:
                   f'EnergyPlus 25.1 stops at random with the operative temperature control of the other zones')
 
 
-def _availability_objects(idf) -> Iterator:
-    """The HVAC objects with a field 'Availability Schedule Name' (see _AVAILABILITY_TYPES), except the backup ideal
-    loads air systems of accim of an earlier call, which are always available."""
+def _availability_fields(idf) -> Iterator[Tuple[object, str]]:
+    """The HVAC objects with an availability schedule (see _AVAILABILITY_TYPES) and the field of each one, except the
+    backup ideal loads air systems of accim of an earlier call, which are always available. Those of the heating or of
+    the cooling alone, only if they have a schedule."""
     for object_type in idf.idfobjects:
         upper = object_type.upper()
         if not upper.startswith(_AVAILABILITY_TYPES) or upper in _NOT_AVAILABILITY_TYPES:
@@ -571,8 +583,10 @@ def _availability_objects(idf) -> Iterator:
         for obj in idf.idfobjects[object_type]:
             if upper == 'ZONEHVAC:IDEALLOADSAIRSYSTEM' and str(obj.Name).upper().endswith(IDEAL_LOADS_BACKUP.upper()):
                 continue
-            if 'Availability_Schedule_Name' in obj.fieldnames:
-                yield obj
+            for field in obj.fieldnames:
+                if field in _AVAILABILITY_FIELDS or (
+                        field in _PARTIAL_AVAILABILITY_FIELDS and str(getattr(obj, field)).strip()):
+                    yield obj, field
 
 
 def _objects_with_availability_managers(idf) -> Iterator:
@@ -584,11 +598,6 @@ def _objects_with_availability_managers(idf) -> Iterator:
         for obj in idf.idfobjects[object_type]:
             if 'Availability_Manager_List_Name' in obj.fieldnames and str(obj.Availability_Manager_List_Name).strip():
                 yield obj
-
-
-def _schedule_names(idf) -> set:
-    return {s.Name.upper() for object_type in ('Schedule:Year', 'Schedule:Compact', 'Schedule:Constant',
-                                               'Schedule:File') for s in idf.idfobjects[object_type]}
 
 
 def _single_operation_schemes(idf) -> Iterator[Tuple[object, str]]:
@@ -608,7 +617,9 @@ def make_available(model: AccimModel, schedule: str) -> None:
       'Availability Schedule Name' of the zone equipment, air terminals, unitary systems, fans, coils, coil systems,
       VRF systems and evaporative coolers; not that of the exhaust fans, the units that supply outdoor air (energy
       recovery ventilators, outdoor air units, dedicated outdoor air systems), the dehumidifiers and the refrigeration
-      chillers).
+      chillers). Since 2027-01-01, also the terminal units of the VRF systems and their heating coils, whose field has
+      another name, and the schedules of the heating and of the cooling of the ideal loads air systems, if they have
+      them.
     - The air and plant loops with availability managers (AirLoopHVAC and PlantLoop objects with an
       AvailabilityManagerAssignmentList) get one AvailabilityManager:Scheduled object with the schedule instead
       ('ACCIS Availability Manager', in 'ACCIS Availability Manager List'), so that they do not switch off at night,
@@ -622,23 +633,24 @@ def make_available(model: AccimModel, schedule: str) -> None:
     AvailabilityManager:HybridVentilation objects do not change.
 
     :param schedule: The name of a schedule of the model, or 'On 24/7', which accim adds if the model does not have it
-        (always 1).
+        (always 1; with a warning if that of the model has other values).
     :raises ValueError: If the model has no schedule with that name.
     """
     idf = model.idf
     if not isinstance(schedule, str) or not schedule.strip():
         raise ValueError(f'existing_hvac_availability_schedule must be the name of a schedule, not {schedule!r}.')
-    if schedule.upper() not in _schedule_names(idf):
-        if schedule != ALWAYS_ON_SCHEDULE:
-            raise ValueError(
-                f'existing_hvac_availability_schedule {schedule!r} is not a schedule of the model '
-                f'{_model_label(model)}: give the name of one of its schedules, or {ALWAYS_ON_SCHEDULE!r}, which '
-                f'accim adds (always 1).')
+    if schedule.strip().upper() == ALWAYS_ON_SCHEDULE.upper():
         add_compact_schedule(model, ALWAYS_ON_SCHEDULE, 'Through: 12/31', 'For: AllDays', 'Until: 24:00,1')
-    for obj in _availability_objects(idf):
-        if obj.Availability_Schedule_Name != schedule:
-            obj.Availability_Schedule_Name = schedule
-            model.log(f'Modified - {_object_type(obj)} {_object_name(obj)}: availability schedule {schedule}')
+    elif not has_schedule(idf, schedule):
+        raise ValueError(
+            f'existing_hvac_availability_schedule {schedule!r} is not a schedule of the model '
+            f'{_model_label(model)}: give the name of one of its schedules, or {ALWAYS_ON_SCHEDULE!r}, which '
+            f'accim adds (always 1).')
+    for obj, field in _availability_fields(idf):
+        if getattr(obj, field) != schedule:
+            setattr(obj, field, schedule)
+            part = f'{field.split("_")[0].lower()} ' if field in _PARTIAL_AVAILABILITY_FIELDS else ''
+            model.log(f'Modified - {_object_type(obj)} {_object_name(obj)}: {part}availability schedule {schedule}')
     for schemes, field in list(_single_operation_schemes(idf)):
         if getattr(schemes, field) != schedule:
             setattr(schemes, field, schedule)
@@ -681,12 +693,13 @@ def availability_warning(model: AccimModel) -> Optional[str]:
     if the model has AvailabilityManager:HybridVentilation objects.
     """
     idf = model.idf
-    schedules: Dict[str, int] = {}
-    names = [str(obj.Availability_Schedule_Name).strip() for obj in _availability_objects(idf)]
-    names += [str(getattr(schemes, field)).strip() for schemes, field in _single_operation_schemes(idf)]
-    for name in names:
+    schedules: List[str] = []
+    unavailable = set()
+    for obj, field in [*_availability_fields(idf), *_single_operation_schemes(idf)]:
+        name = str(getattr(obj, field)).strip()
         if is_always_on(idf, name) is not True:
-            schedules[name] = schedules.get(name, 0) + 1
+            schedules.append(name)
+            unavailable.add((_object_type(obj), _object_name(obj)))
     used = dict.fromkeys(str(obj.Availability_Manager_List_Name).strip().upper()
                          for obj in _objects_with_availability_managers(idf))
     managers: List[str] = []
@@ -714,7 +727,8 @@ def availability_warning(model: AccimModel) -> Optional[str]:
         return None
     reasons = []
     if schedules:
-        reasons.append(f'the availability schedules {_listed(list(schedules))} of {sum(schedules.values())} HVAC '
+        names = _listed(list(dict.fromkeys(schedules)))
+        reasons.append(f'the availability schedules {names} of {len(unavailable)} HVAC '
                        f'objects are 0 at times, or accim cannot read their values')
     if managers:
         reasons.append(f'the availability managers {_listed(managers)} can switch them off')
@@ -728,7 +742,7 @@ def warn_availability(model: AccimModel) -> None:
     """Warn if the existing HVAC systems may be unavailable at times (see :func:`availability_warning`)."""
     message = availability_warning(model)
     if message is not None:
-        warnings.warn(message, stacklevel=3)
+        warnings.warn(message, stacklevel=find_stack_level())
 
 
 def _outdoor_temperature_limits(idf) -> Iterator[Tuple[object, str, float, float]]:
@@ -818,7 +832,7 @@ def warn_outdoor_temperature_limits(model: AccimModel) -> None:
     of accim (see :func:`outdoor_temperature_limits_warning`)."""
     message = outdoor_temperature_limits_warning(model)
     if message is not None:
-        warnings.warn(message, stacklevel=3)
+        warnings.warn(message, stacklevel=find_stack_level())
 
 
 def _radiant_systems(idf) -> Iterator:
@@ -881,7 +895,7 @@ def warn_own_setpoints(model: AccimModel) -> None:
     :func:`earlier_radiant_setpoints_warning`)."""
     for message in (own_setpoints_warning(model), earlier_radiant_setpoints_warning(model)):
         if message is not None:
-            warnings.warn(message, stacklevel=3)
+            warnings.warn(message, stacklevel=find_stack_level())
 
 
 def _listed_equipment(idf, connections) -> Optional[List[Tuple[str, str]]]:
@@ -1160,7 +1174,7 @@ def set_radiant_setpoints(model: AccimModel) -> None:
         warnings.warn(
             f'accim cannot find the zones of the HVAC objects {_listed(unknown)} of the model {_model_label(model)} '
             f'(they are in no zone equipment list), so they do not follow the setpoints of accim.',
-            stacklevel=3,
+            stacklevel=find_stack_level(),
         )
 
 
@@ -1224,7 +1238,7 @@ def add_ideal_loads_backups(model: AccimModel) -> None:
             f'The model {_model_label(model)} simulates an AirflowNetwork with its air distribution system '
             f'({distribution}), which needs all the air nodes of the zones in the AirflowNetwork, so accim adds no '
             f'backup ideal loads air system to it (existing_hvac_ideal_loads_backup).',
-            stacklevel=3,
+            stacklevel=find_stack_level(),
         )
         return
     missing = []
@@ -1278,14 +1292,14 @@ def add_ideal_loads_backups(model: AccimModel) -> None:
         warnings.warn(
             f'The occupied zones {missing} of the model {_model_label(model)} have no zone HVAC equipment '
             f'(ZoneHVAC:EquipmentConnections), so accim adds no backup ideal loads air system to them.',
-            stacklevel=3,
+            stacklevel=find_stack_level(),
         )
     if skipped:
         warnings.warn(
             f'The occupied zones {skipped} of the model {_model_label(model)} use the RoomAir model AirflowNetwork, '
             f'whose RoomAir:Node:AirflowNetwork:HVACEquipment objects must have all the equipment of the zone, so '
             f'accim adds no backup ideal loads air system to them.',
-            stacklevel=3,
+            stacklevel=find_stack_level(),
         )
 
 

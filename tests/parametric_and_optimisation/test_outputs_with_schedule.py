@@ -240,6 +240,37 @@ def test_the_test_simulation_says_why_its_outputs_cannot_be_listed(tmp_path, mon
     assert _outputs(building) == before
 
 
+@needs_idd
+def test_the_test_simulation_finds_the_files_of_a_model_of_another_folder(tmp_path, monkeypatch):
+    # besos simulates a copy of the model elsewhere, and EnergyPlus runs in the current folder: it stopped ("curve.csv"
+    # not found)
+    patches._ensure_run_building_writes_all_digits()
+    folder = tmp_path / 'models'
+    building = _sample_model(folder)
+    monkeypatch.chdir(tmp_path)
+    (folder / 'curve.csv').write_text('')
+    (folder / 'Window5DataFile.dat').write_text('')
+    building.newidfobject('Table:Lookup', Name='Curve', External_File_Name='curve.csv')
+    building.newidfobject('Construction:WindowDataFile', Name='Double')
+    building.newidfobject('PythonPlugin:Instance', Name='Own', Python_Module_Name='own', Plugin_Class_Name='Own')
+    listed = _read_as_results(_eso(tmp_path / 'plain', HOURLY))
+
+    def fields():
+        return [list(item.obj) for name in ('Table:Lookup', 'Construction:WindowDataFile', 'PythonPlugin:SearchPaths')
+                for item in building.idfobjects[name]]
+
+    def run_building(building, **arguments):
+        simulated.extend(value for item in fields() for value in item)
+        return listed(building, **arguments)
+
+    before, simulated = fields(), []
+    monkeypatch.setattr('besos.eplus_funcs.run_building', run_building)
+    print_available_outputs_mod(building)
+    assert {str(folder / 'curve.csv'), str(folder / 'Window5DataFile.dat'), str(folder)} <= set(simulated)
+    # The model has its own paths after it
+    assert fields() == before
+
+
 # With EnergyPlus ----------------------------------------------------------------------------------------------------
 
 def _tables(discovered):

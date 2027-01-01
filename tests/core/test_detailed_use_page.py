@@ -14,7 +14,10 @@ import pytest
 from accim.constants import EN16798_TABLE_B2, EN16798_TABLE_B5
 from accim.sim import accis
 from accim.sim.arguments import LEGACY_ARGUMENT_NAMES
+from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
 from accim.sim.ems.inputs import INPUT_VARIABLES, ZONE_ARGUMENTS
+from accim.sim.ems.setpoint_lines import ROUNDING
+from accim.sim.ems.standard_lines import BUILT_IN_METRICS, WEATHER_FILE_METRICS
 from accim.sim.generation import generates_output_idf
 from accim.sim.standards import COMFORT_STANDARDS
 
@@ -121,6 +124,42 @@ def test_the_ranges_of_en_16798_1_are_those_of_the_constants(header, constant):
         found['residential', number], found['office', number] = _decimals(residential), _decimals(office)
 
     assert found == {key: _decimals(value) for key, value in constant.items()}
+
+
+def test_the_table_of_the_outdoor_means_has_those_that_the_ems_calculates():
+    found = {}
+    for standards, mean, metric, _ in _table('| ComfStand | Mean outdoor temperature |'):
+        for number in (int(number) for number in standards.split(', ')):
+            assert number not in found
+            # The α of the exponential means, and the days of the arithmetic one
+            alpha, days = re.search(r'α = (0\.\d+)', mean), re.search(r'(\d+) days', metric)
+            found[number] = (*(_names(metric) or [metric.split(',')[0]])[-1:], alpha and float(alpha.group(1)),
+                             days and int(days.group(1)))
+
+    def expected(name, alpha, days):
+        return name, alpha if name == 'rmot_alpha' else None, days if name == 'ndrm' else None
+
+    assert set(found) == {number for number in COMFORT_STANDARDS if 0 < number < 22 or number == 23}
+    for number, (name, alpha, days) in found.items():
+        alpha = alpha if name == 'rmot_alpha' else None
+        assert (name, alpha, days) == (
+            expected(*BUILT_IN_METRICS[number]) if number in BUILT_IN_METRICS
+            else expected(*WEATHER_FILE_METRICS[number]) if number in WEATHER_FILE_METRICS
+            else ('RMOT' if number == 1 else 'PMOT', None, None)), number
+
+
+def test_the_examples_of_the_accuracy_of_the_setpoints():
+    [text] = [line for line in _lines() if line.startswith('-   setpoint_accuracy (SetpointAcc)')]
+    programs = {'Rounding': list(ROUNDING)}
+    erl = ErlProgramSet(programs, global_variables=set().union(*variables_in_programs(programs).values()))
+    # The limits of the comfort band, the tolerance and the accuracy of each example, and what the page says of it
+    for cooling, heating, tolerance, accuracy, said in ((27.46, 20.46, 0.1, 1, '27 and 21'),
+                                                        (26.0, 23.0, 0.1, 10, '25.8 and 23.1'),
+                                                        (26.0, 23.0, 0.0, 1, '25 and 23')):
+        for name, value in dict(ACST=cooling - tolerance, AHST=heating + tolerance, SetpointAcc=accuracy).items():
+            erl.set(name, value)
+        erl.run('Rounding')
+        assert f"{erl.get('roundedACST'):g} and {erl.get('roundedAHST'):g}" == said and said in text
 
 
 def test_every_comfort_standard_of_the_examples_gives_an_output_idf():

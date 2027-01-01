@@ -35,6 +35,46 @@ import numpy as np
 from typing import Any, Literal, Optional, Union
 
 
+def names_of_the_values(parameters) -> list:
+    """The names of the values of some parameters of besos, which are the columns of the plans and of the results: those
+    of their value descriptors. A parameter of a study can write several values (``additional_params``), each with its
+    descriptor; besos 2 deprecates ``Parameter.name``, which is an error in those.
+
+    :param parameters: The parameters (``parameters_list``, or ``problem.parameters``), or None.
+    """
+    return list(dict.fromkeys(descriptor.name for parameter in parameters or ()
+                              for descriptor in parameter.value_descriptors))
+
+
+def only_loaded_results(session) -> bool:
+    """Whether a session has no problem of its own (``set_problem()``): at most, the stand-in of the results that it
+    loaded (``MockProblem``)."""
+    return type(getattr(session, 'problem', None)).__name__ in ('NoneType', 'MockProblem')
+
+
+def names_in_the_results(session, part: Literal['inputs', 'outputs'], source: Literal['parametric', 'optimisation'],
+                         method: str) -> list:
+    """The names of the parameters or of the outputs of the results of a session, for a method that needs them: those
+    of its problem or, in a session that only loaded results, those that the results say.
+
+    :param part: 'inputs' (the parameters) or 'outputs'.
+    :param source: The results: 'parametric' or 'optimisation'.
+    :param method: The name of the method, for the error.
+    :raises ValueError: If nothing says them, as in a session that only loaded a CSV file without them.
+    """
+    argument = {'inputs': 'parameters_names', 'outputs': 'outputs_names'}[part]
+    results = getattr(session, 'outputs_param_simulation' if source == 'parametric' else 'outputs_optimisation', None)
+    names = (getattr(results, 'attrs', None) or {}).get(argument) if only_loaded_results(session) else None
+    if names is None and hasattr(getattr(session, 'problem', None), 'names'):
+        names = session.problem.names(part)
+    if names is None:
+        raise ValueError(f"{method}() needs to know which columns of the results are the "
+                         f"{'parameters' if part == 'inputs' else 'outputs'}, and the results do not say it, as those "
+                         f"of a CSV file. Load them with load_outputs_{source}(..., {argument}=[...]), or from their "
+                         f"pickle (.pkl) or JSON file, which say it.")
+    return list(names)
+
+
 def descriptor_has_options(values):
     """Validate whether descriptor values define options or a numeric range.
 
@@ -111,24 +151,27 @@ def expand_to_hourly_dataframe(
 ):
     """Expands a dataframe with hourly data columns into an hourly dataframe.
     
-    Parameters:
-    df (pd.DataFrame): The input dataframe containing parameters and hourly data columns.
-    parameter_columns (list): The list of column names that contain input parameters.
-    start_date (str): The start date and time in the format 'YYYY-MM-DD HH'. EnergyPlus labels
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The input dataframe containing parameters and hourly data columns.
+    parameter_columns : list
+        The list of column names that contain input parameters.
+    start_date : str
+        The start date and time in the format 'YYYY-MM-DD HH'. EnergyPlus labels
         each hourly value with the end of its hour, so the first value of a run starting on
         1 January is labelled '01'. With the default start_date, the year is a leap year only
         when the series has 8784 hourly values (2024), otherwise 2023; an explicit start_date
         keeps its year. A list has the start date of each row (since 2026-12-29) or, for a row whose
         hours do not all follow each other (those of several run periods), the start date of each
         stretch of them and its number of hours: (('2023-07-01 01', 72), ('2023-12-28 01', 168)).
-    
-    Returns:
-    pd.DataFrame: The expanded dataframe with an additional datetime column.
-    
-    Parameters
-    ----------
     hourly_columns : Any
         Names of the columns with a list of hourly values in each cell; None (default) finds them.
+    
+    Returns
+    -------
+    pd.DataFrame
+        The expanded dataframe with an additional datetime column.
     
     Usage
     -----
@@ -158,10 +201,13 @@ def expand_to_hourly_dataframe(
     # Convert string representations of lists into actual lists
     for col in hourly_columns:
         # print(f"Processing column: {col}")
-        if not df_subset[col].empty and isinstance(df_subset[col].iloc[0], str):
-            print(f"First element of '{col}' is a string. Attempting evaluation...")
+        if any(isinstance(value, str) for value in df_subset[col]):
+            print(f"The cells of '{col}' are strings. Attempting evaluation...")
             evaluated_values = []
             for value in df_subset[col]:
+                if not isinstance(value, str):  # A list, or an empty cell
+                    evaluated_values.append(value)
+                    continue
                 try:
                     evaluated_values.append(ast.literal_eval(value.strip()))
                 except (ValueError, TypeError, SyntaxError, Exception) as e:
@@ -287,8 +333,22 @@ def expand_to_hourly_dataframe(
     return expanded_df
 
 
+def is_empty_cell(cell: Any) -> bool:
+    """Whether a cell of a column with hourly values has none (NaN or None), such as that of an output in the
+    simulations of an IDF that does not have it."""
+    return bool(pd.api.types.is_scalar(cell) and pd.isna(cell))
+
+
+def first_column_with(columns, text: str) -> Optional[str]:
+    """The first column with a text in its name, or None: one with the capitals of the text or, without any, one with
+    other capitals, since the columns have the names of the outputs as the user writes them
+    ('heating:electricity')."""
+    found = [column for column in columns if text.lower() in str(column).lower()]
+    return next((column for column in found if text in str(column)), found[0] if found else None)
+
+
 def identify_hourly_columns(df):
-    """Identifies the columns which contains strings representing lists.
+    """Identifies the columns which contains strings representing lists. Some of their cells can be empty.
     
     :param df: the pandas DataFrame
     :return: the list of column names
@@ -311,10 +371,11 @@ def identify_hourly_columns(df):
         return False
 
 
-    hourly_columns = [
-        col for col in df.columns
-        if len(df[col]) > 0 and df[col].apply(_is_hourly_value).all()
-    ]
+    hourly_columns = []
+    for col in df.columns:
+        cells = [cell for cell in df[col] if not is_empty_cell(cell)]
+        if cells and all(_is_hourly_value(cell) for cell in cells):
+            hourly_columns.append(col)
 
 
     if not hourly_columns:

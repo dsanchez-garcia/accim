@@ -10,8 +10,12 @@ setpoints' (``tests/parametric_and_optimisation/test_hook_setpoints_parameters.p
 The model keeps the arguments as the lines of an EMS program that nothing runs, ``HookArguments``; the last tests
 simulate the sample model with EnergyPlus 25.1.
 """
+import json
+import os
 import shutil
+import subprocess
 import warnings
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -718,6 +722,76 @@ def test_run_kept_hook_simulation_returns_the_errors_of_its_process(tmp_path):
     # The process that does not end in time is ended
     result = run_kept_hook_simulation(path, raise_errors=False, timeout=0.01)
     assert not result.success and 'did not end in 0.01 s' in result.error
+
+
+def test_run_kept_hook_simulation_returns_the_whole_result_of_its_process(tmp_path, monkeypatch, capsys):
+    # The process of the simulation gave neither whether there is a CSV file nor the folder of the files that could not
+    # be put in that of the results, and the category of the warning of the first case was lost
+    from accim.run._simulations import MissingCsvWarning
+    from accim.sim.energyplus_api import model_hooks
+
+    results = [model_hooks.SimulationResult('model.idf', None, 'folder', 'model', 0, 1, wrote_csv=False),
+               model_hooks.SimulationResult('model.idf', None, 'folder', 'model', 0, 1, error='could not be put',
+                                            wrote_csv=True, files_left_in='elsewhere')]
+
+    def simulate(idf, epw, **kwargs):
+        if result.wrote_csv is False:
+            warnings.warn('no CSV file', MissingCsvWarning)
+        return result
+
+    def run(command, **kwargs):
+        assert model_hooks.main([command[-1]]) == 0
+        return subprocess.CompletedProcess(command, 0, stdout=capsys.readouterr().out, stderr='')
+
+    monkeypatch.setattr(model_hooks, '_run', simulate)
+    monkeypatch.setattr(model_hooks, 'run_program', run)
+    # The folder of the simulation whose files could not be put stays
+    monkeypatch.setattr('tempfile.tempdir', str(tmp_path))
+    result = results[0]
+    with pytest.warns(MissingCsvWarning, match='no CSV file'):
+        assert model_hooks.run_kept_hook_simulation(tmp_path / 'model.idf') == result
+    result = results[1]
+    assert model_hooks.run_kept_hook_simulation(tmp_path / 'model.idf', raise_errors=False) == result
+
+
+def test_the_files_of_a_kept_hook_simulation_that_gives_no_result(tmp_path, monkeypatch, capsys):
+    # The process that is ended left the folder where it ran, with its ESO file, and the CSV files of a simulation of
+    # before had the names of its results
+    from accim.sim.energyplus_api import model_hooks, runner
+
+    folders, names = [], ('model.csv', 'modelTable.csv', 'model.err')
+
+    def run(command, **kwargs):
+        folders.append(json.loads(command[-1])['run_folder'])
+        (Path(folders[-1]) / 'output').mkdir()
+        (Path(folders[-1]) / 'output' / 'simulation.eso').write_text('not complete')
+        if isinstance(ended, BaseException):
+            raise ended
+        assert model_hooks.main([command[-1]]) == 0
+        return subprocess.CompletedProcess(command, 0, stdout=capsys.readouterr().out, stderr='')
+
+    def simulate(idf, epw, **kwargs):
+        assert runner._GIVEN_RUN_FOLDER == folders[-1]
+        if ended == 'an error':
+            raise ValueError(ended)
+        return model_hooks.SimulationResult('model.idf', None, str(tmp_path), 'model', 0, 1, error='could not be put',
+                                            files_left_in=folders[-1])
+
+    monkeypatch.setattr(model_hooks, 'run_program', run)
+    monkeypatch.setattr(model_hooks, '_run', simulate)
+    for ended, stay in ((subprocess.TimeoutExpired('python', 1), names[2:]), ('an error', names[2:]),
+                        (KeyboardInterrupt(), names), ('files that could not be put', names)):
+        for name in names:
+            (tmp_path / name).write_text('of before')
+        if isinstance(ended, KeyboardInterrupt):
+            with pytest.raises(KeyboardInterrupt):
+                model_hooks.run_kept_hook_simulation(tmp_path / 'model.idf')
+        else:
+            assert not model_hooks.run_kept_hook_simulation(tmp_path / 'model.idf', raise_errors=False).success
+        assert sorted(path.name for path in tmp_path.iterdir()) == sorted(stay), ended
+        assert os.path.isdir(folders[-1]) == (stay is names and isinstance(ended, str)), ended
+        assert runner._GIVEN_RUN_FOLDER is None
+    shutil.rmtree(folders[-1])
 
 
 def _july_model(folder, days=1, apply=ch.apply_set_setpoints, **arguments):

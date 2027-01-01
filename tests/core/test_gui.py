@@ -60,7 +60,7 @@ def test_arguments_of_the_default_form(tmp_path):
         add_building_averages=False, debug_ems=False, name_suffix='', confirm=True, verbose=True,
         vrf_availability_schedule='On 24/7', vrf_eer=2, vrf_cop=2.1, comfort_standard=[1], category=[3],
         comfort_mode=[3], category_cooling_offset=0, category_heating_offset=0, setpoint_accuracy=10000,
-        cooling_season_start=121, cooling_season_end=274, hvac_mode=[2], ventilation_control=[0],
+        cooling_season_start=121, cooling_season_end=274, hvac_mode=[2],
         ventilation_setpoint_offset=[0], min_outdoor_temp_offset=[50], max_wind_speed=[50],
         opening_factor_max_temp_diff=6, opening_factor_min_temp_diff=1, min_opening_factor=0.25,
         setpoint_tolerance_start=0.1, setpoint_tolerance_end=0.1, setpoint_tolerance_step=0.1)
@@ -145,6 +145,23 @@ def test_the_automatic_opening_of_the_windows_in_the_form(tmp_path):
     # Not in natural ventilation, which has 0 and 1 only
     form = _form(tmp_path, ventilation_control=[0, 4], hvac_mode=[1, 2])
     assert forms.check_output_idfs(forms.add_accis_arguments(form)) == 3
+    # The form begins without any of them, and each HVAC mode has its default: 4 in mixed mode (2026-12-31). So natural
+    # ventilation can be checked too, for the output IDFs and for a zone
+    assert forms.ADD_ACCIS_DEFAULTS['ventilation_control'] == []
+    for modes in ([1], [1, 2], [0, 1, 2]):
+        arguments = forms.add_accis_arguments(_form(tmp_path, hvac_mode=modes))
+        assert 'ventilation_control' not in arguments and forms.check_output_idfs(arguments) == len(modes)
+    zone = forms.add_accis_arguments(_form(tmp_path, zone_arguments=[('Block1:Zone2', 'hvac_mode=1')]))
+    assert zone['zone_arguments'] == {'Block1:Zone2': {'hvac_mode': 1}} and forms.zone_arguments_problems(zone) == []
+    assert forms.zone_arguments_problems(dict(arguments, zone_arguments={'Block1:Zone2': {'hvac_mode': 1}})) == []
+    # With natural ventilation only, those of mixed mode give nothing. With other HVAC modes, AddAccis leaves out its
+    # output IDFs, with a warning in the log (until 2027-01-01, the form stopped too)
+    for given in ([4], [2, 3]):
+        with pytest.raises(FormError, match=r'natural ventilation only \(HVAC mode 1\) has the ventilation controls 0'):
+            forms.add_accis_arguments(_form(tmp_path, ventilation_control=given, hvac_mode=[1]))
+        for modes in ([1, 2], [0, 1, 2]):
+            arguments = forms.add_accis_arguments(_form(tmp_path, ventilation_control=given, hvac_mode=modes))
+            assert forms.check_output_idfs(arguments) == len(given) + (0 in modes)
     zone = [('Block1:Zone2', 'ventilation_control=4')]
     assert forms.add_accis_arguments(_form(tmp_path, zone_arguments=zone))['zone_arguments'] == {
         'Block1:Zone2': {'ventilation_control': 4}}
@@ -182,7 +199,6 @@ def test_the_numbers_of_the_forms_are_finite(text):
     (dict(category='one'), "category: 'one' is not a number"),
     (dict(output_frequencies=[]), 'check at least one output frequency'),
     (dict(hvac_mode=[]), 'check at least one HVAC mode'),
-    (dict(ventilation_control=[]), 'check at least one ventilation control'),
     (dict(setpoint_tolerance_step='0'), 'setpoint_tolerance_step: enter a number greater than 0'),
     (dict(cooling_season_end='31/13'), 'cooling_season_end must be a date'),
     (dict(script_type='vrf'), 'script_type: choose one of'),
@@ -1076,7 +1092,7 @@ def test_wrong_arguments_of_the_setpoints_of_the_hooks(tmp_path, values, message
 def test_arguments_of_table(tmp_path):
     for name in ('model.idf', 'model[CS_INT EN16798[CA_3.idf', 'model[CS_INT EN16798[CA_3[Seville.csv',
                  'model[CS_INT EN16798[CA_3[SevilleTable.csv', 'model[CS_INT EN16798[CA_3[SevilleMeter.csv',
-                 'notes.csv'):
+                 'model[CS_INT EN16798[CA_3[SevilleSsz.csv', 'notes.csv'):
         (tmp_path / name).write_text('')
     form = dict(forms.TABLE_DEFAULTS, folder=str(tmp_path), idf_path='model.idf',
                 level_excluded_zones='Zone1, Zone2')
@@ -3045,34 +3061,19 @@ def test_the_warnings_of_the_simulations_are_shown(app, tmp_path, monkeypatch):
     assert 'wrote no CSV file' in app.errors[-1]
 
 
-@pytest.mark.skipif(sys.platform != 'win32', reason='what EnergyPlus does with the names was measured on Windows')
-def test_the_names_that_energyplus_changes_are_told_before_the_simulations(app, tmp_path, monkeypatch):
-    # Until 2026-12-29, the window only told, when they had ended, that they had written no CSV file
-    import warnings
-
-    import accim.run
-    from accim.energyplus import FileNamesWarning
-
-    questions, answers = [], [False, True]
-    app.ask_yes_no = lambda title, message: questions.append(message) or answers.pop(0)
+@pytest.mark.parametrize('backend', ['ems', 'api'])
+def test_the_question_of_the_simulations_with_accents_in_their_names(app, tmp_path, backend):
+    # Until 2026-12-31, it said that EnergyPlus does not write their results as it should, and to rename the files
+    questions = []
+    app.ask_yes_no = lambda title, message: questions.append(message)
+    folder = tmp_path / 'Año'
+    folder.mkdir()
     for name in ('Cádiz[CS_1.idf', 'model[CS_1.idf', 'Málaga.epw'):
-        (tmp_path / name).write_text('Version, 25.1;')
-    app.folder.set(str(tmp_path))
-    _synchronous(app)
-
+        (folder / name).write_text('Version, 25.1;')
+    app.folder.set(str(folder))
+    app.run.vars['backend'].set(backend)
     assert not app.run.run()
-    names, question = questions[0].split('\n\n')
-    assert ': Cádiz[CS_1.idf, Málaga.epw. EnergyPlus gives other names' in names
-    assert question == f'Run 2 simulations in {tmp_path}?'
-    # run_ep warns too, and the window does not repeat it after the simulations
-    monkeypatch.setattr(accim.run, 'run_ep', lambda **kwargs: warnings.warn(names, FileNamesWarning))
-    assert app.run.run() and not app.errors
-
-    (tmp_path / 'Cádiz[CS_1.idf').unlink()
-    (tmp_path / 'Málaga.epw').rename(tmp_path / 'Malaga.epw')
-    answers.append(False)
-    app.run.run()
-    assert questions[-1] == f'Run 1 simulations in {tmp_path}?'
+    assert questions == [f'Run 2 simulations in {folder}?']
 
 
 def test_the_failed_simulations_of_the_parametric_study_are_shown(app, tmp_path, monkeypatch):

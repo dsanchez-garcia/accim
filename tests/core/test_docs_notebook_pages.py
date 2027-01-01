@@ -4,7 +4,8 @@ Read the Docs does not run the notebooks: it shows the outputs saved in these co
 docs/prepare_howto_notebooks.py and docs/prepare_parametric_notebooks.py export. The export drops
 the state of the widgets (metadata.widgets), without which nbsphinx shows their views as empty
 outputs: the page of tutorial 10 showed two empty outputs, the progress bars of tqdm of its
-robustness analysis.
+robustness analysis. And it gives the file of a cell, which the warnings of accim show since they
+point to the line of the user, the same name in every run.
 """
 import importlib.util
 import json
@@ -47,10 +48,12 @@ def test_the_pages_show_every_output(page):
         if output.get('output_type') == 'stream'
         and not (output['text'] if isinstance(output['text'], str) else ''.join(output['text'])).strip()
     ]
+    temporary = [index for (index, output) in outputs if 'ipykernel_' in json.dumps(output)]
 
     assert not widgets, f'cells with views of widgets, shown as empty outputs: {widgets}'
     assert not errors, f'cells with errors: {errors}'
     assert not empty, f'cells with empty streams: {empty}'
+    assert not temporary, f'cells with the temporary file of a cell, whose name changes in every run: {temporary}'
 
 
 @pytest.mark.skipif(not EXPORT_SCRIPT.exists(), reason='needs the scripts of the documentation')
@@ -73,6 +76,40 @@ def test_the_export_drops_the_views_of_widgets():
     assert cleaned[0] == log
     assert len(cleaned) == 2
     assert cleaned[1]['data'] == {'text/html': '<b>Done</b>', 'text/plain': 'Done'}
+
+
+@pytest.mark.skipif(not EXPORT_SCRIPT.exists(), reason='needs the scripts of the documentation')
+@pytest.mark.parametrize('path', [
+    'C:\\Users\\Jo Doe\\AppData\\Local\\Temp\\ipykernel_18724\\2817364512.py',
+    '/tmp/ipykernel_4021/2817364512.py',
+    '/var/folders/x1/T/ipykernel_33/90.py',
+])
+def test_the_export_gives_the_file_of_a_cell_the_same_name_in_every_run(path):
+    export = _export_module()
+    home = path.partition('ipykernel_')[0]
+    text = (f'{path}:3: UserWarning: The model has no zones.\n  z = AddAccis(\n'
+            f'{home}model.idf was read; see {path}:12: UserWarning: Other.\n')
+    warning = {'output_type': 'stream', 'name': 'stderr', 'text': text}
+
+    [cleaned] = export._clean_outputs([warning], replacements=[(home, '~/')], max_width=1400)
+
+    assert cleaned['text'] == ('<cell>:3: UserWarning: The model has no zones.\n  z = AddAccis(\n'
+                               '~/model.idf was read; see <cell>:12: UserWarning: Other.\n')
+
+
+@pytest.mark.skipif(not HOWTO_EXPORT_SCRIPT.exists(), reason='needs the scripts of the documentation')
+def test_the_warnings_of_a_cell_with_answers_show_its_lines_in_the_notebook():
+    # The cell is run after a few lines that answer the questions of AddAccis(), which are not in the notebook
+    export = _export_module(HOWTO_EXPORT_SCRIPT)
+    added = len(export._INPUT_PREFIX.format(answers='["y"]').splitlines())
+    outputs = [{'output_type': 'stream', 'name': 'stderr',
+                'text': f'C:\\Temp\\ipykernel_1\\23.py:{added + 2}: UserWarning: A model:12: b\n  AddAccis()\n'},
+               {'output_type': 'display_data', 'metadata': {}, 'data': {'text/plain': '12'}}]
+
+    export._without_prefix_lines(outputs)
+
+    assert outputs[0]['text'] == 'C:\\Temp\\ipykernel_1\\23.py:2: UserWarning: A model:12: b\n  AddAccis()\n'
+    assert outputs[1]['data'] == {'text/plain': '12'}
 
 
 @pytest.mark.skipif(not HOWTO_EXPORT_SCRIPT.exists(), reason='needs the scripts of the documentation')

@@ -22,8 +22,8 @@ SAMPLE_CSVS = sorted((REPO / 'accim' / 'sample_files' / 'sample_CSVs').glob('*.c
 HOURS = 48
 CONCATENATED = 'gen[srcfreq-hourly[freq-runperiod[frequency_agg_func-sum[standard_outputs-True[CSVconcatenated.csv'
 # Files in the folder of the results that are not results of a simulation
-NOT_RESULTS = ['TestModelTable.csv', 'TestModelMeter.csv', 'TestModelZsz.csv', 'old[CSVconcatenated.csv',
-               'old[Rows_not_corr_agg.csv', 'old[Rows_with_NaNs.csv']
+NOT_RESULTS = ['TestModelTable.csv', 'TestModelMeter.csv', 'TestModelZsz.csv', 'TestModelSsz.csv', 'TestModelSpsz.csv',
+               'old[CSVconcatenated.csv', 'old[Rows_not_corr_agg.csv', 'old[Rows_with_NaNs.csv']
 
 pytestmark = [pytest.mark.filterwarnings('ignore::pandas.errors.PerformanceWarning'),
               pytest.mark.skipif(len(SAMPLE_CSVS) != 4, reason='needs the sample CSV files of the repository')]

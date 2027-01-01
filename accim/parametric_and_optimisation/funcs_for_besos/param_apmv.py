@@ -78,6 +78,8 @@ import re
 
 import besos
 
+from accim._stack_level import find_stack_level
+
 
 def _get_apmv_input_programs_by_target(idf: besos.IDF_class):
     """Build a ``{suffix: program}`` mapping for APMV input EMS programs.
@@ -408,10 +410,10 @@ def _check_pmv_input(name: str, value, pmv_input=None) -> float:
     units = _PMV_INPUT_UNITS[pmv_input]
     if not low <= value <= high:
         warnings.warn(f'{name} {value} {units} is outside {round(low, 1)} to {round(high, 1)} {units}, the range in '
-                      f'which ISO 7730:2025 (section 4) uses the PMV.')
+                      f'which ISO 7730:2025 (section 4) uses the PMV.', stacklevel=find_stack_level())
     elif pmv_input == 'clothing_insulation' and value > ASHRAE55_MAX_CLOTHING_INSULATION:
         warnings.warn(f'{name} {value} clo is above {ASHRAE55_MAX_CLOTHING_INSULATION} clo, with which '
-                      f'ASHRAE 55-2020 does not use the PMV.')
+                      f'ASHRAE 55-2020 does not use the PMV.', stacklevel=find_stack_level())
     return float(value)
 
 

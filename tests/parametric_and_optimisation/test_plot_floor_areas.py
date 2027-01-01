@@ -110,8 +110,6 @@ def test_hourly_plots_take_the_floor_area_of_each_idf():
     assert list(session._hp_floor_area(data)) == [250.0, 100.0]
     # An explicit floor area replaces that of the session
     assert session._hp_floor_area(data, floor_area=80.0) == 80.0
-    # With a single IDF, its area applies to every row, as before
-    assert list(_HourlyPlotSession({'model': 120.0})._hp_floor_area(data)) == [120.0, 120.0]
     assert _HourlyPlotSession(None)._hp_floor_area(data) is None
 
 
@@ -120,6 +118,9 @@ def test_hourly_plots_of_an_idf_without_floor_area_stop_with_a_clear_error():
 
     with pytest.raises(ValueError, match=r"\['office_c'\]"):
         session._hp_floor_area(pd.DataFrame({'idf': ['office_a', 'office_c']}))
+    # Nor is the area of a single IDF that of another one (it was that of every row until 2027-01-01)
+    with pytest.raises(ValueError, match=r"\['office_c'\]"):
+        _HourlyPlotSession({'office_a': 100.0})._hp_floor_area(pd.DataFrame({'idf': ['office_c']}))
     with pytest.raises(ValueError, match="no 'idf' column"):
         session._hp_floor_area(pd.DataFrame({'datetime': [0, 1]}))
     assert _HourlyPlotSession({'a': 60.0, 'b': 60.0})._hp_floor_area(pd.DataFrame({'datetime': [0]})) == 60.0

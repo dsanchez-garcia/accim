@@ -169,6 +169,64 @@ class _Thing:
         return '<a thing>'
 
 
+def _as_accim_1_1_0_saved_it(table, **arguments):
+    """A copy of a table with the attributes that the tables of accim 1.1.0 have."""
+    old = copy.copy(table)
+    old.__dict__ = {name: value for name, value in vars(table).items() if name not in (
+        'source_frequency', 'geometry_checks', 'occupant_checks', 'sizing_period_rows', 'csv_notes', 'rows_with_nan',
+        'rows_not_fully_aggregated', '_row_hours')}
+    old.arguments = {**table.arguments, **arguments}
+    return old
+
+
+def test_the_tables_that_accim_1_1_0_saved_can_be_compared(table, tmp_path):
+    # AttributeError: 'Table' object has no attribute 'source_frequency'
+    _as_accim_1_1_0_saved_it(table).save(tmp_path / 'old')
+
+    with pytest.warns(UserWarning, match='twice the real one') as caught:
+        loaded = Table.load(tmp_path / 'old.pkl')
+
+    assert str(caught[0].message).startswith('old.pkl: The table was made with accim 1.1.0 or earlier.')
+    assert caught[0].filename == __file__
+    assert loaded.source_frequency == 'hourly'
+    for reshaping, wrangled in (('pivot', 'wrangled_df_pivoted'), ('unstack', 'wrangled_df_unstacked')):
+        for one in (table, loaded):
+            one.wrangled_table(reshaping=reshaping, vars_to_gather=['ComfMod'], baseline='CM_0',
+                               comparison_mode=['baseline compared to others'], comparison_cols=['relative'])
+        pd.testing.assert_frame_equal(getattr(loaded, wrangled), getattr(table, wrangled))
+    # The name of a concatenated CSV file has the frequency of the CSV files that it was made from
+    name = 'all[srcfreq-daily[freq-runperiod[frequency_agg_func-sum[standard_outputs-True[CSVconcatenated.csv'
+    old = _as_accim_1_1_0_saved_it(table, source_concatenated_csv_filepath=str(tmp_path / name))
+    assert pickle.loads(pickle.dumps(old)).source_frequency == 'daily'
+
+
+def test_a_warning_names_the_tables_of_accim_1_1_0_with_energy_per_floor_area(table, tmp_path, recwarn):
+    without = _as_accim_1_1_0_saved_it(table)
+    without.df_backup = without.df_backup.rename(columns=lambda name: name.replace('(kWh/m2)', '(kWh)'))
+    session.save_session(tmp_path / 'tables', hourly=_as_accim_1_1_0_saved_it(table), new=table, in_kwh=without,
+                         names=['a', 'b'])
+    session.save_session(tmp_path / 'without', new=table, in_kwh=without)
+
+    with pytest.warns(UserWarning, match=r"^tables\.pkl: The table\(s\) 'hourly' were made with accim 1\.1\.0"):
+        session.load_session(tmp_path / 'tables.pkl')
+
+    recwarn.clear()
+    session.load_session(tmp_path / 'without.pkl')
+    assert not [w for w in recwarn if w.category is UserWarning]
+
+
+def test_the_warning_names_the_lists_and_dictionaries_with_tables_of_accim_1_1_0(table, tmp_path):
+    old = _as_accim_1_1_0_saved_it(table)
+    session.save_session(tmp_path / 'tables', by_city={'Seville': [table, old]}, pair=(1, old), new=[table, {}])
+
+    with pytest.warns(UserWarning, match=r"The table\(s\) 'by_city', 'pair' were made with accim 1\.1\.0"):
+        session.load_session(tmp_path / 'tables.pkl')
+    # A list that has itself
+    own = [table]
+    own.append(own)
+    assert not session._has_energy_of_unchecked_floor_areas(own)
+
+
 def test_a_session_is_saved_and_loaded_with_its_objects(table, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     frame = pd.DataFrame([[1.0, np.nan], [np.inf, -np.inf]], index=pd.Index(['r1', 'r2'], name='row'),

@@ -45,10 +45,12 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import pandas as pd
 
+from accim._stack_level import find_stack_level
 from accim.constants import EPMV_EXPECTANCY_RANGES, EPMV_MET_REDUCTION_PER_PMV
 from accim.sim.ems.own_names import check_own_ems_names, names_checked
 from accim.sim.ems.programs import add_program
 from accim.sim.ems.setast import COOLING_SEASON_LINES
+from accim.sim.hvac.schedules import find_schedule, give_schedule
 from accim.sim.hvac.thermostats import (
     COMFORT_THERMOSTAT,
     FANGER_DUAL_SETPOINT,
@@ -68,7 +70,6 @@ from accim.sim.hvac.thermostats import (
 from accim.sim.outputs import only_at_timestep
 from accim.sim.pmv_mixed_mode import DEFAULTS as _MIXED_MODE
 from accim.sim.targets import resolve_targets, sanitize_ems_name
-from accim.utils.editing import transform_ddmm_to_int
 from accim.utils.people import get_people_objects
 
 __all__ = [
@@ -281,7 +282,7 @@ def _adaptive_coefficient(value: Any, side: str, name: str, warned: set) -> Any:
                       f"the coefficients of Zhang, Yao and Li (2024) saturate at the limit +/-0.66 of their fit, and "
                       f"some signs contradict the adaptive mechanism (a negative lambda of warm sensations in Cfb, "
                       f"Csc, Dfb and Dwa; a positive lambda of cool sensations in Af and Cfa): check them before "
-                      f"using them.")
+                      f"using them.", stacklevel=find_stack_level())
     return entry[side]
 
 
@@ -303,7 +304,8 @@ def resolve_adaptive_coefficients(values: Mapping[str, Any]) -> Dict[str, Any]:
                 and _is_default_coefficient(resolved[other], other)):
             warnings.warn(f'{side} is a key of the catalogue of the adaptive coefficients, and {other} is its default, '
                           f'{APMV_DEFAULT_COEFFICIENTS[other]}, which has no source: give the key to '
-                          f'adaptive_coefficients to use both coefficients of its entry, or give {other} too.')
+                          f'adaptive_coefficients to use both coefficients of its entry, or give {other} too.',
+                          stacklevel=find_stack_level())
     warned: set = set()
     for name, side in (('adaptive_coefficient_cooling', 'cooling'), ('adaptive_coefficient_heating', 'heating'),
                        ('default_adaptive_coefficient_cooling', 'cooling'),
@@ -418,7 +420,7 @@ def _epmv_validate(values: Mapping[str, Any], options: Mapping[str, Any]) -> Non
     if options['apply_to_heating']:
         warnings.warn('Fanger and Toftum (2002) apply the expectancy factor of the ePMV only to the upper limit of the '
                       'comfort zone (warm sensations); with apply_to_heating=True, it also divides the heating '
-                      'setpoint and multiplies the PMV of cool sensations.')
+                      'setpoint and multiplies the PMV of cool sensations.', stacklevel=find_stack_level())
 
 
 def metabolic_correction_names(people_name: str) -> Dict[str, str]:
@@ -517,7 +519,7 @@ def _add_metabolic_correction(building: IDF, target_data: List[Dict[str, Any]], 
         programs.append(names['program'])
         if building.getobject('EnergyManagementSystem:Program', names['program']) is not None:
             warnings.warn(f"The activity level of the People object '{people.Name}' already has the metabolic "
-                          f"correction. Skipping.")
+                          f"correction. Skipping.", stacklevel=find_stack_level())
             continue
         base_name = str(people.Activity_Level_Schedule_Name).strip()
         schedule_type, base = _find_schedule(building, base_name)
@@ -528,7 +530,7 @@ def _add_metabolic_correction(building: IDF, target_data: List[Dict[str, Any]], 
         if len(suffixes) > 1:
             warnings.warn(f"The People object '{people.Name}' applies to several zones ({', '.join(suffixes)}), and "
                           f"it has one activity level: the metabolic correction reduces it with the mean PMV of its "
-                          f"occupants in these zones.")
+                          f"occupants in these zones.", stacklevel=find_stack_level())
         # 1. The activity level schedule that the EMS sets: a copy of that of the People object, so that it is the
         # same before the first timestep of each environment
         schedule = building.copyidfobject(base)
@@ -812,7 +814,7 @@ def _check_replaced_thermostats(building: IDF, thermostats: Sequence[Any],
     for fault in faults_of(building, names):
         warnings.warn(f"The FaultModel:ThermostatOffset object '{fault.Name}' is of the thermostat "
                       f"'{fault.Thermostat_Name}', which {replaced_by} with a thermal comfort one: "
-                      f"EnergyPlus no longer applies it.", UserWarning, stacklevel=4)
+                      f"EnergyPlus no longer applies it.", UserWarning, stacklevel=find_stack_level())
 
 
 def _warn_setpoints_kept(building: IDF, pmv_index: PmvIndex, suffixes: Sequence[str]) -> None:
@@ -828,7 +830,7 @@ def _warn_setpoints_kept(building: IDF, pmv_index: PmvIndex, suffixes: Sequence[
                       f'and its cooling season are not applied to them (the model keeps those that it has). To change '
                       f'them, apply the setpoints to the model without them, or use the modifiers of '
                       f'accim.parametric_and_optimisation.funcs_for_besos.param_apmv, which change the setpoints and '
-                      f'the coefficients of a model that has them.', UserWarning, stacklevel=4)
+                      f'the coefficients of a model that has them.', UserWarning, stacklevel=find_stack_level())
 
 
 def _warn_zones_without_hvac(building: IDF, unique_zones: Sequence[str]) -> None:
@@ -846,7 +848,7 @@ def _warn_zones_without_hvac(building: IDF, unique_zones: Sequence[str]) -> None
         warnings.warn(f'The zones {without} have no HVAC systems (ZoneHVAC:EquipmentConnections objects), and '
                       f'EnergyPlus stops with the thermal comfort thermostat of a zone without them: add them to the '
                       f'model before these setpoints (accim.sim.apmv.add_vrf_system() adds a VRF system to each '
-                      f'occupied zone).', UserWarning, stacklevel=4)
+                      f'occupied zone).', UserWarning, stacklevel=find_stack_level())
 
 
 def _warn_staged_thermostats(building: IDF, unique_zones: Sequence[str]) -> None:
@@ -860,7 +862,7 @@ def _warn_staged_thermostats(building: IDF, unique_zones: Sequence[str]) -> None
         warnings.warn(f'The staged thermostats {staged} (ZoneControl:Thermostat:StagedDualSetpoint) control occupied '
                       f'zones with their own setpoint temperatures, which EnergyPlus takes instead of those of these '
                       f'setpoints: remove them from the model for its zones to follow the PMV.', UserWarning,
-                      stacklevel=4)
+                      stacklevel=find_stack_level())
 
 
 def _check_ems_names(target_data: Sequence[Mapping[str, Any]]) -> None:
@@ -964,7 +966,8 @@ def apply_pmv_index_setpoints(
     :param heating_setpoint_tolerance_heating_season: The tolerance added to the heating setpoint in the heating
         season. Number or dict.
     :param cooling_season_start: The first day of the cooling season: the day of the year or 'dd/mm'.
-    :param cooling_season_end: The day after the last day of the cooling season: the day of the year or 'dd/mm'.
+    :param cooling_season_end: The day after the last day of the cooling season: the day of the year or 'dd/mm'. With
+        the same day in both, there is no cooling season.
     :param default_pmv_cooling_setpoint: The cooling setpoint of the zones missing in the dict of
         ``pmv_cooling_setpoint`` (and the other ``default_*`` arguments, for the other arguments).
     :param verbose: If True, prints the objects that are added. The warnings are always issued.
@@ -1055,12 +1058,32 @@ def apply_pmv_index_setpoints(
         opening_factor_min_temp_diff=opening_factor_min_temp_diff, min_opening_factor=min_opening_factor),
         df_keys, building)
 
+    # The arguments of each zone, before anything of the model changes too: a table with a row for each zone and a
+    # column for each argument
+    arguments = [(p.argument, values[p.argument], values[f'default_{p.argument}']) for p in pmv_index.parameters]
+    arguments += [
+        ('pmv_cooling_setpoint', pmv_cooling_setpoint, default_pmv_cooling_setpoint),
+        ('pmv_heating_setpoint', pmv_heating_setpoint, default_pmv_heating_setpoint),
+        ('cooling_setpoint_tolerance_cooling_season', cooling_setpoint_tolerance_cooling_season,
+         default_cooling_setpoint_tolerance_cooling_season),
+        ('cooling_setpoint_tolerance_heating_season', cooling_setpoint_tolerance_heating_season,
+         default_cooling_setpoint_tolerance_heating_season),
+        ('heating_setpoint_tolerance_cooling_season', heating_setpoint_tolerance_cooling_season,
+         default_heating_setpoint_tolerance_cooling_season),
+        ('heating_setpoint_tolerance_heating_season', heating_setpoint_tolerance_heating_season,
+         default_heating_setpoint_tolerance_heating_season),
+    ]
+    df_arguments = arguments_table(df_keys, ems_suffixes, arguments)
+    _warn_setpoints_across_neutral(df_arguments)
+    if pmv_index.key == 'apmv':
+        _warn_setpoints_beyond_the_apmv(df_arguments, options)
+
     # --- 2. PREPARE DATA ---
     # The dates 'dd/mm' as days of the year (e.g., "01/05" is 121)
-    if isinstance(cooling_season_start, str):
-        cooling_season_start = transform_ddmm_to_int(cooling_season_start)
-    if isinstance(cooling_season_end, str):
-        cooling_season_end = transform_ddmm_to_int(cooling_season_end)
+    from accim.sim.arguments import to_day_of_year
+
+    cooling_season_start = to_day_of_year(cooling_season_start, 'cooling_season_start')
+    cooling_season_end = to_day_of_year(cooling_season_end, 'cooling_season_end')
 
     # --- 3. ENSURE INFRASTRUCTURE ---
     # What names the thermostats that the thermal comfort ones replace, before anything changes
@@ -1085,25 +1108,7 @@ def apply_pmv_index_setpoints(
     # The setpoint schedules that the EMS actuates, and the thermal comfort thermostats (Fanger, dual setpoint)
     _ensure_infrastructure(building, unique_zones, verbose)
 
-    # --- 4. ARGUMENTS OF EACH ZONE ---
-    # A table with a row for each zone and a column for each argument
-    arguments = [(p.argument, values[p.argument], values[f'default_{p.argument}']) for p in pmv_index.parameters]
-    arguments += [
-        ('pmv_cooling_setpoint', pmv_cooling_setpoint, default_pmv_cooling_setpoint),
-        ('pmv_heating_setpoint', pmv_heating_setpoint, default_pmv_heating_setpoint),
-        ('cooling_setpoint_tolerance_cooling_season', cooling_setpoint_tolerance_cooling_season,
-         default_cooling_setpoint_tolerance_cooling_season),
-        ('cooling_setpoint_tolerance_heating_season', cooling_setpoint_tolerance_heating_season,
-         default_cooling_setpoint_tolerance_heating_season),
-        ('heating_setpoint_tolerance_cooling_season', heating_setpoint_tolerance_cooling_season,
-         default_heating_setpoint_tolerance_cooling_season),
-        ('heating_setpoint_tolerance_heating_season', heating_setpoint_tolerance_heating_season,
-         default_heating_setpoint_tolerance_heating_season),
-    ]
-    df_arguments = arguments_table(df_keys, ems_suffixes, arguments)
-    _warn_setpoints_across_neutral(df_arguments)
-
-    # --- 5. EMS OBJECTS ---
+    # --- 4. EMS OBJECTS ---
     # A. Sensors: the PMV ('Zone Thermal Comfort Fanger Model PMV') and the occupants ('People Occupant Count').
     _add_sensors(building, target_data, verbose)
     # ... and the design days, on which the zones have their setpoints whether they are occupied or not
@@ -1160,7 +1165,37 @@ def _warn_setpoints_across_neutral(df_arguments: pd.DataFrame) -> None:
         if zones:
             warnings.warn(f'The {side} setpoint (pmv_{side}_setpoint) of the zones {zones} is {position} 0 with its '
                           f'tolerance in some season: the thermostat gets 0 (neutral) then, not that setpoint, while '
-                          f'the hour counters use the setpoint given.', UserWarning, stacklevel=3)
+                          f'the hour counters use the setpoint given.', UserWarning, stacklevel=find_stack_level())
+
+
+def _warn_setpoints_beyond_the_apmv(df_arguments: pd.DataFrame, options: Mapping[str, Any]) -> None:
+    """Warn of the zones with a setpoint of the aPMV that no PMV has. With a coefficient λ above 0, the aPMV, PMV/(1 +
+    λ·PMV), stays below 1/λ however warm the zone is (and above 1/λ with one below 0, however cold it is). From there
+    on, the PMV setpoint that the thermostat gets, setpoint/(1 - λ·setpoint), is on the other side of the scale. A zone
+    that was to have no control, with setpoints of 100 and -100 and the λ of 0.4 of the zones missing in a dictionary,
+    got -2.56 for cooling: EnergyPlus 25.1 had it at 19 °C in June, in Seville (measured on 2027-01-01)."""
+    by_sign = _by_pmv_sign(options)
+    for side, sign in (('heating', -1), ('cooling', 1)):
+        found: Dict[Any, Tuple[float, float]] = {}
+        for season in ('cooling', 'heating'):
+            coefficients = df_arguments[f'adaptive_coefficient_{side if by_sign else season}']
+            tolerances = df_arguments[f'{side}_setpoint_tolerance_{season}_season']
+            setpoints = df_arguments[f'pmv_{side}_setpoint'] + tolerances
+            for zone, setpoint, coefficient in zip(df_arguments.index, setpoints, coefficients):
+                # A setpoint of the other side of the scale is not converted (_warn_setpoints_across_neutral)
+                if sign * setpoint > 0 and coefficient * setpoint >= 1:
+                    found.setdefault(zone, (setpoint, coefficient))
+        if found:
+            zone, (setpoint, coefficient) = next(iter(found.items()))
+            rest = 1 - coefficient * setpoint
+            pmv = f'{setpoint / rest:.2f}' if rest else 'a division by zero, with which EnergyPlus stops,'
+            warnings.warn(f'The {side} setpoint (pmv_{side}_setpoint) of the zones {list(found)} is an aPMV that no '
+                          f'PMV has with their adaptive coefficients (lambda): the aPMV stays '
+                          f'{"below" if sign > 0 else "above"} 1/lambda, {1 / coefficient:.3g} in {zone!r}. The PMV '
+                          f'setpoint that their thermostats get, setpoint/(1 - lambda*setpoint), is on the other side '
+                          f'of the scale ({pmv} in {zone!r}). For a zone without heating nor cooling, give setpoints '
+                          f'of -100 and 100 with adaptive coefficients of 0.',
+                          UserWarning, stacklevel=find_stack_level())
 
 
 def arguments_table(target_keys: Sequence[str], ems_suffixes: Sequence[str],
@@ -1176,7 +1211,11 @@ def arguments_table(target_keys: Sequence[str], ems_suffixes: Sequence[str],
         {zone key: number} whose missing zones take the default. The keys that are not zones of the model are
         ignored, with a warning.
     :return: The table, as a pandas DataFrame.
+    :raises ValueError: If a value is not a number (a text with a number, '0.5', is one, as in the arguments of
+        :class:`accim.sim.accis.AddAccis`).
     """
+    from accim.sim.arguments import as_numbers
+
     space_ppl_names = list(target_keys)
 
     def process_arg(arg_val, arg_name, default_val):
@@ -1186,12 +1225,14 @@ def arguments_table(target_keys: Sequence[str], ems_suffixes: Sequence[str],
             dropped = [k for k in arg_val if k not in space_ppl_names]
             if dropped:
                 warnings.warn(f"The following keys in '{arg_name}' were not found in the model and will be "
-                              f"ignored: {dropped}")
+                              f"ignored: {dropped} (the names of its zones are {space_ppl_names})",
+                              stacklevel=find_stack_level())
             for k in space_ppl_names:
-                data[k] = arg_val.get(k, default_val)
+                [data[k]] = (as_numbers({arg_name: arg_val[k]}, k) if k in arg_val
+                             else as_numbers({f'default_{arg_name}': default_val})).values()
         else:
-            for k in space_ppl_names:
-                data[k] = arg_val
+            [number] = as_numbers({arg_name: arg_val}).values()
+            data = dict.fromkeys(space_ppl_names, number)
         return pd.Series(data, name=arg_name)
 
     df_arguments = pd.concat([process_arg(value, name, default) for name, value, default in arguments], axis=1)
@@ -1208,6 +1249,7 @@ def _ensure_infrastructure(building: IDF, unique_zones: List[str], verbose: bool
     """
     Ensures that the necessary standard EnergyPlus objects exist for the target zones.
     Specifically, it creates or verifies:
+
     1. Schedule:Compact objects for Heating and Cooling setpoints.
     2. ZoneControl:Thermostat objects configured for 'ThermalComfort' control.
 
@@ -1224,20 +1266,14 @@ def _ensure_infrastructure(building: IDF, unique_zones: List[str], verbose: bool
     for i in PMV_SETPOINT_SCHEDULES:
         for zone in unique_zones:
             sch_name = f'{i}_{zone}'
-            if building.getobject('Schedule:Compact', sch_name) is None:
-                building.newidfobject(
-                    'Schedule:Compact',
-                    Name=sch_name,
-                    Schedule_Type_Limits_Name="Any Number",
-                    Field_1='Through: 12/31',
-                    Field_2='For: AllDays',
-                    Field_3='Until: 24:00,1'  # Default value (will be overwritten by EMS)
-                )
+            # Default value (will be overwritten by EMS)
+            if give_schedule(building, sch_name, 'Through: 12/31', 'For: AllDays', 'Until: 24:00,1', any_values=True):
                 if verbose:
                     print(f"Added Schedule: {sch_name}")
             else:
                 # Warning is issued regardless of verbose
-                warnings.warn(f"Schedule '{sch_name}' already exists. Skipping creation.")
+                warnings.warn(f"Schedule '{sch_name}' already exists. Skipping creation.",
+                              stacklevel=find_stack_level())
 
     # 2. Ensure Thermostats
     # We need to ensure every target zone has a thermostat capable of Fanger PMV control.
@@ -1279,8 +1315,15 @@ def _ensure_infrastructure(building: IDF, unique_zones: List[str], verbose: bool
         # to use our new EMS-controlled schedules.
         elif z_upper in existing_tc_thermostats:
             tc_t = existing_tc_thermostats[z_upper]
-            # Warning is issued regardless of verbose
-            warnings.warn(f"Thermal Comfort Thermostat already exists for zone '{zone}'. Updating configuration.")
+            # That of add_vrf_system(), or of a previous call, is there for these setpoints. Until 2027-01-01 each one
+            # gave a warning, in the sequence that the guide gives
+            replaced = _setpoints_of_the_model(building, tc_t, zone)
+            if replaced:
+                # Warning is issued regardless of verbose
+                warnings.warn(f"The zone '{zone}' has a thermal comfort thermostat already, whose setpoints {replaced} "
+                              f"are replaced with these.", stacklevel=find_stack_level())
+            elif verbose:
+                print(f"The thermal comfort thermostat of the zone {zone} gets these setpoints")
 
             # Ensure the control type schedule exists and is linked correctly.
             sch_name = _ensure_tc_control_schedule(building, zone, verbose)
@@ -1312,6 +1355,24 @@ def _ensure_infrastructure(building: IDF, unique_zones: List[str], verbose: bool
     for zone in give_idle_thermostats(building):
         if verbose:
             print(f"Added a thermostat that controls nothing to the zone {zone}")
+
+
+def _setpoints_of_the_model(building: IDF, thermostat: Any, zone: str) -> List[str]:
+    """The setpoints of a thermal comfort thermostat that are of the model, not of accim: the names of the schedules (or
+    of the control, if it is not a Fanger dual setpoint)."""
+    from accim.sim.hvac.vrf import _FANGER_SETPOINTS
+
+    name = str(getattr(thermostat, 'Thermal_Comfort_Control_1_Name', '') or '').strip()
+    fanger = None
+    if str(thermostat.Thermal_Comfort_Control_1_Object_Type).strip().upper() == FANGER_DUAL_SETPOINT.upper():
+        fanger = building.getobject(FANGER_DUAL_SETPOINT, name)
+    if fanger is None:
+        return [name] if name else []
+    of_accim = {schedule.upper() for schedule in (*_FANGER_SETPOINTS,
+                                                  *(f'{prefix}_{zone}' for prefix in PMV_SETPOINT_SCHEDULES))}
+    schedules = [str(schedule).strip() for schedule in (fanger.Fanger_Thermal_Comfort_Heating_Schedule_Name,
+                                                        fanger.Fanger_Thermal_Comfort_Cooling_Schedule_Name)]
+    return [schedule for schedule in schedules if schedule and schedule.upper() not in of_accim]
 
 
 def _own_fanger_setpoint(building: IDF, thermostat: Any, zone: str) -> str:
@@ -1378,17 +1439,9 @@ def _create_tc_thermostat(building: IDF, zone: str, verbose: bool):
 def _ensure_tc_control_schedule(building: IDF, zone: str, verbose: bool) -> str:
     """Ensure thermal comfort control schedule exists for a zone and return its name."""
     sch_name = f'Thermal Comfort Control Type Schedule Name {zone}'
-    if building.getobject('Schedule:Compact', sch_name) is None:
-        building.newidfobject(
-            'Schedule:Compact',
-            Name=sch_name,
-            Schedule_Type_Limits_Name="Any Number",
-            Field_1='Through: 12/31',
-            Field_2='For: AllDays',
-            Field_3='Until: 24:00,4'  # 4 maps to 'Thermal Comfort' control type in E+
-        )
-        if verbose:
-            print(f"Added Control Type Schedule: {sch_name}")
+    # 4 maps to 'Thermal Comfort' control type in E+
+    if give_schedule(building, sch_name, 'Through: 12/31', 'For: AllDays', 'Until: 24:00,4') and verbose:
+        print(f"Added Control Type Schedule: {sch_name}")
     return sch_name
 
 
@@ -1428,6 +1481,7 @@ def _add_sensors(building: IDF, target_data: List[Dict], verbose: bool):
 
     We need two sensors per target (that of the design days is one for the model, see
     :func:`accim.sim.ems.design_days._design_day_sensor`):
+
     1. PMV: To read the current 'Zone Thermal Comfort Fanger Model PMV'.
     2. Occupant Count: To determine if the space is occupied ('People Occupant Count').
 
@@ -1451,7 +1505,7 @@ def _add_sensors(building: IDF, target_data: List[Dict], verbose: bool):
             if verbose:
                 print(f"Added Sensor: {name}")
         else:
-            warnings.warn(f"Sensor '{name}' already exists. Skipping.")
+            warnings.warn(f"Sensor '{name}' already exists. Skipping.", stacklevel=find_stack_level())
 
     for target in target_data:
         suffix = target['ems_suffix']
@@ -1475,7 +1529,8 @@ def _add_actuators(building: IDF, target_data: List[Dict], verbose: bool):
 
     The Actuator is the bridge between the EMS logic (which might run per Space/People)
     and the physical HVAC control (which runs per Zone Schedule). It allows the EMS
-    to overwrite the value of the Schedule:Compact objects created in the infrastructure step.
+    to overwrite the value of the schedules created in the infrastructure step (Schedule:Compact objects), or of those
+    that the model already had with those names, with the type that they have.
 
     :param building: The BESOS/eppy IDF object.
     :param target_data: List of target dictionaries resolved earlier.
@@ -1498,15 +1553,16 @@ def _add_actuators(building: IDF, target_data: List[Dict], verbose: bool):
                 building.newidfobject(
                     'EnergyManagementSystem:Actuator',
                     Name=act_name,
-                    # We actuate the 'Schedule Value' of the 'Schedule:Compact' object
+                    # We actuate the 'Schedule Value' of the schedule, with its type
                     Actuated_Component_Unique_Name=sch_name,
-                    Actuated_Component_Type='Schedule:Compact',
+                    Actuated_Component_Type=find_schedule(building, sch_name)[0] or 'Schedule:Compact',
                     Actuated_Component_Control_Type='Schedule Value',
                 )
                 if verbose:
                     print(f"Added Actuator: {act_name}")
             else:
-                warnings.warn(f"Actuator '{act_name}' already exists. Skipping creation.")
+                warnings.warn(f"Actuator '{act_name}' already exists. Skipping creation.",
+                              stacklevel=find_stack_level())
 
 
 def _add_global_variables(building: IDF, pmv_index: PmvIndex, suffixes: List[str], verbose: bool,
@@ -1551,7 +1607,7 @@ def _add_global_variables(building: IDF, pmv_index: PmvIndex, suffixes: List[str
             if verbose:
                 print(f"Added Global Variable: {gv}")
         else:
-            warnings.warn(f"Global Variable '{gv}' already exists. Skipping.")
+            warnings.warn(f"Global Variable '{gv}' already exists. Skipping.", stacklevel=find_stack_level())
 
     # 2. Per-Target Variables (Specific to each Zone/Space), and the PMV of the zones with several instances
     per_target = [f'{prefix}_{suffix}' for prefix in prefixes for suffix in suffixes]
@@ -1566,7 +1622,7 @@ def _add_global_variables(building: IDF, pmv_index: PmvIndex, suffixes: List[str
             if verbose:
                 print(f"Added Global Variable: {gv}")
         else:
-            warnings.warn(f"Global Variable '{gv}' already exists. Skipping.")
+            warnings.warn(f"Global Variable '{gv}' already exists. Skipping.", stacklevel=find_stack_level())
 
 
 def _add_programs(building: IDF, pmv_index: PmvIndex, options: Mapping[str, Any], suffixes: List[str],
@@ -1598,7 +1654,7 @@ def _add_programs(building: IDF, pmv_index: PmvIndex, options: Mapping[str, Any]
 
     def add(program_name: str, lines: Sequence[str]) -> None:
         if building.getobject('EnergyManagementSystem:Program', program_name) is not None:
-            warnings.warn(f"Program '{program_name}' already exists. Skipping.")
+            warnings.warn(f"Program '{program_name}' already exists. Skipping.", stacklevel=find_stack_level())
             return
         add_program(building, program_name, lines)
         if verbose:
@@ -1608,7 +1664,9 @@ def _add_programs(building: IDF, pmv_index: PmvIndex, options: Mapping[str, Any]
     add('set_cooling_season_input_data', [f'set CoolSeasonStart = {cool_start}', f'set CoolSeasonEnd = {cool_end}'])
 
     # --- PROGRAM 2: Determine Current Season (also when it goes on into the next year, e.g., Dec to Feb) ---
-    add('set_cooling_season', COOLING_SEASON_LINES)
+    # With the same first and last day there is no cooling season, as in the ACCIS, but those lines set nothing then:
+    # EnergyPlus stopped until 2026-12-31 ("Variable = 'COOLINGSEASON' used in expression has not been initialized!")
+    add('set_cooling_season', [*(['set CoolingSeason = 0'] if cool_start == cool_end else []), *COOLING_SEASON_LINES])
 
     # --- PER-TARGET PROGRAMS ---
     for suffix in suffixes:
@@ -1778,7 +1836,8 @@ def _add_program_calling_managers(building: IDF, verbose: bool, index_programs: 
             if verbose:
                 print(f"Added ProgramCallingManager for: {prog}")
         else:
-            warnings.warn(f"ProgramCallingManager for '{prog}' already exists. Skipping.")
+            warnings.warn(f"ProgramCallingManager for '{prog}' already exists. Skipping.",
+                          stacklevel=find_stack_level())
 
 
 def _add_outputs(building: IDF, pmv_index: PmvIndex, output_frequencies: Sequence[str],
@@ -1807,7 +1866,8 @@ def _add_outputs(building: IDF, pmv_index: PmvIndex, output_frequencies: Sequenc
                 if verbose:
                     print(f"Added EMS Output Variable: {out_name}")
             else:
-                warnings.warn(_skipped_output_message(building, out_name, f'{val[0]}_{suffix}'))
+                warnings.warn(_skipped_output_message(building, out_name, f'{val[0]}_{suffix}'),
+                              stacklevel=find_stack_level())
 
     def _norm(value: Any) -> str:
         return '' if value is None else str(value).strip().upper()
@@ -1835,7 +1895,8 @@ def _add_outputs(building: IDF, pmv_index: PmvIndex, output_frequencies: Sequenc
                 if verbose:
                     print(f"Added Output:Variable for {outvar} ({freq})")
             elif key in existing_output_keys:
-                warnings.warn(f"Output:Variable already exists for '{outvar}' ({freq_cap}). Skipping.")
+                warnings.warn(f"Output:Variable already exists for '{outvar}' ({freq_cap}). Skipping.",
+                              stacklevel=find_stack_level())
 
         # Add Schedule Values (using RAW zone names)
         for i in PMV_SETPOINT_SCHEDULES:
@@ -1849,7 +1910,8 @@ def _add_outputs(building: IDF, pmv_index: PmvIndex, output_frequencies: Sequenc
                     if verbose:
                         print(f"Added Output:Variable for Schedule {sch_name} ({freq})")
                 else:
-                    warnings.warn(f"Output:Variable already exists for Schedule '{sch_name}' ({freq_cap}). Skipping.")
+                    warnings.warn(f"Output:Variable already exists for Schedule '{sch_name}' ({freq_cap}). Skipping.",
+                                  stacklevel=find_stack_level())
 
         # Add additional comfort outputs if requested
         if other_pmv_related_outputs:
@@ -1864,7 +1926,8 @@ def _add_outputs(building: IDF, pmv_index: PmvIndex, output_frequencies: Sequenc
                     if verbose:
                         print(f"Added Output:Variable for {item} ({freq})")
                 else:
-                    warnings.warn(f"Output:Variable already exists for '{item}' ({freq_cap}). Skipping.")
+                    warnings.warn(f"Output:Variable already exists for '{item}' ({freq_cap}). Skipping.",
+                                  stacklevel=find_stack_level())
 
     # 3. Add Output:Meter objects
     meter_objects = [
@@ -1896,16 +1959,22 @@ def _add_outputs(building: IDF, pmv_index: PmvIndex, output_frequencies: Sequenc
                 if verbose:
                     print(f"Added Output:Meter for {meter} ({freq})")
             else:
-                warnings.warn(f"Output:Meter '{meter}' ({freq}) already exists. Skipping.")
+                warnings.warn(f"Output:Meter '{meter}' ({freq}) already exists. Skipping.",
+                              stacklevel=find_stack_level())
 
-    # 4. Ensure OutputControl:Files is present
-    if not building.idfobjects['OutputControl:Files']:
+    # 4. Ensure OutputControl:Files is present (EnergyPlus 9.1 to 9.3 have no such object, and always write the ESO and
+    # MTR files)
+    controls = building.idfobjects.get('OUTPUTCONTROL:FILES')
+    if controls is None:
+        if verbose:
+            print("OutputControl:Files object not added: this version of EnergyPlus does not have it")
+    elif not controls:
         building.newidfobject('OutputControl:Files', Output_CSV='Yes', Output_MTR='Yes', Output_ESO='Yes')
         if verbose:
             print("Added OutputControl:Files object")
     else:
         # Update existing object
-        obj = building.idfobjects['OutputControl:Files'][0]
+        obj = controls[0]
         obj.Output_CSV = 'Yes'
         obj.Output_MTR = 'Yes'
         obj.Output_ESO = 'Yes'

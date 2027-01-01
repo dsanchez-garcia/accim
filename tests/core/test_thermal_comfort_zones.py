@@ -10,6 +10,9 @@ zones keep thermal comfort thermostats of their own, and by getting the thermost
 the PMV, the VRF systems with ``setpoint_type='pmv'``); and check 2 of ``verify_accim_simulation`` passed the setpoints
 of such a zone, by the values of the schedules.
 
+The other arguments of the setpoints are not refused there, since the outputs of the ACCIS read them: a warning says
+that the heating and the cooling of those zones do not follow them (2027-01-01).
+
 The first tests need no model of eppy (stand-in models with the objects that the module reads), so they also run in
 the workflow of GitHub, without EnergyPlus."""
 import collections
@@ -253,6 +256,52 @@ def test_the_parameters_of_a_study_are_looked_at_when_they_are_set():
     assert tcz.model_label(named) == 'office.idf' and tcz.model_label(free) == '' and tcz.model_label(None) == ''
 
 
+def test_which_arguments_change_the_setpoints():
+    # Those of the windows, and the two options that are refused, do not
+    windows = dict(ventilation_control=4, opening_factor_max_temp_diff=6, opening_factor_min_temp_diff=1,
+                   min_opening_factor=0.25, ventilation_setpoint_offset=-1, min_outdoor_temp_offset=7,
+                   max_wind_speed=6, hvac_off_with_windows_open=False, mixed_mode_control='default')
+    assert not tcz.gives_setpoints({}) and not tcz.gives_setpoints(windows)
+    assert not tcz.gives_setpoints({'comfort_standard': None, 'drift_mode': None})
+    for name, value in (('comfort_standard', 1), ('category', [1, 2]), ('drift_mode', 'rate'),
+                        ('heating_setpoint_minimum', 0), ('custom_slope', 0.3), ('setpoint_tolerance', 0.1)):
+        assert tcz.gives_setpoints({**windows, name: value}), name
+    # The HVAC mode: full air-conditioning and mixed mode say what the windows do; natural ventilation takes the
+    # heating and the cooling away with the setpoints, which these zones do not follow
+    assert not tcz.gives_setpoints({'hvac_mode': 0}) and not tcz.gives_setpoints({'hvac_mode': [0.0, 2.0]})
+    assert tcz.gives_setpoints({'hvac_mode': 1}) and tcz.gives_setpoints({'hvac_mode': [0.0, 1.0]})
+    assert tcz.gives_setpoints({'hvac_mode': (1.0, 2.0)})
+
+
+def test_the_setpoints_that_a_zone_does_not_follow_are_said_once():
+    inputs = tuple((zone, ['set ComfStand = 1']) for zone, _ in SENSORS)
+    model = _stand_in(THERMOSTATS, ZONE_LISTS, inputs=inputs, sensors=SENSORS)
+    free = _stand_in(inputs=inputs, sensors=SENSORS)
+    with pytest.warns(UserWarning) as caught:
+        tcz.warn_unused_setpoints(model, ['Zone_A', 'Zone_C', 'Zone_B'])
+    [message] = [str(warning.message) for warning in caught]
+    assert message.startswith("The zones ['Zone_A', 'Zone_B'] have thermal comfort (Fanger) thermostats (['Comfort A', "
+                              "'Comfort of the offices']), which control them with setpoints of the PMV and do not "
+                              "follow the setpoint temperatures of the ACCIS. What this call gives to those setpoints "
+                              "is in the outputs of the ACCIS")
+    assert 'changes neither the heating nor the cooling of these zones' in message
+    assert message.endswith("with setpoint_type='temperature'.")
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        tcz.warn_unused_setpoints(model, ['Zone_C'])
+        tcz.warn_unused_setpoints(model, [])
+        tcz.warn_unused_setpoints(free, ['Zone_A', 'Zone_B', 'Zone_C'])
+        # A study: nothing for what only concerns the windows (the models are not read), nor for the other models
+        tcz.warn_unused_parameters([object()], {'max_wind_speed': [5.0, 30.0], 'hvac_mode': [0.0, 2.0], CONTROL: [0]})
+        tcz.warn_unused_parameters([free, None, []], {'comfort_standard': [1.0, 2.0]})
+    # ... and one warning for each model of it that has them, with its name
+    named = _stand_in(THERMOSTATS, ZONE_LISTS, inputs=inputs, sensors=SENSORS, idfname='C:/models/office.idf')
+    with pytest.warns(UserWarning) as caught:
+        tcz.warn_unused_parameters([free, named, None], {'comfort_standard': [1.0, 2.0]})
+    [message] = [str(warning.message) for warning in caught]
+    assert message.startswith("The zones ['Zone_A', 'Zone_B'] of office.idf have") and 'What a study gives' in message
+
+
 def test_what_gives_the_thermostats_looks_at_the_options_without_a_model_of_eppy():
     # The gate of the ACCIS and of the VRF systems, and the utility that converts the thermostats, with a stand-in
     # model: these run without EnergyPlus too (the tests of the other ways need the IDD)
@@ -381,6 +430,33 @@ def test_modify_accis_refuses_the_options_in_the_zones_with_fanger_thermostats(t
         assert _options(building)['Block1_Zone1'] == {'HVACoffVent': 1}
         modify_accis(building, zone_arguments={'Block1:Zone1': {HVAC_OFF: False}})
     assert _options(building)['Block1_Zone1'] == {}
+
+
+def test_modify_accis_says_that_the_zones_with_fanger_thermostats_do_not_follow_the_setpoints(tmp_path):
+    # The limiter of the drift, a comfort standard or a limit of the setpoints were written in the model of
+    # setpoint_type='pmv' without a word, and its heating and cooling were those of before (2027-01-01)
+    from accim.sim.accis import modify_accis
+
+    def said(building, **arguments):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            modify_accis(building, **arguments)
+        return [str(warning.message) for warning in caught if 'do not follow the setpoint' in str(warning.message)]
+
+    building = _accis(tmp_path)
+    for arguments in (dict(comfort_standard=2, category=80, comfort_mode=3), dict(drift_mode='rate'),
+                      dict(heating_setpoint_minimum=20), dict(setpoint_tolerance=0.2), dict(hvac_mode=1)):
+        [message] = said(building, **arguments)
+        assert message.startswith("The zones ['Block1_Zone2', 'Block1_Zone1'] have thermal comfort (Fanger) "
+                                  "thermostats (['Block1:Zone2 Comfort Control', 'Block1:Zone1 Comfort Control'])")
+        assert 'What this call gives' in message
+    # Only the zones that get them
+    [message] = said(building, zone_arguments={'Block1:Zone1': {'category': 90}, 'Block1:Zone2': {'max_wind_speed': 5}})
+    assert message.startswith("The zones ['Block1_Zone1'] have")
+    # What concerns the windows acts there, and the models whose zones follow the setpoints say nothing
+    assert said(building, hvac_mode=2, ventilation_control=4, max_wind_speed=6, min_outdoor_temp_offset=7) == []
+    assert said(building) == []
+    assert said(_accis(tmp_path, setpoint_type='temperature'), comfort_standard=2, category=80, comfort_mode=3) == []
 
 
 @pytest.mark.parametrize('apply', ['apply_apmv_setpoints', 'apply_epmv_setpoints', 'apply_pmv_setpoints'])

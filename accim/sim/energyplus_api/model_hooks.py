@@ -17,9 +17,6 @@ its own process because:
 
 - a process loads the library of the API of one EnergyPlus version, and eppy the IDD of one version
   (:func:`accim.sim.energyplus_api.run_simulation`);
-- the first calls of the functions of pythermalcomfort that numba compiles must be made before that library is loaded
-  in the process (:meth:`accim.sim.comfort_hooks.SetSetpointHook.prepare`), and the process that asks for the
-  simulation can have loaded it;
 - an error of EnergyPlus inside the library can end the process, and that of the simulation is not that of the study;
 - the processes of a pool cannot start processes with ``multiprocessing`` on every platform, and the scripts of the
   users are not always guarded by ``if __name__ == '__main__'``: the new process is started with ``subprocess``, with
@@ -49,6 +46,10 @@ import warnings
 from pathlib import Path
 from typing import List, Optional, Sequence, Union
 
+from accim._interruption import run as run_program
+from accim._stack_level import find_stack_level
+from accim.energyplus import csv_output_names, remove_files_in_use, remove_results
+from accim.sim.energyplus_api import runner
 from accim.sim.energyplus_api.runner import SimulationResult
 
 __all__ = ['run_kept_hook_simulation']
@@ -83,17 +84,19 @@ def _result_payload(result: SimulationResult, caught: Sequence[warnings.WarningM
     return {'idf': result.idf, 'epw': result.epw, 'output_directory': result.output_directory,
             'output_prefix': result.output_prefix, 'exit_code': result.exit_code,
             'environments': result.environments, 'error': result.error, 'output_suffix': result.output_suffix,
+            'wrote_csv': result.wrote_csv, 'files_left_in': result.files_left_in,
             'warnings': [[item.category.__name__, str(item.message)] for item in caught]}
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """The simulation of the new process of :func:`run_kept_hook_simulation`: it takes its arguments as JSON
-    (``{'idf': ..., 'epw': ..., and those of run_simulation}``), and prints the result, with the warnings of the
-    simulation, as a line of JSON after :data:`_RESULT_MARK`. The errors of the simulation are in the result; the
-    exit code is 0 unless the arguments cannot be read.
+    (``{'idf': ..., 'epw': ..., 'run_folder': ..., and those of run_simulation}``), and prints the result, with the
+    warnings of the simulation, as a line of JSON after :data:`_RESULT_MARK`. The errors of the simulation are in the
+    result; the exit code is 0 unless the arguments cannot be read.
     """
     arguments = json.loads((sys.argv[1:] if argv is None else list(argv))[0])
     idf, epw = arguments.pop('idf'), arguments.pop('epw', None)
+    runner._GIVEN_RUN_FOLDER = arguments.pop('run_folder', None)
     try:
         # The warnings that Python would show (each one once for each place), for the process that waits
         with warnings.catch_warnings(record=True) as caught:
@@ -102,16 +105,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except Exception as error:  # noqa: BLE001 (the error is returned with the result)
         payload = {'idf': str(idf), 'epw': epw, 'exit_code': -1, 'error': f'{type(error).__name__}: {error}',
                    'traceback': traceback.format_exc(), 'warnings': []}
+    finally:
+        runner._GIVEN_RUN_FOLDER = None
     print(f'\n{_RESULT_MARK}{json.dumps(payload)}', flush=True)
     return 0
 
 
 def _warning_category(name: str):
     """The category of a warning of the new process, by its name (UserWarning for those that are not known here)."""
+    from accim.run._simulations import MissingCsvWarning
     from accim.sim.ems.hook_setpoints import MissingHookWarning
 
     categories = {category.__name__: category for category in (
-        UserWarning, RuntimeWarning, DeprecationWarning, FutureWarning, MissingHookWarning)}
+        UserWarning, RuntimeWarning, DeprecationWarning, FutureWarning, MissingCsvWarning, MissingHookWarning)}
     return categories.get(name, UserWarning)
 
 
@@ -176,14 +182,23 @@ def run_kept_hook_simulation(idf: PathLike, epw: Optional[PathLike] = None, new_
         from accim.energyplus import ENERGYPLUS_DIR_VARIABLE
 
         environment[ENERGYPLUS_DIR_VARIABLE] = os.fspath(energyplus_dir)
-    command = [sys.executable, '-c', _BOOTSTRAP, json.dumps(_module_paths()), json.dumps(arguments)]
     output_directory = str(arguments.get('output_directory') or idf.parent)
     output_prefix = str(arguments.get('output_prefix') or idf.stem)
+    output_suffix = str(arguments.get('output_suffix') or 'C')
     payload = None
     try:
-        completed = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   text=True, encoding='utf-8', errors='replace', timeout=timeout, env=environment,
-                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        # This process makes and removes the folder where the simulation runs: a process that is ended would leave it
+        Path(output_directory).mkdir(parents=True, exist_ok=True)
+        arguments['run_folder'] = runner._new_run_folder(Path(output_directory))
+    except OSError:
+        # The process of the simulation gives the error with its result
+        pass
+    command = [sys.executable, '-c', _BOOTSTRAP, json.dumps(_module_paths()), json.dumps(arguments)]
+    try:
+        # (an interruption ends it: since 2027-01-01, also in the notebooks on Windows with every version of Python)
+        completed = run_program(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, encoding='utf-8', errors='replace', timeout=timeout, env=environment,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except subprocess.TimeoutExpired:
         error = f'The process of the simulation did not end in {timeout} s, and was ended.'
     else:
@@ -198,17 +213,24 @@ def run_kept_hook_simulation(idf: PathLike, epw: Optional[PathLike] = None, new_
         tail = completed.stderr.strip()[-_ERROR_TAIL:]
         error = (f'The process of the simulation ended with exit code {completed.returncode} and without a result'
                  + (f': {tail}' if tail else '.'))
+    finally:
+        if 'run_folder' in arguments and not (payload or {}).get('files_left_in'):
+            remove_files_in_use([arguments['run_folder']])
+    if 'output_prefix' not in (payload or {}):
+        # As those of run_simulation that fail: the CSV files of a simulation of before are not the results of this one
+        remove_results(os.path.join(output_directory, name) for name in csv_output_names(output_prefix, output_suffix))
     if payload is None:
         result = SimulationResult(str(idf), arguments['epw'], output_directory, output_prefix, -1, error=error,
-                                  output_suffix=str(arguments.get('output_suffix') or 'C'))
+                                  output_suffix=output_suffix)
     else:
         for category, message in payload.get('warnings', ()):
-            warnings.warn(message, _warning_category(category), stacklevel=2)
+            warnings.warn(message, _warning_category(category), stacklevel=find_stack_level())
         result = SimulationResult(payload.get('idf', str(idf)), payload.get('epw'),
                                   payload.get('output_directory', output_directory),
                                   payload.get('output_prefix', output_prefix), payload.get('exit_code', -1),
                                   payload.get('environments', 0), payload.get('error'),
-                                  payload.get('output_suffix', str(arguments.get('output_suffix') or 'C')))
+                                  payload.get('output_suffix', output_suffix),
+                                  payload.get('wrote_csv'), payload.get('files_left_in'))
     if raise_errors and not result.success:
         raise RuntimeError(f'The simulation of {idf.name} with the hook of the model failed: {result.error}')
     return result

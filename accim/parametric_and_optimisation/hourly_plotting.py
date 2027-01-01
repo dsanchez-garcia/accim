@@ -89,6 +89,7 @@ import re
 import warnings
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
 
+import matplotlib
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -97,8 +98,11 @@ from matplotlib.colors import Normalize, to_hex
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
+from accim._stack_level import find_stack_level
 from accim.data.postprocessing import figure_texts
 from accim.data.postprocessing.simulation_csv import read_energyplus_csv
+from accim.parametric_and_optimisation.hourly import _unit_match
+from accim.parametric_and_optimisation.utils import names_of_the_values
 
 
 # ----------------------------------------------------------------------------- constants
@@ -110,6 +114,19 @@ MONTH_INITIALS = ('J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D')
 
 #: Colour-blind-safe qualitative palette (Okabe and Ito), used when no palette is given.
 OKABE_ITO = ('#0072B2', '#E69F00', '#009E73', '#D55E00', '#56B4E9', '#CC79A7', '#F0E442', '#000000')
+
+#: Colours of the groups of the figures of the other results (scatter, lines, boxes...), when no other is chosen. The
+#: first six are those of OKABE_ITO: its yellow is hardly seen on white (1.3 to 1), and its black is that of the texts
+#: and the edges. Each of the other six is the farthest one from those before it, in OKLab and with a lightness from
+#: 0.42 to 0.80, for a normal vision and for protanopia, deuteranopia and tritanopia (the matrices of Machado et al.,
+#: 2009). Two of the twelve are never closer than 0.076 with any of these visions (those of matplotlib: 0.007).
+GROUP_COLOURS = (*OKABE_ITO[:6], '#871E4B', '#3C0FD2', '#A54BFF', '#695A00', '#C30F96', '#96B487')
+#: The second cue of those groups, since the colour alone is not enough for every reader or on paper: the markers of the
+#: points, the dashes of the lines (in widths of the line) and the hatches of the areas. Their numbers have no common
+#: divisor with that of the colours: with more groups than cues, those that share one have different colours.
+GROUP_MARKERS = 'os^DvPX<>*hpd'
+GROUP_DASHES = ((), (4, 1.5), (1, 1), (4, 1.5, 1, 1.5), (8, 2), (4, 1.5, 1, 1.5, 1, 1.5), (2, 1))
+GROUP_HATCHES = ('', '//', '..', '\\\\', 'xx', '--', 'oo')
 
 #: Colours of the lines of ``plot_hourly_period``, those of the groups of ``plot_adaptive_comfort_chart`` and the greys
 #: of the weather files of ``plot_hourly_scatter_matrix``, when none are given.
@@ -359,25 +376,45 @@ def _energy_per_hour(unit: str) -> Tuple[float, str]:
             '': (1.0, 'kWh')}.get(unit, (1.0, unit))
 
 
-def _pretty_name(column: str) -> str:
-    """Readable name of an EnergyPlus output column ('ZONE:Zone Operative Temperature [C](Hourly)')."""
-    name = re.sub(r'\((Hourly|TimeStep|Daily|Monthly|RunPeriod|Annual)\)', '', str(column))
-    name = re.sub(r'\[[^\]]*\]', '', name).strip()
+def _key_and_name(column: str) -> Tuple[str, str]:
+    """Key and readable name of an EnergyPlus output column ('ZONE:Zone Operative Temperature [C](Hourly)', or 'Zone
+    Operative Temperature [C] | ZONE' in the tables made from an ESO file). The key is '' if the name has it (a meter)
+    or if there is none."""
+    name = str(column)
+    unit = _unit_match(name)
+    if unit is not None:
+        # (the frequency can have the name of a schedule after it)
+        rest = re.sub(r'^\((Hourly|TimeStep|Daily|Monthly|RunPeriod|Annual)(:.*)?\)$', '', name[unit.end():].strip())
+        name = name[:unit.start()].strip()
+        name = f'{rest[2:]}:{name}' if rest.startswith('| ') else f'{name} {rest}'.strip()
+    name = re.sub(r'\((Hourly|TimeStep|Daily|Monthly|RunPeriod|Annual)\)', '', name).strip()
     name = re.sub(r'_kWh/m2$', '', name).strip()
     if ':' in name:
         head, tail = name.rsplit(':', 1)
         tail = tail.strip()
-        if ' ' not in name:  # meter, e.g. Electricity:HVAC
-            return name
+        if ' ' not in re.sub(r'\s*\[[^\]]*\]', '', name):  # meter, e.g. Electricity:HVAC
+            return '', name
         if tail.lower() == 'schedule value':
-            return head.strip()
-        return tail
-    return name
+            return '', head.strip()
+        return head.strip(), tail
+    return '', name
+
+
+def _pretty_name(column: str) -> str:
+    """Readable name of an EnergyPlus output column, without its key."""
+    return _key_and_name(column)[1]
+
+
+def _pretty_names(columns: Sequence, separator: str = ': ') -> List[str]:
+    """The readable names of several columns, with the key of those that would have the same one (two zones)."""
+    of_columns = [_key_and_name(str(column)) for column in columns]
+    names = [name for (_, name) in of_columns]
+    return [f'{key}{separator}{name}' if key and names.count(name) > 1 else name for (key, name) in of_columns]
 
 
 def _column_unit(column: str) -> str:
-    m = re.search(r'\[([^\]]*)\]', str(column))
-    unit = m.group(1) if m else ''
+    found = _unit_match(column)
+    unit = found.group(1) if found else ''
     if str(column).endswith('_kWh/m2'):
         unit = 'kWh/m2'
     return {'C': '°C', 'kWh/m2': 'kWh/m²'}.get(unit, unit)
@@ -511,7 +548,7 @@ def _ordered(present: Sequence, order=None, labels=None, argument: str = '') -> 
         if unknown:
             warnings.warn(f'{argument} has names that the data do not have: {unknown}.'
                           + (f' The figure is drawn without {left_out}, which the order does not have.' if left_out
-                             else ''))
+                             else ''), stacklevel=find_stack_level())
     return out
 
 
@@ -565,6 +602,15 @@ def _distinct_colours(n: int, base: Sequence = OKABE_ITO) -> list:
             seen.add(to_hex(colour))
             colours.append(colour)
     return colours[:n]
+
+
+def _group_colours(n: int) -> list:
+    """Different colours for ``n`` groups: those of GROUP_COLOURS or, if the user has changed the colour cycle of
+    matplotlib, those of the cycle first. A single group has the first colour of the cycle, as a figure without groups.
+    """
+    cycle = plt.rcParams['axes.prop_cycle'].by_key().get('color', ())
+    unchanged = list(cycle) == matplotlib.rcParamsDefault['axes.prop_cycle'].by_key()['color']
+    return _distinct_colours(n, base=GROUP_COLOURS if n > 1 and unchanged else cycle)
 
 
 def _legend_entries(axes: Sequence, order: Optional[Sequence] = None) -> Tuple[list, list]:
@@ -770,7 +816,10 @@ def _match_rows(data: pd.DataFrame, rows: pd.DataFrame, match_on=None, parameter
     shared by both tables (``simulation_output_csv_path``, ``simulation_directory``,
     ``output_dir``), else the parameter columns (with ``epw`` and ``idf``), else every
     shared column except ``exclude``. Numbers are compared with tolerance and NaN equals NaN.
+    Of the paths, only what follows the folder of the results, which one of the tables may
+    say from before it was moved.
     """
+    of_results = re.compile('.*/(?=besos_output[^/]*/)')
     shared = [c for c in rows.columns if c in data.columns and c not in exclude and c != '_orig_index']
     if match_on is not None:
         keys = list(match_on)
@@ -793,7 +842,7 @@ def _match_rows(data: pd.DataFrame, rows: pd.DataFrame, match_on=None, parameter
             if k in ('simulation_output_csv_path', 'simulation_directory', 'output_dir'):
                 norm = col.astype(str).str.replace('\\', '/', regex=False).str.rstrip('/').str.lower()
                 target = str(val).replace('\\', '/').rstrip('/').lower()
-                m = m & (norm == target).to_numpy()
+                m = m & (norm.str.replace(of_results, '', regex=True) == of_results.sub('', target)).to_numpy()
             elif pd.api.types.is_numeric_dtype(col) and not pd.api.types.is_bool_dtype(col):
                 num = pd.to_numeric(col, errors='coerce').to_numpy(float)
                 if pd.isna(val):
@@ -872,10 +921,7 @@ class HourlyPlottingMixin:
             return None
         if isinstance(area, dict):
             if 'idf' in data.columns:
-                mapped = data['idf'].map(lambda v: _match_label(v, area))
-                if mapped.isna().any() and len(area) == 1:
-                    mapped = mapped.fillna(list(area.values())[0])
-                mapped = pd.to_numeric(mapped, errors='coerce')
+                mapped = pd.to_numeric(data['idf'].map(lambda v: _match_label(v, area)), errors='coerce')
                 missing = sorted({str(v) for v in data.loc[mapped.isna(), 'idf']})
                 if missing:
                     raise ValueError(f'No floor area for the IDF(s) {missing} (IDFs with a floor area: '
@@ -923,7 +969,8 @@ class HourlyPlottingMixin:
                 if normalize_per_m2:
                     area = self._hp_floor_area(data, floor_area)
                     if area is None:
-                        warnings.warn('normalize_per_m2=True but no floor area is set; values left per building.')
+                        warnings.warn('normalize_per_m2=True but no floor area is set; values left per building.',
+                                      stacklevel=find_stack_level())
                     else:
                         values = values / (area.to_numpy(float) if isinstance(area, pd.Series) else area)
                         unit = f'{energy_unit}/m²'
@@ -1469,6 +1516,12 @@ class HourlyPlottingMixin:
                                                 floor_area, context)
             frame[key] = vals
             units[key], labels[key] = unit, label
+        for key in [key for key in labels if list(labels.values()).count(labels[key]) > 1]:
+            # The same output of two zones: the labels say which is which, in two lines or they would not fit
+            found = _find_columns(data.columns, str(variables[key]))
+            zone = _key_and_name(found[0])[0] if len(found) == 1 else ''
+            if zone:
+                labels[key] = f'{figure_texts.literal(zone)}:\n{labels[key]}'
         return frame, units, labels
 
     # --------------------------------------------------------------- shared plot helpers
@@ -1497,7 +1550,8 @@ class HourlyPlottingMixin:
         n_sims = sub['_sim'].nunique()
         if n_sims > 1:
             warnings.warn(f'{context}: {n_sims} simulations share the same group; their hourly values are averaged. '
-                          'Use data_filter or a finer grouping to select one simulation per panel.')
+                          'Use data_filter or a finer grouping to select one simulation per panel.',
+                          stacklevel=find_stack_level())
             return sub.groupby('_time')[key].mean().astype(float)
         return pd.Series(sub[key].to_numpy(float), index=pd.DatetimeIndex(sub['_time']))
 
@@ -1603,6 +1657,7 @@ class HourlyPlottingMixin:
         ...                          case=['comfort_mode', 'hvac_mode'], data_filter={'include': {'epw': {'contains': 'Present'}}})
         """
         var_map = dict(variables) if isinstance(variables, dict) else {str(v): v for v in variables}
+        titles = dict(zip(var_map, _pretty_names(list(var_map), separator=':\n')))
         data = self._hp_source(df, df_source, data_filter, data_filter_case_sensitive, data_filter_strict,
                                data_filter_on_empty, 'plot_hourly_heatmaps')
         frame, units, labels = self._hp_frame(data, var_map, zone_aggregation, energy_unit, normalize_per_m2,
@@ -1672,7 +1727,7 @@ class HourlyPlottingMixin:
                         ax.set_ylabel(f'{_shown(row_name, case_labels)}\nHour of day' if case is not None
                                       else 'Hour of day')
                     if i == 0:
-                        name = figure_texts.literal(_pretty_name(key)) if key == str(var_map[key]) else key
+                        name = figure_texts.literal(titles[key]) if key == str(var_map[key]) else key
                         ax.set_title(f'({_panel_letter(j)}) {name}', fontweight='bold')
                     if i == n_r - 1:
                         ax.set_xlabel('Month' if len(dates) >= 365 else 'Day')
@@ -1750,7 +1805,8 @@ class HourlyPlottingMixin:
         ----------
         variables : list or dict
             Variables drawn as lines in the upper panels (``{label: variable}``
-            sets the legend labels).
+            sets the legend labels; those of a list are the names of the outputs,
+            with the zone if there are several of the same output).
         case, case_labels, case_order
             Grouping of the rows (see :meth:`plot_hourly_heatmaps`).
         col, col_labels, col_order
@@ -1806,7 +1862,7 @@ class HourlyPlottingMixin:
         ...     case='comfort_mode', energy_variable='Electricity:HVAC',
         ...     select={'method': 'max_difference', 'variable': 'Electricity:HVAC', 'cases': ('0', '3')})
         """
-        var_map = dict(variables) if isinstance(variables, dict) else {_pretty_name(str(v)): v for v in variables}
+        var_map = dict(variables) if isinstance(variables, dict) else dict(zip(_pretty_names(variables), variables))
         data = self._hp_source(df, df_source, data_filter, data_filter_case_sensitive, data_filter_strict,
                                data_filter_on_empty, 'plot_hourly_period')
         needed = {f'v{i}': spec for i, spec in enumerate(var_map.values())}
@@ -3364,8 +3420,8 @@ class HourlyPlottingMixin:
             ``{row label: (ymin, ymax)}``.
         annotations : list of dict, optional
             Free text in a panel: ``{'row': label, 'col': label, 'text': str,
-            'xy': (x, y) in data units (``y`` as drawn), 'xytext': (x, y) in axes
-            fraction (optional, draws a line to ``xy``), 'kwargs': {...}}``.
+            'xy': (x, y) in data units (y as drawn), 'xytext': (x, y) in axes
+            fraction (optional, draws a line to xy), 'kwargs': {...}}``.
         xlabel, ylabel, panel_size, figsize
             Axes and layout.
         data_filter, data_filter_case_sensitive, data_filter_strict, data_filter_on_empty
@@ -3429,7 +3485,7 @@ class HourlyPlottingMixin:
                 sel_masks[lab] = data[rows_spec].fillna(False).astype(bool).to_numpy()
             elif isinstance(rows_spec, pd.DataFrame):
                 sel_masks[lab] = _match_rows(data, rows_spec, match_on,
-                                             [p.name for p in params] if params else None, exclude=(x, y, color))
+                                             names_of_the_values(params) or None, exclude=(x, y, color))
             else:
                 sel_masks[lab] = data['_orig_index'].isin(list(rows_spec)).to_numpy()
         default_sel = [{'marker': 'D', 's': 46}, {'marker': '*', 's': 120}, {'marker': 's', 's': 46},

@@ -10,6 +10,7 @@ from typing import Callable, Iterable, Optional
 
 import pandas as pd
 
+from accim._stack_level import find_stack_level
 from accim.sim import outputs
 from accim.sim.ems import objects as ems_objects
 from accim.sim.ems.design_days import close_windows_on_design_days
@@ -188,7 +189,7 @@ def add_accis_objects(
             existing.add_setpoint_schedules(model)
             for message in (already, existing.own_thermal_comfort_warning(model)):
                 if message is not None and model.setpoint_type == 'temperature':
-                    warnings.warn(message, stacklevel=3)
+                    warnings.warn(message, stacklevel=find_stack_level())
         if existing_hvac_availability_schedule is None:
             existing.warn_availability(model)
         else:

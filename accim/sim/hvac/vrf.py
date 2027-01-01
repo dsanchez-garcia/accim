@@ -5,8 +5,9 @@
 """VRF systems (ScriptType 'vrf_ac' and 'vrf_mm'): one VRF system for each occupied zone."""
 
 import warnings
-from typing import Dict, List, Mapping, Set, Tuple
+from typing import Any, Dict, List, Mapping, Set, Tuple
 
+from accim._stack_level import find_stack_level
 from accim.sim.arguments import SUPPLY_AIR_TEMP_INPUT_METHODS
 from accim.sim.ems.objects import add_sensor
 from accim.sim.hvac import vrf_data
@@ -52,6 +53,7 @@ __all__ = [
     'add_vrf_objects',
     'add_vrf_schedules',
     'add_vrf_system',
+    'check_availability_schedule',
     'check_replaced_thermostats',
     'check_ventilation',
     'remove_comfort_thermostats',
@@ -74,6 +76,10 @@ _FANGER_SETPOINTS = {
     'Heating Fanger comfort setpoint: Always -0.5': '-0.5',
 }
 _COMFORT_THERMOSTAT = 'ZoneControl:Thermostat:ThermalComfort'
+#: The schedules of _VRF_SCHEDULES that the objects of the VRF systems use: the others stay in the models without use
+_USED_SCHEDULES = (ALWAYS_ON_SCHEDULE, DUAL_SETPOINT_CONTROL_SCHEDULE)
+#: The heating and the cooling season, which the VRF systems do not use either
+_SEASONS_SCHEDULE = 'VRF Heating Cooling (Northern Hemisphere)'
 #: The control type schedule of the Fanger thermostats, which the models of DesignBuilder have
 _COMFORT_CONTROL_SCHEDULE = 'Zone Comfort Control Type Sched'
 #: The field with the zone (or the ZoneList) of the objects of a zone that the VRF systems replace
@@ -142,7 +148,8 @@ def _remove_references(model: AccimModel, names: Set[str]) -> None:
                 f'EnergyPlus ignores' for fault in faults_of(idf, names)]
     if without:
         warnings.warn(f'The VRF systems of accim replace the thermostats of the model {model.name} with their own, so '
-                      f'these objects of the thermostats replaced no longer act: {"; ".join(without)}.', stacklevel=5)
+                      f'these objects of the thermostats replaced no longer act: {"; ".join(without)}.',
+                      stacklevel=find_stack_level())
 
 
 def remove_comfort_thermostats(model: AccimModel) -> List[str]:
@@ -172,7 +179,7 @@ def remove_comfort_thermostats(model: AccimModel) -> List[str]:
                   'EnergyPlus would control their zones with their thermal comfort setpoints instead of the setpoint '
                   'temperatures of the ACCIS')
         warnings.warn(f"The thermal comfort thermostats {removed[:4]}{'...' if len(removed) > 4 else ''} of the model "
-                      f"{model.name} have been removed: {reason}.", stacklevel=4)
+                      f"{model.name} have been removed: {reason}.", stacklevel=find_stack_level())
     return removed
 
 
@@ -182,9 +189,8 @@ def set_pmv_setpoints(model: AccimModel) -> None:
     idf.removeallidfobjects('ZoneControl:Thermostat:OperativeTemperature')
     for name, value in _FANGER_SETPOINTS.items():
         add_compact_schedule(model, name, 'Through: 12/31', 'For: AllDays', 'Until: 24:00,' + value)
-    if not has_schedule(idf, _COMFORT_CONTROL_SCHEDULE):
-        # 4 is ThermostatSetpoint:ThermalComfort:Fanger:DualSetpoint
-        add_compact_schedule(model, _COMFORT_CONTROL_SCHEDULE, 'Through: 12/31', 'For: AllDays', 'Until: 24:00,4')
+    # 4 is ThermostatSetpoint:ThermalComfort:Fanger:DualSetpoint
+    add_compact_schedule(model, _COMFORT_CONTROL_SCHEDULE, 'Through: 12/31', 'For: AllDays', 'Until: 24:00,4')
     for zone in model.zones_orig:
         control = f'{zone} Comfort Control'
         if idf.getobject(_COMFORT_THERMOSTAT, control) is not None:
@@ -226,11 +232,26 @@ def add_base_schedules(model: AccimModel) -> None:
 def add_vrf_schedules(model: AccimModel) -> None:
     """Add the schedules of the VRF systems (except the setpoint schedules)."""
     for name, until in _VRF_SCHEDULES.items():
-        add_compact_schedule(model, name, 'Through: 12/31', 'For: AllDays', until)
-    add_compact_schedule(model, 'VRF Heating Cooling (Northern Hemisphere)',
+        add_compact_schedule(model, name, 'Through: 12/31', 'For: AllDays', until,
+                             any_values=name not in _USED_SCHEDULES)
+    add_compact_schedule(model, _SEASONS_SCHEDULE,
                          'Through: 31 Mar', 'For: AllDays', 'Until: 24:00, 0',
                          'Through: 30 Sep', 'For: AllDays', 'Until: 24:00, 1',
-                         'Through: 31 Dec', 'For: AllDays', 'Until: 24:00, 0')
+                         'Through: 31 Dec', 'For: AllDays', 'Until: 24:00, 0', any_values=True)
+
+
+def check_availability_schedule(model: AccimModel, schedule: Any) -> None:
+    """Check ``vrf_availability_schedule``: the name of a schedule of the model, or of one of those that accim adds with
+    the VRF systems, such as 'On 24/7'. EnergyPlus stops with another one.
+
+    :raises ValueError: If it is not.
+    """
+    if not isinstance(schedule, str) or not schedule.strip():
+        raise ValueError(f'vrf_availability_schedule must be the name of a schedule, not {schedule!r}.')
+    added = {name.upper() for name in (*_VRF_SCHEDULES, 'On', RADIATIVE_FRACTION_SCHEDULE, _SEASONS_SCHEDULE)}
+    if schedule.strip().upper() not in added and not has_schedule(model.idf, schedule):
+        raise ValueError(f'vrf_availability_schedule {schedule!r} is not a schedule of the model {model.name}: give '
+                         f'the name of one of its schedules, or {ALWAYS_ON_SCHEDULE!r}, which accim adds (always 1).')
 
 
 def add_curves(model: AccimModel) -> None:
@@ -323,7 +344,7 @@ def _warn_removed(model: AccimModel, removed: List[Tuple[str, str, List[str]]], 
         warnings.warn(f'The VRF systems of accim replace all the HVAC objects of the zones of the model {model.name}, '
                       f'but only the occupied zones get one. These zones without occupants are left without the HVAC '
                       f"objects that they had, so they are not conditioned: {details}. To keep the HVAC systems of the "
-                      f"model, use script_type 'ex_ac' or 'ex_mm'.", stacklevel=4)
+                      f"model, use script_type 'ex_ac' or 'ex_mm'.", stacklevel=find_stack_level())
     types: Dict[str, Set[str]] = {}
     for object_type, name, _ in removed:
         if object_type not in _ZONE_FIELDS and object_type != 'OutdoorAir:NodeList' and name:
@@ -364,7 +385,7 @@ def _warn_removed(model: AccimModel, removed: List[Tuple[str, str, List[str]]], 
         warnings.warn(f'The VRF systems of accim replace the HVAC objects of the model {model.name}, and other objects '
                       f'that stay in it name some of those removed, so EnergyPlus may stop: {"; ".join(named)}. Remove '
                       f"the HVAC systems of the model before adding the VRF systems, or use script_type 'ex_ac' or "
-                      f"'ex_mm' to keep them.", stacklevel=4)
+                      f"'ex_mm' to keep them.", stacklevel=find_stack_level())
 
 
 def _warn_kept_outdoor_units(model: AccimModel, units: List, params: Mapping) -> None:
@@ -393,7 +414,7 @@ def _warn_kept_outdoor_units(model: AccimModel, units: List, params: Mapping) ->
                       f'as they are: {"; ".join(f"{name} ({found})" for name, found in others.items())}. The '
                       f'arguments of the call ({given}) do nothing in them: change those AirConditioner:'
                       f'VariableRefrigerantFlow objects, or remove them from the model before the call.',
-                      stacklevel=4)
+                      stacklevel=find_stack_level())
 
 
 def add_vrf_objects(
@@ -499,8 +520,9 @@ def add_setpoint_schedules(model: AccimModel) -> None:
     and the ThermostatSetpoint:DualSetpoint objects that use them (instead of those of the model)."""
     idf = model.idf
     for ems_name in model.ems_names:
-        add_compact_schedule(model, f'AHST_Sch_{ems_name}', 'Through: 12/31', 'For: AllDays', 'Until: 24:00,20')
-        add_compact_schedule(model, f'ACST_Sch_{ems_name}', 'Through: 12/31', 'For: AllDays', 'Until: 24:00,24')
+        for setpoint, value in (('AHST', 20), ('ACST', 24)):
+            add_compact_schedule(model, f'{setpoint}_Sch_{ems_name}', 'Through: 12/31', 'For: AllDays',
+                                 f'Until: 24:00,{value}', any_values=True)
     idf.removeallidfobjects('ThermostatSetpoint:DualSetpoint')
     for zone, ems_name in zip(model.ems_zones, model.ems_names):
         idf.newidfobject('ThermostatSetpoint:DualSetpoint', Name=f'{zone} Dual SP',
@@ -554,7 +576,12 @@ def add_vrf_system(
     vrf_availability_schedule: str = 'On 24/7',
 ) -> None:
     """Add a VRF system to each zone, with operative temperature or PMV thermostats (``model.setpoint_type``) in place
-    of those of the model (:func:`remove_comfort_thermostats`, :func:`add_vrf_objects`)."""
+    of those of the model (:func:`remove_comfort_thermostats`, :func:`add_vrf_objects`).
+
+    :raises ValueError: If ``vrf_availability_schedule`` is not a schedule of the model, nor one that accim adds
+        (:func:`check_availability_schedule`).
+    """
+    check_availability_schedule(model, vrf_availability_schedule)
     remove_comfort_thermostats(model)
     if model.setpoint_type == 'pmv':
         set_pmv_setpoints(model)

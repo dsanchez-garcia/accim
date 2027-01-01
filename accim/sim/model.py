@@ -9,6 +9,7 @@ import warnings
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional
 
+from accim._stack_level import find_stack_level
 from accim.sim.arguments import MIXED_MODE_SCRIPT_TYPES
 from accim.sim.targets import Target, begins_as_ems_name, resolve_targets, sanitize_ems_name
 from accim.sim.hvac.thermostats import is_idle_thermostat
@@ -254,6 +255,7 @@ class AccimModel:
         """Find the windows and doors that open in the occupied zones, and give the EMS their control (see
         :mod:`accim.sim.windows`)."""
         from accim.sim.ems.design_days import release_windows
+        from accim.sim.hvac.schedules import has_schedule
 
         idf = self.idf
         if idf.getobject('ScheduleTypeLimits', 'Fractional') is None:
@@ -282,7 +284,7 @@ class AccimModel:
 
             def ventilation_schedule(zone):
                 name = f'Vent_Sch_{zone}'
-                if idf.getobject('Schedule:Constant', name) is None:
+                if not has_schedule(idf, name):
                     idf.newidfobject('Schedule:Constant', Name=name, Schedule_Type_Limits_Name='Fractional',
                                      Hourly_Value=0)
                 return name
@@ -301,7 +303,7 @@ class AccimModel:
                           f'since its AirflowNetwork simulates the air distribution system together with the windows '
                           f'(MultizoneWithDistribution): they switch the air loops off when they let the windows open, '
                           f'and keep closed the windows that the EMS opens otherwise, so the windows open only when '
-                          f'both allow it.', stacklevel=4)
+                          f'both allow it.', stacklevel=find_stack_level())
         controls = idf.idfobjects['AirflowNetwork:SimulationControl']
         if self.windows and controls and str(controls[0].AirflowNetwork_Control).strip().upper() == \
                 'MULTIZONEWITHDISTRIBUTIONONLYDURINGFANOPERATION':
@@ -309,10 +311,10 @@ class AccimModel:
                           f'while its fans run (MultizoneWithDistributionOnlyDuringFanOperation), and EnergyPlus '
                           f'simulates the ZoneVentilation objects (the windows that accim opens and closes) only while '
                           f'they do not: the windows do not ventilate while the fans run, although the EMS opens them.',
-                          stacklevel=4)
+                          stacklevel=find_stack_level())
         if changes:
             warnings.warn(f'In mixed mode, accim opens and closes the windows of the model {self.name} with the EMS, '
-                          f'so {"; and ".join(changes)}: they would override it.', stacklevel=4)
+                          f'so {"; and ".join(changes)}: they would override it.', stacklevel=find_stack_level())
         with_windows = {zone.upper() for zone in self.window_zones}
         without = [zone for zone in self.occupied_zones_orig if zone.upper() not in with_windows]
         if without:
@@ -321,7 +323,8 @@ class AccimModel:
                     'natural ventilation (ZoneVentilation:WindandStackOpenArea objects, or '
                     'ZoneVentilation:DesignFlowRate objects of the type Natural)')
             warnings.warn(f'The occupied zones {without} of the model {self.name} have no {kind}, so in mixed mode '
-                          f'they are only air-conditioned: accim cannot open their windows.', stacklevel=4)
+                          f'they are only air-conditioned: accim cannot open their windows.',
+                          stacklevel=find_stack_level())
 
     def _add_window(self, window: str, zone: str) -> None:
         """Add a window or door that opens, with a name for the EMS objects that is valid and unique. Its name must

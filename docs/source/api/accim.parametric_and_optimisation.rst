@@ -116,6 +116,14 @@ accim.parametric\_and\_optimisation.optimisation module
    :show-inheritance:
    :undoc-members:
 
+accim.parametric\_and\_optimisation.optimisation\_algorithms module
+-------------------------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.optimisation_algorithms
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.parametric\_and\_optimisation.optimisation\_progress module
 -----------------------------------------------------------------
 
@@ -163,6 +171,14 @@ accim.parametric\_and\_optimisation.preflight module
    :members:
    :show-inheritance:
    :undoc-members:
+
+accim.parametric\_and\_optimisation.results\_files module
+---------------------------------------------------------
+
+.. automodule:: accim.parametric_and_optimisation.results_files
+   :members:
+   :undoc-members:
+   :show-inheritance:
 
 accim.parametric\_and\_optimisation.sampling module
 ---------------------------------------------------

@@ -240,7 +240,8 @@ python docs/prepare_howto_notebooks.py export --executed-dir D:\runs --only usin
   pon delante la carpeta de uno posterior solo para esa orden (en PowerShell,
   `$env:PATH = "<carpeta de java 17>;" + $env:PATH`).
 - `export` toma la copia ejecutada más reciente y la limpia antes de escribirla en
-  `docs/source/jupyter_notebooks/`: rutas relativas o genéricas, sin barras de progreso (tampoco
+  `docs/source/jupyter_notebooks/`: rutas relativas o genéricas (el archivo temporal de la celda,
+  que muestran los avisos de accim y cambia en cada ejecución, es `<cell>`), sin barras de progreso (tampoco
   las de tqdm que el notebook muestra como widgets: `export` no guarda el estado de los widgets, y
   sin él Read the Docs las mostraría como salidas vacías), registros
   de más de 100 líneas acortados (las 30 primeras y las 15 últimas, con

@@ -18,9 +18,10 @@ from accim.sim import apmv
 from accim.sim.accis import load_idf
 from accim.sim.ems.design_days import PROGRAM as CLOSE_WINDOWS
 from accim.sim.ems.erl import ErlProgramSet
+from accim.sim.ems.setast import COOLING_SEASON_LINES
 from accim.sim.energyplus_api import read_ems, run_simulations
 from accim.sim.hvac.schedules import DESIGN_DAY_SCHEDULE
-from accim.sim.pmv_index import PMV_INDICES, apply_pmv_index_setpoints, get_pmv_index
+from accim.sim.pmv_index import PMV_INDICES, apply_pmv_index_setpoints, arguments_table, get_pmv_index
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE_IDF = (REPO / 'accim' / 'sample_files' / 'sample IDFs' / 'input_IDFs'
@@ -167,6 +168,29 @@ def test_the_pmv_setpoints_have_the_ems_objects_of_the_pmv(tmp_path):
     assert not any(name.startswith(('Adaptive Coefficient', 'aPMV')) for name in outputs)
     managers = [m.Program_Name_1 for m in building.idfobjects['EnergyManagementSystem:ProgramCallingManager']]
     assert managers == list(programs)
+
+
+@pytest.mark.parametrize('days', [('01/05', 121), (1, 1), ('31/12', '31/12')])
+def test_a_cooling_season_without_days(tmp_path, days):
+    # The same first and last day: no cooling season, as in the ACCIS. Until 2026-12-31 no line gave CoolingSeason a
+    # value then, and EnergyPlus stopped at the first timestep ("used in expression has not been initialized")
+    building = _model(tmp_path)
+    apmv.apply_epmv_setpoints(building, expectancy_factor=0.7, cooling_season_start=days[0], cooling_season_end=days[1],
+                              cooling_setpoint_tolerance_heating_season=-0.2, verbose=False)
+    # The program has the lines of any other season after it, for whoever changes the days in the IDF
+    lines = _programs(building)['set_cooling_season']
+    assert lines == ['set CoolingSeason = 0', *COOLING_SEASON_LINES]
+    erl, programs = _erl(building)
+    for day in (1, 121, 200, 365):
+        _timestep(erl, programs, day=day, pmv=0.3, occupants=1)
+        assert erl.get('CoolingSeason') == 0
+        for zone in ZONES:
+            # The setpoint and the tolerance of the heating season, in which the expectancy factor is 1
+            assert erl.get(f'PMV_C_SP_act_{zone}') == pytest.approx(0.3)
+
+    building = _model(tmp_path)
+    apmv.apply_epmv_setpoints(building, verbose=False)
+    assert _programs(building)['set_cooling_season'] == list(COOLING_SEASON_LINES)
 
 
 def _own_hvac_model(tmp_path, name='osmofficeex'):
@@ -316,6 +340,123 @@ def test_the_pmv_setpoints_are_those_of_the_apmv_with_adaptive_coefficients_of_0
                     assert erl_pmv.get(f'PMV_C_SP_act_{zone}') == pytest.approx(expected[1])
                     # Within the setpoints without tolerance (-0.5 and 0.5), or not
                     assert erl_pmv.get(f'comfhour_{zone}') == (TIMESTEP if abs(pmv) <= 0.5 else 0)
+
+
+def test_a_setpoint_of_the_apmv_that_no_pmv_has_gives_a_warning(tmp_path):
+    # With a coefficient of 0.4, the aPMV of a zone stays below 2.5, however warm it is. A cooling setpoint of 100, for
+    # a zone that was to have no cooling, was a PMV setpoint of -2.56 in its thermostat: in June, in Seville, EnergyPlus
+    # had the zone at 19 degrees
+    building = _model(tmp_path)
+    with pytest.warns(UserWarning) as caught:
+        apmv.apply_apmv_setpoints(building, pmv_cooling_setpoint={'Block1:Zone1': 0.5},
+                                  adaptive_coefficient_cooling={'Block1:Zone1': 0.293},
+                                  adaptive_coefficient_heating=-0.5, default_pmv_cooling_setpoint=100,
+                                  pmv_heating_setpoint=-3, verbose=False)
+    heating, cooling = sorted((str(w.message) for w in caught if 'no PMV has' in str(w.message)), reverse=True)
+    assert cooling.startswith("The cooling setpoint (pmv_cooling_setpoint) of the zones ['Block1:Zone2'] is an aPMV "
+                              "that no PMV has with their adaptive coefficients")
+    assert "(-2.56 in 'Block1:Zone2')" in cooling and 'stays below 1/lambda, 2.5 in' in cooling
+    # ... and a heating setpoint of -3, for a zone that was to have no heating, heated it
+    assert heating.startswith("The heating setpoint (pmv_heating_setpoint) of the zones ['Block1:Zone")
+    assert "(6.44 in 'Block1:Zone" in heating and 'stays above 1/lambda, -2 in' in heating
+    erl, programs = _erl(building)
+    _timestep(erl, programs, day=200, pmv=0.0, occupants=1)
+    assert erl.get('PMV_C_SP_act_Block1_Zone2') == pytest.approx(-2.56, abs=0.005)
+    assert erl.get('PMV_C_SP_act_Block1_Zone1') == pytest.approx(0.4 / (1 - 0.293 * 0.4))
+    _timestep(erl, programs, day=15, pmv=0.0, occupants=1)
+    assert erl.get('PMV_H_SP_act_Block1_Zone2') == pytest.approx(6.44, abs=0.005)
+
+    # What the warning says to do for a zone without control gives no warning, and no control
+    building = _model(tmp_path)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        apmv.apply_apmv_setpoints(building, pmv_cooling_setpoint={'Block1:Zone1': 0.5},
+                                  default_pmv_cooling_setpoint=100,
+                                  pmv_heating_setpoint={'Block1:Zone1': -0.5}, default_pmv_heating_setpoint=-100,
+                                  adaptive_coefficient_cooling={'Block1:Zone1': 0.293},
+                                  default_adaptive_coefficient_cooling=0, default_adaptive_coefficient_heating=0,
+                                  adaptive_coefficient_heating={'Block1:Zone1': -0.293}, verbose=False)
+    assert not [w for w in caught if 'no PMV has' in str(w.message)]
+    erl, programs = _erl(building)
+    _timestep(erl, programs, day=200, pmv=0.0, occupants=1)
+    assert erl.get('PMV_C_SP_act_Block1_Zone2') == pytest.approx(99.9)
+    assert erl.get('PMV_H_SP_act_Block1_Zone2') == pytest.approx(-99.9)
+
+
+@pytest.mark.parametrize('by_sign', [False, True])
+def test_which_setpoints_of_the_apmv_no_pmv_has(by_sign):
+    from accim.sim.pmv_index import _warn_setpoints_beyond_the_apmv
+
+    def warned(cooling_setpoint, heating_setpoint, cooling_coefficient, heating_coefficient):
+        """The sides of the setpoints of the warnings for a zone with these arguments."""
+        table = arguments_table(['A'], ['A'], [
+            ('adaptive_coefficient_cooling', cooling_coefficient, 0.4),
+            ('adaptive_coefficient_heating', heating_coefficient, -0.4),
+            ('pmv_cooling_setpoint', cooling_setpoint, 0.5), ('pmv_heating_setpoint', heating_setpoint, -0.5),
+            *((f'{side}_setpoint_tolerance_{season}_season', 0, 0)
+              for side in ('cooling', 'heating') for season in ('cooling', 'heating'))])
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            _warn_setpoints_beyond_the_apmv(table, {'adaptive_coefficient_by': 'pmv_sign' if by_sign else 'season'})
+        return [str(w.message).split()[1] for w in caught]
+
+    assert warned(0.5, -0.5, 0.293, -0.293) == []
+    assert warned(2.4, -1.9, 0.4, -0.5) == []
+    assert warned(2.5, -0.5, 0.4, -0.5) == ['cooling']  # 1 - 0.4*2.5 is 0: the EMS would divide by zero
+    assert warned(0.5, -2.5, 0.4, -0.5) == ['heating']
+    assert warned(100, -100, 0, 0) == []
+    # A cooling setpoint below 0 is not converted (another warning says it)
+    assert warned(-3, -3.5, 0.293, -0.1) == []
+    # By the season, a coefficient of the heating season above 0 converts the cooling setpoint too; by the sign of the
+    # PMV, each setpoint has that of its side
+    assert warned(3, -0.5, 0.1, 0.4) == ([] if by_sign else ['cooling'])
+
+
+def test_the_arguments_of_the_zones_are_numbers(tmp_path):
+    # The template of get_input_template_dictionary() with a zone that was not filled: "can only concatenate str (not
+    # "float") to str", with the thermostats of the model already changed
+    building = _model(tmp_path)
+    before = building.idfstr()
+    setpoints = {**apmv.get_input_template_dictionary(building), 'Block1:Zone1': 0.5}
+    with pytest.raises(ValueError, match=r"^pmv_cooling_setpoint must be a number \(zone 'Block1:Zone2'\), not "
+                                         r"'replace-me-with-float-value'\.$"):
+        apmv.apply_apmv_setpoints(building, pmv_cooling_setpoint=setpoints, verbose=False)
+    with pytest.raises(ValueError, match=r'^pmv_heating_setpoint must be a number, not \[-0\.5\]\.$'):
+        apmv.apply_pmv_setpoints(building, pmv_heating_setpoint=[-0.5], verbose=False)
+    assert building.idfstr() == before
+
+
+def test_the_values_of_the_arguments_of_the_zones():
+    table = arguments_table(['A', 'B'], ['A', 'B'], [('first', {'A': '0.2'}, 1), ('second', 3, None)])
+    assert table[['first', 'second']].values.tolist() == [[0.2, 3], [1, 3]]
+    with pytest.raises(ValueError, match="^default_first must be a number, not None"):
+        arguments_table(['A', 'B'], ['A', 'B'], [('first', {'A': 0.2}, None)])
+    # The names of the zones, for who wrote another one
+    with pytest.warns(UserWarning, match=r"keys in 'first' were not found in the model and will be ignored: \['C'\] "
+                                         r"\(the names of its zones are \['A', 'B'\]\)"):
+        arguments_table(['A', 'B'], ['A', 'B'], [('first', {'A': 0.2, 'C': 1}, 1)])
+
+
+def test_the_thermostats_that_add_vrf_system_has_added_give_no_warning(tmp_path):
+    # add_vrf_system() and then the setpoints, as the guide says it: "Thermal Comfort Thermostat already exists for zone
+    # ... Updating configuration." for each zone, of the thermostats that the first one had just added
+    building = _model(tmp_path)
+    apmv.add_vrf_system(building, verbose=False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        apmv.apply_apmv_setpoints(building, verbose=False)
+    assert not [str(w.message) for w in caught if 'hermostat' in str(w.message)]
+    # The setpoints of the model itself are another matter
+    building = _model(tmp_path)
+    apmv.add_vrf_system(building, verbose=False)
+    for thermostat in building.idfobjects['ThermostatSetpoint:ThermalComfort:Fanger:DualSetpoint']:
+        if 'Zone1' in thermostat.Name:
+            thermostat.Fanger_Thermal_Comfort_Cooling_Schedule_Name = 'My PMV'
+    with pytest.warns(UserWarning) as caught:
+        apmv.apply_apmv_setpoints(building, verbose=False)
+    [message] = [str(w.message) for w in caught if 'hermostat' in str(w.message)]
+    assert message.startswith("The zone 'Block1:Zone1' has a thermal comfort thermostat already, whose setpoints ")
+    assert "'My PMV'" in message
 
 
 def test_the_setpoints_of_two_indices_are_not_applied_to_a_model(tmp_path):

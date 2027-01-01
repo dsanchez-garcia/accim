@@ -103,7 +103,7 @@ WEATHER_FILE_METRICS: Dict[int, Tuple[str, float, int]] = {3: ('rmot_alpha', 0.8
 #: - IND IMAC R 7DRM (9) is model A of Rawal et al. (2022), Building and Environment 219, 109187 (section 4.4 and Fig.
 #:   15), Tneut = 0.39·Tout-7DRM + 18.42, whose metric is the 7-day running mean of the outdoor temperature, which the
 #:   paper tells apart from its weighted version (Tout-7DRM-W): the arithmetic mean of the daily means of the 7 previous
-#:   days, 'ndrm' with 7 days. Until accim 1.2.0 it read PMOT (the decisions of 2026-11-12, ``notes/decisions.md``).
+#:   days, 'ndrm' with 7 days. Before accim 1.2.0 it read PMOT (the decisions of 2026-11-12, ``notes/decisions.md``).
 #: - The others read PMOT until 2026-12-29 (the decisions of that day; ``notes/comfort-standards-check-2026-12-22.md``
 #:   has the equations of each paper). CHN GBT50785 Cold and HotMild (4 and 5), CHN Yang (6) and CHL Perez-Fargallo
 #:   (21) have the weighted mean of the 7 previous days with the weights 1, 0.8, 0.6, 0.5, 0.4, 0.3 and 0.2 of EN 15251

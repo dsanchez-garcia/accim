@@ -65,6 +65,7 @@ import warnings
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
+from accim._stack_level import find_stack_level
 from accim.sim.ems.objects import _add_actuator, add_sensor
 from accim.sim.ems.own_names import taken_names
 from accim.sim.ems.programs import add_program, set_program_lines
@@ -182,7 +183,7 @@ def design_day_actuators(model: Union[AccimModel, ModelWithOwnHvac]) -> List[Tup
         warnings.warn(f'The model {model.name} has objects that can open and close its windows outside the EMS '
                       f'({sorted(set(external))}), which an actuator of accim would release on the days that are not '
                       f'design days, so accim does not close its windows on the design days: EnergyPlus sizes the HVAC '
-                      f'systems with them as the model opens them.', stacklevel=4)
+                      f'systems with them as the model opens them.', stacklevel=find_stack_level())
         return []
     if uses_airflow_network(idf):
         component_type, control_type, prefix, suffix = _AFN_ACTUATOR
@@ -192,7 +193,7 @@ def design_day_actuators(model: Union[AccimModel, ModelWithOwnHvac]) -> List[Tup
             warnings.warn(f'The windows and doors {controlled} of the model {model.name} have an occupant ventilation '
                           f'control (AirflowNetwork:OccupantVentilationControl), which overrides the EMS, so accim '
                           f'cannot close them on the design days: EnergyPlus sizes the HVAC systems with them as the '
-                          f'control opens them.', stacklevel=4)
+                          f'control opens them.', stacklevel=find_stack_level())
             skipped = {surface.upper() for surface in controlled}
             openings = [surface for surface in openings if surface.upper() not in skipped]
     else:
@@ -213,7 +214,7 @@ def design_day_actuators(model: Union[AccimModel, ModelWithOwnHvac]) -> List[Tup
         warnings.warn(f'The EMS actuators {[own[opening.upper()] for opening in actuated]} of the model {model.name} '
                       f'give the opening of the windows and doors (or the flow rate of the ventilation objects) '
                       f'{actuated}, so accim does not close them on the design days: they keep the control of the EMS '
-                      f'of the model.', stacklevel=4)
+                      f'of the model.', stacklevel=find_stack_level())
         openings = [opening for opening in openings if opening.upper() not in own]
     used = _erl_names(idf)
     actuators = []

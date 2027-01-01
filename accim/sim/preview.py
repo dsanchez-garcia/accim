@@ -96,9 +96,13 @@ def read_epw_dry_bulb(epw: PathLike) -> pd.DataFrame:
 
     :param epw: The path of the weather file.
     :return: A DataFrame with the columns ``month``, ``day``, ``hour`` and ``dry_bulb`` (°C).
-    :raises ValueError: If the file does not have whole days of hourly records.
+    :raises ValueError: If the file is not a weather file (EPW), or does not have whole days of hourly records.
     """
-    data = pd.read_csv(epw, skiprows=8, header=None, usecols=[1, 2, 3, 6], encoding='latin-1')
+    try:
+        data = pd.read_csv(epw, skiprows=8, header=None, usecols=[1, 2, 3, 6], encoding='latin-1')
+    except ValueError as error:  # those of pandas for a file without lines, or with other columns, are ValueErrors too
+        raise ValueError(f'{epw} is not a weather file (EPW), which has 8 lines of header and then one line for each '
+                         f'hour, with its values separated by commas ({error}).') from error
     data.columns = ['month', 'day', 'hour', 'dry_bulb']
     hours = data['hour'].to_numpy()
     if len(data) == 0 or len(data) % 24 or not (hours.reshape(-1, 24) == np.arange(1, 25)).all():
@@ -210,9 +214,10 @@ def _energyplus_days(epw: PathLike) -> Tuple[pd.DataFrame, np.ndarray]:
     return hourly, by_position
 
 
-def _dates(month: np.ndarray, day: np.ndarray, number_of_days: int) -> pd.DatetimeIndex:
+def _dates(month: np.ndarray, day: np.ndarray, number_of_days: int,
+           years_later: Union[int, np.ndarray] = 0) -> pd.DatetimeIndex:
     year = _LEAP_YEAR if number_of_days == 366 else _YEAR
-    return pd.to_datetime(pd.DataFrame({'year': year, 'month': month, 'day': day}))
+    return pd.to_datetime(pd.DataFrame({'year': year + years_later, 'month': month, 'day': day}))
 
 
 def _previous(values: np.ndarray, days: int) -> np.ndarray:
@@ -299,9 +304,10 @@ def outdoor_metrics(epw: PathLike, alpha: float = 0.8, days: int = 30, frequency
 
 
 def _energyplus_daily(epw: PathLike, timesteps_per_hour: int, start_date: Union[int, str],
-                      stat_file: Union[PathLike, None] = 'auto') -> Tuple[pd.DataFrame, pd.DataFrame, int]:
+                      stat_file: Union[PathLike, None] = 'auto',
+                      number_of_days: Optional[int] = None) -> Tuple[pd.DataFrame, pd.DataFrame, np.ndarray]:
     """The daily running means of EnergyPlus (see :func:`energyplus_running_means`), the hourly records of the
-    simulated year (:func:`_energyplus_days`) and the index of the first day of the run period."""
+    simulated year (:func:`_energyplus_days`) and the index in that year of each day of the run period."""
     from accim.sim.arguments import to_day_of_year
 
     if timesteps_per_hour not in TIMESTEPS_PER_HOUR:
@@ -310,65 +316,74 @@ def _energyplus_daily(epw: PathLike, timesteps_per_hour: int, start_date: Union[
     stat_path, stat_means = _stat_means(epw, stat_file)
     hourly, by_position = _energyplus_days(epw)
     temperatures = hourly['dry_bulb'].to_numpy(dtype=float).reshape(-1, 24)
-    number_of_days = len(temperatures)
+    days_of_the_year = len(temperatures)
     first = to_day_of_year(start_date, 'start_date') - 1
-    if first >= number_of_days:
+    if first >= days_of_the_year:
         raise ValueError(f'start_date {start_date!r} is not a day of the weather file.')
+    if number_of_days is None:
+        number_of_days = days_of_the_year - first
+    elif (isinstance(number_of_days, bool) or not isinstance(number_of_days, (int, np.integer))
+          or number_of_days < 1):
+        raise ValueError(f'number_of_days must be an integer of at least 1, not {number_of_days!r}.')
+    # The days of the run period: after 31 December, EnergyPlus reads the weather file again from its first day
+    since_january = first + np.arange(number_of_days)
+    days = since_january % days_of_the_year
     n = timesteps_per_hour
-    file_mean = temperatures.mean(axis=1)
+    file_mean = temperatures.mean(axis=1)[days]
     # The daily mean of each simulated day: the mean of the outdoor temperatures of the first timestep of each hour,
     # which EnergyPlus interpolates between the previous and the current hourly values; on the first day of the run
     # period, the hour before the first one is the last hour of the same day (EnergyPlus repeats the first day in its
     # warm-up)
-    previous_last = _previous(temperatures[:, 23], 1)
-    previous_last[first] = temperatures[first, 23]
-    simulated = file_mean + (n - 1) / n * (previous_last - temperatures[:, 23]) / 24
+    previous_last = np.r_[temperatures[first, 23], temperatures[days[:-1], 23]]
+    simulated = file_mean + (n - 1) / n * (previous_last - temperatures[days, 23]) / 24
 
     def daily_mean(day: int) -> float:
-        # The days before the run period are those of the weather file (the last ones for the first days of the year),
-        # by their position in it, in a year of 365 days (the same days as by their dates in a file of 365 days)
-        if day >= first:
+        # The days before the run period (the negative ones) are those of the weather file (the last ones for the first
+        # days of the year), by their position in it, in a year of 365 days (the same days as by their dates in a file
+        # of 365 days)
+        if day >= 0:
             return simulated[day]
-        if day == first - 1 and 1 <= first <= length - 1:
+        if day == -1 and 1 <= first <= length - 1:
             # A run period that begins on the 2nd to the 30th of January: ThermalComfort.cc reads the days of January
             # before it and then the last days of December, and at the first BeginDayFlag writes the last day read (the
             # 365th of the file, 31 December in a file of 365 days) over the day before the run period, which stays in
             # the 30 days of PMOT for 30 days
-            return by_position[number_of_days - 1]
-        return by_position[day % number_of_days]
+            return by_position[days_of_the_year - 1]
+        return by_position[(first + day) % days_of_the_year]
 
     alpha = ENERGYPLUS_CEN15251_ALPHA
     length = ENERGYPLUS_ASHRAE55_DAYS
-    days = range(first, number_of_days)
     # ASHRAE 55: the simple mean of the 30 previous daily means (equation 19.70)
-    pmot = np.array([np.mean([daily_mean(day - k) for k in range(1, length + 1)]) for day in days])
+    pmot = np.array([np.mean([daily_mean(day - k) for k in range(1, length + 1)]) for day in range(number_of_days)])
     # CEN 15251: at the beginning, the weighted sum of the 7 previous days of equation (19.82), which is not divided by
     # 1 - alpha^7 (also by their position in the file); then, each day, equation (19.83) with the daily mean of the
     # previous day
-    rmot = np.empty(len(days))
-    rmot[0] = (1 - alpha) * sum(alpha ** (k - 1) * by_position[(first - k) % number_of_days] for k in range(1, 8))
-    for index in range(1, len(days)):
-        rmot[index] = alpha * rmot[index - 1] + (1 - alpha) * simulated[first + index - 1]
-    first_hours = hourly.iloc[24 * first::24]
+    rmot = np.empty(number_of_days)
+    rmot[0] = (1 - alpha) * sum(alpha ** (k - 1) * by_position[(first - k) % days_of_the_year] for k in range(1, 8))
+    for day in range(1, number_of_days):
+        rmot[day] = alpha * rmot[day - 1] + (1 - alpha) * simulated[day - 1]
+    first_hours = hourly.iloc[24 * days]
     if stat_means is not None:
         # With a .stat file, the mean of the month of each day (CalcThermalComfortAdaptiveASH55 with useStatData, at
         # each BeginDayFlag)
         pmot = stat_means[first_hours['month'].to_numpy() - 1]
     result = pd.DataFrame({
-        'date': _dates(first_hours['month'].to_numpy(), first_hours['day'].to_numpy(), number_of_days),
-        'daily_mean': file_mean[first:], 'simulated_daily_mean': simulated[first:], 'RMOT': rmot, 'PMOT': pmot,
+        'date': _dates(first_hours['month'].to_numpy(), first_hours['day'].to_numpy(), days_of_the_year,
+                       since_january // days_of_the_year),
+        'daily_mean': file_mean, 'simulated_daily_mean': simulated, 'RMOT': rmot, 'PMOT': pmot,
     })
     result.attrs['stat_file'] = None if stat_path is None else str(stat_path)
-    return result, hourly, first
+    return result, hourly, days
 
 
 def energyplus_running_means(epw: PathLike, timesteps_per_hour: int = 6, start_date: Union[int, str] = 1,
-                             stat_file: Union[PathLike, None] = 'auto') -> pd.DataFrame:
+                             stat_file: Union[PathLike, None] = 'auto',
+                             number_of_days: Optional[int] = None) -> pd.DataFrame:
     """The running mean outdoor temperatures that EnergyPlus calculates for the adaptive comfort models of the People
     objects, which the EMS of accim reads (``RMOT``, *Zone Thermal Comfort CEN 15251 Adaptive Model Running Average
     Outdoor Air Temperature*, and ``PMOT``, *Zone Thermal Comfort ASHRAE 55 Adaptive Model Running Average Outdoor Air
     Temperature*), for each day of a run period that begins on ``start_date`` and lasts until the end of the year of
-    the weather file.
+    the weather file, or ``number_of_days``.
 
     As in the Engineering Reference of EnergyPlus 25.2 (19.1), both are calculated from the weather file, which must
     have a whole year:
@@ -383,13 +398,14 @@ def energyplus_running_means(epw: PathLike, timesteps_per_hour: int = 6, start_d
     temperatures of the first timestep of each hour, which EnergyPlus interpolates between the hourly values of the
     file (on the first day, the hour before the first one is the last hour of the same day). These are the values that
     EnergyPlus 25.1 reports (checked with a simulation of a year of the sample model; its source code,
-    ``ThermalComfort.cc``, does the same). With a run period that begins between the 2nd and the 30th of January,
-    ``CalcThermalComfortAdaptiveASH55`` of ``ThermalComfort.cc`` (EnergyPlus 25.1) reads the days of January before it
-    and then the last days of December, and its first ``BeginDayFlag`` writes the mean of the last day read, 31
-    December, over that of the day before the run period, so ``PMOT`` takes the mean of 31 December in its place for 30
-    days; this is reproduced too (finding E1-1 of the review of accim 1.2.0; with ``Seville_Present.epw`` from 8 January,
-    ``PMOT`` is 0.14 °C lower than the mean of the 30 previous days, as EnergyPlus 25.1 reports it). ``RMOT`` has no
-    such step.
+    ``ThermalComfort.cc``, does the same), as those of 9.6 and later. EnergyPlus 9.5 and before have the two weights of
+    ``RMOT`` the other way round (:mod:`accim.sim.ems.running_mean`), which this function does not do. With a run period
+    that begins between the 2nd and the 30th of January, ``CalcThermalComfortAdaptiveASH55`` of ``ThermalComfort.cc``
+    (EnergyPlus 25.1) reads the days of January before it and then the last days of December, and its first
+    ``BeginDayFlag`` writes the mean of the last day read, 31 December, over that of the day before the run period, so
+    ``PMOT`` takes the mean of 31 December in its place for 30 days; this is reproduced too (finding E1-1 of the review
+    of accim 1.2.0; with ``Seville_Present.epw`` from 8 January, ``PMOT`` is 0.14 °C lower than the mean of the 30
+    previous days, as EnergyPlus 25.1 reports it). ``RMOT`` has no such step.
 
     With a .stat file next to the weather file (``Seville.stat`` for ``Seville.epw``, as the Future Weather Generator
     writes them, :func:`accim.data.morphing.morph_epws`, and as the weather files of EnergyPlus come), EnergyPlus takes
@@ -411,6 +427,13 @@ def energyplus_running_means(epw: PathLike, timesteps_per_hour: int = 6, start_d
     place of 31 December). This function does the same (checked with EnergyPlus 25.1 and run periods from January,
     March and December, in a leap year and in another one).
 
+    With ``number_of_days`` (since 2027-01-01), the run period can go on in the next years. EnergyPlus reads the same
+    weather file again from its first day after 31 December, always in years of 365 days with these files, and both
+    running means go on from one day to the next: nothing begins again on 1 January, nor on the day of the year on
+    which the run period began (checked with EnergyPlus 25.1 and run periods from 20 December to 10 February, from 20
+    December to 10 January of the second year after, of two whole years and from 20 December of the year before a leap
+    year to 10 March: the largest difference is 2e-14 °C).
+
     :param epw: The path of the weather file (EPW), of 365 days, or of 366 with 29 February and without leap years in
         its header.
     :param timesteps_per_hour: The number of timesteps per hour of the model (the object Timestep, 6 by default).
@@ -418,14 +441,17 @@ def energyplus_running_means(epw: PathLike, timesteps_per_hour: int = 6, start_d
     :param stat_file: 'auto' (the default) for the .stat file next to the weather file, if there is one
         (:func:`stat_file_of`), as EnergyPlus; None for the running mean of the weather file, without a .stat file; or
         the path of a .stat file (that of the weather file of the simulation, if it is elsewhere).
-    :return: A DataFrame with a row for each day: ``date``, ``daily_mean`` (of the file), ``simulated_daily_mean``,
-        ``RMOT`` and ``PMOT``, and the path of the .stat file read (or None) in ``attrs['stat_file']``.
+    :param number_of_days: The number of days of the run period, or None (the default) for those until the end of the
+        year.
+    :return: A DataFrame with a row for each day: ``date`` (of 2007, and of 2008 and the next years after each 31
+        December, without a row for 29 February), ``daily_mean`` (of the file), ``simulated_daily_mean``, ``RMOT`` and
+        ``PMOT``, and the path of the .stat file read (or None) in ``attrs['stat_file']``.
     :raises ValueError: If the weather file does not have 365 days or 366 with 29 February, its header says that it
         observes leap years, the .stat file has not the monthly means where EnergyPlus reads them, or the arguments are
         not valid.
     :raises FileNotFoundError: If the .stat file given does not exist.
     """
-    return _energyplus_daily(epw, timesteps_per_hour, start_date, stat_file)[0]
+    return _energyplus_daily(epw, timesteps_per_hour, start_date, stat_file, number_of_days)[0]
 
 
 def _metric(comfort_standard: int, comfort_mode: Optional[Number]) -> Optional[str]:
@@ -451,9 +477,11 @@ def _metric(comfort_standard: int, comfort_mode: Optional[Number]) -> Optional[s
 @accepts_legacy_kwargs(DEPRECATED_ARGUMENT_NAMES, version='1.2.0')
 def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[Number] = None,
                       comfort_mode: Optional[Number] = None, *, timesteps_per_hour: int = 6,
-                      start_date: Union[int, str] = 1, frequency: str = 'hourly', outdoor_metric_start: str = 'epw',
-                      stat_file: Union[PathLike, None] = 'auto', hvac_off: Optional[Sequence] = None,
-                      hook_setpoints: Optional[Sequence] = None, **custom_arguments) -> pd.DataFrame:
+                      start_date: Union[int, str] = 1, frequency: str = 'hourly',
+                      outdoor_metric_start: Union[int, str] = 'epw', stat_file: Union[PathLike, None] = 'auto',
+                      hvac_off: Optional[Sequence] = None,
+                      hook_setpoints: Optional[Sequence] = None, number_of_days: Optional[int] = None,
+                      **custom_arguments) -> pd.DataFrame:
     """The setpoints of the ACCIS for a comfort standard, category and comfort mode in each hour of a weather file,
     without EnergyPlus.
 
@@ -503,7 +531,7 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
     :param comfort_mode: The comfort mode, which the comfort standards whose setpoints depend on it need.
     :param timesteps_per_hour: The number of timesteps per hour of the model (6 by default, as in EnergyPlus).
     :param start_date: The first day of the run period, a date 'dd/mm' or a day of the year (1, by default); the
-        values go from that day to the end of the year.
+        values go from that day to the end of the year, or for ``number_of_days``.
     :param frequency: 'hourly' (by default) or 'timestep'.
     :param outdoor_metric_start: The values with which the outdoor metric of the custom model begins: 'epw' (by
         default), those of the weather file, as in the output IDFs of AddAccis with its argument ``epw``; 'pmot', the
@@ -511,7 +539,11 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
         with 'epw', the running mean of EN 16798-1 with α = 0.8 that begins with the values of the weather file, and,
         with 'pmot', the RMOT of EnergyPlus, as the output IDFs of AddAccis with and without ``epw``. The outdoor
         metrics that the EMS calculates for other built-in comfort standards (the mean of the 7 previous days of IND
-        IMAC R 7DRM, 9, for instance) begin with the values of the weather file ('epw') or with PMOT ('pmot').
+        IMAC R 7DRM, 9, for instance) begin with the values of the weather file ('epw') or with PMOT ('pmot'). Or the
+        first day of the RunPeriod that an output IDF had when it got the weather file, a date 'dd/mm' or a day of the
+        year, if its RunPeriod was changed later (since 2027-01-01): its programs have the values of the weather file
+        of that day, and in a run period that begins on another day (``start_date``) all these outdoor metrics begin
+        with PMOT, also those of 3 and 23 (:mod:`accim.sim.ems.outdoor_metric`).
     :param stat_file: The .stat file whose monthly means EnergyPlus takes as PMOT: 'auto' (the default), the one next to
         the weather file, if there is one; None, none; or its path (see :func:`energyplus_running_means`).
     :param hvac_off: With the conditions 'hvac_off' and 'hvac_on' of ``custom_regimes`` (and only with them): whether
@@ -525,13 +557,19 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
         the timesteps in which the hook gave none, as in those after the last pair.
         :func:`accim.utils.verification.verify_accim_simulation` calculates them with the hook that the model keeps
         and the outputs of a simulation.
+    :param number_of_days: The number of days of the run period, or None (the default) for those until the end of the
+        year (since 2027-01-01). With more days, the run period goes on in the next years, as those of EnergyPlus: the
+        weather file is read again from 1 January, the running means and the outdoor metrics that the EMS calculates
+        go on from one day to the next, and the day of the year and the month, on which the cooling season and the
+        monthly means depend, begin again.
     :param custom_arguments: The other arguments of :func:`accim.utils.get_setpoint_ems_code` (``setpoint_tolerance``,
         ``setpoint_accuracy``, ``cooling_season_start``, ``custom_slope``, ``custom_outdoor_metric``,
         ``custom_regimes``, ``static_heating_setpoint``...), with the same defaults.
     :return: A DataFrame with a row for each hour (or timestep): ``datetime`` (the end of the hour or timestep, as
-        EnergyPlus reports it), ``Tout`` (the outdoor dry-bulb temperature: that of the weather file, or that of
-        EnergyPlus, interpolated, for each timestep), ``RMOT`` and ``PMOT`` (those of EnergyPlus for the day),
-        ``Tout_metric`` (the one of them with which the setpoints are calculated, NaN for static setpoints; with the
+        EnergyPlus reports it, in 2007 and, after each 31 December, in 2008 and the next years), ``Tout`` (the outdoor
+        dry-bulb temperature: that of the weather file, or that of EnergyPlus, interpolated, for each timestep),
+        ``RMOT`` and ``PMOT`` (those of EnergyPlus for the day), ``Tout_metric`` (the one of them with which the
+        setpoints are calculated, NaN for static setpoints; with the
         custom model and an outdoor metric other than 'pmot', or with a built-in comfort standard whose outdoor metric
         the EMS calculates, the one that its EMS programs calculate, as the outputs ``Tout_metric_<zone>``),
         ``ComfTemp`` (the comfort temperature), ``ACST`` and ``AHST`` (the cooling and heating setpoints, rounded with
@@ -549,7 +587,7 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
         ``hook_setpoints`` is not made of pairs or has more of them than the timesteps, or
         ``drift_mode`` is given (the limiter of the drift depends on the indoor temperature of the simulation).
     """
-    from accim.sim.arguments import check_custom_regimes
+    from accim.sim.arguments import check_custom_regimes, to_day_of_year
     from accim.sim.ems import custom_regimes as cr
     from accim.sim.ems import hook_setpoints as hs
     from accim.sim.ems import outdoor_metric as om
@@ -562,8 +600,14 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
 
     if frequency not in ('hourly', 'timestep'):
         raise ValueError(f"frequency must be 'hourly' or 'timestep', not {frequency!r}.")
+    # The first day of the run period whose values of the weather file the programs of the outdoor metric have
+    metric_start_date = start_date
     if outdoor_metric_start not in ('epw', 'pmot'):
-        raise ValueError(f"outdoor_metric_start must be 'epw' or 'pmot', not {outdoor_metric_start!r}.")
+        try:
+            metric_start_date = to_day_of_year(outdoor_metric_start, 'outdoor_metric_start')
+        except (TypeError, ValueError):
+            raise ValueError(f"outdoor_metric_start must be 'epw' or 'pmot', or a day (a date 'dd/mm' or a day of the "
+                             f"year), not {outdoor_metric_start!r}.") from None
     uses_hvac = cr.uses_hvac_conditions(check_custom_regimes(custom_arguments.get('custom_regimes')))
     if uses_hvac and hvac_off is None:
         raise ValueError("compute_setpoints evaluates the conditions 'hvac_off' and 'hvac_on' of custom_regimes with "
@@ -582,11 +626,11 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
                          f'hook, which depend on the conditions of each zone and of its occupants in the simulation '
                          f'(give them in hook_setpoints, as accim.utils.verification.verify_accim_simulation does).')
     programs = get_setpoint_ems_programs(comfort_standard, category, comfort_mode,
-                                         epw=epw if outdoor_metric_start == 'epw' else None, start_date=start_date,
-                                         **custom_arguments)
+                                         epw=None if outdoor_metric_start == 'pmot' else epw,
+                                         start_date=metric_start_date, **custom_arguments)
     # The records of the simulated year: those of 29 February are left out, as EnergyPlus does
-    running_means, hourly, first = _energyplus_daily(epw, timesteps_per_hour, start_date, stat_file)
-    temperatures = hourly['dry_bulb'].to_numpy(dtype=float).reshape(-1, 24)
+    running_means, hourly, days = _energyplus_daily(epw, timesteps_per_hour, start_date, stat_file, number_of_days)
+    temperatures = hourly['dry_bulb'].to_numpy(dtype=float).reshape(-1, 24)[days]
 
     inputs = f'SetInputData_{_ZONE}'
     # The programs of the zone (SetInputData_<zone>, and the outdoor metric of the custom model)
@@ -649,25 +693,26 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
     erl.set('CoolingSeason', 0)
     erl.set('ZoneTimeStep', 1 / n)
     erl.set(f'{_ZONE}_OpT', 0)
-    file_hours = hourly['dry_bulb'].to_numpy(dtype=float)[24 * first:]
+    file_hours = temperatures.ravel()
+    # The outdoor temperature of each timestep, interpolated between the hourly values as in EnergyPlus (the value of
+    # the weather file at the end of each hour); on the first day, from the last hour of the same day
+    last_hours = np.r_[temperatures[0, 23], file_hours[:-1]]
     if outdoor_metric:
         erl.set('WarmupFlag', 0)
         erl.run(om.INIT_PROGRAM)
-        months = hourly['month'].to_numpy()[24 * first::24]
-        # The outdoor temperature of each timestep, interpolated between the hourly values as in EnergyPlus (the
-        # value of the weather file at the end of each hour); on the first day, from the last hour of the same day
-        last_hours = np.r_[temperatures[first, 23], file_hours[:-1]]
+        months = hourly['month'].to_numpy()[24 * days]
 
     rmot_day = running_means['RMOT'].to_numpy()
     pmot_day = running_means['PMOT'].to_numpy()
+    period = ('from start_date to the end of the year' if number_of_days is None
+              else f'of the {number_of_days} days from start_date')
     # Whether the HVAC system was off in the timestep before each timestep (the conditions 'hvac_off' and 'hvac_on')
     states = None
     if uses_hvac:
         total = len(running_means) * 24 * n
         given = np.asarray(hvac_off, dtype=bool).ravel()
         if len(given) > total:
-            raise ValueError(f'hvac_off has {len(given)} values, more than the {total} timesteps from start_date to '
-                             f'the end of the year.')
+            raise ValueError(f'hvac_off has {len(given)} values, more than the {total} timesteps {period}.')
         states = np.zeros(total, dtype=bool)
         states[:len(given)] = given
     # The setpoints of the hook of each timestep (NaN: none)
@@ -675,8 +720,7 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
     if hooked is not None:
         total = len(running_means) * 24 * n
         if len(hooked) > total:
-            raise ValueError(f'hook_setpoints has {len(hooked)} pairs, more than the {total} timesteps from '
-                             f'start_date to the end of the year.')
+            raise ValueError(f'hook_setpoints has {len(hooked)} pairs, more than the {total} timesteps {period}.')
         pairs = np.full((total, 2), np.nan)
         pairs[:len(hooked)] = hooked
         erl.set(hook_flag, 0)
@@ -684,7 +728,7 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
     previous_inputs = None
     previous_record: Tuple = ()
     for index in range(len(running_means)):
-        day = first + index
+        day = int(days[index])
         for hour in range(1, 25):
             for step in range(1, n + 1):
                 if hour == 1 and step == 1:
@@ -746,8 +790,7 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
 
     columns = [column for column, _ in reported] + ['applicable', 'cooling_season']
     steps = pd.DataFrame.from_records(records, columns=columns)
-    days = len(running_means)
-    day_index = np.repeat(np.arange(days), 24 * n)
+    day_index = np.repeat(np.arange(len(days)), 24 * n)
     if outdoor_metric:
         from accim.sim.standards import comfort_standard_definition
 
@@ -763,16 +806,12 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
             metric = om.metric_name(custom_arguments.get('custom_outdoor_metric', 'pmot'))
     else:
         metric = _metric(int(comfort_standard), comfort_mode)
-    starts = hourly.iloc[24 * first:]
-    hour_ends = (_dates(starts['month'].to_numpy(), starts['day'].to_numpy(), 365)
-                 + pd.to_timedelta(starts['hour'].to_numpy(), unit='h'))
+    hour_ends = (running_means['date'].repeat(24).reset_index(drop=True)
+                 + pd.to_timedelta(np.tile(np.arange(1, 25), len(days)), unit='h'))
     averaged = [column for column, _ in reported]
     if frequency == 'timestep':
-        # EnergyPlus interpolates the outdoor temperature between the hourly values (on the first day, from the last
-        # hour of the same day)
-        last = np.r_[temperatures[first, 23], file_hours[:-1]]
         fractions = np.tile(np.arange(1, n + 1) / n, len(file_hours))
-        tout = np.repeat(last, n) + (np.repeat(file_hours, n) - np.repeat(last, n)) * fractions
+        tout = np.repeat(last_hours, n) + (np.repeat(file_hours, n) - np.repeat(last_hours, n)) * fractions
         datetimes = ((hour_ends - pd.Timedelta(hours=1)).repeat(n)
                      + pd.to_timedelta(np.tile(np.arange(1, n + 1) * 60 // n, len(file_hours)), unit='min'))
         result = steps
@@ -784,7 +823,7 @@ def compute_setpoints(epw: PathLike, comfort_standard: int, category: Optional[N
         result = pd.concat([result, ends], axis=1).reset_index(drop=True)
         tout = file_hours
         datetimes = hour_ends
-        daily_rows = np.repeat(np.arange(days), 24)
+        daily_rows = np.repeat(np.arange(len(days)), 24)
     result.insert(0, 'datetime', np.asarray(datetimes))
     result.insert(1, 'Tout', tout)
     result.insert(2, 'RMOT', rmot_day[daily_rows])

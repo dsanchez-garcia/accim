@@ -86,6 +86,14 @@ accim.sim.comfort\_hooks module
    :show-inheritance:
    :undoc-members:
 
+accim.sim.design\_days module
+-----------------------------
+
+.. automodule:: accim.sim.design_days
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.generation module
 ---------------------------
 

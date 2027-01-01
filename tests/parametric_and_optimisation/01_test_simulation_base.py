@@ -100,6 +100,7 @@ def test_set_evaluator():
     # Configurar parámetros, outputs y problema antes de crear evaluador
     sim.set_parameters(accis_params_dict={'comfort_standard': [0, 1]})
     df_var = sim.get_output_variables_df_from_idf()
+    df_var = df_var[df_var['key_value'] != '*']  # A reader finds one output, and not those of all the zones
     df_meter = sim.get_output_meters_df_from_idf()
     # Renombrar columnas para que coincidan con lo esperado por set_output_readers
     if not df_var.empty:

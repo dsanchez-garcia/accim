@@ -35,12 +35,15 @@ A script can read the sampling of a plan, or of some results, with :func:`sampli
 
 from typing import Any, Optional, Tuple
 
-__all__ = ['ATTR', 'GROUP_COLUMNS', 'SENSITIVITY_METHODS', 'check_rows_of_results', 'has_the_rows_of_its_plan',
+__all__ = ['ATTR', 'DOMAIN_ATTR', 'GROUP_COLUMNS', 'SENSITIVITY_METHODS', 'check_rows_of_results', 'domain_of',
+           'has_the_rows_of_its_plan',
            'is_sensitivity_plan', 'merged_sampling', 'number_of_parameters', 'plan_rows', 'record_sampling',
            'rows_of_each_group', 'sampling_of', 'seed_of_call', 'seed_of_record', 'sensitivity_arguments']
 
 #: The key of the attrs of the plan and of the results
 ATTR = 'sampling'
+#: The key of the attrs of a plan with the ranges and the m-n filter in which a random sampling drew it
+DOMAIN_ATTR = 'sampling_domain'
 #: The samplings whose plans SALib analyses, which are also the methods of the analysis
 SENSITIVITY_METHODS = ('sobol', 'morris')
 #: The columns of a plan and of its results that are not parameters: the building and the weather file
@@ -78,6 +81,13 @@ def sampling_of(table: Any) -> Optional[dict]:
     if isinstance(sampling, dict) and isinstance(sampling.get('method'), str):
         return dict(sampling)
     return None
+
+
+def domain_of(table: Any) -> Optional[dict]:
+    """The ranges of the parameters and the m-n filter in which a random sampling drew a plan, or None if the plan does
+    not say them (that of a version before 2026-12-31, or of another sampling)."""
+    domain = (getattr(table, 'attrs', None) or {}).get(DOMAIN_ATTR)
+    return domain if isinstance(domain, dict) else None
 
 
 def is_sensitivity_plan(table: Any) -> bool:

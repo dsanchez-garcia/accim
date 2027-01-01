@@ -80,15 +80,29 @@ beginning of each environment. Only the zones with this ventilation control have
 change.
 
 The opening is one for all the windows of a zone. It counts on a flow of air proportional to the opening factor: that of
-the openings of the AirflowNetwork whose width factor goes from 0 to 1 and whose discharge coefficient is constant, and
-that of the ``ZoneVentilation`` objects. With another curve it goes to the same opening in more timesteps.
+the ``ZoneVentilation`` objects, and that of the openings of the AirflowNetwork whose area (discharge coefficient ×
+width × height) is 0 at the opening factor 0 and grows in proportion to it, as those of DesignBuilder.
+
+**The openings with another curve.** What an opening gets wrong is multiplied in the next timestep by 1 - e, with e what
+the area grows, in per cent, for each per cent that the opening factor does. In proportion, e is 1, and it is corrected
+at once; if the width and the height grow both from 0, e is 2, and it never is: the windows open too much and too little
+by turns. And if the area is not 0 at the opening factor 0, the windows give more than what the zone needs when it needs
+little, and open and close by turns. Measured on 2026-12-31 (a year of two sample models with existing HVAC systems, one
+with electric radiators, a quarter of its lights and equipment and a heavy construction, and one with packaged units, in
+Seville with permanent occupancy, 'rule', EnergyPlus 25.1; openings, and hours more than 0.5 K below VST, of the two
+zones of each model): in proportion, 642 openings and 2 hours, and 781 and 2; with a height that goes from 0.5 to 1
+besides the width (e = 1.5), 592 and 2, and 810 and 19; from 0.4 to 1 (1.6), 896 and 53 in the second model; from 0.3
+(1.7), 573 and 2, and 1,392 and 140; from 0.2 (1.8), 824 and 76, and 4,399 and 632; from 0.05 (1.95), 6,891 and 1,364,
+and 8,868 and 1,600. With the width alone, but 0.3 % of it open at the opening factor 0, 1,075 openings and 3 hours, and
+1,406 and 3; with 1 %, 2,794 and 14, and 3,208 and 11. So it settles up to e = 1.6 (:data:`MOST_AREA_GROWTH`) and with
+0.3 % (:data:`MOST_AREA_AT_ZERO`), and a warning names the other openings (:func:`openings_out_of_proportion`).
 
 Measured (2026-12-29; a year of the sample model with permanent occupancy in Seville, London, Chicago and Tampa, EN
 16798-1 category II, 6 timesteps per hour): while the windows were open a part, the zones were 0.04 to 0.06 K from VST
 on average, and less than 0.2 K 94 to 97 % of the time; with the windows open, 1.0 K below it at most, the first
 timestep of each opening included. In Seville, 6,917 kWh of electricity of the HVAC system with 'default' and 6,490 with
 'rule', against 9,355 and 6,640 with ventilation control 0, and 726 and 748 openings of its two zones, against 11,095
-and 1,900. With 'rule', the HVAC system never cooled with less than 18 °C outdoors in the four climates (in 140 to 822
+and 1,903. With 'rule', the HVAC system never cooled with less than 18 °C outdoors in the four climates (in 140 to 806
 hours of each zone with ventilation control 0). In a sample house whose windows get nearly no wind in a quarter of the
 time, 0.12 to 0.15 K on average, and once 1.6 K below VST. In a week of April, with 2 timesteps per hour, 0.15 to 0.18 K
 on average; with 4, 0.07 to 0.10; and with 12 to 60, 0.01 to 0.04.
@@ -104,9 +118,12 @@ was: with one measured in a calm, the windows opened in full, and took the sampl
 and the house 3.8 K.
 """
 
+import warnings
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Sequence
+from math import inf
+from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
+from accim._stack_level import find_stack_level
 from accim.sim.ems import program_lines as pl
 
 __all__ = [
@@ -116,6 +133,8 @@ __all__ = [
     'INIT_PROGRAM',
     'LEAST_TO_OPEN',
     'MIN_OPENING',
+    'MOST_AREA_AT_ZERO',
+    'MOST_AREA_GROWTH',
     'OPENING_PREFIX',
     'OUTPUTS',
     'SENSORS',
@@ -127,9 +146,11 @@ __all__ = [
     'init_program_lines',
     'opening_lines',
     'opening_program_lines',
+    'openings_out_of_proportion',
     'remove_automatic_opening',
     'set_auto_opening_code',
     'start_lines',
+    'warn_openings_out_of_proportion',
     'zones_with_automatic_opening',
 ]
 
@@ -155,6 +176,17 @@ _VALID = 3
 #: The smallest opening, with less than which the windows close, and the least that they open if they were closed
 MIN_OPENING = 0.001
 LEAST_TO_OPEN = 0.003
+#: The curves of the openings of the AirflowNetwork with which it settles (measured: see the module): the most that
+#: their area grows, in per cent, for each per cent that the opening factor does, and the part of it that is open at the
+#: opening factor 0
+MOST_AREA_GROWTH, MOST_AREA_AT_ZERO = 1.6, LEAST_TO_OPEN
+#: The fields of the area of an opening for each of its opening factors, and their values if they are blank (the
+#: defaults of EnergyPlus, 9.4 to 26.2) for the first one and for the second
+_AREA_FIELDS = {'Discharge_Coefficient_for_Opening_Factor_{}': (0.001, 1), 'Width_Factor_for_Opening_Factor_{}': (0, 1),
+                'Height_Factor_for_Opening_Factor_{}': (0, 1)}
+#: The part of the area of a window below which it does not open: DesignBuilder gives those that do not a width of
+#: 0.00000001 at the opening factor 1
+_SHUT = 1e-6
 #: The state of each zone (``<variable>_<zone>``): the flow of its windows open in full (W/K) that the opening counts
 #: on, the largest one of late (0 until the first measurement), the one to expect and the hours since it was measured
 #: (:data:`_VALID` at most); that of its infiltration (W/K); the opening of the windows and the outdoor air temperature
@@ -405,6 +437,84 @@ def has_automatic_opening(idf) -> bool:
     return bool(zones_with_automatic_opening(idf)) or any(
         str(program.Name).upper().startswith(OPENING_PREFIX.upper())
         for program in idf.idfobjects['EnergyManagementSystem:Program'])
+
+
+def _area_curve(component) -> Tuple[float, float]:
+    """How the area of an AirflowNetwork:MultiZone:Component:DetailedOpening object (its discharge coefficient × its
+    width × its height, each of which EnergyPlus interpolates between the opening factors of the object) follows its
+    opening factor: the most that it grows, in per cent, for each per cent that the opening factor does (1 if they are
+    in proportion), and the part of it that is open at the opening factor 0. For one that never opens (:data:`_SHUT`),
+    1 and 0."""
+    def number(field: str, default: float) -> float:
+        text = str(getattr(component, field, '')).strip()
+        return float(text) if text else default
+
+    count = int(number('Number_of_Sets_of_Opening_Factor_Data', 2))
+    # (the first opening factor has to be 0, and EnergyPlus takes the last one as 1)
+    factors = [0.0, *(number(f'Opening_Factor_{n}', 1.0) for n in range(2, count)), 1.0]
+    fields = [[number(field.format(n), blank[n - 1] if n <= 2 else 0.0) for n in range(1, count + 1)]
+              for field, blank in _AREA_FIELDS.items()]
+    most, areas = 0.0, [discharge * width * height for discharge, width, height in zip(*fields)]
+    if max(areas) < _SHUT:
+        return 1.0, 0.0
+    for n, (start, end) in enumerate(zip(factors, factors[1:])):
+        if end <= start:  # EnergyPlus stops with them, and says why
+            continue
+        for part in (step / 20 for step in range(21)):
+            factor, growth = start + (end - start) * part, 0.0
+            for values in fields:
+                value, slope = values[n] + (values[n + 1] - values[n]) * part, values[n + 1] - values[n]
+                if value > 0:
+                    growth += factor * slope / ((end - start) * value)
+                elif slope > 0:
+                    # (it grows from 0: with the opening factor, or after it)
+                    growth += 1 if factor == 0 else inf
+            most = max(most, growth)
+    return most, areas[0] / max(areas)
+
+
+def openings_out_of_proportion(idf, actuators: Iterable[str]) -> Dict[str, str]:
+    """The openings of the AirflowNetwork with which the automatic opening does not settle, since their area is not in
+    proportion to their opening factor (see the module, :data:`MOST_AREA_GROWTH` and :data:`MOST_AREA_AT_ZERO`), among
+    those of the windows and doors that some EMS actuators open: for each of these actuators, the name of its
+    AirflowNetwork:MultiZone:Component:DetailedOpening object. The area of the simple and horizontal openings is always
+    in proportion to it.
+
+    :param idf: The model (eppy or besos).
+    :param actuators: The names of the EMS actuators of the openings (``<window>_VentOpenFact`` in the ACCIS).
+    """
+    def key(name: Any) -> str:
+        return str(name).strip().upper()
+
+    components = {}
+    for component in idf.idfobjects['AirflowNetwork:MultiZone:Component:DetailedOpening']:
+        growth, at_zero = _area_curve(component)
+        if growth > MOST_AREA_GROWTH or at_zero > MOST_AREA_AT_ZERO:
+            components[key(component.Name)] = str(component.Name)
+    if not components:
+        return {}
+    openings = {key(surface.Surface_Name): components[key(surface.Leakage_Component_Name)]
+                for surface in idf.idfobjects['AirflowNetwork:MultiZone:Surface']
+                if key(surface.Leakage_Component_Name) in components}
+    surfaces = {key(actuator.Name): key(actuator.Actuated_Component_Unique_Name)
+                for actuator in idf.idfobjects['EnergyManagementSystem:Actuator']}
+    return {actuator: openings[surfaces[key(actuator)]] for actuator in actuators
+            if surfaces.get(key(actuator)) in openings}
+
+
+def warn_openings_out_of_proportion(names: Iterable[str]) -> None:
+    """Warn, once, of the openings with which the automatic opening that a call gives to some zones does not settle
+    (:func:`openings_out_of_proportion`)."""
+    names = list(dict.fromkeys(names))
+    if names:
+        shown = ', '.join(map(repr, names[:3])) + (f' and {len(names) - 3} more' if len(names) > 3 else '')
+        warnings.warn(f'The automatic opening of the windows (ventilation_control {AUTOMATIC_OPENING}) does not settle '
+                      f'with the openings {shown} (AirflowNetwork:MultiZone:Component:DetailedOpening): they open too '
+                      f'much and too little by turns, or open and close, since their area (discharge coefficient x '
+                      f'width x height) is not in proportion to their opening factor. Give them the same height and '
+                      f'discharge coefficient at the opening factors 0 and 1, and a width that is 0 at the first one, '
+                      f'or use another ventilation control (0 opens them in full).',
+                      UserWarning, stacklevel=find_stack_level())
 
 
 def check_auto_opening_code(idf, zones: Iterable[str]) -> None:

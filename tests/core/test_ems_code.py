@@ -9,7 +9,13 @@ import pytest
 
 from accim.sim.ems import program_lines as pl
 from accim.sim.ems.programs import indent_lines
-from accim.sim.ems.setast import MODULAR_COMFORT_MODES, get_setpoint_lines, has_setpoints, subprograms
+from accim.sim.ems.setast import (
+    MODULAR_COMFORT_MODES,
+    depends_on_comfort_mode,
+    get_setpoint_lines,
+    has_setpoints,
+    subprograms,
+)
 from accim.utils import get_setpoint_ems_code, get_setpoint_ems_programs, print_setpoint_ems_code
 
 
@@ -67,7 +73,7 @@ def test_the_lines_of_each_comfort_mode_are_those_of_its_subprogram(comfort_stan
         [(name, lines)] = [(name, lines) for name, lines in sections.items() if name.startswith('SetAST_CS')]
         lines = [line.strip() for line in lines]
         subprogram = programs[name]
-        if subprogram[2] == '! The setpoints of this ComfStand do not depend on ComfMod':
+        if not depends_on_comfort_mode(comfort_standard):
             # ESP CTE and INT ISO7730: the subprogram, whole
             assert lines == subprogram
             continue

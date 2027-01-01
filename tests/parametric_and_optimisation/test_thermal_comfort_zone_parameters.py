@@ -112,6 +112,25 @@ def test_a_study_looks_at_its_models_without_a_model_of_eppy():
     assert len(simulation.parameters_list) == 2
 
 
+def test_a_study_says_that_these_zones_do_not_follow_its_setpoints():
+    # All the simulations of a comfort standard would use the same heating and cooling (2027-01-01)
+    def said(model, **values):
+        simulation = ParametricSimulation(buildings=None, epws=['Test.epw'], bypass_add_accis=True,
+                                          parameters_type='accim predefined model')
+        simulation.buildings, simulation.building = [model], model
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            simulation.set_parameters(accis_params_dict=values)
+        assert len(simulation.parameters_list) == len(values)
+        return [str(warning.message) for warning in caught if 'do not follow the setpoint' in str(warning.message)]
+
+    [message] = said(_stand_in(idfname='C:/studies/office.idf'), heating_setpoint_minimum=[18, 20])
+    assert message.startswith("The zones ['Block1_Zone1', 'Block1_Zone2'] of office.idf have thermal comfort (Fanger)")
+    assert 'What a study gives' in message
+    assert said(_stand_in(), max_wind_speed=[5, 10]) == []
+    assert said(_stand_in(thermostats=False), heating_setpoint_minimum=[18, 20]) == []
+
+
 def _model(tmp_path, setpoint_type='pmv'):
     """The sample model with the ACCIS in mixed mode: with ``setpoint_type='pmv'``, its zones have the thermal comfort
     thermostats of the VRF systems of accim."""

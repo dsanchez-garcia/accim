@@ -373,9 +373,10 @@ def test_add_accis_to_idf_keeps_the_arguments_and_the_options_of_the_model(tmp_p
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         add_accis_to_idf(idf, **given)
-        modify_accis(idf, comfort_standard=2, category=80, comfort_mode=3, mixed_mode_control='rule',
-                     zone_arguments={'Block1:Zone1': {'ventilation_control': 4},
-                                     'Block1:Zone2': {'hvac_off_with_windows_open': True}})
+        modify_accis(idf, comfort_standard=2, category=80, comfort_mode=3, ventilation_control=0,
+                     mixed_mode_control='rule', zone_arguments={
+                         'Block1:Zone1': {'ventilation_control': 4},
+                         'Block1:Zone2': {'hvac_off_with_windows_open': True}})
     before = programs_of(idf)
     assert {'InitAutoOpening', 'SetAutoOpening_Block1_Zone1', 'ApplyWindowRule_Block1_Zone1', 'InitWindowRule',
             'ApplyWindowRule_Block1_Zone2', 'ApplyHVACoff_Block1_Zone2'} <= set(before)

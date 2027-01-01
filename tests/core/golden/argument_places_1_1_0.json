@@ -1,0 +1,324 @@
+{
+ "accim.data.morphing": {
+  "morph_epws": "fwg_path epw_filepaths delete_morphing_files verbose fwg_options_gcms fwg_options_ensemble fwg_options_month_transition_hours fwg_options_do_multithread_computation fwg_options_interpolation_method_id fwg_options_do_limit_variables"
+ },
+ "accim.data.postprocessing.main": {
+  "Table": "datasets source_concatenated_csv_filepath source_frequency frequency frequency_agg_func standard_outputs output_cols_to_keep concatenated_csv_name idf_path level level_agg_func level_excluded_zones block_zone_hierarchy split_epw_names normalised_energy_units rename_cols energy_units_in_kwh drop_nan name_export_rows_with_nan name_export_rows_not_corr_agg",
+  "Table.custom_order": "ordered_list column_to_order",
+  "Table.format_table": "type_of_table custom_cols",
+  "Table.generate_fig_data": "vars_to_gather_cols vars_to_gather_rows detailed_cols detailed_rows custom_cols_order custom_rows_order data_on_y_axis_baseline_plot baseline colorlist_baseline_plot_data data_on_x_axis data_on_y_main_axis data_on_y_sec_axis colorlist_y_main_axis colorlist_y_sec_axis best_fit_deg_y_main_axis best_fit_deg_y_sec_axis best_fit_deg rows_renaming_dict cols_renaming_dict",
+  "Table.save": "filename json_max_rows",
+  "Table.scatter_plot": "vars_to_gather_cols vars_to_gather_rows detailed_cols detailed_rows custom_cols_order custom_rows_order data_on_x_axis data_on_y_main_axis data_on_y_sec_axis colorlist_y_main_axis colorlist_y_sec_axis best_fit_deg_y_main_axis best_fit_deg_y_sec_axis rows_renaming_dict cols_renaming_dict sharex sharey supxlabel figname figsize ratio_height_to_width dpi confirm_graph set_facecolor best_fit_background_linewidth best_fit_linewidth best_fit_linestyle",
+  "Table.scatter_plot_with_baseline": "vars_to_gather_cols vars_to_gather_rows detailed_cols detailed_rows custom_cols_order custom_rows_order data_on_y_axis_baseline_plot baseline colorlist_baseline_plot_data best_fit_deg rows_renaming_dict cols_renaming_dict supxlabel supylabel figname figsize markersize dpi confirm_graph set_facecolor best_fit_background_linewidth best_fit_linewidth best_fit_linestyle",
+  "Table.time_plot": "vars_to_gather_cols vars_to_gather_rows detailed_cols detailed_rows custom_cols_order custom_rows_order data_on_y_main_axis data_on_y_sec_axis colorlist_y_main_axis colorlist_y_sec_axis rows_renaming_dict cols_renaming_dict sharex sharey figname figsize ratio_height_to_width dpi confirm_graph set_facecolor",
+  "Table.wrangled_table": "reshaping vars_to_gather baseline comparison_mode comparison_cols check_index_and_cols vars_to_keep rename_dict transpose excel_filename"
+ },
+ "accim.data.postprocessing.setpoint_hours": {
+  "filter_by_hours_within_setpoints": "results min_percentage zones"
+ },
+ "accim.data.postprocessing.utils": {
+  "genCSVconcatenated": "datasets source_frequency frequency output_cols_to_keep datasets_per_chunk concatenated_csv_name drop_nan",
+  "gen_csv_concatenated": "datasets source_frequency frequency output_cols_to_keep datasets_per_chunk concatenated_csv_name drop_nan"
+ },
+ "accim.data.preprocessing": {
+  "give_address": "latitude longitude",
+  "give_address_openssl": "latitude longitude",
+  "give_address_ssl": "latitude longitude",
+  "rename_epw_files": "filelist rename_city_dict country_to_city_dict confirm_renaming confirm_deletion"
+ },
+ "accim.parametric_and_optimisation.analysis": {
+  "AnalysisMixin.get_best_compromise_solution": "method weights separate_by_epw separate_by_idf",
+  "AnalysisMixin.run_clustering": "n_clusters cluster_by pareto_only out_dir",
+  "AnalysisMixin.run_robustness_analysis": "optimal_solutions_df epws_robustness out_dir normalize_per_m2",
+  "AnalysisMixin.run_sensitivity_analysis": "method calc_second_order num_resamples conf_level print_to_console parallel n_processors keep_resamples seed scaled num_levels",
+  "AnalysisMixin.run_sensitivity_analysis_by_epw": "method out_dir calc_second_order num_resamples conf_level print_to_console parallel n_processors keep_resamples seed scaled num_levels subplot_order_mode subplot_order_custom subplot_order_case_sensitive data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty",
+  "AnalysisMixin.set_building_floor_area": "mode zones_list custom_area representative_mode representative_category representative_map"
+ },
+ "accim.parametric_and_optimisation.file_cleanup": {
+  "normalize_sim_file_cleanup_options": "sim_files_extensions sim_files_policy",
+  "prune_simulation_output_files": "sim_dir sim_files_extensions sim_files_policy",
+  "sim_file_policy_will_remove_extension": "sim_files_extensions sim_files_policy extension"
+ },
+ "accim.parametric_and_optimisation.funcs_for_besos.param_accis": {
+  "modify_ASTtol": "idf value",
+  "modify_CAT": "idf value",
+  "modify_CATcoolOffset": "idf value",
+  "modify_CATheatOffset": "idf value",
+  "modify_ComfMod": "idf value",
+  "modify_ComfStand": "idf value",
+  "modify_CoolSeasonEnd": "idf value",
+  "modify_CoolSeasonStart": "idf value",
+  "modify_CustAST_ACSTall": "idf value",
+  "modify_CustAST_ACSTaul": "idf value",
+  "modify_CustAST_ACSToffset": "idf value",
+  "modify_CustAST_AHSTall": "idf value",
+  "modify_CustAST_AHSTaul": "idf value",
+  "modify_CustAST_AHSToffset": "idf value",
+  "modify_CustAST_ASTall": "idf value",
+  "modify_CustAST_ASTaul": "idf value",
+  "modify_CustAST_ASToffset": "idf value",
+  "modify_CustAST_m": "idf value",
+  "modify_CustAST_n": "idf value",
+  "modify_HVACmode": "idf value",
+  "modify_MaxTempDiffVOF": "idf value",
+  "modify_MaxWindSpeed": "idf value",
+  "modify_MinOToffset": "idf value",
+  "modify_MinTempDiffVOF": "idf value",
+  "modify_MultiplierVOF": "idf value",
+  "modify_SetpointAcc": "idf value",
+  "modify_VSToffset": "idf value",
+  "modify_VentCtrl": "idf value"
+ },
+ "accim.parametric_and_optimisation.funcs_for_besos.param_apmv": {
+  "change_adaptive_coeff_all_zones": "idf value",
+  "change_adaptive_coeff_cooling_all_zones": "idf value",
+  "change_adaptive_coeff_heating_all_zones": "idf value",
+  "change_pmv_cooling_setpoint_all_zones": "idf value",
+  "change_pmv_heating_setpoint_all_zones": "idf value",
+  "change_pmv_setpoint_all_zones": "idf value"
+ },
+ "accim.parametric_and_optimisation.hourly_plotting": {
+  "HourlyPlottingMixin.attach_hourly_series_by_epw": "name series_by_epw df_source df inplace",
+  "HourlyPlottingMixin.compute_hourly_indicators": "df_source df temperature running_mean running_mean_method outdoor_temperature comfort_standard categories applicability energy normalize_per_m2 floor_area cooling_rate heating_rate temperature_thresholds occupied outcome_category max_share_outside zone_aggregation path_replacements epw_files keep_columns data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty store verbose",
+  "HourlyPlottingMixin.get_hourly_series_by_epw": "variable df_source df path_replacements",
+  "HourlyPlottingMixin.plot_adaptive_comfort_chart": "temperature running_mean df df_source row row_labels row_order col col_labels col_order hue hue_bins hue_labels palette scatter_filter annotate_by annotate_labels annotation_title comfort_standard category applicability band_label point_size alpha ylim xlabel ylabel zone_aggregation panel_size figsize data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty out_dir filename filename_template dpi rc close",
+  "HourlyPlottingMixin.plot_comfort_screening": "df df_source x y color row row_labels row_order col col_labels col_order marker_by marker_styles highlight highlight_label selections selection_markers match_on threshold y_as_percent mark_best best_format best_legend_label cmap color_range row_ylims annotations xlabel ylabel color_label panel_size figsize data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty out_dir filename filename_template dpi rc close",
+  "HourlyPlottingMixin.plot_hourly_binned_response": "x y df df_source hue hue_labels hue_order palette linestyles col col_labels col_order bin_width bins min_count statistic band idle_when_zero idle_label xlim ylim xlabel ylabel zone_aggregation energy_unit normalize_per_m2 floor_area panel_size figsize data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty out_dir filename filename_template dpi rc close",
+  "HourlyPlottingMixin.plot_hourly_heatmaps": "variables df df_source case case_labels case_order variable_labels cmaps value_ranges annotate zone_aggregation energy_unit normalize_per_m2 floor_area panel_size figsize data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty out_dir filename filename_template dpi rc close",
+  "HourlyPlottingMixin.plot_hourly_period": "variables df df_source case case_labels case_order col col_labels col_order start days select energy_variable shade colors linestyles ylim energy_ylim ylabel energy_label notes zone_aggregation energy_unit floor_area panel_size figsize legend_ncol data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty out_dir filename filename_template dpi rc close",
+  "HourlyPlottingMixin.plot_hourly_scatter_matrix": "variables df df_source hue hue_labels hue_order palette linestyles weather_variables weather_by weather_labels weather_colors labels limits n_sample upper hdr_levels bins seed note zone_aggregation energy_unit normalize_per_m2 floor_area figsize legend_ncol title data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty out_dir filename filename_template dpi rc close",
+  "HourlyPlottingMixin.plot_load_duration_curves": "variable df df_source panel panel_labels panel_order hue hue_labels hue_order palette n_cols hours_in_thousands ylim ylabel suptitle peak_df peak_x peak_y peak_hue peak_hue_labels peak_marker_by peak_markers peak_marker_labels peak_xlabel peak_ylabel peak_title zone_aggregation energy_unit normalize_per_m2 floor_area figsize data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty out_dir filename filename_template dpi rc close",
+  "HourlyPlottingMixin.plot_monthly_distributions": "variable df df_source panel panel_labels panel_order palette compare_by compare_labels compare_order band value_range bin_width smooth height xlim xticks xlabel zone_aggregation energy_unit panel_width figsize data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty out_dir filename filename_template dpi rc close",
+  "HourlyPlottingMixin.plot_results_scatter_matrix": "columns df df_source hue hue_labels hue_order palette marker_by marker_styles upper diag color_by cmap color_range color_label log_columns percent_columns labels limits bins legend_counts figsize title data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty out_dir filename filename_template dpi rc close",
+  "adaptive_comfort_band": "running_mean standard category applicability",
+  "running_mean_outdoor_temperature": "outdoor_temperature epw_path method alpha days hours_per_day"
+ },
+ "accim.parametric_and_optimisation.main": {
+  "AccimPredefModelsParamSim": "buildings epws output_type keep_existing_outputs output_frequencies script_type supply_air_temp_input_method debug_ems outputs_dataframe energyplus_version vrf_availability_schedule vrf_eer vrf_cop hvac_zone_map building accim_results_root remove_output_tables existing_hvac_operative_temperature_control existing_hvac_availability_schedule existing_hvac_widen_outdoor_temperature_limits existing_hvac_ideal_loads_backup existing_hvac_radiant_setpoints",
+  "OptimisationSimulation": "buildings epws parameters_type output_type keep_existing_outputs output_frequencies script_type supply_air_temp_input_method add_building_averages debug_ems verbose outputs_dataframe energyplus_version vrf_availability_schedule vrf_eer vrf_cop hvac_zone_map bypass_add_accis building accim_results_root remove_output_tables existing_hvac_operative_temperature_control existing_hvac_availability_schedule existing_hvac_widen_outdoor_temperature_limits existing_hvac_ideal_loads_backup existing_hvac_radiant_setpoints",
+  "OptimisationSimulation.get_daily_df": "agg_funcs only_pareto_optimal epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period start_date skip_confirmation normalize_per_m2 split_by drop_all_empty_output_columns",
+  "OptimisationSimulation.get_hourly_df": "only_pareto_optimal epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period start_date skip_confirmation normalize_per_m2 split_by drop_all_empty_output_columns",
+  "OptimisationSimulation.get_monthly_df": "agg_funcs only_pareto_optimal epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period start_date skip_confirmation normalize_per_m2 split_by drop_all_empty_output_columns",
+  "OptimisationSimulation.get_output_df": "agg_funcs only_pareto_optimal epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period start_date skip_confirmation normalize_per_m2 frequency split_by drop_all_empty_output_columns",
+  "OptimisationSimulation.get_runperiod_df": "agg_funcs only_pareto_optimal epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period start_date skip_confirmation normalize_per_m2 split_by drop_all_empty_output_columns",
+  "ParametricSimulation": "buildings epws parameters_type output_type keep_existing_outputs output_frequencies script_type supply_air_temp_input_method add_building_averages debug_ems verbose outputs_dataframe energyplus_version vrf_availability_schedule vrf_eer vrf_cop hvac_zone_map bypass_add_accis building accim_results_root remove_output_tables existing_hvac_operative_temperature_control existing_hvac_availability_schedule existing_hvac_widen_outdoor_temperature_limits existing_hvac_ideal_loads_backup existing_hvac_radiant_setpoints",
+  "SimulationBase": "buildings epws parameters_type output_type keep_existing_outputs output_frequencies script_type supply_air_temp_input_method add_building_averages debug_ems verbose outputs_dataframe energyplus_version vrf_availability_schedule vrf_eer vrf_cop hvac_zone_map bypass_add_accis building accim_results_root remove_output_tables existing_hvac_operative_temperature_control existing_hvac_availability_schedule existing_hvac_widen_outdoor_temperature_limits existing_hvac_ideal_loads_backup existing_hvac_radiant_setpoints",
+  "SimulationBase.add_epw_suffix_category": "col_name suffix_map fallback df_types",
+  "SimulationBase.apply_outputs_preflight": "df_vars_sel df_meters_sel clean_mode validate_before_apply validate_after_apply on_missing reduce_sim_time idf_scope validation_idf_scope",
+  "SimulationBase.autocorrect_output_duplicates": "idf_scope warn",
+  "SimulationBase.build_simulation_summary": "df_source category_columns include_na",
+  "SimulationBase.clear_outputs": "mode dry_run idf_scope",
+  "SimulationBase.compare_with": "other input_columns output_columns ignore_columns compare_attrs ignore_attr_keys inputs_mismatch_strategy reference_columns reference_max_distance equal_mode numeric_atol numeric_rtol max_examples prefer_pickle_from_instances",
+  "SimulationBase.discover_available_outputs": "reduce_sim_time prefer refresh idf_scope keep_available_outputs",
+  "SimulationBase.estimate_optimisation_sims": "evaluations population_size epws",
+  "SimulationBase.export_simulation_summary_json": "json_path df_source refresh category_columns include_na",
+  "SimulationBase.filter_simulation_output_csvs": "keep_columns drop_columns csv_paths output_dir suffix chunksize overwrite encoding verbose",
+  "SimulationBase.get_daily_df": "agg_funcs start_date normalize_per_m2 split_by drop_all_empty_output_columns epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period skip_confirmation",
+  "SimulationBase.get_daily_df_optimisation": "agg_funcs only_pareto_optimal epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period start_date skip_confirmation normalize_per_m2 split_by drop_all_empty_output_columns",
+  "SimulationBase.get_hourly_df": "start_date normalize_per_m2 split_by drop_all_empty_output_columns epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period skip_confirmation",
+  "SimulationBase.get_hourly_df_optimisation": "only_pareto_optimal epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period start_date skip_confirmation normalize_per_m2 split_by drop_all_empty_output_columns",
+  "SimulationBase.get_hourly_df_parametric": "epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period start_date skip_confirmation normalize_per_m2 split_by drop_all_empty_output_columns",
+  "SimulationBase.get_monthly_df": "agg_funcs start_date normalize_per_m2 split_by drop_all_empty_output_columns epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period skip_confirmation",
+  "SimulationBase.get_monthly_df_optimisation": "agg_funcs only_pareto_optimal epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period start_date skip_confirmation normalize_per_m2 split_by drop_all_empty_output_columns",
+  "SimulationBase.get_output_df": "agg_funcs start_date normalize_per_m2 frequency split_by drop_all_empty_output_columns epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period skip_confirmation",
+  "SimulationBase.get_output_df_optimisation": "agg_funcs only_pareto_optimal epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period start_date skip_confirmation normalize_per_m2 frequency split_by drop_all_empty_output_columns",
+  "SimulationBase.get_outputs_df_from_testsim": "reduce_sim_time idf_scope keep_available_outputs",
+  "SimulationBase.get_runperiod_df": "agg_funcs start_date normalize_per_m2 split_by drop_all_empty_output_columns epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period skip_confirmation",
+  "SimulationBase.get_runperiod_df_optimisation": "agg_funcs only_pareto_optimal epw_filter simulation_indices output_columns include_summary_columns file_source eplus_install_dir only_run_period start_date skip_confirmation normalize_per_m2 split_by drop_all_empty_output_columns",
+  "SimulationBase.keep_only_outputs_in_idfs": "df_output_variable df_output_meter output_variables output_meters match idf_scope dry_run",
+  "SimulationBase.load_outputs_optimisation": "csv_path pickle_path json_path hourly_csv_path hourly_pickle_path parameters_names outputs_names minimize_outputs",
+  "SimulationBase.load_outputs_parametric": "csv_path pickle_path json_path hourly_csv_path hourly_pickle_path parameters_names outputs_names",
+  "SimulationBase.merge": "other inplace",
+  "SimulationBase.merge_all": "instances inplace",
+  "SimulationBase.preflight_report_optimisation": "epws evaluations population_size processes keep_sim_files verbose",
+  "SimulationBase.preflight_report_parametric": "df epws target_batches verbose",
+  "SimulationBase.print_simulation_summary": "df_source refresh",
+  "SimulationBase.run_optimisation": "epws out_dir evaluations population_size algorithm processes keep_sim_files keep_sim_files_batch_size sim_files_extensions sim_files_policy keep_df algorithm_options pareto_separate_by_epw pareto_separate_by_idf checkpoint_every_case resume_from_checkpoint export_summary_json summary_json_path accim_results_root show_progress",
+  "SimulationBase.run_parametric_simulation": "epws out_dir df processes keep_input keep_dirs sim_files_extensions sim_files_policy batch_size checkpoint_every_batch resume_from_checkpoint resume_plan_source export_summary_json summary_json_path accim_results_root",
+  "SimulationBase.sampling_lhs": "num_samples mn_filter_mode",
+  "SimulationBase.sampling_morris": "num_samples num_levels",
+  "SimulationBase.select_outputs": "meters variables from_df_vars from_df_meters match on_missing suggest reduce_sim_time idf_scope keep_available_outputs",
+  "SimulationBase.set_category_mapping": "epw_mapping_rules idf_mapping_rules",
+  "SimulationBase.set_evaluator": "epw out_dir building",
+  "SimulationBase.set_mn_filter": "data offset add_models drop_models enabled verbose",
+  "SimulationBase.set_output_met_objects_to_idf": "output_meters validate on_missing auto_filter reduce_sim_time idf_scope validation_idf_scope keep_available_outputs mode",
+  "SimulationBase.set_output_meters_to_idf": "df_output_meter output_meters idf_scope mode validate on_missing auto_filter reduce_sim_time validation_idf_scope keep_available_outputs",
+  "SimulationBase.set_output_readers": "df_output_variable df_output_meter",
+  "SimulationBase.set_output_var_df_to_idf": "outputs_df idf_scope mode",
+  "SimulationBase.set_output_variables_to_idf": "df_output_variable output_variables idf_scope mode validate on_missing auto_filter reduce_sim_time validation_idf_scope keep_available_outputs",
+  "SimulationBase.set_outputs_for_simulation": "df_output_variable df_output_meter",
+  "SimulationBase.set_parameters": "accis_params_dict additional_params use_default_values",
+  "SimulationBase.set_problem": "minimize_outputs constraints constraint_bounds add_outputs converters",
+  "SimulationComparisonSession": "input_columns output_columns ignore_columns compare_attrs ignore_attr_keys inputs_mismatch_strategy reference_columns reference_max_distance equal_mode numeric_atol numeric_rtol max_examples",
+  "SimulationComparisonSession.compare": "left right prefer_pickle_from_instances",
+  "SimulationComparisonSession.compare_latest_in_folders": "left_dir right_dir glob_pattern recursive",
+  "SimulationComparisonSession.compare_latest_sources_in_folders": "left_dir right_dir glob_pattern recursive preferred_name_tokens",
+  "SimulationComparisonSession.compare_multiple_with_reference": "pickle_sources pickle_paths pickle_list directory glob_pattern recursive reference order_by descending",
+  "SimulationComparisonSession.compare_selected_outputs": "outputs category_columns left right aggregate_metrics groupby_dropna prefer_pickle_from_instances",
+  "compare_latest_pickles_in_folders": "left_dir right_dir glob_pattern recursive input_columns output_columns ignore_columns compare_attrs ignore_attr_keys inputs_mismatch_strategy reference_columns reference_max_distance equal_mode numeric_atol numeric_rtol max_examples",
+  "compare_multiple_pickles_with_reference": "pickle_sources pickle_paths pickle_list directory glob_pattern recursive reference order_by descending input_columns output_columns ignore_columns compare_attrs ignore_attr_keys inputs_mismatch_strategy reference_columns reference_max_distance equal_mode numeric_atol numeric_rtol max_examples",
+  "compare_simulation_instances": "left right input_columns output_columns ignore_columns compare_attrs ignore_attr_keys inputs_mismatch_strategy reference_columns reference_max_distance equal_mode numeric_atol numeric_rtol max_examples prefer_pickle_from_instances",
+  "preflight_report": "simulation mode"
+ },
+ "accim.parametric_and_optimisation.mn_filter": {
+  "MNFilter": "slope intercept offset_lower offset_upper data r_value source removed_data",
+  "MNFilter.check_ranges": "m_min m_max n_min n_max samples",
+  "MNFilter.contains": "m n tolerance",
+  "MNFilter.feasible_n_interval": "m n_min n_max",
+  "MNFilter.from_data": "data offset add_models drop_models",
+  "MNFilter.map_n": "m n_raw n_min n_max",
+  "MNFilter.residuals": "m n",
+  "MNFilter.sample_inside": "u_m u_n m_min m_max n_min n_max grid",
+  "MNFilterMapping": "band m_index n_index n_min n_max",
+  "MNFilterMapping.map_dataframe": "df m_column n_column"
+ },
+ "accim.parametric_and_optimisation.optimisation_progress": {
+  "OptimisationProgressReporter": "total_cases sims_per_case total_expected_sims processes prefix",
+  "OptimisationProgressReporter.job_done": "gen_done gen_total",
+  "OptimisationProgressReporter.skip_case": "case_idx idf epw",
+  "OptimisationProgressReporter.start_case": "case_idx idf epw",
+  "OptimisationProgressReporter.start_run": "algorithm evaluations population_size resumed_cases",
+  "ProgressReportingEvaluator": "inner reporter",
+  "estimate_case_simulations": "evaluations population_size"
+ },
+ "accim.parametric_and_optimisation.parameters": {
+  "ASTtol.modify": "idf value",
+  "CAT.modify": "idf value",
+  "CATcoolOffset.modify": "idf value",
+  "CATheatOffset.modify": "idf value",
+  "ComfMod.modify": "idf value",
+  "ComfStand.modify": "idf value",
+  "CoolSeasonEnd.modify": "idf value",
+  "CoolSeasonStart.modify": "idf value",
+  "CustAST_ACSTall.modify": "idf value",
+  "CustAST_ACSTaul.modify": "idf value",
+  "CustAST_ACSToffset.modify": "idf value",
+  "CustAST_AHSTall.modify": "idf value",
+  "CustAST_AHSTaul.modify": "idf value",
+  "CustAST_AHSToffset.modify": "idf value",
+  "CustAST_ASTall.modify": "idf value",
+  "CustAST_ASTaul.modify": "idf value",
+  "CustAST_ASToffset.modify": "idf value",
+  "CustAST_m.modify": "idf value",
+  "CustAST_n.modify": "idf value",
+  "HVACmode.modify": "idf value",
+  "MaxTempDiffVOF.modify": "idf value",
+  "MaxWindSpeed.modify": "idf value",
+  "MinOToffset.modify": "idf value",
+  "MinTempDiffVOF.modify": "idf value",
+  "MultiplierVOF.modify": "idf value",
+  "Parameter.modify": "idf value",
+  "SetpointAcc.modify": "idf value",
+  "VSToffset.modify": "idf value",
+  "VentCtrl.modify": "idf value",
+  "accis_parameter": "parameter_name values"
+ },
+ "accim.parametric_and_optimisation.plotting": {
+  "PlottingMixin.get_filtered_results_table": "df_source data_filter columns data_filter_case_sensitive data_filter_strict data_filter_on_empty",
+  "PlottingMixin.plot_best_compromise_solutions": "out_dir mcdm_configs normalize_per_m2 separate_by_epw separate_by_idf subplot_order_mode subplot_order_custom subplot_order_case_sensitive data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.plot_categorical_boxplots": "df_source y_vars col row hue highlight_dict out_dir filename_template normalize_per_m2 sharey show_points height aspect figsize legend_bbox_to_anchor legend_loc subplots_right subplot_order_mode subplot_order_custom subplot_order_case_sensitive data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty",
+  "PlottingMixin.plot_hourly_lines": "df_long df_source x y hue row col epw_filter id_vars value_vars value_tokens categorical_orders x_label y_label estimator errorbar out_dir filename height aspect legend_loc legend_bbox_to_anchor facet_kws line_kws subplot_order_mode subplot_order_custom subplot_order_case_sensitive data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.plot_hourly_scatter": "df_long df_source x y hue row col epw_filter id_vars value_vars value_tokens categorical_orders rmot_pattern x_label y_label out_dir filename height aspect marker_size marker_alpha legend_loc legend_bbox_to_anchor facet_kws scatter_kws subplot_order_mode subplot_order_custom subplot_order_case_sensitive data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.plot_mn_filter": "df_source out_dir figsize show_removed_models filename_template",
+  "PlottingMixin.plot_pairwise_scatter_matrix": "out_dir normalize_per_m2 subplot_order_mode subplot_order_custom subplot_order_case_sensitive data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.plot_parallel_coordinates": "out_dir data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.plot_parametric_contour": "x y z df_source col row levels filled out_dir normalize_per_m2 cmap scatter_overlay figsize subplot_order_mode subplot_order_custom subplot_order_case_sensitive data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.plot_parametric_density_2d": "x y kind df_source hue col row out_dir normalize_per_m2 cmap gridsize mincnt levels fill alpha scatter_overlay figsize subplot_order_mode subplot_order_custom subplot_order_case_sensitive data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.plot_parametric_distributions": "x y_vars kind df_source hue col row out_dir normalize_per_m2 inner cut sharey show_points legend_out height aspect figsize subplot_order_mode subplot_order_custom subplot_order_case_sensitive data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.plot_parametric_ecdf": "x df_source hue col row complementary out_dir normalize_per_m2 height aspect figsize subplot_order_mode subplot_order_custom subplot_order_case_sensitive data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.plot_parametric_heatmap": "x y z df_source aggfunc col row out_dir normalize_per_m2 cmap annot fmt figsize vmin vmax subplot_order_mode subplot_order_custom subplot_order_case_sensitive data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.plot_parametric_lines": "x y_vars df_source hue style units col row estimator errorbar markers dashes out_dir normalize_per_m2 height aspect figsize sort_x subplot_order_mode subplot_order_custom subplot_order_case_sensitive data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.plot_parametric_radar": "metrics group_by df_source aggfunc out_dir normalize_per_m2 figsize fill_alpha data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.plot_parametric_scatter": "x y df_source hue style size col row add_trend out_dir normalize_per_m2 alpha height aspect figsize subplot_order_mode subplot_order_custom subplot_order_case_sensitive data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.plot_pareto_front": "color_by size_by out_dir normalize_per_m2 data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty filename_template",
+  "PlottingMixin.prepare_hourly_long_df": "df_source id_vars value_vars value_tokens epw_filter rmot_pattern drop_constant_columns drop_hour_column datetime_col categorical_orders variable_col value_col data_filter data_filter_case_sensitive data_filter_strict data_filter_on_empty extra_id_vars"
+ },
+ "accim.parametric_and_optimisation.utils": {
+  "apply_data_filter": "df data_filter case_sensitive strict on_empty context",
+  "expand_to_hourly_dataframe": "df parameter_columns start_date hourly_columns",
+  "resolve_subplot_order": "values mode custom_values case_sensitive",
+  "resolve_subplot_orders": "dimension_values mode custom case_sensitive context"
+ },
+ "accim.run.results_size": {
+  "estimate_results_size": "simulate only_accim_idfs idfs epws processes verbose"
+ },
+ "accim.run.run": {
+  "make_eplaunch_options": "idf epw",
+  "runEp": "only_accim_idfs confirm processes energyplus_version backend",
+  "run_ep": "only_accim_idfs confirm processes energyplus_version backend",
+  "simulation_name": "idf epw"
+ },
+ "accim.sim.accis": {
+  "AddAccis": "idfs script_type supply_air_temp_input_method output_type output_frequencies keep_existing_outputs make_outputs_dataframe outputs_dataframe energyplus_version setpoint_type vrf_availability_schedule comfort_standard category category_cooling_offset category_heating_offset comfort_mode setpoint_accuracy custom_cooling_upper_limit custom_cooling_lower_limit custom_heating_upper_limit custom_heating_lower_limit custom_slope custom_intercept custom_cooling_offset custom_heating_offset cooling_season_start cooling_season_end hvac_mode ventilation_control opening_factor_max_temp_diff opening_factor_min_temp_diff min_opening_factor ventilation_setpoint_offset min_outdoor_temp_offset max_wind_speed setpoint_tolerance_start setpoint_tolerance_end setpoint_tolerance_step name_suffix verbose confirm vrf_eer vrf_cop add_building_averages debug_ems hvac_zone_map zone_arguments existing_hvac_operative_temperature_control existing_hvac_availability_schedule existing_hvac_widen_outdoor_temperature_limits existing_hvac_ideal_loads_backup existing_hvac_radiant_setpoints",
+  "add_accis_to_idf": "idf script_type supply_air_temp_input_method output_type output_frequencies keep_existing_outputs outputs_dataframe energyplus_version setpoint_type vrf_availability_schedule verbose vrf_eer vrf_cop add_building_averages debug_ems hvac_zone_map existing_hvac_operative_temperature_control existing_hvac_availability_schedule existing_hvac_widen_outdoor_temperature_limits existing_hvac_ideal_loads_backup existing_hvac_radiant_setpoints",
+  "gen_outputs_df": "idf script_type output_type output_frequencies keep_existing_outputs setpoint_type add_building_averages verbose",
+  "load_idf": "path energyplus_version",
+  "modify_accis": "idf comfort_standard category category_cooling_offset category_heating_offset comfort_mode setpoint_accuracy custom_cooling_upper_limit custom_cooling_lower_limit custom_heating_upper_limit custom_heating_lower_limit custom_slope custom_intercept custom_cooling_offset custom_heating_offset cooling_season_start cooling_season_end hvac_mode ventilation_control opening_factor_max_temp_diff opening_factor_min_temp_diff min_opening_factor ventilation_setpoint_offset min_outdoor_temp_offset max_wind_speed setpoint_tolerance zone_arguments"
+ },
+ "accim.sim.accis_single_idf": {
+  "addAccis": "idf ScriptType SupplyAirTempInputMethod Output_type Output_freqs Output_keep_existing Output_gen_dataframe Output_take_dataframe EnergyPlus_version TempCtrl VRFschedule verboseMode eer cop make_averages debugging hvac_zone_map",
+  "addAccis.modifyAccis": "ComfStand CAT CATcoolOffset CATheatOffset ComfMod SetpointAcc CustAST_ACSTaul CustAST_ACSTall CustAST_AHSTaul CustAST_AHSTall CustAST_m CustAST_n CustAST_ACSToffset CustAST_AHSToffset CoolSeasonStart CoolSeasonEnd HVACmode VentCtrl MaxTempDiffVOF MinTempDiffVOF MultiplierVOF VSToffset MinOToffset MaxWindSpeed ASTtol"
+ },
+ "accim.sim.accis_single_idf_funcs": {
+  "modify_param": "idf parameter value"
+ },
+ "accim.sim.apmv": {
+  "add_ems_debug_output": "building verbose",
+  "add_vrf_system": "building supply_air_temp_input_method vrf_eer vrf_cop vrf_availability_schedule verbose",
+  "apply_apmv_setpoints": "building output_frequencies other_pmv_related_outputs adaptive_coefficient_cooling adaptive_coefficient_heating pmv_cooling_setpoint pmv_heating_setpoint cooling_setpoint_tolerance_cooling_season cooling_setpoint_tolerance_heating_season heating_setpoint_tolerance_cooling_season heating_setpoint_tolerance_heating_season cooling_season_start cooling_season_end default_adaptive_coefficient_cooling default_adaptive_coefficient_heating default_pmv_cooling_setpoint default_pmv_heating_setpoint default_cooling_setpoint_tolerance_cooling_season default_cooling_setpoint_tolerance_heating_season default_heating_setpoint_tolerance_cooling_season default_heating_setpoint_tolerance_heating_season verbose",
+  "change_adaptive_coeff": "building df_arguments",
+  "generate_df_from_args": "target_keys_input ems_suffixes adaptive_coefficient_cooling adaptive_coefficient_heating pmv_cooling_setpoint pmv_heating_setpoint cooling_setpoint_tolerance_cooling_season cooling_setpoint_tolerance_heating_season heating_setpoint_tolerance_cooling_season heating_setpoint_tolerance_heating_season default_adaptive_coefficient_cooling default_adaptive_coefficient_heating default_pmv_cooling_setpoint default_pmv_heating_setpoint default_cooling_setpoint_tolerance_cooling_season default_cooling_setpoint_tolerance_heating_season default_heating_setpoint_tolerance_cooling_season default_heating_setpoint_tolerance_heating_season",
+  "set_pmv_input_parameters": "building activity_level clothing_insulation air_velocity work_efficiency verbose",
+  "set_zones_always_occupied": "building verbose"
+ },
+ "accim.sim.energyplus_api.controller": {
+  "ErlController": "ems before_programs after_programs",
+  "ErlController.get": "name program",
+  "ErlController.register": "api state",
+  "ErlController.run_calling_point": "state calling_point",
+  "ErlController.set": "name value"
+ },
+ "accim.sim.energyplus_api.idf": {
+  "EmsDefinition": "sensors actuators internal_variables global_variables programs calling_managers reported_variables unsupported version",
+  "EmsDefinition.reported_name": "variable program"
+ },
+ "accim.sim.energyplus_api.runner": {
+  "SimulationResult": "idf epw output_directory output_prefix exit_code environments error output_suffix",
+  "run_simulation": "idf epw output_directory output_prefix output_suffix readvars expand_objects annual design_day before_programs after_programs verbose raise_errors",
+  "run_simulations": "jobs processes"
+ },
+ "accim.utils.editing": {
+  "convert_standard_to_comfort_thermostats": "idf pmv_heating_schedule_name pmv_cooling_schedule_name comfort_control_type_schedule_name",
+  "get_available_fields": "idf_instance object_name source separator",
+  "modify_timesteps": "idf_object timesteps",
+  "modify_timesteps_path": "idfpath timesteps",
+  "reduce_runtime": "idf_object minimal_shadowing shading_calculation_update_frequency maximum_figures_in_shadow_overlap_calculations timesteps runperiod_begin_month runperiod_begin_day_of_month runperiod_end_month runperiod_end_day_of_month",
+  "set_operative_temp_control": "idf_path idf_object"
+ },
+ "accim.utils.ems_code": {
+  "get_setpoint_ems_code": "comfort_standard category comfort_mode setpoint_tolerance setpoint_accuracy cooling_season_start cooling_season_end category_cooling_offset category_heating_offset custom_slope custom_intercept custom_cooling_offset custom_heating_offset custom_cooling_upper_limit custom_cooling_lower_limit custom_heating_upper_limit custom_heating_lower_limit",
+  "print_setpoint_ems_code": "comfort_standard category comfort_mode"
+ },
+ "accim.utils.outputs": {
+  "identify_variable_key_pattern": "idf_path variable_name epw_path eplus_install_dir",
+  "print_available_outputs_mod": "building version name frequency out_dir keep_out_dir",
+  "read_eso_using_readvarseso": "eso_file_path eplus_install_dir only_run_period cleanup"
+ },
+ "accim.utils.people": {
+  "get_people_definition": "idf people_instance",
+  "get_people_names_for_ems": "idf output_format",
+  "get_spaces_from_spacelist": "idf spacelist_name"
+ },
+ "accim.utils.verification": {
+  "AccimSimulationVerifier": "eso_file_path idf_path eplus_install_dir",
+  "verify_accim_simulation": "eso_file_path idf_path eplus_install_dir tolerance"
+ },
+ "accim.utils.versions": {
+  "update_idf_version": "input_idf_path ep_version_target output_idf_name intermediate_idf_pattern"
+ },
+ "accim.utils.workspace": {
+  "WorkspaceArtifactCleaner": "workspace_root exclude_dirs include_hidden",
+  "WorkspaceArtifactCleaner.build_deletion_plan": "allow_patterns deny_patterns",
+  "WorkspaceArtifactCleaner.delete_generated_files": "allow_patterns deny_patterns dry_run remove_empty_dirs"
+ }
+}

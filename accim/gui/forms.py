@@ -19,7 +19,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 from accim.constants import APMV_ADAPTIVE_COEFFICIENTS, EN16798_TABLE_B2, SUPPORTED_ENERGYPLUS_VERSIONS
 from accim.sim.arguments import (DEPRECATED_ARGUMENT_NAMES, MIXED_MODE_SCRIPT_TYPES, OPENING_FACTOR_ARGUMENTS,
                                  OUTPUT_FREQUENCIES, REGIME_CONDITIONS, SUPPLY_AIR_TEMP_INPUT_METHODS,
-                                 check_opening_factor, check_outdoor_limits)
+                                 check_custom_limits, check_opening_factor, check_outdoor_limits, has_regime_always)
 from accim.sim.ems.inputs import ZONE_ARGUMENTS, check_zone_arguments
 from accim.sim.standards import COMFORT_STANDARDS, HOOK_COMFORT_STANDARDS
 
@@ -178,10 +178,12 @@ VENTILATION_CONTROLS = {
     4: 'Above the comfort temperature; automatic opening',
 }
 #: What they do with natural ventilation (HVAC mode 1), and the comfort temperature of the static setpoints.
-VENTILATION_NOTE = ('With natural ventilation only (HVAC mode 1): 0, above the comfort temperature, and 1, above the '
+VENTILATION_NOTE = ('None checked: the default of each HVAC mode, 4 in mixed mode and 0 with natural ventilation only. '
+                    'With natural ventilation only (HVAC mode 1): 0, above the comfort temperature, and 1, above the '
                     'upper comfort limit, both with the opening factor. With static setpoints, and out of the limits '
                     'of the adaptive ones, the comfort temperature is the middle of the heating and cooling '
-                    'setpoints.')
+                    'setpoints, and so it is where a minimum or a maximum of the setpoints, or the limiter of their '
+                    'drift, leaves it out of them.')
 BACKENDS = {'ems': 'Energy Management System of EnergyPlus', 'api': 'Python API of EnergyPlus (24.2 or later)'}
 #: The arguments of the custom comfort model (comfort_standard 99): argument -> (label, default). The defaults are
 #: those of ASHRAE 55 with 80 % acceptability, as in the parametric module.
@@ -327,7 +329,7 @@ ADD_ACCIS_DEFAULTS = {
     'cooling_season_start': '121',
     'cooling_season_end': '274',
     'hvac_mode': [2],
-    'ventilation_control': [0],
+    'ventilation_control': [],  # (the default of each HVAC mode)
     'ventilation_setpoint_offset': '0',
     'min_outdoor_temp_offset': '50',
     'max_wind_speed': '50',
@@ -818,10 +820,10 @@ def simulation_csvs(folder: Union[str, os.PathLike]) -> List[str]:
     """The CSV files of the results of the simulations of a folder, as :class:`Table` reads them: the files of
     :func:`accim.run.run_ep` ('[' in the name), without the tables, meters and sizing results of EnergyPlus and the
     files that Table writes."""
-    excluded = ('Table.csv', 'Meter.csv', 'Zsz.csv', '[CSVconcatenated.csv', '[Rows_not_corr_agg.csv',
-                '[Rows_with_NaNs.csv')
+    from accim.data.postprocessing.simulation_csv import AUXILIARY_CSV
+
     return [name for name in _names(folder)
-            if name.lower().endswith('.csv') and '[' in name and not any(e in name for e in excluded)]
+            if name.lower().endswith('.csv') and '[' in name and not name.endswith(AUXILIARY_CSV)]
 
 
 def _choice(form: Mapping[str, Any], name: str, choices: Iterable[str]) -> str:
@@ -1181,6 +1183,8 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         arguments.update({name: parse_number(form.get(name, ''), name) for name in CUSTOM_MODEL_FIELDS})
         arguments.update(custom_outdoor_metric_arguments(form))
         arguments.update(custom_regime_arguments(form, script_type))
+        if setpoint_type == 'temperature':
+            _check_custom_limits(arguments, comfort_standard, zones)
     elif weather_file_standards(standards):
         # The outdoor metric of the comfort standards that the EMS calculates begins with it, and JPN Rijal and JPN
         # Aqilah 2025 use the running mean of EN 16798-1 with it
@@ -1190,11 +1194,16 @@ def add_accis_arguments(form: Mapping[str, Any]) -> Dict[str, Any]:
         ventilation_control = sorted(int(control) for control in form.get('ventilation_control') or [])
         if not hvac_mode:
             raise FormError('hvac_mode: check at least one HVAC mode.')
-        if not ventilation_control:
-            raise FormError('ventilation_control: check at least one ventilation control.')
+        if set(hvac_mode) == {1} and ventilation_control and not {0, 1} & set(ventilation_control):
+            # (with other HVAC modes, AddAccis leaves out the output IDFs of natural ventilation, with a warning in the
+            # log)
+            raise FormError('ventilation_control: natural ventilation only (HVAC mode 1) has the ventilation controls '
+                            '0 and 1; check one of them, or none for the default of each HVAC mode (0 with natural '
+                            'ventilation only, and 4 in mixed mode).')
         arguments.update(
             hvac_mode=hvac_mode,
-            ventilation_control=ventilation_control,
+            # (none checked: AddAccis gives each HVAC mode its default)
+            **({'ventilation_control': ventilation_control} if ventilation_control else {}),
             **{name: _list_of(form, name)
                for name in ('ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed')},
             **{name: parse_number(form.get(name, ''), name) for name in OPENING_FACTOR_ARGUMENTS},
@@ -1282,6 +1291,27 @@ def _check_windows(arguments: Mapping[str, Any], zones: Mapping[str, Mapping[str
         for zone, values in zones.items():
             check_opening_factor({**arguments, **values}, zone)
             check_outdoor_limits(values, zone)
+    except ValueError as error:
+        raise FormError(str(error)) from None
+
+
+def _check_custom_limits(arguments: Mapping[str, Any], standards: Iterable[int],
+                         zones: Mapping[str, Mapping[str, Any]]) -> None:
+    """Check the limits of the outdoor temperature of the custom model of the output IDFs and of the zones with their
+    own arguments, which AddAccis checks once it has prepared the models.
+
+    :param arguments: The arguments of the form, with those of the custom model.
+    :param standards: The comfort standards of the output IDFs.
+    :param zones: The arguments of the zones (:func:`zone_arguments`).
+    :raises FormError: If the lower limit of a setpoint is above its upper one
+        (:func:`accim.sim.arguments.check_custom_limits`).
+    """
+    if has_regime_always(arguments.get('custom_regimes')):
+        return
+    try:
+        for zone, values in {'': {}, **zones}.items():
+            if 99 in ([values['comfort_standard']] if 'comfort_standard' in values else standards):
+                check_custom_limits({**arguments, **values}, zone)
     except ValueError as error:
         raise FormError(str(error)) from None
 
@@ -1419,9 +1449,10 @@ def parse_custom_regimes(text: Any) -> List[Any]:
     accim 1.2.0).
 
     :return: The regimes, in their order of priority (an empty list if the text is empty).
-    :raises FormError: If a regime is not valid, or a regime 'always' is not the last one.
+    :raises FormError: If a regime is not valid (since 2026-12-31, also if the lower limit of a setpoint is above its
+        upper one), or a regime 'always' is not the last one.
     """
-    from accim.sim.arguments import CustomRegime, check_custom_regimes
+    from accim.sim.arguments import CustomRegime, check_custom_regimes, check_regime_limits
 
     regimes = []
     parts = [part.strip() for part in re.split(r'[;\n]', str(text or '')) if part.strip()]
@@ -1467,6 +1498,7 @@ def parse_custom_regimes(text: Any) -> List[Any]:
             raise FormError(f'custom_regimes: regime {number}: {error}') from None
     try:
         check_custom_regimes(regimes)
+        check_regime_limits(regimes)
     except ValueError as error:
         raise FormError(f'custom_regimes: {error}') from None
     return regimes
@@ -1612,7 +1644,7 @@ def check_output_idfs(arguments: Mapping[str, Any]) -> int:
     :raises FormError: If the arguments give no output IDF, with the categories and the comfort modes of each comfort
         standard, or some that AddAccis cannot write.
     """
-    from accim.sim.generation import check_combinations
+    from accim.sim.generation import check_combinations, check_static_setpoints_of_zones
 
     generation = _generation(arguments)
     combinations = _combinations(arguments, generation)
@@ -1623,6 +1655,7 @@ def check_output_idfs(arguments: Mapping[str, Any]) -> int:
             warnings.simplefilter('ignore')
             check_combinations(generation, combinations, arguments['setpoint_type'])
             _check_tolerances(arguments, generation)
+            check_static_setpoints_of_zones(generation, combinations, arguments.get('zone_arguments'))
     except ValueError as error:
         reason = str(error)
         if combinations:
@@ -1748,6 +1781,7 @@ def setpoint_ems_code_calls(form: Mapping[str, Any]) -> List[Tuple[str, Dict[str
         regimes = custom_regime_arguments(form, script_type)
         if regimes:
             common.update(regimes, script_type=script_type)
+        _check_custom_limits(common, standards, zones)
     elif weather_file_standards(all_standards):
         # The outdoor metric of the comfort standards that the EMS calculates, and that of JPN Rijal and JPN Aqilah
         # 2025 with the weather file

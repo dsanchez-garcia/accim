@@ -22,9 +22,12 @@ reporter = OptimisationProgressReporter(total_cases=2, sims_per_case=30, total_e
 evaluator = ProgressReportingEvaluator(inner=platypus.MapEvaluator(), reporter=reporter)
 """
 
+import copy
 import math
 import time
 import concurrent.futures
+
+from accim._interruption import as_completed
 
 try:  # pragma: no cover - depends on installed platypus version
     from platypus.evaluator import Evaluator as _PlatypusEvaluatorBase
@@ -32,13 +35,36 @@ except Exception:  # pragma: no cover
     _PlatypusEvaluatorBase = object
 
 
-def _run_platypus_job(job):
+#: The number of the evaluation that this process is running, in the order in which the algorithm asked for them
+_EVALUATION = None
+
+#: What an evaluation writes in a solution of platypus
+_LISTS_OF_A_SOLUTION = ('variables', 'objectives', 'constraints')
+_VALUES_OF_A_SOLUTION = ('constraint_violation', 'feasible', 'evaluated')
+
+
+def current_evaluation():
+    """The number of the evaluation that this process is running, or None if nobody has numbered it.
+
+    The processes of an optimisation write their evaluations each one in its own file, so the number is what tells in
+    which order the algorithm asked for them.
+
+    Examples
+    --------
+    number = current_evaluation()
+    """
+    return _EVALUATION
+
+
+def _run_platypus_job(job, number=None):
     """Run a Platypus job and return it (picklable worker function).
 
     Parameters
     ----------
     job : Any
         Platypus job exposing ``run()``.
+    number : int, optional
+        The number of the evaluation (:func:`current_evaluation`).
 
     Returns
     -------
@@ -49,8 +75,20 @@ def _run_platypus_job(job):
     --------
     job = _run_platypus_job(job)
     """
-    job.run()
+    global _EVALUATION
+    _EVALUATION = number
+    try:
+        job.run()
+    finally:
+        _EVALUATION = None
     return job
+
+
+def _key_of(value):
+    """The value of a parameter as part of a key of a dictionary (a list has none). ``True`` and 1 are not the same."""
+    if isinstance(value, (list, tuple)):
+        return tuple(_key_of(item) for item in value)
+    return isinstance(value, bool), value
 
 
 def _format_seconds(seconds: float) -> str:
@@ -210,63 +248,145 @@ class OptimisationProgressReporter:
 
 
 class ProgressReportingEvaluator(_PlatypusEvaluatorBase):
-    """Platypus evaluator wrapper that reports per-simulation progress.
+    """Platypus evaluator wrapper that numbers the evaluations, in the order in which the algorithm asks for them
+    (:func:`current_evaluation`), and reports per-simulation progress.
 
     Parameters
     ----------
     inner : Any
-        Wrapped Platypus evaluator (e.g. ``MapEvaluator`` or ``ProcessPoolEvaluator``).
-    reporter : OptimisationProgressReporter
-        Reporter receiving progress events.
+        Wrapped Platypus evaluator (e.g. ``MapEvaluator`` or ``SubmitEvaluator``).
+    reporter : OptimisationProgressReporter, optional
+        Reporter receiving progress events. Without it, the evaluations are numbered only.
+
+    Attributes
+    ----------
+    after_generation : callable, optional
+        What is called, without arguments, once all the jobs of each batch have run.
+    repeated : dict
+        The numbers of the evaluations of the last problem that had the values of an earlier one, with the number of
+        this one. With several processes, they have its results without running again. With one process there are none:
+        the evaluator of besos remembers what it has evaluated, which the processes do not tell each other.
 
     Examples
     --------
     PlatypusConfig.default_evaluator = ProgressReportingEvaluator(inner, reporter)
     """
 
-    def __init__(self, inner, reporter: OptimisationProgressReporter):
+    def __init__(self, inner, reporter: OptimisationProgressReporter = None):
         self._inner = inner
         self._reporter = reporter
+        self._evaluations = 0
+        self.after_generation = None
+        self.repeated = {}
+        self._problem = None
+        self._evaluated = {}
 
     def __getattr__(self, name):
         return getattr(self.__dict__['_inner'], name)
 
     def evaluate_all(self, jobs, **kwargs):
         """Evaluate jobs preserving order while reporting each completion."""
+        results = self._evaluate_all(jobs, **kwargs)
+        if self.after_generation is not None:
+            self.after_generation()
+        return results
+
+    def _evaluate_all(self, jobs, **kwargs):
         jobs = list(jobs)
         n_jobs = len(jobs)
         if n_jobs == 0:
             return []
-        self._reporter.start_generation(n_jobs)
+        numbers = range(self._evaluations, self._evaluations + n_jobs)
+        self._evaluations += n_jobs
+        if self._reporter is not None:
+            self._reporter.start_generation(n_jobs)
+
+        def job_done(done):
+            if self._reporter is not None:
+                self._reporter.job_done(done, n_jobs)
 
         submit_func = getattr(self._inner, 'submit_func', None)
         map_func = getattr(self._inner, 'map_func', None)
 
         if callable(submit_func):
-            futures = [submit_func(_run_platypus_job, job) for job in jobs]
-            if all(isinstance(f, concurrent.futures.Future) for f in futures):
-                for i, future in enumerate(concurrent.futures.as_completed(futures), start=1):
-                    future.result()
-                    self._reporter.job_done(i, n_jobs)
-                return [f.result() for f in futures]
-            results = []
-            for i, future in enumerate(futures, start=1):
-                results.append(future.result())
-                self._reporter.job_done(i, n_jobs)
-            return results
+            return self._evaluate_in_processes(jobs, numbers, submit_func, job_done)
 
         if map_func is None or map_func is map:
             results = []
-            for i, job in enumerate(jobs, start=1):
-                results.append(_run_platypus_job(job))
-                self._reporter.job_done(i, n_jobs)
+            for i, (job, number) in enumerate(zip(jobs, numbers), start=1):
+                results.append(_run_platypus_job(job, number))
+                job_done(i)
             return results
 
         # Unknown evaluator: delegate and report the whole batch at once.
         results = list(self._inner.evaluate_all(jobs, **kwargs))
         for i in range(1, n_jobs + 1):
-            self._reporter.job_done(i, n_jobs)
+            job_done(i)
         return results
+
+    def _evaluate_in_processes(self, jobs, numbers, submit_func, job_done):
+        """Evaluate jobs in other processes, each candidate once."""
+        from accim.parametric_and_optimisation.patches import FAILED_OBJECTIVE
+
+        results = [None] * len(jobs)
+        candidates = [self._candidate_of(job) for job in jobs]
+        done = 0
+
+        def run(indices):
+            nonlocal done
+            futures = [submit_func(_run_platypus_job, jobs[i], numbers[i]) for i in indices]
+            in_order_of_end = (as_completed(futures)
+                               if all(isinstance(future, concurrent.futures.Future) for future in futures) else futures)
+            for future in in_order_of_end:
+                future.result()
+                done += 1
+                job_done(done)
+            for (i, future) in zip(indices, futures):
+                results[i] = future.result()
+                # Those that fail run again if they are repeated, as with one process
+                solution = results[i].solution if candidates[i] is not None else None
+                if solution is not None and all(abs(value) < FAILED_OBJECTIVE for value in solution.objectives):
+                    # The values, and not the solution: it came back with a copy of the problem, with the whole model
+                    self._evaluated.setdefault(candidates[i], (numbers[i], {
+                        **{name: list(getattr(solution, name)) for name in _LISTS_OF_A_SOLUTION},
+                        **{name: getattr(solution, name) for name in _VALUES_OF_A_SOLUTION}}))
+
+        (first, repeated) = ({}, [])
+        for (i, candidate) in enumerate(candidates):
+            if candidate is not None and (candidate in self._evaluated or candidate in first):
+                repeated.append(i)
+            else:
+                first[i if candidate is None else candidate] = i
+        run(list(first.values()))
+        run([i for i in repeated if candidates[i] not in self._evaluated])
+        for i in repeated:
+            if results[i] is not None:
+                continue
+            (self.repeated[numbers[i]], evaluated) = self._evaluated[candidates[i]]
+            for name in _LISTS_OF_A_SOLUTION:
+                getattr(jobs[i].solution, name)[:] = copy.deepcopy(evaluated[name])
+            for name in _VALUES_OF_A_SOLUTION:
+                setattr(jobs[i].solution, name, evaluated[name])
+            results[i] = jobs[i]
+            done += 1
+            job_done(done)
+        return results
+
+    def _candidate_of(self, job):
+        """The values of the parameters of the solution of a job, or None if they cannot be compared with others."""
+        solution = getattr(job, 'solution', None)
+        problem = getattr(solution, 'problem', None)
+        if problem is not self._problem:
+            # That of another case of the study
+            (self._problem, self._evaluated, self.repeated) = (problem, {}, {})
+        if problem is None:
+            return None
+        candidate = _key_of([kind.decode(value) for (kind, value) in zip(problem.types, solution.variables)])
+        try:
+            hash(candidate)
+        except TypeError:
+            return None
+        return candidate
 
     def close(self):
         """Close the wrapped evaluator when supported."""

@@ -193,6 +193,7 @@ def get_people_instances(idf: IDF) -> List[Dict[str, Any]]:
 
     Returns:
         List[Dict[str, Any]]: One dictionary per instance, in the order EnergyPlus creates them, with the keys:
+
             - 'name': the name EnergyPlus gives the instance;
             - 'people': the name of the People (or People:Instance) object;
             - 'space': the space of the instance (a Space object, the default space or the remainder space);
@@ -283,15 +284,17 @@ def get_people_hierarchy(idf: IDF) -> Dict[str, Any]:
 
     Returns:
         Dict[str, Any]: A dictionary where keys are the names of the People and People:Instance
-                        objects and values contain the target reference and the resolved list of spaces.
-                        Example:
-                        {
-                            "Residential Living Occupants": {
-                                "target_ref": "Residential - Living Space",
-                                "inferred_type": "SpaceList",
-                                "affected_spaces": ["Floor_1", "Floor_2"]
-                            }
-                        }
+        objects and values contain the target reference and the resolved list of spaces.
+
+    Example of the returned dictionary::
+
+        {
+            "Residential Living Occupants": {
+                "target_ref": "Residential - Living Space",
+                "inferred_type": "SpaceList",
+                "affected_spaces": ["Floor_1", "Floor_2"]
+            }
+        }
     """
     # Group the instances by the People object they come from
     instances_by_people: Dict[int, List[Dict[str, Any]]] = {}
@@ -327,6 +330,7 @@ def get_people_names_for_ems(
     Args:
         idf (IDF): The BESOS IDF model object.
         output_format (str): Controls the structure of the return value.
+
                              - 'list' (Default): Returns a flat list of all instance names.
                              - 'dict': Returns a dictionary {PeopleName: [InstanceNames]}.
 
@@ -358,20 +362,23 @@ def get_idf_hierarchy(idf: IDF) -> Dict[str, Any]:
                                      Accepts both eppy's IDF and besos's IDF_class.
 
     Returns:
-        Dict[str, Any]: A dictionary representing the model structure:
-            {
-                "zones": {
-                    "ZoneName_Original": {
-                        "object_type": "Zone",
-                        "spaces": ["Space1", "Space2"]
-                    },
-                    ...
+        Dict[str, Any]: A dictionary representing the model structure.
+
+    Structure of the returned dictionary::
+
+        {
+            "zones": {
+                "ZoneName_Original": {
+                    "object_type": "Zone",
+                    "spaces": ["Space1", "Space2"]
                 },
-                "groups": {
-                    "zone_lists": { "ListName": ["Zone1", "Zone2"] },
-                    "space_lists": { "ListName": ["Space1", "Space2"] }
-                }
+                ...
+            },
+            "groups": {
+                "zone_lists": { "ListName": ["Zone1", "Zone2"] },
+                "space_lists": { "ListName": ["Space1", "Space2"] }
             }
+        }
     """
 
     # Initialize the master dictionary structure to hold the results
@@ -450,10 +457,12 @@ def get_idf_hierarchy_with_people(idf: IDF) -> Dict[str, Any]:
     Parses an EnergyPlus IDF model to extract the hierarchy of Zones and Spaces.
 
     Structure changes in this version:
+
     - 'spaces' is a list of dictionaries.
     - Each space dictionary contains:
-        - "name": The name of the space (str).
-        - "people": The name of the associated People object (str) or None.
+
+      - "name": The name of the space (str).
+      - "people": The name of the associated People object (str) or None.
 
     The spaces are those that EnergyPlus creates (see `get_energyplus_spaces`): the Space
     objects, the default space of each zone without Space objects, named like the zone, and the
@@ -466,22 +475,25 @@ def get_idf_hierarchy_with_people(idf: IDF) -> Dict[str, Any]:
         idf (IDF): The BESOS IDF model object.
 
     Returns:
-        Dict[str, Any]: Structure:
-            {
-                "zones": {
-                    "ZoneName": {
-                        "object_type": "Zone",
-                        "spaces": [
-                            {
-                                "name": "SpaceName",
-                                "people": "PeopleObjectName" (or None)
-                            },
-                            ...
-                        ]
-                    }
-                },
-                "groups": { ... }
-            }
+        Dict[str, Any]: A dictionary representing the model structure.
+
+    Structure of the returned dictionary::
+
+        {
+            "zones": {
+                "ZoneName": {
+                    "object_type": "Zone",
+                    "spaces": [
+                        {
+                            "name": "SpaceName",
+                            "people": "PeopleObjectName" (or None)
+                        },
+                        ...
+                    ]
+                }
+            },
+            "groups": { ... }
+        }
     """
 
     hierarchy: Dict[str, Any] = {

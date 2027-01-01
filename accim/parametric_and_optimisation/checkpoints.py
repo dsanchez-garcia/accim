@@ -4,36 +4,369 @@ The signature of the problem of an optimisation and the mixin with the methods t
 checkpoints, a base of :class:`accim.parametric_and_optimisation.main.SimulationBase`.
 """
 
+import copy
+import dis
+import functools
+import importlib.util
+import logging
+import ntpath
 import os
 import json
 import hashlib
-from typing import Union, Optional, Any
+import re
+import sys
+import sysconfig
+import types
+from typing import Union, Optional, Any, Callable
 import warnings
 import numpy as np
 import pandas as pd
+from besos.parameters import DummySelector
+from accim._stack_level import find_stack_level
+from accim.sim.schedule_files import FILE_FIELDS, _objects, _paths_of_the_file
+from accim.sim.standards import registered_comfort_standards
 import accim.parametric_and_optimisation.sampling_plans as sampling_plans
-from accim.parametric_and_optimisation.worker import _serialize_output_func, _readers_with_model_state
+from accim.parametric_and_optimisation.file_cleanup import find_moved_simulations
+from accim.parametric_and_optimisation.worker import (
+    _is_reader_of_the_user, _readers_with_model_state, _serialize_output_func,
+)
+from accim.utils.session import read_pickle_of_any_system
+from accim.parametric_and_optimisation.results_files import check_checkpoint
 
-#: The attributes of a reader of besos (and of WorstPeriodDeviation and SetComfort) in the signature of a checkpoint of
-#: an optimisation
+#: The attributes of a reader of besos (and of WorstPeriodDeviation and SetComfort) in the signature of a checkpoint
 _READER_SIGNATURE_FIELDS = ('name', 'key_name', 'key_value', 'variable_name', 'frequency', 'zone', 'output', 'period',
                             'level', 'metric')
+#: The packages whose functions and classes a signature tells apart by their names alone, whatever their version
+_PACKAGES_OF_KNOWN_CODE = ('accim', 'besos', 'platypus', 'numpy', 'pandas', 'builtins')
+#: The folders of the modules of Python
+_PYTHON_FOLDERS = tuple({os.path.normcase(sysconfig.get_path(name)) + os.sep for name in ('stdlib', 'platstdlib')})
+#: The types of the objects that read files, in lower case
+_TYPES_WITH_FILES = frozenset(object_type.lower() for object_type in FILE_FIELDS)
+#: What a signature follows to its end; into the attributes and the items of the other values, it looks this deep
+_CODE = (types.FunctionType, types.CodeType, type)
+_SIGNATURE_DEPTH = 10
 
 
-def _reader_signature(reader: Any) -> Any:
-    """What tells a reader of besos apart in the signature of a checkpoint of an optimisation: its name, what it reads,
-    its reducer (module and name) and, for WorstPeriodDeviation, its zone, output, period and level (for SetComfort,
+def _qualified_name(value: Any) -> str:
+    """The module and the name of a function or a class."""
+    return f"{getattr(value, '__module__', None) or ''}:{getattr(value, '__qualname__', type(value).__qualname__)}"
+
+
+def _is_of_known_code(value: Any) -> bool:
+    """Whether a function or a class is of a package whose code only changes with its version."""
+    return (getattr(value, '__module__', None) or '').split('.')[0] in _PACKAGES_OF_KNOWN_CODE
+
+
+def _signature_digest(signature: Any) -> str:
+    """A short text that tells a signature (plain values only) apart."""
+    return hashlib.sha1(json.dumps(signature, sort_keys=True, default=str).encode('utf-8')).hexdigest()
+
+
+def _spec_of_module(name: Any) -> Any:
+    """The ``__spec__`` of a module that is loaded; None for the notebook or the script that runs and for those that
+    were made by hand."""
+    return None if name == '__main__' else getattr(sys.modules.get(name), '__spec__', None)
+
+
+def _is_installed(spec: Any) -> bool:
+    """Whether a module, given by its ``__spec__``, is of accim and the packages that it uses, of Python or of any other
+    installed package. The others are of the user: their code can be another one in the next session."""
+    if spec is None:
+        return False
+    path = spec.origin if spec.has_location else next(iter(spec.submodule_search_locations or ()), None)
+    if path is None or spec.name.split('.')[0] in _PACKAGES_OF_KNOWN_CODE:
+        return True
+    path = os.path.normcase(os.path.abspath(path))
+    return path.startswith(_PYTHON_FOLDERS) or not {'site-packages', 'dist-packages'}.isdisjoint(path.split(os.sep))
+
+
+@functools.lru_cache(maxsize=None)
+def _installed_file_digest(path: str) -> Optional[str]:
+    """The digest of the file of an installed module, which is read once."""
+    return CheckpointsMixin._content_digest(path)
+
+
+def _installed_code(value: Any, spec: Any) -> str:
+    """What tells a function or a class of an installed module apart: its name and, if it is not of the packages of
+    known code, the digest of the file of the module, which changes with its version."""
+    name = _qualified_name(value)
+    if not spec.has_location or spec.name.split('.')[0] in _PACKAGES_OF_KNOWN_CODE:
+        return name
+    return f'{name} {_installed_file_digest(spec.origin)}'
+
+
+def _names_in_code(code: types.CodeType) -> tuple:
+    """What the code of a function names, with that of the functions inside it: the global variables that it loads, the
+    modules that it imports (with the points of the relative ones) and what it takes from each, and all its names, which
+    also are those of the attributes: ``data`` in ``result.data`` is not the variable ``data`` of a notebook."""
+    (loaded, imported, names) = (set(), set(), set(code.co_names))
+    (level, parts) = (0, None)  # The two values that an import loads before the name of the module
+    for instruction in dis.get_instructions(code):
+        if instruction.opname in ('LOAD_GLOBAL', 'LOAD_NAME', 'LOAD_FROM_DICT_OR_GLOBALS'):
+            loaded.add(instruction.argval)
+        elif instruction.opname == 'IMPORT_NAME':
+            imported.add(('.' * level + instruction.argval, parts or ()))
+        if instruction.opname != 'EXTENDED_ARG':
+            (level, parts) = (parts, instruction.argval)
+    for constant in code.co_consts:
+        if isinstance(constant, types.CodeType):
+            for (found, inside) in zip((loaded, imported, names), _names_in_code(constant)):
+                found.update(inside)
+    return loaded, imported, names
+
+
+def _closure_of(function: types.FunctionType) -> dict:
+    """The values that a function takes from the one where it was made."""
+    values = {}
+    for (name, cell) in zip(function.__code__.co_freevars, function.__closure__ or ()):
+        try:
+            values[name] = cell.cell_contents
+        except ValueError:
+            pass  # The name has no value yet
+    return values
+
+
+def _taken_from_outside(function: types.FunctionType) -> dict:
+    """The values that a function of the user takes from outside, by their names: its closure, the global variables
+    that it loads and the modules of the user that it imports by itself. Of a module of the user and of the simulation
+    itself, whose other parts can change, only what its code names: ``helpers.peak``, ``sim.building_floor_area``."""
+    (loaded, imported, names) = _names_in_code(function.__code__)
+    outside = {name: function.__globals__[name] for name in sorted(loaded) if name in function.__globals__}
+    outside.update(_closure_of(function))
+    for (name, parts) in sorted(imported):
+        try:
+            name = importlib.util.resolve_name(name, function.__globals__.get('__package__'))
+            if not _is_installed(_spec_of_module(name) if name in sys.modules else importlib.util.find_spec(name)):
+                # As the function will do (with the name of something to take, it gives a submodule, not its package)
+                outside[f'import {name}'] = __import__(name, fromlist=parts or ('__name__',))
+        except Exception:  # noqa: BLE001 (any error of a module of the user: the function will raise it when it runs)
+            pass
+    (pending, looked_into) = (list(outside.items()), [])
+    while pending:
+        (name, value) = pending.pop(0)
+        of_the_simulation = isinstance(value, CheckpointsMixin)
+        if any(value is other for other in looked_into) or not of_the_simulation and (
+                not isinstance(value, types.ModuleType) or _is_installed(_spec_of_module(value.__name__))):
+            continue
+        looked_into.append(value)
+        if of_the_simulation:
+            outside[name] = type(value)
+        parts = [(f'{name}.{part}', vars(value)[part]) for part in sorted(names)
+                 if part in vars(value) and not part.startswith('__')]
+        outside.update(parts)
+        pending.extend(parts)
+    return outside
+
+
+def _attributes_of(value: Any) -> dict:
+    """The attributes of an object, with those that its class has in ``__slots__``."""
+    attributes = dict(getattr(value, '__dict__', {}))
+    for of_class in type(value).__mro__:
+        for (name, member) in (vars(of_class).items() if '__slots__' in vars(of_class) else ()):
+            if isinstance(member, types.MemberDescriptorType) and hasattr(value, name):
+                attributes[name] = getattr(value, name)
+    return attributes
+
+
+def _value_signature(value: Any, parents: tuple = (), done: Optional[dict] = None) -> Any:
+    """What tells a value apart in the signature of a checkpoint, with plain values only, which are the same in every
+    session.
+
+    A function of the user is its name and a digest of its code, of its default values and of what it takes from outside
+    (:func:`_taken_from_outside`): two functions without a name of a module (``lambda``), two uses of
+    ``functools.partial`` or a function that has changed since the checkpoint are not the same one (until 2026-12-31,
+    they were, and the results of the old one were reused). A class of the user is also its code. Those of accim and of
+    the packages that it uses are their names; those of Python and of other installed packages, also the digest of the
+    file of their module. An object is its class and its attributes, without its address in the memory, which changes in
+    each session; one that cannot be looked into is its class, with a warning.
+
+    :param value: The value.
+    :param parents: The values that have this one inside, for those that have themselves.
+    :param done: The signatures already made, by the ``id`` of their values, which are looked at once.
+    """
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, os.PathLike):
+        return os.fspath(value)
+    done = {} if done is None else done
+    if id(value) in done:
+        return done[id(value)][1]
+    signature = _qualified_name(value if isinstance(value, _CODE) else type(value))
+    if any(value is parent for parent in parents) or len(parents) >= 10 * _SIGNATURE_DEPTH \
+            or sum(not isinstance(parent, _CODE) for parent in parents) >= _SIGNATURE_DEPTH:
+        return signature
+    try:
+        signature = _signature_of_parts(value, lambda other: _value_signature(other, (*parents, value), done))
+    except Exception as error:  # noqa: BLE001 (any error of the code of an object, which must not stop the study)
+        warnings.warn(f'accim cannot look into {signature} ({type(error).__name__}), which the study uses: a resume '
+                      f'(resume_from_checkpoint) will not see a change in it.', UserWarning,
+                      stacklevel=find_stack_level())
+    done[id(value)] = (value, signature)  # (the value too, so that no other one gets its id)
+    return signature
+
+
+def _signature_of_parts(value: Any, of: Callable) -> Any:
+    """The signature of a value that is not a plain one (:func:`_value_signature`), made with those of its parts
+    (``of``). That of a function, a class or an object is a text, however much there is in it."""
+    if isinstance(value, dict):
+        return {_without_address(key): of(item) for (key, item) in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [of(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted((of(item) for item in value), key=str)
+    if isinstance(value, (pd.DataFrame, pd.Series)):
+        return of((value if isinstance(value, pd.DataFrame) else value.to_frame()).to_dict('split'))
+    if isinstance(value, (np.ndarray, pd.Index)):
+        return of(value.tolist())
+    if isinstance(value, functools.partial):
+        return {'partial': of(value.func), 'args': of(value.args), 'keywords': of(value.keywords)}
+    if isinstance(value, types.MethodType):
+        return {'method': of(value.__func__), 'of': of(value.__self__)}
+    if isinstance(value, (staticmethod, classmethod)):
+        return of(value.__func__)
+    if isinstance(value, property):
+        return [of(function) for function in (value.fget, value.fset, value.fdel)]
+    if isinstance(value, types.CodeType):
+        # (from Python 3.11 on, what a ``try`` has inside is not in the instructions)
+        instructions = value.co_code + getattr(value, 'co_exceptiontable', b'')
+        return [hashlib.sha1(instructions).hexdigest(), list(value.co_names), [of(item) for item in value.co_consts]]
+    if isinstance(value, types.ModuleType):
+        return value.__name__
+    if isinstance(value, logging.Logger):
+        return value.name  # (its attributes change when it is used)
+    if isinstance(value, types.BuiltinFunctionType) and isinstance(value.__self__, (types.ModuleType, type(None))):
+        return _qualified_name(value)
+
+    if isinstance(value, types.FunctionType):
+        # (that of its globals: functools.wraps gives a function the __module__ of another one)
+        spec = _spec_of_module(value.__globals__.get('__name__'))
+        if _is_installed(spec):
+            closure = {} if spec.name.split('.')[0] in _PACKAGES_OF_KNOWN_CODE else _closure_of(value)
+            name = _installed_code(value, spec)
+            return f'{name} {_signature_digest(of(closure))}' if closure else name
+        parts = [of(value.__code__), of(value.__defaults__), of(value.__kwdefaults__), of(vars(value)),
+                 {name: of(item) for (name, item) in _taken_from_outside(value).items()}]
+        return f'{_qualified_name(value)} {_signature_digest(parts)}'
+    if isinstance(value, type):
+        spec = _spec_of_module(value.__module__)
+        if _is_installed(spec):
+            return _installed_code(value, spec)
+        # Its methods and its attributes, without those that Python writes, such as the number of its first line
+        parts = [[of(base) for base in value.__bases__],
+                 {name: of(item) for (name, item) in vars(value).items()
+                  if not name.startswith('__') or callable(item) or isinstance(item, (staticmethod, classmethod))}]
+        return f'{_qualified_name(value)} {_signature_digest(parts)}'
+
+    if hasattr(value, 'idfobjects'):
+        return of(type(value))  # The models have their own digest
+    if hasattr(value, '__wrapped__') and _is_installed(_spec_of_module(type(value).__module__)):
+        # A function that a package wraps (functools.lru_cache, numba.njit), without what is kept of its calls
+        return [of(type(value)), of(value.__wrapped__)]
+    parts = _attributes_of(value) or repr(value)
+    if isinstance(parts, str) and ' at 0x' in parts:
+        # Its text does not say what it has (np.maximum.reduce, a tree of scikit-learn): what pickle would save of it
+        try:
+            parts = value.__reduce_ex__(4)
+        except Exception:  # noqa: BLE001 (an object that cannot be saved, such as a lock)
+            parts = _without_address(parts)
+    return f'{of(type(value))} {_signature_digest([_qualified_name(value), of(parts)])}'
+
+
+def _without_address(value: Any) -> str:
+    """The text of a value without its address in the memory."""
+    return re.sub(r' at 0x[0-9A-Fa-f]+', '', str(value))
+
+
+def _reader_signature(reader: Any, parents: tuple = ()) -> Any:
+    """What tells a reader of besos apart in the signature of a checkpoint: its name, what it reads, its reducer
+    (:func:`_value_signature`) and, for WorstPeriodDeviation, its zone, output, period and level (for SetComfort,
     its zone and metric); a text for the objects that are not readers. Only plain values, so that the signature is the
-    same in every run."""
+    same in every run. Of the ``parents``, it only has the class (:func:`_value_signature`)."""
     if not hasattr(reader, 'name'):
-        return str(reader)
+        return _value_signature(reader, parents)
     signature = {field: str(getattr(reader, field)) for field in _READER_SIGNATURE_FIELDS
                  if getattr(reader, field, None) is not None}
     process = getattr(reader, '_process', None)
     if process is not None:
-        signature['func'] = (f"{getattr(process, '__module__', '')}:"
-                             f"{getattr(process, '__qualname__', type(process).__name__)}")
+        signature['func'] = _value_signature(process, parents)
+    if not _is_of_known_code(type(reader)):
+        # A reader of the user, which can read its output in its own way: its attributes and the code of its class
+        signature['class'] = _value_signature(type(reader), parents)
+        signature['attributes'] = _value_signature({
+            name: value for (name, value) in _attributes_of(reader).items()
+            if name not in _READER_SIGNATURE_FIELDS and name != '_process'}, parents)
     return signature
+
+
+def _files_of_model(building: Any) -> list:
+    """The paths of the files that the simulations of a model read, as its objects have them
+    (:data:`accim.sim.schedule_files.FILE_FIELDS`) or, if eppy read other letters in them ('ñ'), as the files have them
+    (``_paths_of_the_file``), with those of the modules of its Python plugins, looked for in the current folder, where
+    the simulations run, and in those of the PythonPlugin:SearchPaths object."""
+    paths = [str(getattr(item, field, '')).strip() for (object_type, field) in FILE_FIELDS.items()
+             for item in _objects(building, object_type.upper())]
+    paths = [next((other for (other, _) in _paths_of_the_file(path) if os.path.isfile(other)), path) for path in paths]
+    folders = [os.getcwd()] + [str(value) for item in _objects(building, 'PYTHONPLUGIN:SEARCHPATHS')
+                               for (name, value) in zip(item.fieldnames, item.fieldvalues)
+                               if name.startswith('Search_Path') and value]
+    for plugin in _objects(building, 'PYTHONPLUGIN:INSTANCE'):
+        module = str(plugin.Python_Module_Name).strip().replace('.', '/') + '.py'
+        paths.append(next(filter(os.path.isfile, (os.path.join(folder, module) for folder in folders)), module))
+    return [path for path in dict.fromkeys(paths) if path]
+
+
+def _moved_files(named: Any, present: Any) -> dict:
+    """The files that a checkpoint names in another folder than a call, ``{path in the checkpoint: path in the call}``:
+    those of a study that was moved with them. A file name that either of them has twice is left out.
+
+    :param named: The paths that the checkpoint has.
+    :param present: The paths that the call gives.
+    """
+    def by_name(paths):
+        names = [ntpath.basename(path) for path in paths]
+        return {name: path for (name, path) in zip(names, paths) if names.count(name) == 1}
+
+    present = list(dict.fromkeys(map(str, present)))
+    old = by_name([path for path in dict.fromkeys(map(str, named)) if path not in present])
+    new = by_name(present)
+    return {old[name]: new[name] for name in old if name in new}
+
+
+def _parameters_signature(parameters: Any, parents: tuple = ()) -> list:
+    """What tells the parameters of a study apart: the names, the ranges, the options (with the content of those that
+    are files) and, in those that are not of accim, what they write in the model (with the ``parents`` of
+    :func:`_value_signature`)."""
+    signature = []
+    for parameter in (parameters or []):
+        for descriptor in (getattr(parameter, 'value_descriptors', None) or []):
+            signature.append({'name': str(getattr(descriptor, 'name', '')),
+                              'min': getattr(descriptor, 'min', None), 'max': getattr(descriptor, 'max', None),
+                              'options': [str(option) for option in (getattr(descriptor, 'options', None) or [])]})
+            files = CheckpointsMixin._files_digests(getattr(descriptor, 'options', None) or [])
+            if files:
+                signature[-1]['files'] = files
+            if not isinstance(getattr(parameter, 'selector', None), (type(None), DummySelector)):
+                signature[-1]['selector'] = _value_signature(parameter.selector, parents)
+    return signature
+
+
+def _reads_signature(problem: Any) -> dict:
+    """What tells apart what a parametric study reads from its simulations, and what its parameters write in the
+    models, in the signatures of its tasks: with the names alone, a resume reused the results of another function,
+    another meter or another field with the same name (until 2026-12-31)."""
+    signature = {'readers': [_reader_signature(reader) for part in ('outputs', 'add_outputs')
+                             for reader in (getattr(problem, part, None) or [])]}
+    signature['parameters'] = {
+        str(getattr(descriptor, 'name', '')): _value_signature(parameter.selector)
+        for parameter in (getattr(problem, 'parameters', None) or [])
+        if getattr(parameter, 'selector', None) is not None
+        for descriptor in (getattr(parameter, 'value_descriptors', None) or [])
+    }
+    if registered_comfort_standards():
+        signature['comfort_standards'] = _value_signature(list(registered_comfort_standards().values()))
+    return {part: value for (part, value) in signature.items() if value}
 
 
 def _problem_signature(problem: Any) -> dict:
@@ -57,15 +390,9 @@ def _problem_signature(problem: Any) -> dict:
             return [_reader_signature(value) for value in values]
         return part_names(part) if part else None
 
-    parameters = []
-    for parameter in (getattr(problem, 'parameters', None) or []):
-        for descriptor in (getattr(parameter, 'value_descriptors', None) or []):
-            parameters.append({'name': str(getattr(descriptor, 'name', '')),
-                               'min': getattr(descriptor, 'min', None), 'max': getattr(descriptor, 'max', None),
-                               'options': [str(option) for option in (getattr(descriptor, 'options', None) or [])]})
     return {'problem': {
         'inputs': part_names('inputs'),
-        'parameters': parameters,
+        'parameters': _parameters_signature(getattr(problem, 'parameters', None)),
         'outputs': readers('outputs', 'outputs'),
         'minimize_outputs': [str(value) for value in (getattr(problem, 'minimize_outputs', None) or [])],
         'constraints': readers('constraints', 'constraints'),
@@ -76,6 +403,62 @@ def _problem_signature(problem: Any) -> dict:
 
 class CheckpointsMixin:
     """The checkpoints of the runs (a base of ``SimulationBase``)."""
+
+    def _parts_of_the_problem(self) -> dict:
+        """The parameters of ``set_parameters()`` and the outputs of ``set_output_readers()`` that the session has now
+        (:meth:`_check_problem_is_that_of_the_session`)."""
+        parts = {'set_parameters()': getattr(self, 'parameters_list', None),
+                 'set_output_readers()': getattr(self, 'sim_outputs', None)}
+        return {method: list(part) if isinstance(part, (list, tuple)) else [] for (method, part) in parts.items()}
+
+    def _copies_of_the_parts(self) -> dict:
+        """Those of :meth:`_parts_of_the_problem`, each one with a copy of it as it is before the problem has it: besos
+        numbers the names that several outputs share, and a reader of the user can change while it reads."""
+        # Seconds for each model, if an object of the user has them
+        not_copied = [self, getattr(self, 'building', None), *(getattr(self, 'buildings', None) or [])]
+
+        def copied(part: Any) -> Any:
+            for copy_of in (lambda value: copy.deepcopy(value, {id(one): one for one in not_copied}), copy.copy):
+                try:
+                    return copy_of(part)
+                except Exception:  # noqa: BLE001 (what a class of the user raises when it cannot be copied)
+                    continue
+            return part
+
+        return {method: [(part, copied(part)) for part in parts]
+                for (method, parts) in self._parts_of_the_problem().items()}
+
+    def _check_problem_is_that_of_the_session(self, context: str, outputs: bool = True) -> None:
+        """Raise a ``ValueError`` if ``set_parameters()`` or ``set_output_readers()`` were called again after
+        ``set_problem()``, with other parameters or other outputs: the problem goes on with those of before (until
+        2026-12-31, a parametric study gave the values of the new outputs under the names of the old ones, and the
+        samplings drew their plans in the old ranges).
+
+        :param context: The method that is called.
+        :param outputs: Whether it uses the outputs of the problem, besides its parameters.
+        """
+        (problem, before) = getattr(self, '_problem_made_from', None) or (None, None)
+        if problem is None or problem is not getattr(self, 'problem', None):
+            return  # Not a problem of set_problem()
+
+        # The session itself, which a function of the user can use, is not looked into: it changes with the outputs and
+        # with each run
+        signatures = {'set_parameters()': lambda parameter: _parameters_signature([parameter], (self,)),
+                      'set_output_readers()': lambda reader: _reader_signature(reader, (self,))}
+        changed = []
+        for (method, now) in self._parts_of_the_problem().items():
+            if method == 'set_output_readers()' and not outputs:
+                continue
+            (then, signature) = (before[method], signatures[method])
+            # The same objects, or others that say the same as they did (the cell of a notebook that is run again)
+            if len(now) != len(then) or any(
+                    one is not other and signature(one) not in (signature(before_it), signature(other))
+                    for (one, (other, before_it)) in zip(now, then)):
+                changed.append(method)
+        if changed:
+            raise ValueError(f"{context}: {' and '.join(changed)} {'was' if len(changed) == 1 else 'were'} called again "
+                             f'after set_problem(), with other values, and the problem still has those of before. Call '
+                             f'set_problem() again.')
 
     def _serialize_problem_outputs(self) -> list[dict]:
         """Serialize outputs/readers so worker processes can reconstruct MeterReader/
@@ -92,9 +475,11 @@ class CheckpointsMixin:
         output_names = self.problem.names('outputs') if hasattr(self, 'problem') and hasattr(self.problem, 'names') else []
         sim_outputs = getattr(self, 'sim_outputs', None)
         problem_outputs = getattr(getattr(self, 'problem', None), 'outputs', None)
-        if isinstance(sim_outputs, list) and isinstance(problem_outputs, list) \
-                and len(problem_outputs) == len(output_names) != len(sim_outputs):
-            # Some outputs of the simulation are only shown (set_problem): they are among the add_outputs
+        (made, _) = getattr(self, '_problem_made_from', None) or (None, None)
+        if isinstance(problem_outputs, list) and len(problem_outputs) == len(output_names) and (
+                made is None or made is not self.problem  # A problem of the user, with readers of its own
+                # Some outputs of the simulation are only shown (set_problem): they are among the add_outputs
+                or isinstance(sim_outputs, list) and len(output_names) != len(sim_outputs)):
             sim_outputs = problem_outputs
         return self._serialize_output_readers(sim_outputs, output_names)
 
@@ -166,7 +551,8 @@ class CheckpointsMixin:
         Returns
         -------
         list[dict]
-            Serialized reader descriptors with kind, identifiers and reducer.
+            Serialized reader descriptors with kind, identifiers and reducer; that of a reader of a class of the user
+            has the reader itself.
 
         Usage
         -----
@@ -191,6 +577,10 @@ class CheckpointsMixin:
                     f"{type(obj).__name__}, a reader that the evaluators of run_optimisation set up with their models "
                     f"(as an objective, a constraint or an add_output); {obj.PARAMETRIC_ALTERNATIVE}")
             output_name = output_names[idx] if idx < len(output_names) else getattr(obj, 'name', None)
+            if _is_reader_of_the_user(obj):
+                # It goes as it is: one of besos made from its output would not read it in its way
+                specs.append({'kind': 'of the user', 'reader': obj, 'output_name': output_name})
+                continue
             # BESOS EPReader stores the reducer in `_process` (not `func`).
             # Keep fallbacks for compatibility with any custom reader wrappers.
             func_attr = getattr(obj, '_process', None)
@@ -223,6 +613,9 @@ class CheckpointsMixin:
                     'kind': 'unknown',
                     'output_name': output_name,
                 })
+            if getattr(obj, '_accim_idfs', None) is not None:
+                # The IDFs that its table names: the others may not have the output (_reader_for_idf)
+                specs[-1]['idfs'] = list(obj._accim_idfs)
         return specs
 
     @staticmethod
@@ -268,7 +661,9 @@ class CheckpointsMixin:
         """The SHA-256 of the content of a file, or None if it is not a file.
 
         With ``idf=True``, of the objects of the IDF only (without its comments and spaces), so that the same model
-        saved again (the IDF backup of each run, for instance) gives the same digest.
+        saved again (the IDF backup of each run, for instance) gives the same digest. The path of a file that an object
+        reads counts as its name and its content, since the folder of a study may be in another place when it is
+        resumed.
         """
         try:
             if path is None or not os.path.isfile(path):
@@ -280,13 +675,49 @@ class CheckpointsMixin:
         if idf:
             text = data.decode('latin-1').replace('\r\n', '\n')
             text = '\n'.join(line.split('!', 1)[0] for line in text.split('\n'))
-            objects = []
+            (objects, digests) = ([], {})
             for block in text.split(';'):
                 fields = [field.strip() for field in block.split(',')]
+                if fields[0].lower() in _TYPES_WITH_FILES:
+                    fields = [f'{os.path.basename(field)} {CheckpointsMixin._content_digest_once(field, digests)}'
+                              if os.path.isfile(field) else field for field in fields]
                 if any(fields):
                     objects.append(','.join(fields))
             data = ';'.join(objects).encode('latin-1')
         return hashlib.sha256(data).hexdigest()
+
+    @classmethod
+    def _content_digest_once(cls, path: Any, digests: dict, idf: bool = False) -> Optional[str]:
+        """:meth:`_content_digest`, which reads each file once for the same ``digests``, where it keeps them."""
+        if (path, idf) not in digests:
+            digests[(path, idf)] = cls._content_digest(path, idf=idf)
+        return digests[(path, idf)]
+
+    @classmethod
+    def _schedule_files_digests(cls, building: Any, digests: Optional[dict] = None) -> dict:
+        """The digests of the files that the objects of a model name (:func:`_files_of_model`), those of its schedules
+        and of its tables among them, ``{'schedule_files': [(name, digest), ...]}``, or an empty dictionary without
+        them: the simulations change with these files, and the IDF only has their paths.
+
+        :param digests: The digests of the files already read (:meth:`_content_digest_once`).
+        """
+        digests = {} if digests is None else digests
+        files = [(os.path.basename(path), cls._content_digest_once(path, digests))
+                 for path in _files_of_model(building)]
+        return {'schedule_files': files} if files else {}
+
+    @classmethod
+    def _files_digests(cls, values: Any, digests: Optional[dict] = None) -> dict:
+        """The digests of the values that are the path of a file, ``{path: digest}``: a parameter can choose the file of
+        a schedule, for instance, whose content can change.
+
+        :param values: The values of the parameters in a row of a plan, or the options of a parameter.
+        :param digests: The digests of the files already read (:meth:`_content_digest_once`).
+        """
+        digests = {} if digests is None else digests
+        paths = [os.fspath(value) for value in values if isinstance(value, (str, os.PathLike))]
+        files = {str(path): cls._content_digest_once(path, digests) for path in paths}
+        return {path: digest for (path, digest) in files.items() if digest is not None}
 
     @staticmethod
     def _build_parametric_task_signature(
@@ -299,9 +730,10 @@ class CheckpointsMixin:
         """Build a deterministic signature for a parametric task row.
 
         A resumed run skips the tasks whose signatures are in its checkpoint, so the signatures of
-        ``run_parametric_simulation`` also have the ``content`` of the task: the digests of the IDF and the EPW
-        (see ``_content_digest``) and the names of the outputs. Without it, a resumed run would reuse the results
-        of a model, an EPW or outputs that changed under the same names.
+        ``run_parametric_simulation`` also have the ``content`` of the task: the digests of the IDF, of the EPW and of
+        the files that the model and the row name (see ``_content_digest``), the outputs and the parameters (see
+        ``_reads_signature``). Without it, a resumed run would reuse the results of a model, a file or outputs that
+        changed under the same names.
 
         Parameters
         ----------
@@ -443,7 +875,7 @@ class CheckpointsMixin:
         return chunk_path
 
     @staticmethod
-    def _load_parametric_checkpoint_state(checkpoint_path: str) -> dict:
+    def _load_parametric_checkpoint_state(checkpoint_path: str, epws: Any = ()) -> dict:
         """Load parametric checkpoint in either legacy-DataFrame format or the
         new state-dict format.
         
@@ -451,6 +883,9 @@ class CheckpointsMixin:
         ----------
         checkpoint_path : Any
             Path-like value used by this routine.
+        epws : Any
+            The weather files of the run: the plan of the checkpoint gets their paths in the place of those that it has
+            in another folder.
         
         Usage
         -----
@@ -460,7 +895,7 @@ class CheckpointsMixin:
         --------
         result = self._load_parametric_checkpoint_state(checkpoint_path=...)
         """
-        payload = pd.read_pickle(checkpoint_path)
+        payload = read_pickle_of_any_system(checkpoint_path)
 
         if isinstance(payload, pd.DataFrame):
             legacy_df = payload.copy()
@@ -518,6 +953,10 @@ class CheckpointsMixin:
 
         input_plan_raw = payload.get('input_plan')
         input_plan = input_plan_raw.copy() if isinstance(input_plan_raw, pd.DataFrame) else None
+        if input_plan is not None and 'epw' in input_plan.columns:
+            moved = _moved_files(input_plan['epw'].dropna(), epws)
+            if moved:
+                input_plan['epw'] = [moved.get(str(epw), epw) for epw in input_plan['epw']]
 
         return {
             'completed_signatures': completed_signatures,
@@ -637,6 +1076,7 @@ class CheckpointsMixin:
                 "resume_plan_source='checkpoint' to reuse the "
                 "original plan and make resume work reliably.",
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
             return plan
 
@@ -644,7 +1084,7 @@ class CheckpointsMixin:
             sampling = sampling_plans.sampling_of(table) or {}
             return {name: value for name, value in sampling.items() if name != 'seed'}
         drawn_again = _sampling(plan).get('method') in ('lhs', 'sobol', 'morris') \
-            and _sampling(plan) == _sampling(checkpoint_plan)
+            and _sampling(plan) == _sampling(checkpoint_plan) and self._is_drawn_as(plan, checkpoint_plan)
         if drawn_again or resume_plan_source == 'checkpoint':
             warnings.warn(
                 "The provided 'df' does not match the sampling plan stored in the "
@@ -655,10 +1095,18 @@ class CheckpointsMixin:
                 "provided 'df'. Pass resume_plan_source='provided' to force using the "
                 "new 'df' instead (this will likely make resume re-run everything).",
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
             return checkpoint_plan
 
         common = self._rows_of_plan_in(plan, checkpoint_plan)
+        if common == 0 and _sampling(plan).get('method') in ('lhs', 'sobol', 'morris'):
+            raise ValueError(
+                f'The checkpoint at {checkpoint_path} is of another plan: none of the {len(plan)} rows of the plan of '
+                'this call, which a random sampling drew, is in it, and the sampling is not the same one (its method, '
+                'its arguments, the ranges of the parameters or the m-n filter). Run without resume_from_checkpoint, or '
+                "in another out_dir; to go on with the plan of the checkpoint, use resume_plan_source='checkpoint'."
+            )
         if common == 0:
             raise ValueError(
                 f'The checkpoint at {checkpoint_path} is of another plan: none of the {len(plan)} rows of the plan of '
@@ -671,8 +1119,24 @@ class CheckpointsMixin:
             'rows are in it. The plan of the call is used, and only the results of its rows are taken from the '
             "checkpoint. To go on with the plan of the checkpoint, use resume_plan_source='checkpoint'.",
             UserWarning,
+            stacklevel=find_stack_level(),
         )
         return plan
+
+    def _is_drawn_as(self, plan: pd.DataFrame, other: pd.DataFrame) -> bool:
+        """Whether two plans of the same random sampling were drawn in the same ranges and with the same m-n filter, so
+        one can take the place of the other. A plan of an earlier version does not say them: then, whether its values
+        are in the ranges of the parameters of now."""
+        (domain, other_domain) = (sampling_plans.domain_of(plan), sampling_plans.domain_of(other))
+        if domain is not None and other_domain is not None:
+            return domain == other_domain
+        for (name, (lowest, highest)) in self._domain_of_plan()['ranges'].items():
+            if name in other.columns:
+                values = pd.to_numeric(other[name], errors='coerce')
+                margin = 1e-9 * max(abs(lowest), abs(highest), 1.0)
+                if (values < lowest - margin).any() or (values > highest + margin).any():
+                    return False
+        return True
 
     def _checkpoint_path_of_run(
         self,
@@ -680,25 +1144,41 @@ class CheckpointsMixin:
         plan: pd.DataFrame,
         task_signatures: set,
         resume_requested: bool,
+        epws: Any = (),
     ) -> str:
         """Where a run that did not ask for a new checkpoint writes its own: ``checkpoint_path``, or another file
         beside it if that one has the results of another study, which would be lost.
+
+        If the run resumes a checkpoint that has none of its simulations, that of the run takes its path and the other
+        one gets another name, with a warning that says it (as in the optimisations): the next resume finds that of the
+        run.
 
         :param plan: the plan of the run.
         :param task_signatures: the signatures of all its tasks.
         :param resume_requested: whether the run resumes the checkpoint of that path (then it is only kept if it has
             results that are not of this run).
+        :param epws: the weather files of the run.
         """
         if not os.path.exists(checkpoint_path):
             return checkpoint_path
         try:
-            state = self._load_parametric_checkpoint_state(checkpoint_path=checkpoint_path)
+            state = self._load_parametric_checkpoint_state(checkpoint_path=checkpoint_path, epws=epws)
         except Exception:  # noqa: BLE001 (any error of a file that is not a checkpoint of this version)
             if resume_requested:
                 return checkpoint_path  # The resume has already said that it cannot be read, and starts again
             state = None
         if state is not None:
             has_other_results = bool(state['completed_signatures'] - task_signatures)
+            if resume_requested and has_other_results and not state['completed_signatures'] & task_signatures:
+                kept_path = self._set_checkpoint_aside(checkpoint_path)
+                warnings.warn(
+                    'The checkpoint has none of the simulations of this run, which starts from scratch. The '
+                    f'checkpoint that was there is now {kept_path}: to resume that study, give its path in '
+                    'resume_from_checkpoint.',
+                    UserWarning,
+                    stacklevel=find_stack_level(),
+                )
+                return checkpoint_path
             same_plan = self._parametric_plans_match(plan, state['input_plan'])
             keep = has_other_results and not same_plan if resume_requested else has_other_results or not same_plan
             if not keep:
@@ -709,13 +1189,24 @@ class CheckpointsMixin:
         return os.path.join(folder, f'outputs_param_simulation_checkpoint_{timestamp}.pkl')
 
     @staticmethod
-    def _merge_parametric_batch_pickles(batch_pickles: list) -> pd.DataFrame:
+    def _weather_files_of_batches(batch_pickles: list) -> list:
+        """The names of the weather files in the results of the batches of a checkpoint, that is, their paths without
+        the extension .epw."""
+        tables = map(read_pickle_of_any_system, batch_pickles)
+        return list(dict.fromkeys(str(epw) for table in tables if 'epw' in getattr(table, 'columns', ())
+                                  for epw in table['epw'].dropna().unique()))
+
+    @staticmethod
+    def _merge_parametric_batch_pickles(batch_pickles: list, signatures: Optional[set] = None) -> pd.DataFrame:
         """Merge persisted parametric batch pickle files into a single DataFrame.
         
         Parameters
         ----------
         batch_pickles : Any
             Paths of the pickle files of the batches; those that do not exist are left out with a warning.
+        signatures : Any
+            Signatures of the simulations of a run (None for all): the others of its checkpoint are left out, with the
+            columns that only they have, such as the outputs that the run does not read.
         
         Usage
         -----
@@ -737,10 +1228,18 @@ class CheckpointsMixin:
                 warnings.warn(
                     f'Batch pickle not found during merge: {path}',
                     UserWarning,
+                    stacklevel=find_stack_level(),
                 )
                 continue
-            chunk_df = pd.read_pickle(path)
+            chunk_df = read_pickle_of_any_system(path)
+            if signatures is not None and '_accim_task_signature' in getattr(chunk_df, 'columns', ()):
+                # (Series.isin() would read all the signatures of the run again for each batch)
+                of_run = [signature in signatures for signature in chunk_df['_accim_task_signature'].astype(str)]
+                chunk_df = chunk_df[np.array(of_run, dtype=bool)]
             if isinstance(chunk_df, pd.DataFrame) and len(chunk_df) > 0:
+                # The folder of the results, where the one of the batches is, may have been moved
+                chunk_df = chunk_df.copy()
+                find_moved_simulations(chunk_df, os.path.dirname(os.path.dirname(path)))
                 frames.append(chunk_df)
 
         if len(frames) == 0:
@@ -852,6 +1351,31 @@ class CheckpointsMixin:
         return int(meta_rows)
 
     @staticmethod
+    def _cases_with_the_names_of(cases: dict, contents: dict) -> dict:
+        """The cases of the checkpoint of an optimisation, those of the weather files that are in another folder now
+        with the names that they have in this call: the cases with the same model, the same file name and the same
+        content.
+
+        :param cases: The cases of the checkpoint, by name (``'<idf>::<path of the epw without its extension>'``).
+        :param contents: The content of each case of the call, by its name.
+        """
+        cases = dict(cases)
+        for (case_id, content) in contents.items():
+            (idf, epw) = case_id.rsplit('::', 1)
+            if case_id in cases or not content['epw']:
+                continue
+            for other_id in [name for name in cases if name not in contents]:
+                (other_idf, other_epw) = other_id.rsplit('::', 1)
+                case = cases[other_id]
+                if (other_idf, ntpath.basename(other_epw)) == (idf, ntpath.basename(epw)) and isinstance(case, dict) \
+                        and case.get('content') == content:
+                    del cases[other_id]
+                    cases[case_id] = {name: value.assign(epw=epw) if isinstance(value, pd.DataFrame) else value
+                                      for (name, value) in {**case, 'epw': epw}.items()}
+                    break
+        return cases
+
+    @staticmethod
     def _default_optimisation_checkpoint_path(out_dir: str) -> str:
         """Build the default optimisation checkpoint path.
 
@@ -876,6 +1400,37 @@ class CheckpointsMixin:
         return os.path.abspath(
             os.path.join(out_dir, 'outputs_optimisation_checkpoint_latest.pkl')
         )
+
+    @staticmethod
+    def _set_checkpoint_aside(checkpoint_path: str) -> str:
+        """Give another name to a checkpoint of another study, which the one of this run would replace.
+
+        Parameters
+        ----------
+        checkpoint_path : str
+            Path of the checkpoint.
+
+        Returns
+        -------
+        str
+            Its new path, beside the old one.
+
+        Usage
+        -----
+        Internal helper of the resumes of the parametric runs and of the optimisations.
+
+        Examples
+        --------
+        kept_path = SimulationBase._set_checkpoint_aside(checkpoint_path)
+        """
+        import datetime
+
+        (root, extension) = os.path.splitext(checkpoint_path)
+        kept_path = f"{root}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}{extension}"
+        os.replace(checkpoint_path, kept_path)
+        if os.path.exists(f'{checkpoint_path}.meta.json'):
+            os.replace(f'{checkpoint_path}.meta.json', f'{kept_path}.meta.json')
+        return kept_path
 
     @staticmethod
     def _save_optimisation_checkpoint(
@@ -956,17 +1511,18 @@ class CheckpointsMixin:
         --------
         result = self._load_optimisation_checkpoint(checkpoint_path=...)
         """
-        payload = pd.read_pickle(checkpoint_path)
-        if not isinstance(payload, dict):
-            raise ValueError(
-                'Optimisation checkpoint must contain a dictionary payload.'
-            )
+        payload = read_pickle_of_any_system(checkpoint_path)
+        check_checkpoint(checkpoint_path, 'optimisation', content=payload)
 
         cases = payload.get('cases', payload)
         if not isinstance(cases, dict):
             raise ValueError(
                 "Optimisation checkpoint payload key 'cases' must be a dictionary."
             )
+        for case in cases.values():
+            for table in (case.values() if isinstance(case, dict) else ()):
+                if isinstance(table, pd.DataFrame):  # Its folder of results may have been moved
+                    find_moved_simulations(table, os.path.dirname(os.path.abspath(checkpoint_path)))
 
         return {
             'saved_at': payload.get('saved_at'),

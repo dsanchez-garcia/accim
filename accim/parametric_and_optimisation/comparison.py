@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import accim.parametric_and_optimisation.sampling_plans as sampling_plans
 from accim.parametric_and_optimisation import params_dicts
+from accim.parametric_and_optimisation.results_files import may_have_results, read_results
 
 
 def compare_simulation_instances(
@@ -35,6 +36,7 @@ def compare_simulation_instances(
     """Compare two simulation-result sources and report if they are equivalent.
     
     Supported sources for ``left`` and ``right``:
+
     - ``ParametricSimulation`` / ``OptimisationSimulation`` instances
     - ``pandas.DataFrame`` objects
     - file paths to ``.pkl/.pickle``, ``.csv`` or ``.json`` outputs
@@ -52,10 +54,11 @@ def compare_simulation_instances(
         are inferred from ``df.attrs['outputs_names']``.
     :param ignore_columns: columns to drop before comparing.
     :param compare_attrs: when ``True``, compare ``DataFrame.attrs`` metadata.
-    :param ignore_attr_keys: attr keys ignored when ``compare_attrs=True``. By default, ``'idf_backup_path'`` and
-        ``'sampling'`` (the sampling of the plan, which the results say since accim 1.2.0 and those of a CSV file
-        do not keep).
+    :param ignore_attr_keys: attr keys ignored when ``compare_attrs=True``. By default, ``'idf_backup_path'``,
+        ``'sampling'``, ``'constraints_names'`` and ``'constraint_bounds'`` (the sampling of the plan and the
+        constraints of an optimisation, which the results say since accim 1.2.0 and those of a CSV file do not keep).
     :param inputs_mismatch_strategy: fallback strategy when input batteries differ.
+
         - ``strict``: do not attempt fallback matching.
         - ``auto``: prefer nearest matching by reference columns; fallback to row order.
         - ``nearest``: nearest matching between non-common input rows.
@@ -65,6 +68,7 @@ def compare_simulation_instances(
     :param reference_max_distance: optional max normalized distance allowed for
         nearest matches. Pairs above threshold are ignored.
     :param equal_mode: how ``report['equal']`` is computed.
+
         - ``strict`` (default): requires identical input sets.
         - ``relaxed``: allows different input sets if fallback/reference matching
           finds equivalent output behaviour.
@@ -93,23 +97,7 @@ def compare_simulation_instances(
         return f'{root}.pkl'
 
     def _load_df_from_path(pathlike: Union[str, os.PathLike]) -> pd.DataFrame:
-        path = os.path.abspath(os.fspath(pathlike))
-        ext = os.path.splitext(path)[1].lower()
-        if ext in {'.pkl', '.pickle'}:
-            return pd.read_pickle(path)
-        if ext == '.csv':
-            return pd.read_csv(path)
-        if ext == '.json':
-            with open(path, 'r', encoding='utf-8') as f:
-                payload = json.load(f)
-            if isinstance(payload, dict) and 'data' in payload:
-                df = pd.DataFrame(payload['data'])
-                attrs = payload.get('attrs', {}) if isinstance(payload.get('attrs', {}), dict) else {}
-                for (k, v) in attrs.items():
-                    df.attrs[k] = v
-                return df
-            return pd.read_json(path)
-        raise ValueError(f'Unsupported file extension for comparison source: {path}')
+        return read_results(os.path.abspath(os.fspath(pathlike)), other_json=True)
 
     def _infer_run_type(df: pd.DataFrame) -> str:
         if 'pareto-optimal' in df.columns:
@@ -925,9 +913,9 @@ def compare_simulation_instances(
     }
     if compare_attrs:
         if ignore_attr_keys is None:
-            # The sampling of the plan (since accim 1.2.0) is not a result: the results of a CSV file, or those of
-            # accim before 1.2.0, do not say it, and are the same results
-            ignore_attr_keys = ['idf_backup_path', sampling_plans.ATTR]
+            # The sampling of the plan and the constraints (since accim 1.2.0) are not results: those of a CSV file, or
+            # of accim before 1.2.0, do not say them, and are the same results
+            ignore_attr_keys = ['idf_backup_path', sampling_plans.ATTR, 'constraints_names', 'constraint_bounds']
         ignore_attr_keys_set = {str(k) for k in ignore_attr_keys}
 
         left_attrs = {
@@ -1082,7 +1070,8 @@ def _collect_pickle_files(
     directory : Any
         Path-like value used by this routine.
     glob_pattern : Any
-        Pattern of the names of the files looked for in the folders ('*.pkl' by default).
+        Pattern of the names of the files looked for in the folders (``'*.pkl'`` by default). The checkpoints, the
+        batches and the summaries of the studies, which are not results, are left out.
     recursive : Any
         If True, the subfolders are searched too (False by default).
     
@@ -1110,7 +1099,7 @@ def _collect_pickle_files(
         discovered = [
             os.path.abspath(path)
             for path in pyglob.glob(pattern, recursive=recursive)
-            if os.path.isfile(path) and os.path.splitext(path)[1].lower() in valid_exts
+            if os.path.isfile(path) and os.path.splitext(path)[1].lower() in valid_exts and may_have_results(path)
         ]
         collected.extend(discovered)
 
@@ -1141,7 +1130,7 @@ def _collect_pickle_files(
             )
         for match in matches:
             match_abs = os.path.abspath(match)
-            if os.path.isfile(match_abs):
+            if os.path.isfile(match_abs) and may_have_results(match_abs):
                 ext = os.path.splitext(match_abs)[1].lower()
                 if ext in valid_exts:
                     collected.append(match_abs)
@@ -1290,7 +1279,8 @@ def compare_latest_pickles_in_folders(
     right_dir : Any
         Path-like value used by this routine.
     glob_pattern : Any
-        Pattern of the names of the files looked for in the folders ('*.pkl' by default).
+        Pattern of the names of the files looked for in the folders (``'*.pkl'`` by default). The checkpoints, the
+        batches and the summaries of the studies, which are not results, are left out.
     recursive : Any
         If True, the subfolders are searched too (False by default).
     input_columns : Any
@@ -1304,7 +1294,8 @@ def compare_latest_pickles_in_folders(
     compare_attrs : Any
         If True (default), the attrs of the two tables are compared too.
     ignore_attr_keys : Any
-        Keys of the attrs that are not compared; None leaves out 'idf_backup_path' and 'sampling'.
+        Keys of the attrs that are not compared; None leaves out 'idf_backup_path', 'sampling' and those of the
+        constraints of an optimisation.
     reference_max_distance : Any
         Largest distance between two simulations paired by 'nearest': the mean over the reference columns of their
         differences, each from 0 to 1. None (default) sets no limit.
@@ -1386,14 +1377,17 @@ def compare_multiple_pickles_with_reference(
     """Compare multiple pickle files against one reference pickle.
     
     ``reference`` can be:
+
     - ``None``: first file in ordered list (default)
     - ``int``: index in ordered list
     - ``str/path``: absolute path or basename present in the ordered list
     
     File selection options:
+
     - ``pickle_sources``: mixed list of files, directories, and/or glob patterns.
     - ``pickle_paths`` / ``pickle_list``: explicit file list (aliases).
-    - ``directory`` + ``glob_pattern``: directory scan.
+    - ``directory`` + ``glob_pattern``: directory scan. The checkpoints and the batches of the studies, which are
+      not results, are left out.
     
     Flexible mismatch/reference behaviour can be controlled with
     ``inputs_mismatch_strategy``, ``reference_columns``, ``reference_max_distance``
@@ -1424,7 +1418,8 @@ def compare_multiple_pickles_with_reference(
     compare_attrs : Any
         If True (default), the attrs of the two tables are compared too.
     ignore_attr_keys : Any
-        Keys of the attrs that are not compared; None leaves out 'idf_backup_path' and 'sampling'.
+        Keys of the attrs that are not compared; None leaves out 'idf_backup_path', 'sampling' and those of the
+        constraints of an optimisation.
     numeric_atol : Any
         Absolute tolerance of the numbers, as in numpy.isclose (1e-6 by default).
     numeric_rtol : Any
@@ -1676,7 +1671,8 @@ class ComparisonSessionMixin:
         right_dir : Union[str, os.PathLike]
             Folder scanned for the latest right pickle.
         glob_pattern : str
-            File pattern used during folder scan.
+            File pattern used during folder scan. The checkpoints and the batches of the studies, which are not results,
+            are left out.
         recursive : bool
             Whether folder scanning should recurse into subdirectories.
         **overrides : dict
@@ -1728,7 +1724,8 @@ class ComparisonSessionMixin:
         right_dir : Any
             Path-like value used by this routine.
         glob_pattern : Any
-            Pattern of the names of the files looked for in the folders ('*.pkl' by default).
+            Pattern of the names of the files looked for in the folders (``'*.pkl'`` by default). The checkpoints, the
+            batches and the summaries of the studies, which are not results, are left out.
         recursive : Any
             If True, the subfolders are searched too (False by default).
         preferred_name_tokens : Any
@@ -1756,7 +1753,7 @@ class ComparisonSessionMixin:
             candidates = [
                 os.path.abspath(path)
                 for path in pyglob.glob(pattern, recursive=recursive)
-                if os.path.isfile(path)
+                if os.path.isfile(path) and may_have_results(path)
             ]
             if len(candidates) == 0:
                 raise ValueError(
@@ -1832,23 +1829,7 @@ class ComparisonSessionMixin:
         df = SimulationComparisonSession._load_source_dataframe('results.pkl')
         """
         def _load_path(pathlike: Union[str, os.PathLike]) -> pd.DataFrame:
-            path = os.path.abspath(os.fspath(pathlike))
-            ext = os.path.splitext(path)[1].lower()
-            if ext in {'.pkl', '.pickle'}:
-                return pd.read_pickle(path)
-            if ext == '.csv':
-                return pd.read_csv(path)
-            if ext == '.json':
-                with open(path, 'r', encoding='utf-8') as f:
-                    payload = json.load(f)
-                if isinstance(payload, dict) and 'data' in payload:
-                    df = pd.DataFrame(payload['data'])
-                    attrs = payload.get('attrs') if isinstance(payload.get('attrs'), dict) else {}
-                    for key, value in attrs.items():
-                        df.attrs[key] = value
-                    return df
-                return pd.read_json(path)
-            raise ValueError(f'Unsupported source extension for output analysis: {path}')
+            return read_results(os.path.abspath(os.fspath(pathlike)), other_json=True)
 
         def _candidate_paths(raw_path: Union[str, os.PathLike]) -> list[str]:
             absolute = os.path.abspath(os.fspath(raw_path))
@@ -2285,7 +2266,8 @@ class ComparisonSessionMixin:
         directory : Union[str, os.PathLike, None]
             Directory scanned when source lists are not provided.
         glob_pattern : str
-            File pattern used in directory scan.
+            File pattern used in directory scan. The checkpoints and the batches of the studies, which are not results,
+            are left out.
         recursive : bool
             Whether directory scanning is recursive.
         reference : Optional[Union[int, str, os.PathLike]]
@@ -2435,7 +2417,8 @@ class ComparisonMixin:
         compare_attrs : Any
             If True (default), the attrs of the two tables are compared too.
         ignore_attr_keys : Any
-            Keys of the attrs that are not compared; None leaves out 'idf_backup_path' and 'sampling'.
+            Keys of the attrs that are not compared; None leaves out 'idf_backup_path', 'sampling' and those of the
+            constraints of an optimisation.
         inputs_mismatch_strategy : Any
             How to pair the simulations whose inputs are only in one source: 'nearest' (the closest reference
             columns), 'row_order' (sorted by them), 'auto' (default, the better of the two) or 'strict' (not paired).

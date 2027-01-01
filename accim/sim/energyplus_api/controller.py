@@ -23,8 +23,9 @@ they stop the simulation.
 """
 
 import datetime
+import functools
 import math
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from accim.sim.ems.erl import BUILT_IN_VARIABLES, ErlProgramSet, is_number, variables_in_programs
 from accim.sim.energyplus_api.idf import EmsDefinition
@@ -54,6 +55,8 @@ CALLING_POINTS = {
 }
 _BEGIN_NEW_ENVIRONMENT = 'BEGINNEWENVIRONMENT'
 _SIZING_CALLING_POINTS = ('ENDOFZONESIZING', 'ENDOFSYSTEMSIZING')
+#: The calling point of the callback at each time step of a simulation that Ctrl+C can stop
+_EACH_TIME_STEP = 'BEGINZONETIMESTEPBEFOREINITHEATBALANCE'
 
 #: A function called at a calling point before or after the programs: hook(controller, calling_point)
 Hook = Callable[['ErlController', str], None]
@@ -113,6 +116,8 @@ class ErlController:
         self.environments = 0
         self.calls = 0
         self.error: Optional[BaseException] = None
+        # Whether the hooks, the programs or what surrounds them are running
+        self._running = False
         self._callbacks = []
         # Handles of the variables of EnergyPlus of the sensors and internal variables
         self._erl_handles: Dict[str, int] = {}
@@ -130,43 +135,57 @@ class ErlController:
     # Registration
     # ------------------------------------------------------------------------------------------------
 
-    def register(self, api, state) -> None:
+    def register(self, api, state, each_time_step: bool = False) -> None:
         """Register the callbacks of the calling points. It must be called before running EnergyPlus with the state.
+
+        :param each_time_step: Whether there is a callback at each time step of the zones, also if no program runs
+            there. Python only runs the handlers of the signals in the callbacks, and a model without EMS programs has
+            none but those of its environments and of the sizing.
         """
         self.api = api
         self.state = state
-        for calling_point in {_BEGIN_NEW_ENVIRONMENT, *self.schedule}:
-            callback = self._make_callback(calling_point)
-            self._callbacks.append(callback)
-            getattr(api.runtime, CALLING_POINTS[calling_point])(state, callback)
+        work: Dict[str, Callable[[Any], None]] = {
+            calling_point: functools.partial(self.run_calling_point, calling_point=calling_point)
+            for calling_point in (_BEGIN_NEW_ENVIRONMENT, *self.schedule)}
         # The EMS also looks again for the objects it has not found at the end of the zone and system sizing
         for calling_point in _SIZING_CALLING_POINTS:
-            if calling_point not in self.schedule:
-                callback = self._make_observer()
-                self._callbacks.append(callback)
-                getattr(api.runtime, CALLING_POINTS[calling_point])(state, callback)
+            work.setdefault(calling_point, self._resolve_handles_while_sizing)
+        if each_time_step:
+            work.setdefault(_EACH_TIME_STEP, lambda state: None)
+        for calling_point, function in work.items():
+            callback = self._make_callback(function)
+            self._callbacks.append(callback)
+            getattr(api.runtime, CALLING_POINTS[calling_point])(state, callback)
 
-    def _make_observer(self):
+    def _resolve_handles_while_sizing(self, state) -> None:
+        if not self._all_resolved and self.environments == 0:
+            self._resolve_handles(state)
+
+    def _make_callback(self, function: Callable[[Any], None]):
+        """A callback that calls a function with the state, unless the simulation has an ``error``, which stops it."""
         def callback(state):
-            if self.error is None and not self._all_resolved and self.environments == 0:
+            if self.error is None:
                 try:
-                    self._resolve_handles(state)
-                except BaseException as error:  # noqa: BLE001
-                    self.error = error
-        return callback
-
-    def _make_callback(self, calling_point: str):
-        def callback(state):
+                    self._running = True
+                    function(state)
+                except BaseException as error:  # noqa: BLE001 (the API ignores the exceptions of the callbacks)
+                    if self.error is None:
+                        self.error = error
+                finally:
+                    self._running = False
             if self.error is not None:
-                return
-            try:
-                self.run_calling_point(state, calling_point)
-            except BaseException as error:  # noqa: BLE001 (the API ignores the exceptions of the callbacks)
-                self.error = error
                 stop = getattr(self.api.runtime, 'stop_simulation', None)
                 if stop is not None:
                     stop(state)
         return callback
+
+    def interrupt(self) -> None:
+        """Stop the simulation because of an interruption (Ctrl+C), which is its ``error``: at the next callback, or now
+        if a hook or a program is running, which gets the ``KeyboardInterrupt``. Outside them, the API would ignore it.
+        """
+        self.error = KeyboardInterrupt()
+        if self._running:
+            raise self.error
 
     # ------------------------------------------------------------------------------------------------
     # Calling points

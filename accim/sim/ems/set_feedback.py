@@ -207,20 +207,12 @@ def feedback_zones(idf) -> List[str]:
             if str(p.Name).upper().startswith(prefix)]
 
 
-#: The programs SetSETFeedback_<zone> in the text of an IDF file
-_PROGRAM_IN_FILE = re.compile(rf'^\s*EnergyManagementSystem:Program\s*,\s*{re.escape(PROGRAM_PREFIX)}([^,;!\s]+)\s*,',
-                              re.IGNORECASE | re.MULTILINE)
-
-
 def feedback_zones_of_file(path: Union[str, os.PathLike]) -> List[str]:
     """The zones with the feedback of the model of an IDF file, read from its text, without eppy (as
     :func:`accim.sim.ems.hook_setpoints.hook_zones_of_file`); none if the file cannot be read."""
-    try:
-        with open(path, 'r', encoding='utf-8', errors='ignore') as file:
-            text = file.read()
-    except OSError:
-        return []
-    return _PROGRAM_IN_FILE.findall(text)
+    from accim.sim.ems.hook_setpoints import zones_of_programs_of_file
+
+    return zones_of_programs_of_file(path, PROGRAM_PREFIX)
 
 
 def set_set_feedback_code(idf, people: Dict[str, str], heating_set: float, cooling_set: float,

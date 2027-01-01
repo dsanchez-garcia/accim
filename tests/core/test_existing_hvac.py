@@ -226,7 +226,10 @@ def test_the_occupied_zones_without_a_thermostat_get_their_setpoint_schedules_an
 
     _, messages = _add(idf)
 
-    assert any("['Block1:Zone2']" in m and 'have no thermostat' in m for m in messages)
+    warned = [m for m in messages if "['Block1:Zone2']" in m and 'have no thermostat' in m]
+    assert len(warned) == 1
+    # The warning says what to do
+    assert 'Give each one a thermostat' in warned[0] and "'vrf_ac' and 'vrf_mm'" in warned[0]
     # The EMS actuates them
     assert {'AHST_Sch_Block1_Zone2', 'ACST_Sch_Block1_Zone2'} <= {s.Name for s in idf.idfobjects['Schedule:Compact']}
 
@@ -278,6 +281,41 @@ def test_existing_hvac_availability_schedule_makes_them_available(tmp_path):
     manager = _by_name(idf, 'AvailabilityManager:Scheduled', existing.AVAILABILITY_MANAGER)
     assert manager.Schedule_Name == 'On 24/7'
     assert is_always_on(idf, 'On 24/7') is True
+
+
+def test_the_availability_of_the_ideal_loads_and_of_the_terminal_units_of_the_vrf_systems(tmp_path):
+    """Their fields have other names: until 2027-01-01 existing_hvac_availability_schedule left those schedules, which
+    switched the heating, the cooling or the terminal units off, and the warning did not read them."""
+    def add_systems(idf):
+        idf.newidfobject('Schedule:Compact', Name='Office hours', Schedule_Type_Limits_Name='Any Number',
+                         Field_1='Through: 12/31', Field_2='For: AllDays', Field_3='Until: 8:00,0',
+                         Field_4='Until: 18:00,1', Field_5='Until: 24:00,0')
+        ideal = idf.newidfobject('ZoneHVAC:IdealLoadsAirSystem', Name='Ideal', Zone_Supply_Air_Node_Name='Ideal supply',
+                                 Heating_Availability_Schedule_Name='Office hours',
+                                 Cooling_Availability_Schedule_Name='Office hours')
+        whole = idf.newidfobject('ZoneHVAC:IdealLoadsAirSystem', Name='Whole', Zone_Supply_Air_Node_Name='Whole supply')
+        unit = idf.newidfobject('ZoneHVAC:TerminalUnit:VariableRefrigerantFlow', Zone_Terminal_Unit_Name='Unit',
+                                Terminal_Unit_Availability_Schedule='Office hours')
+        coil = idf.newidfobject('Coil:Heating:DX:VariableRefrigerantFlow', Name='Coil',
+                                Availability_Schedule='Office hours')
+        return ideal, whole, unit, coil
+
+    idf = _model(tmp_path, 'exptac')
+    ideal, _, unit, coil = add_systems(idf)
+    _, messages = _add(idf)
+    [message] = [m for m in messages if 'may be unavailable at times' in m]
+    assert "the availability schedules 'Office hours' of 3 HVAC objects are 0 at times" in message
+    assert ideal.Heating_Availability_Schedule_Name == unit.Terminal_Unit_Availability_Schedule == 'Office hours'
+
+    idf = _model(tmp_path, 'exptac')
+    ideal, whole, unit, coil = add_systems(idf)
+    _, messages = _add(idf, existing_hvac_availability_schedule='On 24/7')
+    assert not [m for m in messages if 'unavailable' in m]
+    assert {ideal.Availability_Schedule_Name, ideal.Heating_Availability_Schedule_Name,
+            ideal.Cooling_Availability_Schedule_Name, unit.Terminal_Unit_Availability_Schedule,
+            coil.Availability_Schedule, whole.Availability_Schedule_Name} == {'On 24/7'}
+    # Without a schedule for the heating alone or for the cooling alone, they follow that of the system
+    assert whole.Heating_Availability_Schedule_Name == whole.Cooling_Availability_Schedule_Name == ''
 
 
 def test_existing_hvac_availability_schedule_must_be_a_schedule_of_the_model(tmp_path):
@@ -759,6 +797,10 @@ def test_the_availability_schedule_works_with_the_vrf_systems_of_the_model(tmp_p
 
     assert {o.Availability_Schedule_Name for o in idf.idfobjects['AirConditioner:VariableRefrigerantFlow']} == {
         'On 24/7'}
+    units = idf.idfobjects['ZoneHVAC:TerminalUnit:VariableRefrigerantFlow']
+    coils = idf.idfobjects['Coil:Heating:DX:VariableRefrigerantFlow']
+    assert {o.Terminal_Unit_Availability_Schedule for o in units} == {'On 24/7'}
+    assert {o.Availability_Schedule for o in coils} == {'On 24/7'}
 
 
 @needs_examples

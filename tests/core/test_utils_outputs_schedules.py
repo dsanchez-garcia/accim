@@ -226,7 +226,7 @@ def test_the_outputs_with_a_schedule_of_a_simulation(tmp_path):
                    f'{ZONE1}:Zone Air Relative Humidity [%](RunPeriod:ON)'):
         assert column in csv.columns
 
-    # Each output, in the frame of its frequency (until accim 1.2.0, those with a schedule under 'Other')
+    # Each output, in the frame of its frequency (before accim 1.2.0, those with a schedule under 'Other')
     assert {frequency: len(frame) for frequency, frame in data.items()} == {
         'Hourly': 48, 'Timestep': 288, 'Daily': 2, 'Monthly': 1, 'Runperiod': 1}
     assert all(list(frame.columns) == METADATA + ['Schedule'] for frame in metadata.values())

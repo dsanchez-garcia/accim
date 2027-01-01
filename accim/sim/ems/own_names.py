@@ -65,10 +65,10 @@ import copy
 import functools
 import io
 import re
-import sys
 import warnings
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
+from accim._stack_level import find_stack_level
 from accim.sim.ems.erl import BUILT_IN_VARIABLES
 
 __all__ = ['ACCIM_LOCAL_VARIABLES', 'ACCIM_PROGRAMS', 'OwnEmsObjects', 'check_own_ems_names', 'is_trial',
@@ -83,7 +83,8 @@ ACCIM_PROGRAMS = re.compile('|'.join((
     'SetDesignDayMean', 'InitASTvariables', 'SetVST', r'SetInputData(_\w+)?', r'SetGeoVar\w+',
     r'CountHours(NoApp|Below)?_\w+',
     r'(ApplyAST|RunACCIS|SetMyVOF|SetWindowOperation|ApplyWindowRule|SetAutoOpening|ApplyAutoOpening|ApplyHVACoff)_\w+',
-    r'(ApplySetpointLimits|ApplyDriftLimiter|CountLongTermDiscomfort|SelectCustomRegime|SetOutdoorMetric)_\w+',
+    r'(ApplySetpointLimits|ApplyLimitsVST|ApplyDriftLimiter|CountLongTermDiscomfort|SelectCustomRegime)_\w+',
+    r'SetOutdoorMetric_\w+',
     'InitWindowRule', 'InitAutoOpening', 'InitDriftLimiter', 'InitOutdoorMetric', 'SetOutdoorMetric',
     r'Make\w+BuildAvg', 'CloseWindowsOnDesignDays', 'ReadHVACSensors',
     r'(ApplyHookSetpoints|ApplyHookVST|SetSETFeedback)_\w+', 'InitHookSetpoints', 'WarnMissingHook', 'HookArguments',
@@ -728,14 +729,6 @@ def _only_for_scripts(own: _EmsObjects, accim: _EmsObjects) -> List[str]:
             if variable.kind == _GLOBAL_KIND and name not in used and name in used_by_accim]
 
 
-def _level_out_of_accim() -> int:
-    """The stack level, for a warning of the function that calls this one, of the first line that is not of accim."""
-    level, frame = 1, sys._getframe(1)
-    while frame.f_back is not None and frame.f_globals.get('__name__', '').partition('.')[0] == 'accim':
-        level, frame = level + 1, frame.f_back
-    return level
-
-
 class OwnEmsObjects:
     """The EMS objects of a model that are not those of accim, and a copy of the model without them, in which accim
     tries what it is going to write in the model (see the module). It is false if the model has none.
@@ -795,7 +788,7 @@ class OwnEmsObjects:
                           f'script.'):
             if message and message not in self._said:
                 self._said.add(message)
-                warnings.warn(message, UserWarning, stacklevel=_level_out_of_accim())
+                warnings.warn(message, UserWarning, stacklevel=find_stack_level())
 
 
 def check_own_ems_names(idf: Any, write: Callable[[Any], Any]) -> None:

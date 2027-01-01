@@ -5,10 +5,12 @@
 """Functions that edit EnergyPlus models (IDF objects of eppy or besos, or IDF files)."""
 
 import warnings
-from typing import Any, Dict, List, Literal
+from datetime import date
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from unidecode import unidecode
 
+from accim._stack_level import find_stack_level
 from accim.utils.people import get_people_objects
 
 __all__ = [
@@ -78,23 +80,17 @@ def modify_timesteps_path(idfpath: str, timesteps: int, idf_writer: str = 'eppy_
 def set_occupancy_to_always(idf_object: IDF) -> IDF:
     """
     Sets the occupancy to always occupied for all zones with people object
-    (People objects, and the People:Instance objects of EnergyPlus 26.2).
+    (People objects, and the People:Instance objects of EnergyPlus 26.2), with the schedule 'On 24/7', which is added
+    if the model has none of that name (:func:`accim.sim.hvac.schedules.give_schedule`: with a warning if that of the
+    model is not always 1).
 
     :param idf_object: the IDF class from besos or eppy
     :type idf_object: IDF
     """
-    if 'On 24/7' in [i.Name for i in idf_object.idfobjects['Schedule:Compact']]:
-        print('On 24/7 Schedule:Compact object was already in the model.')
-    else:
-        idf_object.newidfobject(
-            key='Schedule:Compact',
-            Name='On 24/7',
-            Schedule_Type_Limits_Name='Any Number',
-            Field_1='Through: 12/31',
-            Field_2='For: AllDays',
-            Field_3='Until: 24:00',
-            Field_4='1'
-        )
+    from accim.sim.hvac.schedules import give_schedule
+
+    if not give_schedule(idf_object, 'On 24/7', 'Through: 12/31', 'For: AllDays', 'Until: 24:00', '1'):
+        print('On 24/7 schedule was already in the model.')
 
     obj_ppl = get_people_objects(idf_object)
     for ppl in obj_ppl:
@@ -121,6 +117,34 @@ def set_occupancy_to_always_path(idfpath: str, idf_writer: str = 'eppy_units_tab
         building.save()
 
 
+def _year(run_period, field: str) -> Optional[int]:
+    """The year in a field of a RunPeriod object, or None if it is blank."""
+    text = str(getattr(run_period, field, '')).strip()
+    return int(float(text)) if text else None
+
+
+def _end_year(run_period, begin: Tuple[int, int], end: Tuple[int, int]) -> Optional[int]:
+    """The year in which a RunPeriod object ends if it goes from a date to another one, (month, day): the first time
+    that the second one comes, in its Begin Year or in the next one. None if it has no Begin Year.
+
+    :raises ValueError: If one of them is not a date of its year.
+    """
+    given = _year(run_period, 'Begin_Year')
+    # Without it, EnergyPlus takes a year that is not a leap year, unless the period begins on 29 February
+    begin_year = given or (2004 if begin == (2, 29) else 2001)
+    end_year = begin_year + (end < begin)
+    for side, year, (month, day) in (('begin', begin_year, begin), ('end', end_year, end)):
+        try:
+            date(year, month, day)
+        except ValueError:
+            why = 'there is no such day'
+            if (month, day) == (2, 29):
+                why = 'it needs a leap year, and the RunPeriod object of the model has '
+                why += 'no Begin Year' if given is None else f'the Begin Year {given}'
+            raise ValueError(f'The run period cannot {side} on {day}/{month} (day/month): {why}.') from None
+    return None if given is None else end_year
+
+
 def reduce_runtime(
         idf_object: IDF,
         minimal_shadowing: bool = True,
@@ -135,6 +159,13 @@ def reduce_runtime(
     """
     Modifies the idf to reduce the simulation runtime.
 
+    The run period (the first RunPeriod object) ends the first time that its end date comes, so it takes a year at most:
+    from 30 December to 2 January, 4 days. It begins in the Begin Year of the object, and its End Year, if it has one,
+    becomes that one or the next. Until 2026-12-31 the End Year stayed as it was: EnergyPlus stopped with that period if
+    the two years were the same, and simulated all the years between them if they were not. Without a Begin Year,
+    EnergyPlus chooses the years. If it treats the weather as actual, the weather file must have the days of those
+    years.
+
     :param idf_object:
     :param minimal_shadowing: True or False. If True, applies minimal shadowing setting.
     :param shading_calculation_update_frequency: An integer. Sets the intervals for the shading calculation update
@@ -146,12 +177,17 @@ def reduce_runtime(
     :param runperiod_begin_month: the month to start the simulation
     :param runperiod_end_day_of_month: the day of the month to end the simulation
     :param runperiod_end_month: the month to end the simulation
+    :raises ValueError: Before anything changes, if an argument is out of its range, or if the run period would begin or
+        end on a day that does not exist (such as 29 February, if its year is not a leap year).
     """
     if shading_calculation_update_frequency < 1 or shading_calculation_update_frequency > 365:
         raise ValueError('shading_calculation_update_frequency cannot be smaller than 1 or larger than 365')
     if timesteps not in TIMESTEPS_PER_HOUR or timesteps < 2:
         raise ValueError(f'timesteps cannot be {timesteps}: it must be 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 or 60 '
                          f'(EnergyPlus needs a number of timesteps per hour that divides 60)')
+    runperiod_obj = [i for i in idf_object.idfobjects['Runperiod']][0]
+    end_year = _end_year(runperiod_obj, (int(runperiod_begin_month), int(runperiod_begin_day_of_month)),
+                         (int(runperiod_end_month), int(runperiod_end_day_of_month)))
 
     if minimal_shadowing:
         obj_building = [i for i in idf_object.idfobjects['Building']][0]
@@ -161,11 +197,16 @@ def reduce_runtime(
             obj_building.Solar_Distribution = 'MinimalShadowing'
             print('Solar distribution has been set to MinimalShadowing.')
 
-    runperiod_obj = [i for i in idf_object.idfobjects['Runperiod']][0]
     runperiod_obj.Begin_Month = runperiod_begin_month
     runperiod_obj.Begin_Day_of_Month = runperiod_begin_day_of_month
     runperiod_obj.End_Month = runperiod_end_month
     runperiod_obj.End_Day_of_Month = runperiod_end_day_of_month
+    end_year_prev = _year(runperiod_obj, 'End_Year')
+    # (if it is blank, EnergyPlus takes the same one; and it does not take one without the Begin Year)
+    if end_year_prev not in (None, end_year):
+        runperiod_obj.End_Year = '' if end_year is None else end_year
+        print(f'End Year of the run period was previously set to {end_year_prev}, and it has been modified to '
+              f'{end_year or "blank"}.')
 
     try:
         obj_shadowcalc = [i for i in idf_object.idfobjects['ShadowCalculation']][0]
@@ -193,8 +234,8 @@ def amend_idf_version_from_dsb(file_path: str):
     Replaces the string 'Version, 9.4.0.002' with 'Version, 9.4'.
     The rest of the file (its encoding and line endings) does not change.
 
-    :param idf_path: the path to the idf
-    :type idf_path: str
+    :param file_path: the path to the idf
+    :type file_path: str
     """
     pattern = b'Version, 9.4.0.002'
     subst = b'Version, 9.4'
@@ -263,6 +304,7 @@ def get_available_fields(
         idf_instance (IDF): The eppy IDF class instance (e.g., from besos.get_building()).
         object_name (str): The type of the object (e.g., 'Zone', 'Material').
         source (str, optional): The source of the field definitions.
+
             - 'idd': (Default) Extracts the full schema from the EnergyPlus dictionary.
             - 'idf': Extracts fields from the first existing instance in the model.
         separator (str, optional): Character to replace spaces with. Default is '_'.
@@ -288,7 +330,7 @@ def get_available_fields(
             # Extract only the items that are fields
             raw_fields = [item['field'][0] for item in raw_info if 'field' in item]
         else:
-            warnings.warn(f"Object type '{object_name}' not found in the loaded IDD.")
+            warnings.warn(f"Object type '{object_name}' not found in the loaded IDD.", stacklevel=find_stack_level())
             return []
 
     # --- CASE 2: Extract from IDF (Existing Instance) ---
@@ -297,14 +339,15 @@ def get_available_fields(
         try:
             objects = idf_instance.idfobjects[obj_upper]
         except KeyError:
-            warnings.warn(f"Object type '{object_name}' not found in the loaded IDD.")
+            warnings.warn(f"Object type '{object_name}' not found in the loaded IDD.", stacklevel=find_stack_level())
             return []
 
         if len(objects) > 0:
             # Take the first object to extract its fields
             raw_fields = objects[0].fieldnames
         else:
-            warnings.warn(f"No instances of '{object_name}' found in the current IDF model.")
+            warnings.warn(f"No instances of '{object_name}' found in the current IDF model.",
+                          stacklevel=find_stack_level())
             return []
 
     else:
@@ -417,13 +460,15 @@ def convert_standard_to_comfort_thermostats(
             chosen.append(thermostat)
     if other_controls:
         warnings.warn(f'The thermostats {other_controls} have not been replaced: their first control is not a '
-                      f'{dual_setpoint} object.', UserWarning, stacklevel=2)
+                      f'{dual_setpoint} object.', UserWarning, stacklevel=find_stack_level())
     if already:
         warnings.warn(f'The thermostats {already} have not been replaced: their zones already have a thermal comfort '
-                      f'thermostat, and EnergyPlus stops with two in a zone.', UserWarning, stacklevel=2)
+                      f'thermostat, and EnergyPlus stops with two in a zone.', UserWarning,
+                      stacklevel=find_stack_level())
     if without_occupants:
         warnings.warn(f'The thermostats {without_occupants} have not been replaced: they have zones without '
-                      f'occupants (People objects), whose PMV EnergyPlus cannot calculate.', UserWarning, stacklevel=2)
+                      f'occupants (People objects), whose PMV EnergyPlus cannot calculate.', UserWarning,
+                      stacklevel=find_stack_level())
     if not chosen:
         return []
 
@@ -439,7 +484,7 @@ def convert_standard_to_comfort_thermostats(
                                                comfort_control_type_schedule_name)) if key(name) not in schedules]
     if missing:
         warnings.warn(f'The model has not the schedules {missing} of the thermal comfort thermostats: add them '
-                      f'before simulating it, or EnergyPlus stops.', UserWarning, stacklevel=2)
+                      f'before simulating it, or EnergyPlus stops.', UserWarning, stacklevel=find_stack_level())
 
     def free_name(object_type: str, name: str) -> str:
         used = {key(obj.Name) for obj in objects(idf, object_type)}
@@ -492,6 +537,7 @@ def inspect_thermostat_objects(idf: IDF) -> Dict[str, List[Dict[str, Any]]]:
     Inspects and retrieves key data from thermostat and setpoint objects in the IDF.
 
     Target Objects:
+
       1. ZoneControl:Thermostat
       2. ZoneControl:Thermostat:ThermalComfort
       3. ThermostatSetpoint:DualSetpoint

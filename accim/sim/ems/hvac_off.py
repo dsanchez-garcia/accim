@@ -63,6 +63,8 @@ from typing import Any, Dict, List, Mapping, Sequence
 
 import numpy as np
 
+from accim._stack_level import find_stack_level
+
 __all__ = [
     'ARGUMENT',
     'INPUT',
@@ -192,7 +194,7 @@ def set_hvac_off_code(idf) -> None:
             _remove_run_line(idf, zone, f'{_RUN_PREFIX}{name}')
     if wanted and not written:
         warnings.warn(f'The zones {list(wanted)} have {ARGUMENT} and no windows that accim opens: their programs do '
-                      f'not change.', UserWarning, stacklevel=3)
+                      f'not change.', UserWarning, stacklevel=find_stack_level())
     variables = [variable for variable in idf.idfobjects['EnergyManagementSystem:GlobalVariable']
                  if [str(value).strip() for value in variable.fieldvalues[1:] if str(value).strip()] == [INPUT]]
     if wanted and INPUT.upper() not in _declared(idf):

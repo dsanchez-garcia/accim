@@ -12,12 +12,18 @@ ignored population_size for OMOPSO, SMPSO and CMAES, and GeneticAlgorithm and Ev
 as the initial population, so they evaluated 100 solutions in each generation; now it is their swarm or
 offspring.
 """
+import random
+from types import SimpleNamespace
+
 import platypus
 import pandas as pd
 import pytest
 
 import accim.parametric_and_optimisation.main as main_module
 from accim.parametric_and_optimisation.main import OptimisationSimulation, _check_optimisation_algorithm
+from accim.parametric_and_optimisation.optimisation_algorithms import (
+    ScaledChebyshev, algorithm_arguments, algorithm_types,
+)
 
 from .test_optimisation_checkpoint_resume import (
     _DummyEvaluator,
@@ -29,13 +35,14 @@ from .test_optimisation_checkpoint_resume import (
 class _Problem:
     """A besos problem with the objectives and the platypus types of its parameters."""
 
-    def __init__(self, n_objectives=2, types=None, directions=None):
+    def __init__(self, n_objectives=2, types=None, directions=None, n_constraints=0):
         self.n_objectives = len(directions) if directions else n_objectives
         self.types = types or [platypus.Real(0, 1)]
         self.directions = directions
+        self.n_constraints = n_constraints
 
     def to_platypus(self):
-        problem = platypus.Problem(len(self.types), self.n_objectives)
+        problem = platypus.Problem(len(self.types), self.n_objectives, self.n_constraints)
         problem.types[:] = self.types
         if self.directions:
             problem.directions[:] = self.directions
@@ -77,10 +84,26 @@ def test_valid_settings(algorithm, options, population_size):
     ('NSGAIII', {}, 2, ValueError, "'divisions_outer'"),
     ('SPEA2', {}, 2, ValueError, 'at least 3'),
     ('SPEA2', {'k': 2}, 3, ValueError, 'at least 4'),
+    # (found by the review of 2026-12-31: obscure errors of platypus, or a front with one end)
+    ('GDE3', {}, 1, ValueError, 'population_size has to be a whole number of at least 2 with GDE3'),
+    ('CMAES', {}, 1, ValueError, 'population_size has to be a whole number of at least 2 with CMAES'),
+    ('IBEA', {}, 1, ValueError, 'population_size has to be a whole number of at least 2 with IBEA'),
+    ('NSGAII', {}, 0, ValueError, 'population_size has to be a whole number of at least 1'),
+    ('NSGAII', {}, 2.5, ValueError, 'Got: 2.5'),
+    ('EpsMOEA', {'epsilons': [0.0, 0.01]}, 2, ValueError, 'have to be above 0'),
+    ('OMOPSO', {'epsilons': -1}, 2, ValueError, 'have to be above 0'),
+    ('NSGAIII', {'divisions_outer': 0}, 2, ValueError, "'divisions_outer' has to be a whole number of at least 1"),
 ])
 def test_invalid_settings(algorithm, options, population_size, error, match):
     with pytest.raises(error, match=match):
         _check_optimisation_algorithm(algorithm, options, population_size, _Problem())
+
+
+@pytest.mark.parametrize('evaluations', [0, -5, 2.5, True, '10'])
+def test_the_evaluations_are_a_whole_number(evaluations):
+    # None was simulated, or as many as with the next whole number
+    with pytest.raises(ValueError, match='evaluations has to be a whole number of at least 1'):
+        _check_optimisation_algorithm('NSGAII', {}, 2, _Problem(), evaluations)
 
 
 def test_settings_that_depend_on_the_problem():
@@ -96,9 +119,22 @@ def test_settings_that_depend_on_the_problem():
         _check_optimisation_algorithm(algorithm, {}, 2, _Problem(n_objectives=1))
 
     maximised = _Problem(directions=[platypus.Problem.MINIMIZE, platypus.Problem.MAXIMIZE])
-    with pytest.raises(ValueError, match='only minimises'):
-        _check_optimisation_algorithm('NSGAIII', {'divisions_outer': 4}, 2, maximised)
+    for algorithm, options in (('NSGAIII', {'divisions_outer': 4}), ('MOEAD', {})):
+        with pytest.raises(ValueError, match=f'{algorithm} only minimises: set minimize_outputs to True'):
+            _check_optimisation_algorithm(algorithm, options, 2, maximised)
     _check_optimisation_algorithm('NSGAII', {}, 2, maximised)
+    # CMAES with one objective sorts the solutions by its values alone: it looked for the minimum of an objective to
+    # maximise, and did not look at the constraints
+    _check_optimisation_algorithm('CMAES', {}, 2, maximised)
+    _check_optimisation_algorithm('CMAES', {}, 2, _Problem(n_constraints=1))
+    _check_optimisation_algorithm('CMAES', {}, 2, _Problem(n_objectives=1))
+    with pytest.raises(ValueError, match='CMAES only minimises when there is one objective'):
+        _check_optimisation_algorithm('CMAES', {}, 2, _Problem(directions=[platypus.Problem.MAXIMIZE]))
+    with pytest.raises(ValueError, match='CMAES does not take constraints when there is one objective.*Genetic'):
+        _check_optimisation_algorithm('CMAES', {}, 2, _Problem(n_objectives=1, n_constraints=1))
+    # IBEA stopped once a solution did not meet them
+    with pytest.raises(ValueError, match='IBEA does not take constraints, and the problem has 2.*NSGAII'):
+        _check_optimisation_algorithm('IBEA', {}, 2, _Problem(n_constraints=2))
 
     # Without a problem that platypus can take (such as a loaded one), the settings of the problem are not checked
     _check_optimisation_algorithm('SMPSO', {}, 2, None)
@@ -160,6 +196,127 @@ def test_the_other_algorithms_get_the_population_size(tmp_path, monkeypatch):
     _run(monkeypatch, tmp_path, 'GDE3', _recorder(calls))
 
     assert calls == [{'population_size': 2}]
+
+
+# --------------------------------------------------------------------------------- what accim gives to each algorithm
+
+def _search(algorithm, function, ranges, evaluations, options=(), seed=1):
+    """The parameters and the objectives of the evaluations of an optimisation of a function, as run_optimisation makes
+    it."""
+    from besos.evaluator import EvaluatorGeneric
+    from besos.parameters import Parameter, RangeParameter
+    from besos.problem import Problem
+
+    evaluated = []
+
+    class Evaluator(EvaluatorGeneric):
+        def to_platypus(self):
+            problem = super().to_platypus()
+            problem.types[:] = algorithm_types(algorithm, problem.types)
+            run = problem.function
+
+            def recorded(values):
+                results = run(values)
+                evaluated.append((list(values), [float(value) for value in results]))
+                return results
+            problem.function = recorded
+            return problem
+
+    problem = Problem([Parameter(value_descriptors=RangeParameter(first, last, name=f'x{i}'))
+                       for i, (first, last) in enumerate(ranges)], ['f1', 'f2'])
+    evaluator = Evaluator(lambda values: (function(values), ()), problem)
+    random.seed(seed)
+    getattr(main_module.optimizer, algorithm)(evaluator, evaluations=evaluations, **algorithm_arguments(
+        algorithm, dict(options), 20, evaluator))
+    return [values for values, _ in evaluated], [results for _, results in evaluated]
+
+
+def _two_ends(widths=(1.0, 1.0), units=(1.0, 1.0)):
+    """Two objectives in conflict, with their best values in 0.3 and 0.7 of the ranges."""
+    def function(values):
+        x = [value / width for value, width in zip(values, widths)]
+        return [unit * sum((value - best) ** 2 for value in x) for unit, best in zip(units, (0.3, 0.7))]
+    return function
+
+
+def test_gde3_gets_its_differential_evolution(tmp_path, monkeypatch):
+    # besos gives the crossover of two parents to every algorithm, with which GDE3 is another one: 500 evaluations of
+    # the problem ZDT1 of the literature gave a front worse than that of NSGA-II (a hypervolume of 3.81 and 3.94), and
+    # with its own operator a better one (4.03)
+    evaluator = _EvaluatorWithProblem(epw='A.epw', out_dir='.')
+    assert algorithm_arguments('GDE3', {}, 20, evaluator) == {'population_size': 20}  # (a categorical parameter)
+    evaluator.to_platypus = _Problem(types=[platypus.Real(0, 1)] * 2).to_platypus
+    assert algorithm_arguments('GDE3', {}, 3, evaluator) == {'population_size': 3}  # (it takes four parents)
+    assert isinstance(algorithm_arguments('GDE3', {}, 4, evaluator)['variator'], platypus.DifferentialEvolution)
+    mine = platypus.SBX()
+    assert algorithm_arguments('GDE3', {'variator': mine}, 4, evaluator)['variator'] is mine
+    values, _ = _search('GDE3', _two_ends(), [(0.0, 1.0)] * 2, 60)
+    assert len(values) == 60
+
+
+def test_cmaes_searches_the_whole_range_of_each_parameter():
+    # Its first steps had 0.5 of the units of the parameters: with an infiltration between 0 and 0.01 it did not find a
+    # candidate in the range and never ended, and with a range of 50 it only looked at a part of it
+    for widths in ((0.01, 50.0), (1.0, 1.0)):
+        values, _ = _search('CMAES', _two_ends(widths), [(0.0, width) for width in widths], 60)
+        assert len(values) == 60
+        for i, width in enumerate(widths):
+            of_parameter = [value[i] / width for value in values]
+            assert 0 <= min(of_parameter) < 0.25 and 0.75 < max(of_parameter) <= 1
+    # The first point of the user is in the units of the parameters
+    evaluator = _EvaluatorWithProblem(epw='A.epw', out_dir='.')
+    problem = _Problem(types=algorithm_types('CMAES', [platypus.Real(10, 20), platypus.Real(0, 0.01)]))
+    evaluator.to_platypus = problem.to_platypus
+    arguments = algorithm_arguments('CMAES', {'initial_search_point': [15, 0.0025], 'sigma': 0.2}, 4, evaluator)
+    assert arguments == {'population_size': 4, 'offspring_size': 4, 'initial_search_point': [0.5, 0.25], 'sigma': 0.2}
+    assert [of.decode(value) for of, value in zip(problem.types, (0.5, 1.0))] == [15, 0.01]
+    # Only for it
+    types = [platypus.Real(10, 20)]
+    assert algorithm_types('NSGAII', types) == types
+
+
+def test_cmaes_with_one_parameter():
+    # It stopped after the first generation, with the error "list index out of range" of platypus, which looks for the
+    # eigenvectors of a covariance of one number
+    for width in (0.01, 50.0):
+        values, results = _search('CMAES', _two_ends((width,)), [(0.0, width)], 100)
+        assert len(values) == 100
+        best = [min(zip(results, values), key=lambda pair: pair[0][objective])[1][0] for objective in (0, 1)]
+        assert [value / width for value in best] == pytest.approx([0.3, 0.7], abs=0.02)
+
+
+def test_moead_gives_the_same_candidates_with_the_objectives_in_other_units():
+    # The function of platypus compares the objectives as they are: with an energy in J and a number of hours, only the
+    # energy counted, and the front had one end
+    fronts = [_search('MOEAD', _two_ends(units=units), [(0.0, 1.0)] * 2, 100) for units in ((1, 1), (2.0 ** 33, 1),
+                                                                                            (1, 2.0 ** 33))]
+    assert fronts[0][0] == fronts[1][0] == fronts[2][0]
+    best = [min(range(len(fronts[0][1])), key=lambda i: fronts[0][1][i][objective]) for objective in (0, 1)]
+    assert [round(sum(fronts[0][0][i]) / 2, 1) for i in best] == [0.3, 0.7]
+    # The objectives of a simulation that failed (1e30) do not count for the ranges
+    compare = ScaledChebyshev()
+    for objectives in ([1e30, 1e30], [0.0, 10.0], [4.0, 0.0]):
+        failed = compare(SimpleNamespace(objectives=objectives), [0.0, 0.0], [0.5, 0.5])
+    assert (compare.lowest, compare.highest, failed) == ([0.0, 0.0], [4.0, 10.0], 0.5)
+
+
+def test_moead_takes_the_ranges_of_the_solutions_that_no_other_one_dominates():
+    # With the ranges of all of them, a few very bad ones made an objective hardly count (a hypervolume of 3.35 with 5 %
+    # of the candidates 1000 worse, and of 3.64 with those of the front; 300 evaluations of zdt1, 20 seeds)
+    compare = ScaledChebyshev()
+
+    def value(*objectives):
+        return compare(SimpleNamespace(objectives=list(objectives)), [0.0, 0.0], [0.5, 0.5])
+
+    assert value(4.0, 1000.0) == 0.5 * 1000  # The first one: there are no ranges, so it is as platypus does
+    assert value(4.0, 0.0) == pytest.approx(0.5 * 4)
+    assert value(2.0, 500.0) == pytest.approx(0.5)  # It is in the front: the ranges are 2 and 500
+    assert value(0.0, 10.0) == pytest.approx(0.5)  # It dominates the last one: 4 and 10
+    assert value(4.0, 1000.0) == pytest.approx(0.5 * 1000 / 10) and compare.ranges == [4.0, 10.0]
+    # While the front is one solution, the ranges are those of all of them
+    compare = ScaledChebyshev()
+    value(3.0, 30.0)
+    assert value(1.0, 10.0) == pytest.approx(0.5 * 10 / 20) and compare.front == [(1.0, 10.0)]
 
 
 @pytest.mark.parametrize('algorithm, options, size_option', [

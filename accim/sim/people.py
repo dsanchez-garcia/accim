@@ -8,6 +8,7 @@ clothing insulation (People, and People:Instance in EnergyPlus 26.2)."""
 import warnings
 from typing import Any, List, Optional, Sequence, Union
 
+from accim._stack_level import find_stack_level
 from accim.sim.hvac.schedules import schedule_values
 from accim.sim.model import AccimModel
 from accim.utils.people import get_people_definition, get_people_instances, get_people_objects
@@ -390,6 +391,7 @@ def set_clothing_method(building: Any, method: str, schedule: Optional[str] = No
             people.Clothing_Insulation_Schedule_Name = schedule
         if method != 'DynamicClothingModelASHRAE55' and not str(people.Clothing_Insulation_Schedule_Name).strip():
             warnings.warn(f"The People object '{people.Name}' has no clothing insulation schedule, which EnergyPlus "
-                          f"needs with the method {method!r} for the thermal comfort models.")
+                          f"needs with the method {method!r} for the thermal comfort models.",
+                          stacklevel=find_stack_level())
         if verbose:
             print(f"Set the clothing insulation calculation method of '{people.Name}': {method}")

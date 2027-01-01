@@ -635,7 +635,8 @@ def test_besos_simulates_the_models_that_need_a_hook_with_it(tmp_path, besos_run
     for name in ('plain', 'fallback'):
         eplus_funcs.run_energyplus(paths[name], out_dir=tmp_path / 'out', epw='site.epw', error_mode='Silent')
     assert [call[0] for call in besos_runs['besos']] == [str(paths['plain']), str(paths['fallback'])]
-    assert besos_runs['besos'][0][1:] == (tmp_path / 'out', 'site.epw', {'error_mode': 'Silent'})
+    # (accim keeps the folder of a simulation that fails, so besos is told not to)
+    assert besos_runs['besos'][0][1:] == (tmp_path / 'out', 'site.epw', {'error_mode': 'Silent', 'err_dir': None})
     assert besos_runs['hook'] == []
     # The model that needs a hook, with the backend of the API and the hook that it keeps, with the names of the
     # output files of BESOS and without the CSV files

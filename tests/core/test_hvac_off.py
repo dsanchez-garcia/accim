@@ -288,18 +288,15 @@ def test_modify_accis_gives_the_option_to_the_zones_and_takes_it_away(tmp_path):
     modify_accis(idf, hvac_off_with_windows_open=True)
     off.set_hvac_off_code(idf)
     assert _objects(idf) == given
-    # The model is read with it (the lines of comments of the programs are not in the file)
-    def without_comments(programs):
-        return {name: [line for line in lines if not line.startswith('!')] for name, lines in programs.items()}
-
+    # The model is read with it
     _save(idf, tmp_path / 'off.idf')
     again = load_idf(tmp_path / 'off.idf')
-    assert programs_of(again) == without_comments(both) and off.has_hvac_off(again)
+    assert programs_of(again) == both and off.has_hvac_off(again)
     # Taken away, from this model and from the one read, the model is that of before
     modify_accis(idf, hvac_off_with_windows_open=False)
     assert _objects(idf) == text
     modify_accis(again, hvac_off_with_windows_open=False)
-    assert programs_of(again) == without_comments(stock) and not off.has_hvac_off(again)
+    assert programs_of(again) == stock and not off.has_hvac_off(again)
 
 
 @needs_idd
@@ -472,7 +469,7 @@ def test_the_option_in_energyplus(tmp_path):
     run_period = model.idfobjects['RunPeriod'][0]
     run_period.Begin_Month, run_period.Begin_Day_of_Month = 11, 1
     run_period.End_Month, run_period.End_Day_of_Month = 11, 6
-    modify_accis(model, min_outdoor_temp_offset=50, max_wind_speed=50)
+    modify_accis(model, ventilation_control=0, min_outdoor_temp_offset=50, max_wind_speed=50)
     rules.add_timestep_outputs(model)
     zones = rules.mixed_mode_zones(model)
     _save(model, tmp_path / 'base.idf')

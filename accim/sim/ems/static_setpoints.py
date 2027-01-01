@@ -29,10 +29,15 @@ feedback of the EMS that follows them (:func:`accim.sim.comfort_hooks.apply_sun2
 SetAST_CS24_0 sets those of the timesteps in which neither gives them (the first one of each environment, and those
 with an activity level of 0) with the same lines, so they are a choice of the user as well, with the same arguments and
 defaults (a choice of the implementation that the author accepted on 2026-12-13: ``notes/decisions.md``).
+
+The thermostats get the heating setpoint plus the tolerance of the setpoints and the cooling one minus it, so the two
+have to be more than twice the tolerance apart: otherwise they cross, and EnergyPlus stops
+(:func:`check_thermostat_setpoints`, since 2027-01-01).
 """
 
+import math
 import numbers
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Iterable, Mapping, Optional
 
 __all__ = [
     'ARGUMENTS',
@@ -40,6 +45,7 @@ __all__ = [
     'DEFAULTS',
     'INPUTS',
     'check_static_setpoints',
+    'check_thermostat_setpoints',
     'has_static_setpoints',
     'set_static_setpoint_inputs',
     'set_static_setpoint_variables',
@@ -81,6 +87,41 @@ def check_static_setpoints(heating: Any, cooling: Any, where: str = '') -> None:
     if not heating < cooling:
         raise ValueError(f'static_heating_setpoint ({heating}) must be lower than static_cooling_setpoint '
                          f'({cooling}){suffix}.')
+
+
+def check_thermostat_setpoints(inputs: Mapping[str, Any], where: str = '') -> None:
+    """Check that the static setpoints of a zone do not cross in its thermostat, if it can get them: with JPN Aqilah
+    2025, in comfort modes 0 (always) and 1 (out of its applicability limits), and with INT Sun2026 SET; in natural
+    ventilation (HVAC mode 1) too, whose thermostats get them on the design days.
+
+    The EMS gives the thermostat the heating setpoint plus the tolerance, rounded up, and the cooling one minus it,
+    rounded down (:data:`accim.sim.ems.setpoint_lines.ROUNDING`): with two setpoints exactly twice the tolerance apart,
+    such as 24 and 24.2 °C with 0.1 K, they cross by one step of the rounding, and EnergyPlus stops.
+
+    :param inputs: The inputs of the zone, by EMS variable (:func:`accim.sim.ems.inputs.read_inputs`,
+        :func:`accim.sim.ems.inputs.input_values`), with the defaults of the static setpoints if it does not have them.
+        If one of the numbers is not known, as that of an expression that somebody has written in the program of the
+        zone, nothing is checked.
+    :param where: The zone, for the messages.
+    :raises ValueError: If they cross.
+    """
+    standard = inputs.get('ComfStand')
+    if not has_static_setpoints(standard) or (int(standard) == 23 and inputs.get('ComfMod') in (2, 3)):
+        return
+    values = [inputs.get(name, default) for name, default in zip(INPUTS, DEFAULTS)]
+    values += [inputs.get(name) for name in ('AHSTtol', 'ACSTtol', 'SetpointAcc')]
+    if any(isinstance(value, bool) or not isinstance(value, numbers.Real) for value in values) or not values[-1] > 0:
+        return
+    heating, cooling, heating_tolerance, cooling_tolerance, accuracy = values
+    with_tolerance = (math.ceil((heating + heating_tolerance) * accuracy) / accuracy,
+                      (math.ceil((cooling + cooling_tolerance) * accuracy) - 1) / accuracy)
+    if with_tolerance[0] > with_tolerance[1]:
+        suffix = f' (zone {where!r})' if where else ''
+        raise ValueError(f'static_cooling_setpoint ({cooling}) is too close to static_heating_setpoint ({heating})'
+                         f'{suffix} for the tolerance of the setpoints ({heating_tolerance:g} K): with it, and '
+                         f'rounded, the thermostats get {with_tolerance[0]:g} °C for heating and '
+                         f'{with_tolerance[1]:g} °C for cooling, which cross, and EnergyPlus stops. Give setpoints '
+                         f'that are farther apart, or a smaller tolerance.')
 
 
 def static_setpoint_values(arguments: Dict[str, Any], current: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

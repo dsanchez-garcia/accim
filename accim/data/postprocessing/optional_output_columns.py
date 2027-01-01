@@ -51,6 +51,8 @@ of the name of another column (the figures of Table take the columns whose names
 
 from typing import Callable, Dict, Iterable, Optional, Sequence, Tuple
 
+from accim.data.postprocessing import simulation_csv
+
 __all__ = ['BUILDING', 'HOURS_BELOW', 'LONG_TERM_OUTPUTS', 'OUTDOOR_METRIC', 'OUTDOOR_METRIC_NAME', 'ZONE_OUTPUTS',
            'averaged_outputs', 'comfort_hours', 'other_columns', 'standard_outputs', 'zone_columns']
 
@@ -157,7 +159,7 @@ def zone_columns(columns: Iterable[str], zone_of: Callable[[str], Optional[str]]
         zone = zone_of(column)
         if zone is None or zone not in zones:
             continue
-        head = column.split(' [')[0].upper()
+        head = simulation_csv.split_units(column)[0].upper()
         if head.startswith(hours_below):
             # The temperature has no '_' (its point is 'p' and its minus sign 'm', which Table has in capitals)
             threshold, _, rest = head[len(hours_below):].partition('_')
@@ -182,5 +184,5 @@ def other_columns(columns: Iterable[str]) -> Dict[str, str]:
     names = {f'EMS:{OUTDOOR_METRIC.upper()}': OUTDOOR_METRIC_NAME}
     names.update({f'EMS:{output.upper()}_{BUILDING.upper()}': f'{BUILDING}_{name}'
                   for output, name in LONG_TERM_OUTPUTS.items()})
-    return {column: names[column.split(' [')[0].upper()] for column in columns
-            if column.split(' [')[0].upper() in names}
+    heads = {column: simulation_csv.split_units(column)[0].upper() for column in columns}
+    return {column: names[head] for column, head in heads.items() if head in names}

@@ -49,11 +49,12 @@ def apply_heating_activation_time_sch(idf_path: str, apply_to_occupancy: bool = 
         (:func:`accim.sim.accis.units_from_table`), or 'eppy', eppy as it is.
     """
     from accim.sim.accis import check_idf_writer, load_idf, numbers_with_all_digits, units_from_table
+    from accim.sim.hvac.schedules import has_schedule
     from accim.utils.people import get_people_objects
 
     check_idf_writer(idf_writer)
     building = load_idf(idf_path)
-    if building.getobject('Schedule:Compact', HEATING_ACTIVATION_SCHEDULE) is not None:
+    if has_schedule(building, HEATING_ACTIVATION_SCHEDULE):
         print(f'{HEATING_ACTIVATION_SCHEDULE} already was in the model.')
         return
     fields = {f'Field_{number}': value for number, value in enumerate(_schedule_fields(), start=1)}

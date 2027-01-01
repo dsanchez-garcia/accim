@@ -185,6 +185,29 @@ def test_the_arguments_of_the_opening_factor_that_no_zone_uses(tmp_path):
                                                          verbose=False))) == 1
 
 
+def test_the_openings_with_which_it_does_not_settle(tmp_path):
+    # Named once in each call that gives it to their zones, as AddAccis and modify_accis do
+    # (accim.sim.ems.auto_opening.openings_out_of_proportion)
+    from accim.sim import apmv
+
+    building = _mixed_mode_model(tmp_path)
+
+    def said(run):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            run()
+        return [str(warning.message) for warning in caught if 'does not settle' in str(warning.message)]
+
+    assert said(lambda: apmv.apply_apmv_setpoints(building, mixed_mode=True, verbose=False)) == []
+    for opening in building.idfobjects['AirflowNetwork:MultiZone:Component:DetailedOpening']:
+        opening.Height_Factor_for_Opening_Factor_1 = 0.05
+    [message] = said(lambda: apmv.apply_apmv_setpoints(building, mixed_mode=True, verbose=False))
+    assert message.count('_Win') == 3 and "' and 3 more (AirflowNetwork" in message, message
+    assert said(lambda: mm.add_mixed_mode(building, verbose=False, ventilation_control=2)) == []
+    [message] = said(lambda: mm.add_mixed_mode(building, verbose=False, ventilation_control={'Block1:Zone1': 2}))
+    assert message.count('Zone2') == 3 and 'Zone1' not in message and 'more (' not in message, message
+
+
 # The programs -------------------------------------------------------------------------------------------------------
 
 #: The zones: the coils of a VRF system of accim, or the load to the setpoints of another HVAC system, that can cool
@@ -542,7 +565,7 @@ def test_check_2_expects_what_the_program_gives(load, rule, cooling, older_air):
         np.testing.assert_allclose(own[said], found[name][said])
     # ... which a model with the other ventilation control, or with another limit, does not fit
     for changed in (dict(ventilation_control=2.0), dict(min_outdoor_temp=16.0)):
-        others = _pmv_mixed_mode_opening(dict(values, air=2 * values['operative'] - values['radiant']),
+        others = _pmv_mixed_mode_opening(dict(values, air=2 * values['operative'] - values['radiant'], hours=step),
                                          {**inputs, **changed}, starts)[0]
         assert (np.nan_to_num(np.abs(others - opening)) > 0.01).sum() > 10, changed
 

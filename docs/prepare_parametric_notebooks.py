@@ -19,7 +19,8 @@ run those first. ``export`` takes the latest executed copy of each notebook (``-
 can be repeated) and, before writing it to the documentation:
 
 - replaces the absolute paths of the run (working folder, Python, temporary folder, home folder)
-  with relative or generic ones;
+  with relative or generic ones, and the file of a cell, which the warnings show and whose name
+  changes in every run, with ``<cell>``;
 - removes progress bars (also those shown as widgets, which the documentation would show as empty
   outputs) and shortens long logs;
 - scales the figures down to ``--max-width`` pixels and, when it does not change them visibly,
@@ -54,6 +55,8 @@ DOCS_DIR = ROOT / 'docs' / 'source' / 'jupyter_notebooks' / 'parametric_and_opti
 INPUT_SUFFIXES = ('.idf', '.epw')
 RUN_INFO = 'prepare_parametric_notebooks_run.json'
 PROGRESS_BAR = re.compile(r'\d+%\|[^|]*\|')
+# The file of a cell: <temporary folder>/ipykernel_<number of the process>/<number of its code>.py
+CELL_FILE = re.compile(r'(?:[^\s"\'<>|]*[\\/])?ipykernel_\d+[\\/]+\d+\.py')
 WIDGET_VIEW = 'application/vnd.jupyter.widget-view+json'
 PALETTE_MAX_ERROR = 8
 LONG_STREAM_LINES = 100
@@ -138,6 +141,8 @@ def _path_replacements(run_dirs):
     pairs.append((sysconfig.get_paths()['purelib'] + os.sep, 'site-packages' + os.sep))
     pairs.append((sys.base_prefix + os.sep, 'python' + os.sep))
     pairs.append((tempfile.gettempdir() + os.sep, 'tmp' + os.sep))
+    # The kernel of the notebooks writes the long names of a folder that the variable TEMP of Windows has in short ones
+    pairs.append((str(Path(tempfile.gettempdir()).resolve()) + os.sep, 'tmp' + os.sep))
     pairs.append((str(Path.home()) + os.sep, '~' + os.sep))
     expanded = []
     for (old, new) in pairs:
@@ -151,7 +156,7 @@ def _path_replacements(run_dirs):
 def _replace_paths(text, replacements):
     for (old, new) in replacements:
         text = text.replace(old, new)
-    return text
+    return CELL_FILE.sub('<cell>', text)
 
 
 def _clean_stream(text):

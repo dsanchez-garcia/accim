@@ -870,7 +870,7 @@ def test_check_2_of_the_pmv_expects_what_the_program_gives(rule):
     values = dict(
         given, low=np.full(count, pmv_tests.LOW), high=np.full(count, pmv_tests.HIGH), without_cooling=True,
         occupied=given['occupants'] * STEP, hvac_off=load <= 0, cooled=given['cooling'], heated=given['heating'],
-        found=opening)
+        found=opening, hours=STEP)
     if rule:
         values.update(low_temperature=found['mm_low_t_Z'], high_temperature=found['mm_high_t_Z'],
                       ventilation_temperature=found['mm_vsp_t_Z'])
@@ -1053,7 +1053,7 @@ def test_check_2_expects_what_the_programs_decide(mode, control):
     if mode == 'rule':
         decided = _rule_ventilates(values, wind <= 10.0, dict(
             cooled=np.clip(-load, 0, None), heated=np.clip(load, 0, None), found=found,
-            factor=_factor_if_open(control, values)))[:2]
+            factor=_factor_if_open(control, values), hours=STEP))[:2]
     opening = _window_opening(2, control, values, decided)
     checked = np.isfinite(opening)
     assert not checked[0] and checked.mean() > 0.98

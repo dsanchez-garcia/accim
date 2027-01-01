@@ -110,7 +110,7 @@ def test_the_numbers_of_the_ems_programs_are_checked_before_reading_the_idfs(mon
          setpoint_accuracy=10000000, **GENERATION_ARGS),
     # The prompts ask for all the arguments of the output IDFs if one of those that they need is missing
     dict(script_type='vrf_mm', min_opening_factor=None, setpoint_accuracy=None,
-         **{**GENERATION_ARGS, 'ventilation_control': None}),
+         **{**GENERATION_ARGS, 'hvac_mode': None}),
 ])
 def test_the_numbers_that_the_ems_programs_can_have_are_taken(monkeypatch, arguments):
     monkeypatch.setattr(accis, 'load_idf', _stub_load_idf)

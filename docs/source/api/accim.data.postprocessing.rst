@@ -4,6 +4,14 @@ accim.data.postprocessing package
 Submodules
 ----------
 
+accim.data.postprocessing.compared\_rows module
+-----------------------------------------------
+
+.. automodule:: accim.data.postprocessing.compared_rows
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.data.postprocessing.figure\_texts module
 ----------------------------------------------
 
@@ -32,6 +40,14 @@ accim.data.postprocessing.main module
 -------------------------------------
 
 .. automodule:: accim.data.postprocessing.main
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.data.postprocessing.occupant\_counts module
+-------------------------------------------------
+
+.. automodule:: accim.data.postprocessing.occupant_counts
    :members:
    :show-inheritance:
    :undoc-members:

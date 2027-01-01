@@ -204,7 +204,10 @@ def test_modify_accis_tells_the_custom_model_without_coefficients(tmp_path, monk
         accis.modify_accis(idf, zone_arguments={'Block1:Zone1': dict(comfort_standard=99, comfort_mode=3)})
     with warnings.catch_warnings():
         warnings.filterwarnings('error', message='The custom model')
-        accis.modify_accis(idf, zone_arguments={'Block1:Zone1': dict(custom_slope=0.3, custom_intercept=18)})
+        accis.modify_accis(idf, zone_arguments={'Block1:Zone1': dict(
+            custom_slope=0.3, custom_intercept=18, custom_cooling_lower_limit=10, custom_cooling_upper_limit=30,
+            custom_heating_lower_limit=10, custom_heating_upper_limit=30, custom_cooling_offset=2.5,
+            custom_heating_offset=-2.5)})
         # It has them now, and the regimes have theirs
         accis.modify_accis(idf, zone_arguments={'Block1:Zone1': dict(comfort_standard=99)})
         accis.modify_accis(idf, zone_arguments={'Block1:Zone2': dict(comfort_standard=99)},

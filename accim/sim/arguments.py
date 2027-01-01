@@ -30,10 +30,14 @@ __all__ = [
     'as_numbers',
     'check_choice',
     'check_choices',
+    'check_custom_limits',
     'check_custom_regimes',
     'check_opening_factor',
     'check_outdoor_limits',
+    'check_regime_limits',
     'check_setpoint_accuracy',
+    'crossed_custom_limits',
+    'has_regime_always',
     'is_mixed_mode',
     'normalise_energyplus_version',
     'normalise_setpoint_type',
@@ -213,6 +217,52 @@ def check_outdoor_limits(values: Mapping[str, Any], where: str = '') -> None:
             raise ValueError(f'{name} must be 0 or more{_of_zone(where)}, not {", ".join(str(v) for v in negative)}.')
 
 
+#: What the limits of the custom model that cross each other do, for the messages
+CROSSED_LIMITS_EFFECT = ('a setpoint of the custom model follows the outdoor temperature from its lower limit to its '
+                         'upper one, so with these it never would')
+
+
+def crossed_custom_limits(values: Mapping[str, Any], prefix: str = 'custom_') -> Dict[str, Tuple[str, str]]:
+    """The setpoints of the custom comfort model (comfort standard 99) whose limits of the outdoor temperature cross
+    each other: the lower one is above the upper one. Such a setpoint has two values only, those of the two limits.
+    With those of ASHRAE 55 the other way round (33.5 and 10 °C), for instance, the cooling setpoint was 31.685 °C and
+    the heating one 24.685 °C from 1 May to 15 July in Seville, without a message, instead of 25.97 to 29.22 °C and
+    18.97 to 22.22 °C (EnergyPlus 25.1, measured on 2026-12-31).
+
+    None if the slope is 0, since the limits change neither the heating nor the cooling setpoint then, or if one of
+    these values is not a number (an expression that somebody has written in the EMS program). Two limits that are
+    equal do not cross each other: they are a way to have a constant setpoint.
+
+    :param values: The slope and the limits, by name (it may have others, or not have some of them).
+    :param prefix: What their names begin with: '' for the coefficients of a :class:`CustomRegime`.
+    :return: ``{'cooling': ('custom_cooling_lower_limit (33.5)', 'custom_cooling_upper_limit (10)'), 'heating': ...}``,
+        for the messages, with the setpoints whose limits cross only.
+    """
+    slope, crossed = values.get(f'{prefix}slope'), {}
+    if not _is_number(slope) or not slope:
+        return crossed
+    for setpoint in ('cooling', 'heating'):
+        names = [f'{prefix}{setpoint}_{limit}_limit' for limit in ('lower', 'upper')]
+        lower, upper = (values.get(name) for name in names)
+        if _is_number(lower) and _is_number(upper) and lower > upper:
+            crossed[setpoint] = (f'{names[0]} ({lower})', f'{names[1]} ({upper})')
+    return crossed
+
+
+def check_custom_limits(values: Mapping[str, Any], where: str = '', hint: str = '') -> None:
+    """Raise a ValueError if the limits of a setpoint of the custom comfort model cross each other
+    (:func:`crossed_custom_limits`), since 2026-12-31.
+
+    :param values: ``custom_slope`` and the four limits, by name (it may have others).
+    :param where: The zone, for the message.
+    :param hint: What else the message says, at its end.
+    """
+    crossed = crossed_custom_limits(values)
+    if crossed:
+        pairs = ', and '.join(f'{lower} must not be above {upper}' for lower, upper in crossed.values())
+        raise ValueError(f'{pairs}{_of_zone(where)}: {CROSSED_LIMITS_EFFECT}.{f" {hint}" if hint else ""}')
+
+
 def check_choice(name: str, value: Any, choices: Iterable, hint: str = '') -> None:
     """Raise a ValueError if value is not one of the choices."""
     choices = list(choices)
@@ -269,7 +319,7 @@ def to_day_of_year(value: Any, name: str = 'day') -> int:
                 raise ValueError(message)
         except ValueError:
             raise ValueError(message) from None
-    elif isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value:
+    elif isinstance(value, bool) or not isinstance(value, numbers.Real) or not float(value).is_integer():
         raise ValueError(message)
     else:
         day = int(value)
@@ -434,3 +484,26 @@ def check_custom_regimes(regimes: Any) -> Tuple[CustomRegime, ...]:
         raise ValueError(f"The regime {always[0]} of custom_regimes has the condition 'always', so the regimes after "
                          f"it would never apply: only the last regime can have it.")
     return tuple(regimes)
+
+
+def has_regime_always(regimes: Optional[Sequence[CustomRegime]]) -> bool:
+    """Whether the last regime of the custom model of a zone has the condition 'always': the scalar arguments
+    (``custom_slope``, the limits...) never apply then."""
+    return bool(regimes) and regimes[-1].condition == 'always'
+
+
+def check_regime_limits(regimes: Iterable[CustomRegime], where: str = '') -> None:
+    """Raise a ValueError if the limits of a setpoint of a regime of the custom model cross each other, as
+    :func:`check_custom_limits` with those of the scalar arguments. Not in :class:`CustomRegime`, nor in
+    :func:`check_custom_regimes`, which the models are read with, and which the parameters of a study use to change one
+    coefficient after the other.
+
+    :param regimes: The regimes, in their order.
+    :param where: The zone, for the message.
+    """
+    for number, regime in enumerate(regimes, start=1):
+        crossed = crossed_custom_limits(vars(regime), prefix='')
+        if crossed:
+            pairs = ', and '.join(f'{lower} must not be above {upper}' for lower, upper in crossed.values())
+            raise ValueError(f'In the regime {number} of custom_regimes{_of_zone(where)}, {pairs}: '
+                             f'{CROSSED_LIMITS_EFFECT}.')

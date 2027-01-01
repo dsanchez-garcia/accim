@@ -229,7 +229,7 @@ def test_the_programs_that_are_not_those_of_accim_are_not_written_over(tmp_path)
     from accim.sim.ems.programs import set_program_lines
 
     idf = _model(tmp_path, script_type='vrf_mm')
-    modify_accis(idf, hvac_mode=2)
+    modify_accis(idf, hvac_mode=2, ventilation_control=0)
     # A program of the second zone that is not that of accim: the call leaves the model as it was
     name = f'RunACCIS_{ZONES[1]}'
     lines = [line for line in programs_of(idf)[name] if not line.startswith('set ACST_')]
@@ -426,7 +426,7 @@ def test_the_check_expects_what_the_rule_decides(existing_hvac, control, minimum
     values, calm = _read(operative, outdoor, wind=wind, occupants=occupants, design_day=design_day, radiant=radiant,
                          air=air, hvac_off=(cooling == 0) & (heating == 0), MultiplierVOF=minimum_factor)
     factor = _factor_if_open(control, values)
-    control_values = dict(cooled=cooling, heated=heating, found=found, factor=factor)
+    control_values = dict(cooled=cooling, heated=heating, found=found, factor=factor, hours=rule_tests.STEP)
     values['operative'][0] = np.nan
     ventilates, checked, expected = _rule_ventilates(values, calm, control_values)
     # What it expects is what the programs did, and it says what it does not know: the first timesteps, until an
@@ -452,10 +452,13 @@ def test_the_check_expects_what_the_rule_decides(existing_hvac, control, minimum
     # So it sees a zone whose windows never open, which had no mismatches: in all the timesteps in which the rule opens
     # them but a few, where it takes them for closed in the previous one, as they are, and knows that it would not
     ventilates, checked, _ = _rule_ventilates(values, calm, dict(control_values, found=np.zeros(steps)))
-    assert not np.nansum(_window_opening(2, control, values, (ventilates, checked)))
     opening = _window_opening(2, control, reported, (ventilates, checked))
     np.testing.assert_allclose(opening[~checked][1:], found[~checked][1:], atol=1e-12)
-    assert (np.abs(opening - found)[1:] > 1e-12).mean() < 0.01 and (opening > 0).sum() > 200
+    assert (np.abs(opening - found)[1:] > 1e-12).mean() < 0.02 and (opening > 0).sum() > 200
+    # ... and without that decision, once they have been closed for the hours after which the rule forgets what kept
+    # them so (since 2026-12-31: until then, never)
+    alone, hours = _window_opening(2, control, values, (ventilates, checked)), round(wr.FORGETS_AFTER / rule_tests.STEP)
+    assert not np.nansum(alone[:hours]) and (alone[hours:] > 0).sum() > 200
     # An environment that begins at any timestep, with the state of the programs there
     for first in range(1, steps - 600, 97):
         last = first + 600
@@ -483,7 +486,7 @@ def test_check_2_of_the_windows_that_never_open(tmp_path):
     from .test_verification import _frame, _timestamps, _window_surfaces, _zone_columns
 
     model = _model(tmp_path, script_type='vrf_mm')
-    modify_accis(model, **RULE)
+    modify_accis(model, ventilation_control=0, **RULE)
     timestamps, surfaces = _timestamps(begin='05/07', days=1), _window_surfaces(model)
     rows = len(timestamps)
     columns, decision = _zone_columns(rows), np.full(rows, 3.0)
@@ -546,7 +549,7 @@ def test_the_modes_in_energyplus(tmp_path):
     run_period = model.idfobjects['RunPeriod'][0]
     run_period.Begin_Month, run_period.Begin_Day_of_Month = 2, 20
     run_period.End_Month, run_period.End_Day_of_Month = 2, 22
-    modify_accis(model, min_outdoor_temp_offset=50, max_wind_speed=50)
+    modify_accis(model, ventilation_control=0, min_outdoor_temp_offset=50, max_wind_speed=50)
     rules.add_timestep_outputs(model)
     zones = rules.mixed_mode_zones(model)
     _save(model, tmp_path / 'default.idf')
@@ -571,6 +574,43 @@ def test_the_modes_in_energyplus(tmp_path):
             if name == 'rule':
                 assert (own.operative - own.high)[own.opened & (own.occupants > 0)].max() < 0.1, zone
     assert changes['default'] == 0 and changes['rule'] >= 4
+
+
+@needs_energyplus
+def test_the_windows_open_again_after_a_bad_measurement_in_energyplus(tmp_path, capsys):
+    # A sample house in Seville, 1 to 5 January (EN 16798-1 category III, always occupied, HVAC mode 2, ventilation
+    # control 0): on the 2nd, the windows of its two floors open for ten minutes at 15:00, in which the surfaces fall
+    # 3.6 and 4.0 K. With that measurement they did not open again in this run until 2026-12-31, and the same happened
+    # in a year on 13 January; now it is forgotten, and they are open for 22 hours on the 4th and the 5th. Check 2 of
+    # verify_accim_simulation expects it
+    from accim.sim.accis import add_accis_to_idf, load_idf, modify_accis
+    from accim.utils.outputs import read_eso_using_readvarseso
+    from accim.utils.verification import verify_accim_simulation
+
+    from .golden_master import runner
+    from .test_verification import _energyplus, _run_energyplus
+
+    building = load_idf(str(runner.copy_input_model('osmresschvent', tmp_path)))
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        add_accis_to_idf(building, script_type='vrf_mm', supply_air_temp_input_method='temperature difference',
+                         output_type='detailed', output_frequencies=['timestep'], keep_existing_outputs=False,
+                         setpoint_type='temperature', verbose=False)
+        modify_accis(building, comfort_standard=1, category=3, comfort_mode=3, hvac_mode=2, ventilation_control=0,
+                     min_outdoor_temp_offset=50, max_wind_speed=50, **RULE)
+        eso, model = _run_energyplus(tmp_path, building, (1, 1), (1, 5))
+        result = verify_accim_simulation(str(eso), str(model), eplus_install_dir=str(_energyplus()))
+        frame = read_eso_using_readvarseso(str(eso), eplus_install_dir=str(_energyplus()))['data']['Timestep']
+    output = capsys.readouterr().out
+    assert result.empty, output
+    decisions = {column[1]: frame[column].to_numpy() for column in frame.columns
+                 if str(column[1]).startswith('Window Decision_')}
+    assert len(decisions) == 2
+    day = 24 * 6
+    for name, decision in decisions.items():
+        opened = np.flatnonzero(decision == 1)
+        assert list(opened[(opened >= day) & (opened < 3 * day)]) == [day + 15 * 6], name
+        assert (opened >= 3 * day).sum() > 120, name
 
 
 @needs_energyplus

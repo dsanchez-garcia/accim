@@ -34,17 +34,17 @@ last one whose AirT the EMS knows: with the windows open the air of the zone is 
 that warms by 0.1 K in 10 minutes the outdoor air of now is above the air of the zone of then, although it is cooler
 than that of now. Until 2026-12-28 the outdoor air was always that of now, and the windows closed and opened again
 within the hour in those mornings: in a year of the sample model with permanent occupancy and ventilation control 0, 126
-and 361 times in its two zones in Seville and 449 and 789 in Tampa, against 0 and 1 and 0 and 3 now (the author asked
+and 361 times in its two zones in Seville and 449 and 789 in Tampa, against 0 and 1 and 0 and 2 now (the author asked
 for the change that day).
 
 What the rule expects comes from what each zone did in its last opening, which the program measures:
 
 - *effect*, (RadT - OpT)/(RadT - OutT): how much the operative temperature falls for each kelvin between the surfaces
-  and the outdoor air. The smallest of the last opening, measured only while the outdoor air is farther from the
-  surfaces than the air of the zone (otherwise it is a quotient of two numbers close to 0), and in the timesteps in
-  which RadT - OutT > ACST - AHST or, if the opening followed the cooling, in the first one that can be measured
-  whatever that difference. If the windows would open less than when it was measured (ventilation
-  controls 2 and 3), it is reduced in proportion.
+  and the outdoor air. The smallest of the last opening, measured only with the surfaces 1 K or more warmer than the
+  outdoor air (:data:`LEAST_DIFFERENCE`: otherwise it is a quotient of two numbers close to 0) and the outdoor air
+  farther from them than the air of the zone, and in the timesteps in which RadT - OutT > ACST - AHST or, if the opening
+  followed the cooling, in the first one that can be measured whatever that difference. If the windows would open less
+  than when it was measured (ventilation controls 2 and 3), it is reduced in proportion.
 - *excess*, AirT - OutT in the last timestep with the windows open: how much warmer than the outdoor air the heat gains
   keep the air of the zone; increased in proportion if the windows would open less.
 - *drop*, how much RadT fell in the first timestep of the last opening.
@@ -54,6 +54,25 @@ and the surfaces, with the windows open in full; less in proportion with less op
 rule. The state starts again at the beginning of each environment (``InitWindowRule``; the program of the zone also runs
 it if nothing has set the state, in the timesteps that EnergyPlus simulates before the first environment: EnergyPlus
 26.1 stopped there until 2026-12-28).
+
+What keeps the windows closed is not measured again until they open, so the rule forgets it (since 2026-12-31): after 24
+hours with occupants and with them closed (:data:`FORGETS_AFTER`), the drop and the excess are 0 again, and the effect
+is 1/4 again if it was less. A larger effect, which opens them, is kept: that opening measures it. Until that day, one
+timestep could keep them closed for months: in a year of a sample house in Seville, always occupied and with ventilation
+control 0, the surfaces of its ground floor fell 4.1 K in the ten minutes that its windows were open on 30 January, and
+they did not open again. The coil cooled that floor for 2,350 hours with an outdoor air more than 4 K cooler than the
+zone, and the house used 9,484 kWh, instead of 8,342 now. In cold weather, the first opening after forgetting the drop
+can take the zone below AHST for a timestep, as the first one of the year can: in a year of the sample model always
+occupied in London (category III), by more than 0.2 K 28 times in its two zones, and by 0.8 K at most (2 times without
+forgetting). Keeping the drop in [4] avoids it, with 1 % more electricity there.
+
+They are 24 hours because what an opening measures is good for the same hours of the next day, and keeps the windows and
+the coil from taking turns. In a year of the sample model always occupied in Seville, the windows closed in less than an
+hour and the coil was back in less than another after 148 of the 784 changes from the cooling to the windows with 3
+hours, 143 of 800 with 12, and 47 of 741 with 24 (43 of 740 without forgetting), for 1 % less electricity with 3 and 12;
+in London, Ahmedabad and Tampa, 1.2 to 2.5 times as often with 3 and 12 as with 24, for 2.4 % less at most. The hours
+without occupants do not count, since the windows are closed in them whatever the rule expects: counting them, an office
+forgot every weekend how much its surfaces fall, and the zones went below their heating setpoint on some Mondays.
 
 The program ``ApplyWindowRule_<zone>`` (:func:`rule_program_lines`) runs in RunACCIS_<zone> after those of accim, and
 replaces what they decided for the thermostat and the windows of the zone. It decides for all the windows of the zone
@@ -97,21 +116,26 @@ Measured (2026-12-29; a year of the sample model in Seville, EN 16798-1 category
 of ventilation controls 0 and 2): 5,328 and 5,908 kWh, against 8,251 and 7,596 kWh with 'default' and 9,311 kWh
 without opening the windows; no occupied hour was outside the setpoints by more than 0.2 K once the first half an hour
 of each arrival had passed, and one of the 686 changes from the cooling to the windows took a zone above its cooling
-setpoint, by 0.01 K. In six climates, 21 of its 3,544 changes did, by 0.30 K at most.
+setpoint, by 0.01 K. In six climates, 21 of its 3,567 changes did, by 0.30 K at most. Where the windows take away little
+heat, more changes fail: in the house above, 691 of 870, by 0.6 K at most and nearly all for one timestep.
 
-It does not stop the equipment that does not follow the thermostat of the zone, and it has not been tried in buildings
-whose zones are connected by doors that accim opens.
+It does not stop the equipment that does not follow the thermostat of the zone. accim does not open the doors between
+zones: they keep the control of the model.
 """
 
 import warnings
 from dataclasses import dataclass
 from typing import Iterable, List, Sequence, Tuple
 
+from accim._stack_level import find_stack_level
+
 __all__ = [
     'AUTOMATIC_MARGIN',
     'AUTOMATIC_OUTPUTS',
+    'FORGETS_AFTER',
     'INIT_PROGRAM',
     'INITIAL_EFFECT',
+    'LEAST_DIFFERENCE',
     'PROGRAM_PREFIX',
     'STATE',
     'RuleNames',
@@ -131,11 +155,17 @@ INIT_PROGRAM = 'InitWindowRule'
 #: The effect of opening before the first measurement: the air of the zone halfway between the outdoor air and the
 #: surfaces, and its operative temperature halfway between that air and the surfaces
 INITIAL_EFFECT = 0.25
+#: The least that the surfaces have to be warmer than the outdoor air to measure the effect (K)
+LEAST_DIFFERENCE = 1
+#: The hours with occupants and the windows closed after which the rule stops expecting less of them than before the
+#: first measurement
+FORGETS_AFTER = 24
 #: The state of each zone (``<variable>_<zone>``): the timesteps that its windows have been open, whether the opening
 #: followed the cooling (2) or not (1; 0 once the effect is measured), the effect and the opening factor with which it
-#: was measured, the excess, the last opening factor, the drop, and the temperatures of the previous timestep
+#: was measured, the excess, the last opening factor, the drop, the temperatures of the previous timestep, and the hours
+#: with occupants that the windows have been closed
 STATE = ('WinSteps', 'WinFrom', 'WinEffect', 'EffectAt', 'AirOver', 'OpenPrev', 'RadTDrop', 'OpTPrev', 'OutTPrev',
-         'RadTPrev')
+         'RadTPrev', 'WinShut')
 #: The other global variables of each zone: the decision, and copies of what the program reads, for the outputs
 _REPORTED = ('WinReason', 'AirTRead', 'RadTRead')
 #: Those of the zones with ventilation control 4: the decision, and what the zone would be at with the windows open,
@@ -210,7 +240,8 @@ def rule_lines(names: RuleNames, opened: Sequence[str], closed: Sequence[str]) -
         f'set RadTDrop_{z} = @Max 0 (RadTPrev_{z} - {n.radiant})',
         'endif',
         *if_cooled(
-            f'if (WinSteps_{z} > 0) && (({n.radiant} - OutTPrev_{z}) > (2*(@Abs ({n.radiant} - {n.operative}))))',
+            f'if (WinSteps_{z} > 0) && (({n.radiant} - OutTPrev_{z}) > '
+            f'(@Max {LEAST_DIFFERENCE} (2*(@Abs ({n.radiant} - {n.operative})))))',
             f'if (WinFrom_{z} == 2) || (({n.radiant} - OutTPrev_{z}) > ({high} - {low}))',
             f'set WinEffNow = ({n.radiant} - {n.operative})/({n.radiant} - OutTPrev_{z})',
             f'if (WinFrom_{z} > 0) || (WinEffNow < WinEffect_{z})',
@@ -275,11 +306,26 @@ def rule_lines(names: RuleNames, opened: Sequence[str], closed: Sequence[str]) -
             'endif',
             'endif'),
         f'set WinSteps_{z} = WinSteps_{z} + 1',
+        f'set WinShut_{z} = 0',
         *opened,
         f'set OpenPrev_{z} = WinOpening',
         'else',
         f'set WinSteps_{z} = 0',
         *closed,
+        # What keeps them closed is not measured again until they open: after some hours with occupants, no less is
+        # expected of them than before the first measurement
+        f'if WinReason_{z} > 0',
+        f'set WinShut_{z} = WinShut_{z} + ZoneTimeStep',
+        'endif',
+        f'if WinShut_{z} > {FORGETS_AFTER - 0.01}',
+        f'set RadTDrop_{z} = 0',
+        *if_cooled(
+            f'set AirOver_{z} = 0',
+            f'if WinEffect_{z} < ({INITIAL_EFFECT}*EffectAt_{z})',
+            f'set WinEffect_{z} = {INITIAL_EFFECT}',
+            f'set EffectAt_{z} = 1',
+            'endif'),
+        'endif',
         'endif',
         f'set OpTPrev_{z} = {n.operative}',
         f'set OutTPrev_{z} = {n.outdoor}',
@@ -522,7 +568,7 @@ def set_rule_code(idf) -> None:
     without = [zone for zone in wanted if not windows[zone]]
     if without:
         warnings.warn(f"The zones {without} have mixed_mode_control='rule' and no windows that accim opens: their "
-                      f'programs do not change.', UserWarning, stacklevel=3)
+                      f'programs do not change.', UserWarning, stacklevel=find_stack_level())
     written = [zone for zone in wanted if windows[zone]]
     others = [zone for zone in input_programs(idf) if zone not in written]
     # The zones whose windows open what ventilation control 4 says have the state of its programs

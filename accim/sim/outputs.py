@@ -11,6 +11,7 @@ from typing import Iterable, Optional
 
 import pandas as pd
 
+from accim._stack_level import find_stack_level
 from accim.sim.model import AccimModel
 
 __all__ = [
@@ -181,7 +182,8 @@ def add_standard_outputs(model: AccimModel, frequencies: Iterable[str]) -> None:
         meters = [m.Key_Name for m in idf.idfobjects['Output:Meter'] if m.Reporting_Frequency.upper() == frequency.upper()]
         for meter in _METERS:
             if meter in meters:
-                warnings.warn(f"Output:Meter '{meter}' ({frequency}) already exists. Skipping.")
+                warnings.warn(f"Output:Meter '{meter}' ({frequency}) already exists. Skipping.",
+                              stacklevel=find_stack_level())
                 continue
             idf.newidfobject('Output:Meter', Key_Name=meter, Reporting_Frequency=frequency.capitalize())
             model.log(f'Added Output:Meter for {meter} ({frequency})')
@@ -280,7 +282,8 @@ def _add_hvac_reading_outputs(model: AccimModel, frequency: str) -> None:
         warnings.warn(f"The model runs the EMS program {HVAC_READING_PROGRAM} at another calling point too: the "
                       f"outputs '... Read by the EMS_<zone>' are then not what the EMS programs of accim read at the "
                       f"beginning of each timestep, and check 2 of verify_accim_simulation can report false "
-                      f"mismatches. Give that program of the model another name.", UserWarning, stacklevel=2)
+                      f"mismatches. Give that program of the model another name.", UserWarning,
+                      stacklevel=find_stack_level())
     declared = _declared_global_variables(idf)
     for zone in model.ems_names:
         _new_global_variables(model, [hvac_reading_variable(zone, sensor) for sensor in readings.values()], declared)
@@ -382,8 +385,13 @@ def take_output_dataframe(model: AccimModel, df_outputs: pd.DataFrame, file: Opt
 
 
 def add_output_control_files(model: AccimModel) -> None:
-    """Make EnergyPlus write the CSV, MTR and ESO files."""
-    controls = list(model.idf.idfobjects['OutputControl:Files'])
+    """Make EnergyPlus write the CSV, MTR and ESO files. EnergyPlus 9.1 to 9.3 have no OutputControl:Files object: they
+    always write the ESO and MTR files, and ReadVarsESO the CSV files from them (until 2027-01-01, their models stopped
+    here with a KeyError)."""
+    controls = model.idf.idfobjects.get('OUTPUTCONTROL:FILES')
+    if controls is None:
+        model.log(f'Not added - OutputControl:Files object, which EnergyPlus {model.energyplus_version} does not have')
+        return
     if not controls:
         model.idf.newidfobject('OutputControl:Files', Output_CSV='Yes', Output_MTR='Yes', Output_ESO='Yes')
         model.log('Added - OutputControl:Files object')
@@ -445,7 +453,7 @@ def enable_sizing_calculations(model: AccimModel) -> None:
             f'size its HVAC systems and will stop ("Sizing for ... has been requested but there are no design '
             f'environments specified"). Add the design days of its location (for instance, from the .ddy file of '
             f'the EPW) or SizingPeriod:WeatherFileDays objects.',
-            stacklevel=2,
+            stacklevel=find_stack_level(),
         )
 
 

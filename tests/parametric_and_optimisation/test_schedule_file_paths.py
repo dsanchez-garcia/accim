@@ -1,9 +1,11 @@
 """The parametric module and ``accim.utils.identify_variable_key_pattern`` with a model whose Schedule:File objects have
-paths relative to its folder (:func:`accim.sim.schedule_files.relative_schedule_files`, since accim 1.2.0): besos
-simulates copies of the models in other folders, where EnergyPlus would not find the files, so the models get the
-absolute paths of the files (the parametric module, when it gets them)."""
+paths relative to its folder (:func:`accim.sim.schedule_files.relative_schedule_files`, since accim 1.2.0), as the
+objects of other types that read files can have: besos simulates copies of the models in other folders, where EnergyPlus
+would not find the files, so the models get the absolute paths of the files (the parametric module, when it gets
+them)."""
 import contextlib
 import os
+import re
 import shutil
 import warnings
 from pathlib import Path
@@ -21,6 +23,12 @@ SAMPLE_IDF = (REPO / 'accim' / 'sample_files' / 'sample IDFs' / 'input_IDFs'
               / 'TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf')
 EPW = REPO / 'Seville_Present.epw'
 METERS = ['Heating:Electricity', 'Cooling:Electricity']
+#: A table whose values are in a file of a folder next to the model
+TABLE = """
+Table:IndependentVariable, Load, Linear, Constant, 0, 2, 1, Dimensionless, data/curve.csv, 1, 2;
+Table:IndependentVariableList, Loads, Load;
+Table:Lookup, Curve, Loads, None, 1, 0, 2, Dimensionless, data/curve.csv, 2, 2;
+"""
 needs_energyplus = pytest.mark.skipif(
     find_energyplus('25.1', required=False) is None or not (SAMPLE_IDF.exists() and EPW.exists()),
     reason='needs EnergyPlus 25.1 and the sample files of the repository')
@@ -101,8 +109,14 @@ def test_the_parametric_module_simulates_a_model_moved_with_its_schedule_files(t
     import subprocess
 
     path, relative = _moved_model(tmp_path)
+    with open(path, 'a', encoding='latin-1') as file:
+        file.write(TABLE)
+    curve = path.parent / 'data' / 'curve.csv'
+    curve.parent.mkdir()
+    curve.write_text('load,value\n0,1\n1,1\n2,1\n')
     monkeypatch.chdir(tmp_path)
     results, building = _simulate(path, tmp_path / 'param')
+    assert building.getobject('Table:Lookup', 'Curve').External_File_Name == str(curve)
     # The model of the module has the absolute path of the file (the IDF file keeps the relative one)
     schedule = building.getobject('Schedule:File', 'ACCIS Outdoor Mid Range')
     assert os.path.isabs(schedule.File_Name) and os.path.samefile(schedule.File_Name, path.parent / relative)
@@ -111,7 +125,7 @@ def test_the_parametric_module_simulates_a_model_moved_with_its_schedule_files(t
     assert results[METERS].to_numpy().sum() > 0
     # Without the absolute path (as before accim 1.2.0), besos simulates the model in a folder of its own, where
     # EnergyPlus does not find the file (measured on 2026-11-18)
-    monkeypatch.setattr(sf, 'absolute_schedule_files', lambda idf, folders=None: {})
+    monkeypatch.setattr(sf, 'absolute_schedule_files', lambda idf, **kwargs: {})
     capfd.readouterr()
     with pytest.raises(RuntimeError, match='All the simulations') as error:
         _simulate(path, tmp_path / 'param_without')
@@ -119,6 +133,26 @@ def test_the_parametric_module_simulates_a_model_moved_with_its_schedule_files(t
     output = ''.join(capfd.readouterr())
     assert f'Schedule:File="ACCIS OUTDOOR MID RANGE", File Name: "{relative}" not found' in output
     assert (besos_errors / 'eplusout.err').is_file()
+
+
+@needs_energyplus
+def test_a_study_warns_of_the_files_that_are_not_there(tmp_path, monkeypatch):
+    from accim.parametric_and_optimisation.main import ParametricSimulation
+    from accim.sim.accis import load_idf
+
+    shutil.copy(SAMPLE_IDF, tmp_path / 'model.idf')
+    with open(tmp_path / 'model.idf', 'a', encoding='latin-1') as file:
+        file.write(TABLE)
+    monkeypatch.chdir(tmp_path)
+    building = load_idf('model.idf')
+    message = re.escape(f'These files of the model were not found: data/curve.csv (Table:Lookup Curve, '
+                        f'Table:IndependentVariable Load). The relative paths were looked for in {tmp_path}. The '
+                        f'simulations fail if EnergyPlus does not find them.')
+    with pytest.warns(UserWarning, match=message) as caught:
+        ParametricSimulation(buildings=[building], epws=[str(EPW)], parameters_type='accim custom model',
+                             output_frequencies=['hourly'], bypass_add_accis=True, verbose=False)
+    # It points to the line of the user
+    assert [Path(item.filename).name for item in caught if 'not found' in str(item.message)] == [Path(__file__).name]
 
 
 @needs_energyplus
@@ -164,7 +198,7 @@ def test_identify_variable_key_pattern_with_a_model_moved_with_its_schedule_file
     path = str(tmp_path / 'B' / 'model.idf')
     assert identify_variable_key_pattern(path, 'Zone Mean Air Temperature', str(EPW)) == '[Zone Name]'
     # Without the absolute path, EnergyPlus does not find the file, and stops while it reads the schedules
-    monkeypatch.setattr(sf, 'absolute_schedule_files', lambda idf, folders=None: {})
+    monkeypatch.setattr(sf, 'absolute_schedule_files', lambda idf, **kwargs: {})
     capfd.readouterr()
     assert identify_variable_key_pattern(path, 'Zone Mean Air Temperature', str(EPW)).startswith('Error')
     assert 'ProcessScheduleInput: Preceding Errors cause termination' in ''.join(capfd.readouterr())

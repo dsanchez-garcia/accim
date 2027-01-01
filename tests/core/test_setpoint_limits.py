@@ -23,6 +23,7 @@ import pytest
 
 from accim.constants import EN16798_TABLE_B2
 from accim.energyplus import default_energyplus_folder, find_energyplus
+from accim.sim.ems import program_lines as pl
 from accim.sim.ems import setpoint_limits as sl
 from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
 from accim.sim.ems.setpoint_lines import ROUNDING
@@ -66,7 +67,7 @@ def test_the_minimum_and_maximum_are_checked():
         sl.check_setpoint_limits(26, 26, where='Zone1')
     # With the tolerance of the setpoints (finding A19 of the self-audit of 2026-11-11): the thermostats get the minimum
     # plus the tolerance and the maximum minus it, so the maximum must be at least twice the tolerance above the minimum
-    sl.check_setpoint_limits(20, 20.2, setpoint_tolerance=0.1)
+    sl.check_setpoint_limits(20, 20.3, setpoint_tolerance=0.1)
     sl.check_setpoint_limits(20, 20.15, setpoint_tolerance=0)
     sl.check_setpoint_limits(20, 20.15, setpoint_tolerance=None)
     sl.check_setpoint_limits(20, None, setpoint_tolerance=5)
@@ -76,6 +77,13 @@ def test_the_minimum_and_maximum_are_checked():
         sl.check_setpoint_limits(20, 20.15, where='Zone1', setpoint_tolerance=0.1)
     with pytest.raises(ValueError, match='must be at least twice the tolerance'):
         sl.check_setpoint_limits(20, 20.3, setpoint_tolerance=-0.25)
+    # Exactly twice the tolerance (2027-01-01): with the sums of the EMS, as EnergyPlus 25.1 does. The setpoints of the
+    # thermostats of the sample model crossed with the first three, and not with the last one
+    for minimum, maximum, tolerance in ((20, 20.2, 0.1), (24, 24.2, 0.1), (22.3, 22.9, 0.3)):
+        with pytest.raises(ValueError, match=rf'cooling_setpoint_maximum \({maximum}\) must be more than twice the '
+                                             rf'tolerance of the setpoints \({tolerance} K\) above .* \({minimum}\)'):
+            sl.check_setpoint_limits(minimum, maximum, setpoint_tolerance=tolerance)
+    sl.check_setpoint_limits(21, 21.5, setpoint_tolerance=0.25)
 
 
 def test_the_limits_of_the_thermostats():
@@ -174,6 +182,54 @@ def test_the_minimum_and_maximum_are_the_rounded_setpoints_that_they_bound():
     erl.run('Limits')
     assert (erl.get('roundedAHST'), erl.get('roundedACST')) == pytest.approx((21.24, 24.56), rel=0, abs=1e-12)
     assert (erl.get('AHSTnoTol'), erl.get('ACSTnoTol')) == (21.134, 24.667)
+
+
+@pytest.mark.parametrize('offset', [0, -1.5])
+@pytest.mark.parametrize('control', [0, 1, 2, 3, 4])
+def test_the_ventilation_setpoint_stays_between_the_setpoints(control, offset):
+    # Since 2027-01-01: with INT EN16798, category 2, and a maximum of 26 °C, the comfort temperature is above the
+    # cooling setpoint in 2,928 hours of a year in Seville, and the windows were closed in all but 18 of them at most
+    programs = {'SetVST': pl.with_automatic_opening(list(pl.SET_VST), control == 4),
+                'Limits': sl.ventilation_program_lines()}
+    erl = ErlProgramSet(programs, global_variables=set().union(*variables_in_programs(programs).values()))
+
+    def ventilation_setpoints(comfort, heating, cooling, **inputs):
+        """Without the limits and with them."""
+        values = dict(ComfStand=1, ComfMod=3, VentCtrl=control, VSToffset=offset, MinOToffset=50, CurrentTime=12,
+                      RMOT=20, PMOT=20, AHSTall=10, ACSTaul=30, ComfTemp=comfort, roundedAHST=heating,
+                      roundedACST=cooling)
+        for name, value in {**values, **inputs}.items():
+            erl.set(name, value)
+        erl.run('SetVST')
+        before = erl.get('VST')
+        erl.run('Limits')
+        return pytest.approx((before - offset, erl.get('VST') - offset))
+
+    if control in (1, 3):
+        # They ventilate above the heating setpoint of the thermostat, which the minimum bounds already
+        assert ventilation_setpoints(27.7, 23.8, 25.9) == (23.8, 23.8)
+        return
+    # Between both setpoints, the comfort temperature; at the cooling setpoint or above it (the maximum), and at the
+    # heating setpoint or below it (the minimum), the middle of both
+    assert ventilation_setpoints(25.8, 21.9, 25.9) == (25.8, 25.8)
+    assert ventilation_setpoints(25.9, 22.0, 25.9) == (25.9, 23.95)
+    assert ventilation_setpoints(27.7, 23.8, 25.9) == (27.7, 24.85)
+    assert ventilation_setpoints(20.2, 20.1, 23.1) == (20.2, 20.2)
+    assert ventilation_setpoints(20.1, 20.1, 23.0) == (20.1, 21.55)
+    assert ventilation_setpoints(18.0, 20.1, 20.9) == (18.0, 20.5)
+    # The 22.5 °C of ESP CTE from 7 to 15 h, with a maximum of 22.4 °C
+    assert ventilation_setpoints(0, 20.1, 24.9, ComfStand=0) == (22.5, 22.5)
+    assert ventilation_setpoints(0, 20.1, 22.3, ComfStand=0) == (22.5, 21.2)
+    # Out of the applicability limits and with the static setpoints, it was the middle already
+    assert ventilation_setpoints(18.0, 20.1, 25.0, RMOT=5) == (22.55, 22.55)
+    assert ventilation_setpoints(27.7, 20.1, 25.0, ComfMod=0) == (22.55, 22.55)
+    # The 22.5 °C of the hours without cooling of comfort mode 1, with a minimum of 22.3, 22.4 and 23 °C: 2.5 °C above
+    # the heating setpoint, and not the middle of 23.1 and 50 °C. In January in Seville the zones got to 35.3 °C with it
+    for heating, ventilation in ((20.1, 22.5), (22.4, 22.5), (22.5, 25), (23.1, 25.6)):
+        for values in (dict(RMOT=5), dict(ComfStand=2, PMOT=5)):
+            assert ventilation_setpoints(18.0, heating, 50, ComfMod=1, **values) == (22.5, ventilation)
+    # and the middle with a maximum too, which cools them
+    assert ventilation_setpoints(18.0, 23.1, 25.9, ComfMod=1, RMOT=5) == (22.5, 24.5)
 
 
 def test_the_hours_below_in_the_erl_interpreter():
@@ -300,6 +356,9 @@ def test_the_setpoint_ems_code_with_the_minimum_and_maximum():
     assert names[-2:] == ['SetASTnoTol', 'ApplySetpointLimits_<zone>']
     assert programs['ApplySetpointLimits_<zone>'] == sl.limit_program_lines(True, True)
     assert {'set AHSTmin = 20', 'set ACSTmax = 26.5'} <= set(programs['SetInputData_<zone>'])
+    # The limiter of the drift can leave the same temperature for both setpoints, which the rounding would cross
+    programs = get_setpoint_ems_programs(1, 2, 3, heating_setpoint_minimum=20, drift_mode='window')
+    assert programs['ApplySetpointLimits_<zone>'] == sl.limit_program_lines(True, False, limiter=True)
     with pytest.raises(ValueError, match='must be lower than'):
         get_setpoint_ems_code(1, 2, 3, heating_setpoint_minimum=27, cooling_setpoint_maximum=26)
     # With the tolerance of the setpoints (0.1 K by default): the thermostats on the minimum and the maximum would cross
@@ -382,7 +441,7 @@ def test_add_accis_adds_the_minimum_and_maximum(tmp_path, monkeypatch):
     for name in reference:
         idf, before = load_idf(outputs[name]), load_idf(reference[name])
         programs, programs_before = _programs(idf), _programs(before)
-        added = [f'ApplySetpointLimits_{zone}' for zone in ZONES]
+        added = [f'{prefix}_{zone}' for prefix in ('ApplySetpointLimits', 'ApplyLimitsVST') for zone in ZONES]
         assert set(programs) - set(programs_before) == set(added)
         # The same programs, in the same order, but the inputs of the zones and the lines that run the new programs
         assert [p for p in programs if p not in added] == list(programs_before)
@@ -395,7 +454,10 @@ def test_add_accis_adds_the_minimum_and_maximum(tmp_path, monkeypatch):
             assert [line for line in inputs if line not in new] == programs_before[f'SetInputData_{zone}']
             run = programs[f'RunACCIS_{zone}']
             assert run[run.index('run SetASTnoTol') + 1] == f'run ApplySetpointLimits_{zone}'
-            assert [line for line in run if line != f'run ApplySetpointLimits_{zone}'] == programs_before[
+            assert programs[f'ApplyLimitsVST_{zone}'] == sl.ventilation_program_lines()
+            assert run[run.index('run SetVST') + 1] == f'run ApplyLimitsVST_{zone}'
+            assert [line for line in run if line not in (f'run ApplySetpointLimits_{zone}',
+                                                         f'run ApplyLimitsVST_{zone}')] == programs_before[
                 f'RunACCIS_{zone}']
         changed = {f'SetInputData_{zone}' for zone in ZONES} | {f'RunACCIS_{zone}' for zone in ZONES} | set(added)
         assert all(programs[p] == programs_before[p] for p in programs if p not in changed)
@@ -411,9 +473,10 @@ def test_the_minimum_and_maximum_of_some_zones(tmp_path, monkeypatch):
                          zone_arguments={'Block1:Zone2': {'heating_setpoint_minimum': 21}})
     [idf] = [load_idf(path) for path in outputs.values()]
     programs = _programs(idf)
-    assert 'ApplySetpointLimits_Block1_Zone1' not in programs
+    for prefix in ('ApplySetpointLimits', 'ApplyLimitsVST'):
+        assert f'{prefix}_Block1_Zone1' not in programs and f'{prefix}_Block1_Zone2' in programs
+        assert f'run {prefix}_Block1_Zone1' not in programs['RunACCIS_Block1_Zone1']
     assert programs['ApplySetpointLimits_Block1_Zone2'] == sl.limit_program_lines(True, False)
-    assert 'run ApplySetpointLimits_Block1_Zone1' not in programs['RunACCIS_Block1_Zone1']
     assert sl.zone_limits(idf) == {'Block1_Zone1': {'AHSTmin': None, 'ACSTmax': None},
                                    'Block1_Zone2': {'AHSTmin': 21, 'ACSTmax': None}}
     # The zone takes the maximum of all the zones, and its own minimum
@@ -505,7 +568,8 @@ def test_modify_accis_adds_and_keeps_the_minimum_and_maximum(tmp_path):
     programs = _programs(idf)
     for zone in ZONES:
         assert programs[f'ApplySetpointLimits_{zone}'] == sl.limit_program_lines(True, True)
-        assert programs[f'RunACCIS_{zone}'].count(f'run ApplySetpointLimits_{zone}') == 1
+        for prefix in ('ApplySetpointLimits', 'ApplyLimitsVST'):
+            assert programs[f'RunACCIS_{zone}'].count(f'run {prefix}_{zone}') == 1
     assert _global_variables(idf).count(['AHSTmin', 'ACSTmax']) == 1
     with pytest.raises(ValueError, match=r"heating_setpoint_minimum \(27\) must be lower than cooling_setpoint_maximum "
                                          r"\(26.5\)"):
@@ -525,11 +589,11 @@ def test_modify_accis_adds_and_keeps_the_minimum_and_maximum(tmp_path):
     param_accis.modify_AHSTmin(other, 20)
     param_accis.modify_ACSTmax(other, 26.5)
     reference = model()
-    modify_accis(reference, heating_setpoint_minimum=20, cooling_setpoint_maximum=26.5)
+    modify_accis(reference, heating_setpoint_minimum=20, cooling_setpoint_maximum=26.5, ventilation_control=0)
     assert sl.zone_limits(other) == sl.zone_limits(reference)
     programs, reference_programs = _programs(other), _programs(reference)
     for zone in ZONES:
-        for name in (f'ApplySetpointLimits_{zone}', f'RunACCIS_{zone}'):
+        for name in (f'ApplySetpointLimits_{zone}', f'ApplyLimitsVST_{zone}', f'RunACCIS_{zone}'):
             assert programs[name] == reference_programs[name]
     assert _global_variables(other) == _global_variables(reference)
     with pytest.raises(ValueError, match=r"heating_setpoint_minimum \(27\) must be lower than "
@@ -540,7 +604,7 @@ def test_modify_accis_adds_and_keeps_the_minimum_and_maximum(tmp_path):
         param_accis.modify_ACSTmax(other, 20.4)
 
 
-def _accis_model(folder):
+def _accis_model(folder, script_type='vrf_mm'):
     """The sample model with the ACCIS of this version (INT EN16798, category 3, comfort mode 3, by default)."""
     from accim.sim.accis import add_accis_to_idf, load_idf
 
@@ -548,10 +612,79 @@ def _accis_model(folder):
     idf = load_idf(folder / 'model.idf')
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        add_accis_to_idf(idf, script_type='vrf_mm', supply_air_temp_input_method='temperature difference',
+        add_accis_to_idf(idf, script_type=script_type, supply_air_temp_input_method='temperature difference',
                          output_type='standard', output_frequencies=['hourly'], keep_existing_outputs=False,
                          setpoint_type='temperature', verbose=False)
     return idf
+
+
+@needs_idd
+def test_the_program_of_the_ventilation_setpoint_is_of_mixed_mode_with_limits(tmp_path):
+    from accim.sim.accis import modify_accis
+    from accim.sim.ems.inputs import input_programs
+    from accim.sim.ems.programs import set_program_lines
+
+    # Full air-conditioning has no ventilation setpoint
+    idf = _accis_model(tmp_path, 'vrf_ac')
+    modify_accis(idf, cooling_setpoint_maximum=26)
+    assert sl.has_setpoint_limits(idf)
+    assert not [name for name in _programs(idf) if name.startswith(sl.VENTILATION_PROGRAM_PREFIX)]
+    idf = _accis_model(tmp_path)
+    modify_accis(idf)
+    before = _programs(idf)
+    modify_accis(idf, cooling_setpoint_maximum=26)
+    with_limits = _programs(idf)
+    for zone in ZONES:
+        run = with_limits[f'RunACCIS_{zone}']
+        assert run[run.index('run SetVST') + 1] == f'run ApplyLimitsVST_{zone}'
+    # Written again, they are the same; without the inputs, the model is as it was
+    sl.set_setpoint_limits_code(idf)
+    assert _programs(idf) == with_limits
+    for program in input_programs(idf).values():
+        set_program_lines(program, [line for line in _programs(idf)[program.Name] if 'ACSTmax' not in line])
+    sl.set_setpoint_limits_code(idf)
+    assert _programs(idf) == before
+
+
+@needs_idd
+def test_the_program_of_the_ventilation_setpoint_is_of_the_zones_with_the_limiter_of_the_drift_too(tmp_path):
+    # Since 2027-01-01. With the window, the comfort temperature was at or below the heating setpoint in 13,536 of the
+    # 18,720 occupied timesteps of a year in Seville, and with the rate and a band of 4 K (MEX Oropeza DryTropic, 90 %),
+    # above the cooling one in 360
+    from accim.parametric_and_optimisation.funcs_for_besos import param_accis
+    from accim.sim.accis import modify_accis
+
+    def with_the_program(idf):
+        programs = _programs(idf)
+        names = {name for name in programs if name.startswith(sl.VENTILATION_PROGRAM_PREFIX)}
+        for zone in ZONES:
+            run = programs[f'RunACCIS_{zone}']
+            name = f'{sl.VENTILATION_PROGRAM_PREFIX}{zone}'
+            assert run.count(f'run {name}') == (name in names)
+            if name in names:
+                assert run[run.index('run SetVST') + 1] == f'run {name}'
+                assert programs[name] == sl.ventilation_program_lines()
+        return sorted(name[len(sl.VENTILATION_PROGRAM_PREFIX):] for name in names)
+
+    def change(function, *values, **arguments):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            function(idf, *values, **arguments)
+        return with_the_program(idf)
+
+    idf = _accis_model(tmp_path)
+    assert change(modify_accis, zone_arguments={'Block1:Zone2': {'drift_mode': 'window'}}) == ['Block1_Zone2']
+    assert not sl.has_setpoint_limits(idf)
+    assert change(modify_accis, drift_mode='rate') == ZONES
+    # A study with and without the limiter: without it, the zones are as those that never had it
+    assert change(param_accis.modify_DriftMode, 0) == [] and change(param_accis.modify_DriftMode, 'window') == ZONES
+    for function, value, limiter in ((param_accis.modify_ACSTmax, 26, True), (param_accis.modify_DriftMode, 0, False)):
+        assert change(function, value) == ZONES
+        assert _programs(idf)[f'ApplySetpointLimits_{ZONES[0]}'] == sl.limit_program_lines(False, True, limiter)
+    # Full air-conditioning has no ventilation setpoint
+    (tmp_path / 'ac').mkdir()
+    idf = _accis_model(tmp_path / 'ac', 'vrf_ac')
+    assert change(modify_accis, drift_mode='window') == []
 
 
 @needs_idd
@@ -648,13 +781,20 @@ CROSSED = ('its heating setpoint is then at or above its cooling setpoint, and E
            'setpoint above the cooling one.')
 
 
-def _sizing_warning(zone, limit, thermostat, setpoint, minimum=True):
+def _sizing_warning(zone, limit, thermostat, setpoint, minimum=True, when='sizes the HVAC systems',
+                    where='on the design day '):
     """The warning of a minimum (or a maximum) that crosses the setpoints of the comfort model in the zone sizing."""
     text = ('its minimum heating setpoint ({}) is at or above the cooling setpoint' if minimum else
             'its maximum cooling setpoint ({}) is at or below the heating setpoint')
-    return (f'In the zone {zone}, when EnergyPlus sizes the HVAC systems, '
+    return (f'In the zone {zone}, when EnergyPlus {when}, '
             + text.format(f'{limit} °C, {thermostat} °C in its thermostat with the tolerance')
-            + f' of its comfort model ({setpoint} °C) on the design day ')
+            + f' of its comfort model ({setpoint} °C) {where}')
+
+
+def _warm_up_warning(zone, limit, thermostat, setpoint):
+    """The warning of a minimum that crosses the cooling setpoint of the comfort model in the warm-up days."""
+    return _sizing_warning(zone, limit, thermostat, setpoint, when='simulates the run period of the model',
+                           where=f'in its warm-up days, whose mean outdoor temperature is 0 °C for the EMS: {CROSSED}')
 
 
 def _crossing_warning(zone, minimum, maximum, crossings):
@@ -706,10 +846,17 @@ def test_no_warning_without_crossed_setpoints_and_that_of_the_sizing_without_the
         and 'its maximum cooling setpoint (25.5 °C, 25.4 °C in its thermostat with the tolerance) is at or below the '
             'heating setpoint of its comfort model (25.4092 °C) on the design day ' in message
         for zone, message in zip(ZONES, messages))
-    # (not in a model without the zone sizing calculations)
+    # In a model without the zone sizing calculations, the minimum crosses in the warm-up days of the run period, and
+    # without the run period, nowhere
     [control] = idf.idfobjects['SimulationControl']
     control.Do_Zone_Sizing_Calculation = 'No'
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter('always')
+        assert sorted(sl.warn_crossed_setpoint_limits(idf)) == [
+            _warm_up_warning(zone, 24.5, 24.6, 23.9999) for zone in ZONES]
+    control.Run_Simulation_for_Weather_File_Run_Periods = 'No'
     assert sl.warn_crossed_setpoint_limits(idf) == []
+    control.Run_Simulation_for_Weather_File_Run_Periods = 'Yes'
     # The comparison does not change the model
     before = idf.idfstr()
     with warnings.catch_warnings(record=True):
@@ -756,6 +903,152 @@ def test_a_warning_if_the_minimum_or_maximum_crosses_the_setpoints_of_the_comfor
     assert messages == [
         _crossing_warning('Block1_Zone2', 24, 25.5, _expected_crossings(summer, 24, 25.5, last_day=(8, 31))),
         _crossing_warning('Block1_Zone1', None, 25.5, _expected_crossings(summer, maximum=25.5, last_day=(8, 31)))]
+
+
+@needs_idd
+def test_the_first_of_the_repeated_days_of_the_sizing_has_the_temperature_of_its_first_timestep(tmp_path):
+    # EnergyPlus repeats each design day until the building converges, and on the first of those days the EMS does not
+    # know its mean yet: it takes the outdoor temperature of its first timestep (accim.sim.ems.design_day_mean). Until
+    # 2027-01-01 the warning looked only at the mean
+    from accim.sim.accis import modify_accis
+
+    idf = _accis_model(tmp_path, 'vrf_ac')
+    assert [(month, round(mean, 4)) for _, month, _, mean in sl._design_days(idf)] == [
+        (7, 28.8156), (8, 28.6692), (9, 25.891), (1, -4)]
+    # Measured in EnergyPlus 25.1: it interpolates the temperatures of the hours, so they depend on the timestep. The
+    # design day of winter has the same temperature all day, which is its mean
+    for timesteps, temperatures in ((1, [22.8, 22.688, 20.116]), (4, [23.5875, 23.471, 20.872]),
+                                    (6, [23.675, 23.558, 20.956]), (12, [23.7625, 23.645, 21.04])):
+        found = sl._design_days(idf, timesteps)
+        assert [mean for _, _, _, mean in found] == pytest.approx(temperatures, abs=1e-9)
+        assert all(name.endswith('(the first of the days in which it is repeated, with the temperature of its first '
+                                 'timestep)') for name, _, _, _ in found)
+    # MEX Oropeza DryTropic (18), 80 %, comfort mode 3: on that of September, the cooling setpoint is 20.0199 degC on
+    # the first day, below that of a thermostat on a minimum of 20 degC with a tolerance of 0.5 K, and above it with its
+    # mean. EnergyPlus 25.1 stops there
+    def warned(**arguments):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            modify_accis(idf, comfort_standard=18, setpoint_tolerance=0.5, heating_setpoint_minimum=20, **arguments)
+        return sorted(_caught_crossings(caught))
+
+    messages = warned(category=80, comfort_mode=3)
+    assert len(messages) == 2 and all(
+        message.startswith(_sizing_warning(zone, 20, 20.5, 20.0199))
+        and message.endswith(f' Sep (the first of the days in which it is repeated, with the temperature of its first '
+                             f'timestep): {CROSSED}') for zone, message in zip(ZONES, messages))
+    # 90 %, comfort mode 2: it is 19.68 degC with the temperature of the first hour of August (22.688 degC), but 20.52
+    # degC with that of the first of its 6 timesteps (23.558 degC): EnergyPlus simulates it, and there is no warning
+    assert warned(category=90, comfort_mode=2) == []
+
+
+@needs_idd
+def test_the_run_periods_over_the_new_year_are_looked_at_whole(tmp_path):
+    # Until 2027-01-01 they were looked at to the end of their first year
+    from accim.sim.accis import modify_accis
+
+    idf = _accis_model(tmp_path)
+    [run_period] = idf.idfobjects['RunPeriod']
+
+    def days(begin, end, begin_year='', end_year=''):
+        run_period.Begin_Month, run_period.Begin_Day_of_Month = begin
+        run_period.End_Month, run_period.End_Day_of_Month = end
+        run_period.Begin_Year, run_period.End_Year = begin_year, end_year
+        return sl._run_period(idf)
+
+    assert days((1, 1), (12, 31)) == ('01/01', 365) and days((12, 30), (1, 2)) == ('30/12', 4)
+    # With years: those of EnergyPlus 25.1, which has no 29 February with a weather file without it
+    assert days((12, 30), (1, 2), 2002) == days((12, 30), (1, 2), 2002, 2003) == ('30/12', 4)
+    assert days((1, 1), (12, 31), 2002, 2004) == ('01/01', 3 * 365) and days((2, 27), (3, 2), 2004) == ('27/02', 4)
+    # From 1 October to 30 June in Seville: the heating setpoint of INT EN16798, category I, is above 24.4 degC in June
+    # only (22.85 degC at most until the end of the first year)
+    assert days((10, 1), (6, 30)) == ('01/10', 273)
+    setpoints = compute_setpoints(EPW, 1, 1, 3, frequency='timestep', start_date='01/10', number_of_days=273)
+    crossings = _expected_crossings(setpoints, maximum=24.5)
+    assert crossings[0] is None and crossings[1][1].endswith('/06') and crossings[1][2] > 24.4
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        modify_accis(idf, comfort_standard=1, category=1, comfort_mode=3, cooling_setpoint_maximum=24.5, epw=str(EPW))
+    assert sorted(_caught_crossings(caught)) == [_crossing_warning(zone, None, 24.5, crossings) for zone in ZONES]
+
+
+@needs_idd
+def test_the_design_days_that_the_model_simulates_have_another_mean(tmp_path):
+    # Measured in EnergyPlus 25.1: on the design days that it simulates (Run Simulation for Sizing Periods, Yes in the
+    # models of OpenStudio), the running means of the EMS are the middle of the maximum and minimum temperatures (ASHRAE
+    # 55) and 0.8 of it (CEN 15251), not the mean of the sizing calculations. Until 2027-01-01 the warning did not look
+    # at them
+    from accim.sim.accis import modify_accis
+    from accim.sim.energyplus_api.idf import read_ems
+
+    idf = _accis_model(tmp_path, 'vrf_ac')
+    assert [(month, round(mean, 4)) for _, month, _, mean in sl._design_days(idf, simulated=True)] == [
+        (7, 29.45), (8, 29.3), (9, 26.5), (1, -4)]
+    [control] = idf.idfobjects['SimulationControl']
+
+    def warned(simulated, **arguments):
+        control.Run_Simulation_for_Sizing_Periods = simulated
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            modify_accis(idf, **arguments)
+        return sorted(_caught_crossings(caught))
+
+    # INT ASHRAE55, 80 %: the heating setpoint is 23.3329 degC at most in the sizing and 23.5296 degC on the design day
+    # of July that the model simulates, and the thermostat on the maximum of 23.5 degC has 23.4 degC
+    arguments = dict(comfort_standard=2, category=80, comfort_mode=3, cooling_setpoint_maximum=23.5)
+    assert warned('No', **arguments) == []
+    messages = warned('Yes', **arguments)
+    assert len(messages) == 2 and all(
+        message.startswith(_sizing_warning(zone, 23.5, 23.4, 23.5296, minimum=False,
+                                           when='simulates the design days of the model'))
+        and message.endswith(f' Jul: {CROSSED}') for zone, message in zip(ZONES, messages))
+    # (Yes is the default of EnergyPlus)
+    assert warned('', **arguments) == messages
+    # INT EN16798, category II, which reads the running mean of CEN 15251: the heating setpoint is that of 23.56 degC in
+    # July, and the cooling one is that of 0 degC in the warm-up days
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        modify_accis(idf, comfort_standard=1, category=2)
+    ems = read_ems(idf)
+    [(_, cooling, heating)] = sl._sizing_setpoints(
+        ZONES[0], ems.programs, [sensor[0] for sensor in ems.sensors], [('July', 7, 21, 29.45)], environment=True)
+    assert heating == pytest.approx(23.56 * 0.33 + 18.8 - 4 + 0.1, abs=2e-4)
+    assert cooling == pytest.approx(10 * 0.33 + 18.8 + 3 - 0.1, abs=2e-4)
+
+
+@needs_idd
+def test_the_warm_up_days_of_the_run_period_have_a_mean_of_zero(tmp_path):
+    # EnergyPlus 25.1 gives the EMS running means of 0 degC in the warm-up days of the run period, in July too, and it
+    # stops in them with a minimum above the lowest cooling setpoint of the comfort model. Until 2027-01-01 the warning
+    # did not look at them: here the winter design day is at 25 degC, so the sizing calculations do not cross
+    from accim.sim.accis import modify_accis
+
+    idf = _accis_model(tmp_path)
+    for design_day in idf.idfobjects['SizingPeriod:DesignDay']:
+        if int(design_day.Month) == 1:
+            design_day.Maximum_DryBulb_Temperature = 25
+    [run_period] = idf.idfobjects['RunPeriod']
+    run_period.Begin_Month, run_period.End_Month, run_period.End_Day_of_Month = 7, 7, 3
+
+    def warned(**arguments):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            modify_accis(idf, **arguments)
+        return sorted(_caught_crossings(caught))
+
+    messages = [_warm_up_warning(zone, 24.5, 24.6, 23.9999) for zone in ZONES]
+    assert warned(comfort_standard=1, category=1, comfort_mode=3, heating_setpoint_minimum=24.5) == messages
+    # With the weather file, the first timestep of the run period has those setpoints too
+    assert all(f'with the weather file {EPW.name}' in message for message in warned(epw=str(EPW)))
+    # Out of the applicability limits, those of the Spanish building code (comfort mode 1) change with the hour: 25 degC
+    # from 15 to 23 h, which the weather file does not show, since the running mean is above 0 degC by then
+    assert warned(category=2, comfort_mode=1, heating_setpoint_minimum=25, epw=str(EPW)) == [
+        _warm_up_warning(zone, 25, 25.1, 24.8999) for zone in ZONES]
+    # The thermostats of a zone in natural ventilation have no setpoints out of the design days
+    assert warned(zone_arguments={'Block1:Zone2': {'hvac_mode': 1, 'ventilation_control': 0}}) == [
+        _warm_up_warning('Block1_Zone1', 25, 25.1, 24.8999)]
+    [message] = warned(category=1, comfort_mode=3, heating_setpoint_minimum=24.5, epw=str(EPW))
+    assert 'Block1_Zone1' in message and f'with the weather file {EPW.name}' in message
 
 
 @needs_idd

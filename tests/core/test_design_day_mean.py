@@ -275,7 +275,7 @@ def test_the_outdoor_metric_of_the_custom_model_in_a_model_of_an_earlier_version
         {'the development': _of_the_development, 'accim 1.1': _of_accim_1_1}[version](idf)
     before = _programs(idf)
     assert _ventilation_setpoint(before['SetVST'], 28, 5) == 24
-    _modify(idf, custom_outdoor_metric='rmot', **custom)
+    _modify(idf, ventilation_control=0, custom_outdoor_metric='rmot', **custom)
     programs = _programs(idf)
     assert _ventilation_setpoint(programs['SetVST'], 28, 5) == pytest.approx(26.48)
     assert _ventilation_setpoint(programs['SetVST'], 5, 28) == 24

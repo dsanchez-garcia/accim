@@ -28,10 +28,11 @@ fake IDF replaces the IDF that Table reads.
 """
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 import accim.sim.accis
-from accim.data.postprocessing.main import Table
+from accim.data.postprocessing.main import Table, _longest_name_in
 from accim.sim.targets import resolve_targets, sanitize_ems_name
 
 
@@ -303,6 +304,98 @@ def test_names_that_contain_the_name_of_another_zone_or_block(tmp_path, monkeypa
                 pytest.approx([v / values['area'] for v in values['cooling']])
             assert _values(table, f'{block}_Total_Comfortable Hours_No Applicability (h) (summed)') == \
                 values['comfortable']
+
+
+@pytest.mark.parametrize('block', ['Block1:', ''], ids=['with their block', 'without block'])
+@pytest.mark.parametrize('names', [('Office [A]', '[J]'), ('[W]', 'Store [J]'), ('Office [H]', 'Office'),
+                                   ('Store (Wh)', 'W'), ('[C]', 'E'), ('NE', 'Total'), ('NO', '2')],
+                         ids=' and '.join)
+def test_the_letters_in_the_names_of_the_zones_are_not_units(tmp_path, monkeypatch, names, block):
+    """The units of a column are in its last brackets. Until 2027-01-01, Table took those of the name of the zone for
+    them: the electricity of [J] was added to that of [W], and the temperatures of [W] were divided by 1,000; the
+    outputs of the setpoints based on the PMV and the optional ones kept their EMS names, without totals; and the SET
+    of EnergyPlus and the setpoints of the indicators were not found, or were those of another zone. The zones E, NE,
+    NO and 2 were found in the names of the outputs ('Zone', 'CEN 15251'), and Table stopped (KeyError: 'SOURCE') or
+    gave two columns one name.
+    """
+    def table(names, **kwargs):
+        zones = [f'{block}{name}' for name in names]
+        model = _model_without_spaces(zones, hierarchy=None if block else {'Block1': zones})
+        model['building'].idfobjects['ZONE'][0].Multiplier = 2
+        # (a zone without outputs, such as a staircase)
+        model['building'].idfobjects['ZONE'].append(_Obj(key='ZONE', Name='S'))
+        columns = {'Whole Building:Facility Total HVAC Electricity Demand Rate [W]': 500.0,
+                   'HEAT PUMP 1:VRF Heat Pump Cooling Electricity Energy [J]': 7200.0}
+        for number, target in enumerate(resolve_targets(model['building']), 1):
+            zone, suffix, people = target.zone_name.upper(), target.ems_suffix, target.sensor_key.upper()
+            columns.update({
+                f'InteriorLights:Electricity:Zone:{zone} [J]': 3600.0 * number,
+                f'EMS:aPMV_{suffix} []': number / 8, f'EMS:Hours Above Upper Limit_{suffix} [H]': number / 4,
+                f'PMV_H_SP_{suffix.upper()}:Schedule Value []': -number / 2,
+                f'EMS:Occupied Hours_{suffix} [H]': number / 2,
+                f'EMS:Adaptive Cooling Setpoint Temperature_No Tolerance_{suffix} [C]': 25.0 + number,
+                f'EMS:Adaptive Heating Setpoint Temperature_No Tolerance_{suffix} [C]': 20.0 + number,
+                f'{people}:Zone Thermal Comfort Pierce Model Standard Effective Temperature [C]': 23.0 + number,
+                f'{zone} VRF INDOOR UNIT DX COOLING COIL:Cooling Coil Runtime Fraction []': number / 3,
+                f'VRF OUTDOOR UNIT_{zone}:VRF Heat Pump Runtime Fraction []': number / 5})
+        return _table(tmp_path, monkeypatch, model,
+                      {f'{name}(Hourly)': [value, 1.5 * value] for name, value in columns.items()},
+                      long_term_indicators=True, indoor_adaptation_indicators=True, **kwargs)
+
+    for options in (dict(normalised_energy_units=True, energy_units_in_kwh=True),
+                    dict(rename_cols=False, standard_outputs=False)):
+        expected, found = table(('North', 'South'), **options), table(names, **options)
+        assert expected.df.filter(regex='Building_Total_Total Energy Consumption').notna().to_numpy().sum() == 4
+        for name in ('df', 'long_term_indicators', 'indoor_adaptation_indicators'):
+            pd.testing.assert_frame_equal(getattr(found, name), getattr(expected, name).rename(
+                columns=lambda column: column.replace('NORTH', names[0].upper()).replace('North', names[0])
+                .replace('SOUTH', names[1].upper()).replace('South', names[1])))
+
+
+@pytest.mark.parametrize('column, zone', [
+    ('NO:Zone Operative Temperature [C](Hourly)', 'NO'),
+    ('People Zone 10:Zone Thermal Comfort Fanger Model PMV [](Hourly)', 'Zone 10'),
+    ('AIR NORTH WALL:Surface Inside Face Temperature [C](Hourly)', 'Air'),
+    ('EMS:Comfortable Hours_No Applicability_SO [H](Hourly)', 'SO'),
+    ('EMS:Zone Floor Area_E [m2](Hourly)', 'E'),
+    ('EMS:Comfort Temperature_Zone 1_People [C](Hourly)', 'Zone 1'),
+    ('EMS:Adaptive Cooling Setpoint Temperature_No Tolerance [C](Hourly)', None),
+    ('EMS:Hours of Zone 1 [H](Hourly)', 'Zone 1'),
+    ('EMS:Hours of the stairs [H](Hourly)', None),
+    ('InteriorLights:Electricity:Zone:SO [J](Hourly)', 'SO'),
+    ('Lights of Zone 1 [J](Hourly)', 'Zone 1'),
+    ('Lights of the stairs [J](Hourly)', None),
+    ('Environment:Site Outdoor Air Drybulb Temperature [C](Hourly)', None),
+    ('Whole Building:Facility Total HVAC Electricity Demand Rate [W](Hourly)', None),
+    ('South Heat Pump:VRF Heat Pump Cooling Electricity Energy [J](Hourly)', None),
+])
+def test_the_zone_of_a_column(column, zone):
+    zones = ['E', 'NO', 'SO', 'Air', 'Building', 'Zone', 'Zone 1', 'Zone 10']
+    assert _longest_name_in(column, zones) == _longest_name_in(column.upper(), zones) == zone
+
+
+@pytest.mark.parametrize('blocks', [False, True], ids=['block_zone_hierarchy', 'blocks in the names'])
+@pytest.mark.parametrize('zones', [('A:B', 'B:N'), ('S:NO', 'S:SO')], ids=' and '.join)
+def test_blocks_called_with_a_letter(tmp_path, monkeypatch, zones, blocks):
+    """Until 2027-01-01, the name of a zone with '_' was replaced wherever it was: A_B in the 'AREA_B:N' of another
+    zone, which had no floor area then, and S_NO in 'HOURS_NO APPLICABILITY'."""
+    hierarchy = {}
+    for block, zone in (name.split(':') for name in zones):
+        hierarchy.setdefault(block, []).append(zone)
+    model = _model_without_spaces(zones) if blocks else _model_without_spaces(
+        [zone for names in hierarchy.values() for zone in names], hierarchy)
+    df = _table(tmp_path, monkeypatch, model, normalised_energy_units=True).df
+    for zone, values, demand in zip(zones, ZONE_VALUES, DEMAND):
+        assert df[f'{zone}_Zone Floor Area (m2)'].tolist() == [values['area']] * 2
+        assert df[f'{zone}_Comfortable Hours_No Applicability (h)'].tolist() == values['comfortable']
+        per_m2 = df[f'{zone}_Cooling Energy Demand (Wh/m2)'] + df[f'{zone}_Heating Energy Demand (Wh/m2)']
+        assert (per_m2 * values['area']).tolist() == pytest.approx(demand)
+
+
+def test_the_names_of_other_objects_stay(tmp_path, monkeypatch):
+    wall = 'BLOCK1_ZONE1_WALL:SURFACE INSIDE FACE TEMPERATURE [C](HOURLY)'
+    assert _values(_table(tmp_path, monkeypatch, DESIGNBUILDER, {wall: [20.0, 21.0]}, standard_outputs=False),
+                   wall) == [20.0, 21.0]
 
 
 def test_excluded_zone_whose_name_is_part_of_the_name_of_another_zone(tmp_path, monkeypatch):

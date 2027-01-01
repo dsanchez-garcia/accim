@@ -131,7 +131,8 @@ def test_the_backend_of_the_api_warns_of_the_models_without_their_hook(tmp_path,
 
     monkeypatch.setattr(runner, '_run_job', run_job)
     with pytest.warns(hs.MissingHookWarning) as caught:
-        runner.run_simulations([(plain, EPW), (hooked, EPW), (hooked, None, {'before_programs': [_before_hook]})],
+        runner.run_simulations([(plain, EPW), (hooked, EPW),
+                                (hooked, None, {'before_programs': [_before_hook], 'output_prefix': 'before'})],
                                processes=0)
     assert [str(w.message) for w in caught if issubclass(w.category, hs.MissingHookWarning)] == [
         hs.missing_hook_message(['hooked[x.idf'], 'api')]
@@ -262,9 +263,8 @@ def test_the_simulation_with_the_hook_has_no_severe_error(tmp_path, met):
 
     _, path, hook = _prepared(tmp_path, prepare)
     # In a process of its own, as the other tests that simulate with the API: run here, the library of the API of
-    # EnergyPlus stays in the process of pytest, and the first function that numba compiles or loads in a later test
-    # stops that process with an access violation (test_pierce_set.py, in the same process, from 2026-12-22 to
-    # 2026-12-23: the known conflict of accim.sim.energyplus_api.prepare_hooks)
+    # EnergyPlus stays in the process of pytest (until 2026-12-31, the first function that numba compiled or loaded in a
+    # later test stopped that process with an access violation, see load_energyplus_api)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         [result] = run_simulations([(path, EPW, {'output_directory': tmp_path / 'api'})], processes=1,

@@ -143,16 +143,21 @@ def _gives(parameters: Mapping[str, Any], name: str, value: int) -> bool:
 def check_parameters(buildings: Iterable[Any], parameters: Mapping[str, Any]) -> None:
     """Look at the parameters of a study of the parametric module when they are set, so that what no simulation could
     do is found then: natural ventilation (HVAC mode 1) with a ventilation control of mixed mode (2, 3 or 4), with which
-    EnergyPlus stops, because the study has one of the two parameters and a model has the other. The plans with both
-    leave those combinations out
-    (:func:`accim.parametric_and_optimisation.funcs_for_besos.param_accis.drop_invalid_param_combinations`). And a model
-    with the changeover of a development version (:func:`check_no_changeover`).
+    EnergyPlus stops, because the study has one of the two parameters and a model has the other. Not a study with the
+    HVAC mode and a model with ventilation control 4, the default of mixed mode: its simulations with natural ventilation
+    have 0 (:func:`accim.parametric_and_optimisation.funcs_for_besos.param_accis.modify_HVACmode`). Nor a study with
+    both parameters, some of whose combinations are valid: the full set leaves the others out
+    (:func:`accim.parametric_and_optimisation.funcs_for_besos.param_accis.drop_invalid_param_combinations`), and the
+    simulations of the plans of the user and of the optimisations that ask for one of them stop before EnergyPlus
+    (:func:`accim.parametric_and_optimisation.funcs_for_besos.param_accis.check_setpoint_pairs`). And a model with the
+    changeover of a development version (:func:`check_no_changeover`).
 
     :param buildings: The models of the study (what is not a model is left out: a study can be planned without
         them).
     :param parameters: Its parameters of accim, ``{name: options or range}``.
     :raises ValueError: In those cases.
     """
+    from accim.sim.ems.auto_opening import AUTOMATIC_OPENING
     from accim.sim.ems.inputs import input_programs, read_inputs
     from accim.sim.generation import VENTILATION_CONTROLS
 
@@ -164,8 +169,8 @@ def check_parameters(buildings: Iterable[Any], parameters: Mapping[str, Any]) ->
         return
     of_mixed_mode = [control for control in VENTILATION_CONTROLS if control not in (0, 1)]
     given, values, other, variable, not_valid = (
-        (mode, [1], opening, 'VentCtrl', of_mixed_mode) if mode in parameters
-        else (opening, of_mixed_mode, mode, 'HVACmode', [1]))
+        (mode, [1], opening, 'VentCtrl', [control for control in of_mixed_mode if control != AUTOMATIC_OPENING])
+        if mode in parameters else (opening, of_mixed_mode, mode, 'HVACmode', [1]))
     values = [value for value in values if _gives(parameters, given, value)]
     if not values:
         return
@@ -268,7 +273,8 @@ def check_control_code(idf, controls: Mapping[str, str], automatic: Iterable[str
                                        != _SENSORS[suffix].lower()):
                 argument = f'{ARGUMENT}={control!r}' if control in CONTROLS else control
                 raise ValueError(f'The model has an EMS sensor {zone}_{suffix} that reads another output than '
-                                 f"'{_SENSORS[suffix]}', which {argument} needs. Rename it.")
+                                 f"'{_SENSORS[suffix]}', which {argument} needs. Rename it"
+                                 f"{'.' if control in CONTROLS else ', or give another ventilation_control (0 to 3).'}")
 
 
 def _add_sensors(idf, zones: Mapping[str, str]) -> None:

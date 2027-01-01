@@ -9,6 +9,7 @@ import lzma
 import re
 import shutil
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -20,7 +21,7 @@ from accim.sim.ems import mixed_mode_control as mmc
 from accim.sim.ems import program_lines as pl
 from accim.sim.ems import window_rule as wr
 
-from ._mixed_mode import ACST, AHST, REPO, STEP, VST, erl_of, programs_of
+from ._mixed_mode import ACST, AHST, REPO, STEP, VST, erl_of, programs_of, run_timestep, zone_programs
 from .test_comfort_hooks import SAMPLE_IDF, ZONES, _model, needs_energyplus, needs_idd
 from .test_mixed_mode_control import ARGUMENTS, RULE, _names, _save, _values, _windows
 
@@ -85,7 +86,10 @@ class _Room:
     and of its infiltration (``leak``, air changes per hour), and what the air itself stores, with ``steps`` timesteps
     per hour."""
 
-    def __init__(self, erl, film=2.8, gains=800.0, changes=100.0, radiant=26.5, outdoor=15.0, steps=6, leak=0.0):
+    def __init__(self, erl, film=2.8, gains=800.0, changes=100.0, radiant=26.5, outdoor=15.0, steps=6, leak=0.0,
+                 area=float):
+        # (area: the part of the area of the windows that each opening factor opens, the same by default)
+        self.area = area
         self.erl, self.film, self.gains, self.radiant, self.outdoor = erl, film, gains, radiant, outdoor
         self.changes, self.steps, self.leak = changes, steps, leak
         # With the windows closed for hours, and the outdoor air of now
@@ -100,7 +104,7 @@ class _Room:
         given, self.opening = _timestep(self.erl, self.operative, self.outdoor, self.radiant, self.air, self.gains,
                                         self.surfaces, 0.0, self.out, **others)
         capacity = 1206 * VOLUME
-        flow = (self.changes * self.opening + self.leak) * capacity / 3600
+        flow = (self.changes * self.area(self.opening) + self.leak) * capacity / 3600
         film, stored = self.film * VOLUME, capacity * self.steps / 3600
         self.air = ((film * self.radiant + self.gains + flow * self.outdoor + stored * self.air)
                     / (film + flow + stored))
@@ -377,6 +381,76 @@ def test_the_opening_holds_the_zone_at_its_ventilation_setpoint(mode, existing_h
         assert room.step() == 1 and VST < room.operative < 25.5, outdoor
 
 
+#: Curves of an opening of the AirflowNetwork: at each opening factor, its discharge coefficient, width and height; and
+#: whether the automatic opening settles with it
+CURVES = {
+    # Those of DesignBuilder, and of an opening that opens by its height
+    'width': ({0: (0.65, 0, 1), 1: (0.65, 1, 1)}, True), 'height': ({0: (0.6, 1, 0), 1: (0.6, 1, 1)}, True),
+    # With the discharge coefficient of the example files of EnergyPlus, and with a height that goes from a half to 1
+    # (what settles, and what does not, was measured in a year with EnergyPlus: see the module)
+    'coefficient': ({0: (0.5, 0, 1), 1: (0.6, 1, 1)}, True), 'half': ({0: (0.65, 0, 0.5), 1: (0.65, 1, 1)}, True),
+    'three': ({0: (0.6, 0, 1), 0.5: (0.6, 0.5, 1), 1: (0.6, 1, 1)}, True),
+    # EnergyPlus takes the last opening factor as 1, whatever it is, and stops with two equal ones: accim does not
+    'last': ({0: (0.6, 0, 1), 0.5: (0.6, 0.5, 1), 0.6: (0.6, 1, 1)}, True),
+    'equal': ({0: (0.6, 0, 1), 1: (0.6, 1, 1), '1': (0.6, 1, 1)}, True),
+    # A window that does not open, as DesignBuilder writes it: nothing goes through it
+    'shut': ({0: (0.65, 0, 0), 1: (0.65, 1e-8, 1)}, True),
+    # The area grows with the square of the opening factor, or nearly, and with the cube (the defaults of EnergyPlus)
+    'square': ({0: (0.65, 0, 0), 1: (0.65, 1, 1)}, False), 'low': ({0: (0.65, 0, 0.05), 1: (0.65, 1, 1)}, False),
+    'third': ({0: (0.65, 0, 0.3), 1: (0.65, 1, 1)}, False),
+    'defaults': ({0: ('', '', ''), 1: ('', '', '')}, False),
+    # It is open a part at the opening factor 0 (a thousandth does not matter), or closed until the half of it
+    'nearly closed': ({0: (0.65, 0.001, 1), 1: (0.65, 1, 1)}, True),
+    'never closed': ({0: (0.65, 0.01, 1), 1: (0.65, 1, 1)}, False),
+    'late': ({0: (0.6, 0, 1), 0.5: (0.6, 0, 1), 1: (0.6, 1, 1)}, False),
+}
+
+
+def _detailed_opening(name, curve):
+    """An AirflowNetwork:MultiZone:Component:DetailedOpening object with a curve of :data:`CURVES`."""
+    fields = {'Name': name, 'Number_of_Sets_of_Opening_Factor_Data': len(curve)}
+    for n, (factor, values) in enumerate(curve.items(), start=1):
+        fields[f'Opening_Factor_{n}'] = factor
+        fields.update({f'{field}_for_Opening_Factor_{n}': value for field, value in
+                       zip(('Discharge_Coefficient', 'Width_Factor', 'Height_Factor'), values)})
+    return SimpleNamespace(**fields)
+
+
+@pytest.mark.parametrize('curve', CURVES)
+def test_the_openings_out_of_proportion(curve):
+    # Only those of the windows of the actuators asked for, whatever the capitals of their names
+    data, settles = CURVES[curve]
+    idf = SimpleNamespace(idfobjects={
+        'EnergyManagementSystem:Actuator': [
+            SimpleNamespace(Name=f'{window}_VentOpenFact', Actuated_Component_Unique_Name=surface)
+            for window, surface in (('A', 'Win A'), ('B', 'Win B'), ('C', 'Win C'), ('D', 'Win D'))],
+        'AirflowNetwork:MultiZone:Surface': [
+            SimpleNamespace(Surface_Name=surface, Leakage_Component_Name=component)
+            for surface, component in (('WIN A', 'Opening 1'), ('Win B', 'OPENING 1'), ('Win C', 'Simple'),
+                                       ('Win D', 'Opening 2'))],
+        'AirflowNetwork:MultiZone:Component:DetailedOpening': [
+            _detailed_opening('Opening 1', data), _detailed_opening('Opening 2', CURVES['square'][0])]})
+    assert ao.openings_out_of_proportion(idf, ['A_VentOpenFact', 'b_ventopenfact', 'C_VentOpenFact']) == (
+        {} if settles else {'A_VentOpenFact': 'Opening 1', 'b_ventopenfact': 'Opening 1'})
+
+
+@pytest.mark.parametrize('curve', ['width', 'coefficient', 'half', 'square', 'low'])
+def test_the_opening_settles_if_the_area_is_nearly_in_proportion(curve):
+    # With each curve, windows that need 80 % of their area to hold the zone at VST: after two hours, the opening factor
+    # is always the same, or goes up and down around it
+    data, settles = CURVES[curve]
+
+    def area(factor):
+        parts = [np.interp(factor, list(data), values) for values in zip(*data.values())]
+        return np.prod(parts) / np.prod(data[1])
+
+    room = _Room(_zone('rule'), changes=100 * 0.0576 / 0.8, area=area)
+    openings = [room.step() for _ in range(24)][12:]
+    swing = max(openings) - min(openings)
+    assert area(np.mean(openings)) == pytest.approx(0.8, abs=0.01 if settles else 0.2)
+    assert swing < 0.002 if settles else swing > 0.05, openings
+
+
 @pytest.mark.parametrize('steps', [2, 4, 6, 20, 60])
 @pytest.mark.parametrize('film', [1.0, 2.8, 6.0])
 def test_it_holds_it_with_other_zones_and_timesteps(steps, film):
@@ -474,6 +548,22 @@ def test_the_conditions_of_default(existing_hvac):
     # At VST and below it they stay open, while the zone needs them: 'default' closed them there
     was_open = dict(AutoOpenPrev=0.05, AutoOutTPrev=24.0)
     assert opened(25.0, state=was_open) and opened(24.5, state=was_open) and not opened(24.5, state=was_open, heat=0.0)
+
+
+@pytest.mark.parametrize('existing_hvac', [False, True])
+def test_the_thermostat_of_default_with_the_windows_open(existing_hvac):
+    def setpoints(operative):
+        # What ApplyAST_<zone> leaves, which the program of the automatic opening does not change with the windows open
+        left = run_timestep(erl_of(zone_programs(existing_hvac)), operative, 15.0, control=4.0, programs=('Zone',))[:2]
+        erl = _zone('default', existing_hvac, AutoOpenPrev=0.05, AutoOutTPrev=24.0)
+        given, opening = _timestep(erl, operative, 15.0, 26.0, 24.0, gains=1000.0)
+        assert opening > 0 and given == OPENED['default']
+        return left
+
+    # Above the ventilation setpoint, the setpoints of the last timestep with the windows closed; at it or below it,
+    # where the automatic opening keeps them open, those of the timestep
+    assert setpoints(25.1) == (55.0, -55.0)
+    assert setpoints(25.0) == setpoints(24.5) == (ACST, AHST)
 
 
 @pytest.mark.parametrize('existing_hvac', [False, True])
@@ -698,7 +788,7 @@ def test_the_ventilation_setpoint_of_a_hook(tmp_path):
     for name in ('before', 'after'):
         (tmp_path / name).mkdir()
         idf = _model(tmp_path / name, script_type='vrf_mm')
-        modify_accis(idf, hvac_mode=2)
+        modify_accis(idf, hvac_mode=2, ventilation_control=0)
         if name == 'after':
             comfort_hooks.apply_set_setpoints(idf, **hook)
         modify_accis(idf, zone_arguments={ZONES[0]: AUTOMATIC})
@@ -726,7 +816,7 @@ def test_it_is_of_mixed_mode_and_of_the_zones_with_windows(tmp_path, monkeypatch
 
     # A zone without windows that accim opens needs no program
     idf = _model(tmp_path / 'mm', script_type='vrf_mm')
-    accis.modify_accis(idf, hvac_mode=2)
+    accis.modify_accis(idf, hvac_mode=2, ventilation_control=0)
     run = idf.getobject('EnergyManagementSystem:Program', f'RunACCIS_{ZONES[0]}')
     set_program_lines(run, [line for line in programs_of(idf)[f'RunACCIS_{ZONES[0]}']
                             if not line.startswith('run SetWindowOperation_')])
@@ -808,6 +898,82 @@ def test_addaccis_writes_it_in_its_output_idfs(tmp_path, monkeypatch):
         with pytest.raises(ValueError, match='ventilation_control'):
             AddAccis(**{**ARGUMENTS, **given})
     assert [path.name for path in folder.iterdir()] == ['model.idf']
+
+
+def _said(call, start='The automatic opening of the windows'):
+    """The warnings of a call that begin with a text, and what the call gives."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        given = call()
+    return [str(w.message) for w in caught if str(w.message).startswith(start)], given
+
+
+@needs_idd
+def test_the_warning_of_the_openings_out_of_proportion(tmp_path, monkeypatch):
+    from accim.sim.accis import AddAccis, load_idf, modify_accis
+
+    def with_heights(path, height):
+        # The openings of the windows of the first zone, with names that are not those of DesignBuilder: accim opens
+        # those in full with 'vrf_mm' (check_ventilation)
+        idf = load_idf(SAMPLE_IDF)
+        openings = {o.Name: o for o in idf.idfobjects['AirflowNetwork:MultiZone:Component:DetailedOpening']}
+        for surface in idf.idfobjects['AirflowNetwork:MultiZone:Surface']:
+            name = str(surface.Leakage_Component_Name)
+            if name.upper().startswith('BLOCK1:ZONE1') and name.endswith('_Win'):
+                surface.Leakage_Component_Name = openings[name].Name = f'{name}dow'
+                openings[name].Height_Factor_for_Opening_Factor_1 = height
+        _save(idf, path)
+
+    folder = tmp_path / 'models'
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    with_heights(folder / 'model.idf', 0.05)
+    automatic = {**ARGUMENTS, 'ventilation_control': [4]}
+    said, _ = _said(lambda: AddAccis(**automatic))
+    names = re.findall("'([^']*)'", said[0])
+    assert len(said) == 1 and 0 < len(names) <= 3 and all(name.endswith('_Window') for name in names), said
+    # Not if no zone with them has it, and nothing with an area in proportion
+    for given in (dict(ventilation_control=[0]), dict(hvac_mode=[0]),
+                  dict(zone_arguments={'Block1:Zone1': dict(ventilation_control=0)})):
+        assert _said(lambda: AddAccis(**{**automatic, **given}))[0] == [], given
+    assert len(_said(lambda: AddAccis(**{**automatic, 'ventilation_control': [0], 'zone_arguments': {
+        'Block1:Zone1': dict(ventilation_control=4)}}))[0]) == 1
+
+    # modify_accis: of the zones that get it in the call, also by default, and not of those that keep it
+    idf = _model(tmp_path, script_type='vrf_mm')
+    for component in idf.idfobjects['AirflowNetwork:MultiZone:Component:DetailedOpening']:
+        component.Height_Factor_for_Opening_Factor_1 = 0.05
+    for given, times in ((dict(hvac_mode=2), 1), (dict(ventilation_control=0), 0), (dict(ventilation_control=4), 1),
+                         (dict(category=2), 0), (dict(hvac_mode=0), 0), (dict(hvac_mode=2), 1)):
+        said, _ = _said(lambda: modify_accis(idf, **given))
+        assert len(said) == times, (given, said)
+
+
+@needs_idd
+@pytest.mark.parametrize('mode', ['default', 'rule'])
+def test_another_ventilation_control_written_by_hand(tmp_path, mode):
+    # What the guide says (section 4.2.8.2, the limits): the programs of the automatic opening do not read VentCtrl, so
+    # another value written in SetInputData_<zone> changes nothing until the next call of modify_accis, which writes the
+    # programs of that value whatever its arguments are
+    from accim.sim.accis import modify_accis
+    from accim.sim.ems.inputs import input_programs, set_inputs
+
+    idf = _model(tmp_path, script_type='vrf_mm')
+    modify_accis(idf, hvac_mode=2, ventilation_control=4, mixed_mode_control=mode)
+    programs = programs_of(idf)
+    prefixes = ao.OPENING_PREFIX, wr.PROGRAM_PREFIX if mode == 'rule' else ao.APPLY_PREFIX
+    for zone in ZONES:
+        lines = [line for prefix in prefixes for line in programs[f'{prefix}{zone}']]
+        assert 'if HVACmode == 2' in lines and not [line for line in lines if re.search('VentCtrl|MixedModeCtrl', line)]
+    for program in input_programs(idf).values():
+        assert set_inputs(program, {'VentCtrl': 0}) == []         # (the inputs that it does not have)
+    assert ({name for name, lines in programs_of(idf).items() if lines != programs[name]}
+            == {f'SetInputData_{zone}' for zone in ZONES})
+    modify_accis(idf, category=2)
+    assert not ao.has_automatic_opening(idf)
+    given = _values(idf)
+    modify_accis(idf, ventilation_control=0)
+    assert _values(idf) == given
 
 
 @needs_idd

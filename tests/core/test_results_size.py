@@ -194,9 +194,12 @@ def test_a_failed_simulation_gives_the_estimate(tmp_path, monkeypatch):
         raise RuntimeError('EnergyPlus ended with exit code 1')
 
     monkeypatch.setattr(run_results_size, '_simulate', fail)
-    with pytest.warns(UserWarning, match='The simulation of model\\[CS_X.idf failed'):
+    with pytest.warns(UserWarning, match='The simulation of model\\[CS_X.idf failed') as caught:
         df = run_results_size.estimate_results_size(simulate=True, only_accim_idfs=True, verbose=False)
 
+    # In the line of the call, although the simulations are run in threads (eppy has a warning of its own)
+    [failed] = [warning for warning in caught if 'The simulation of' in str(warning.message)]
+    assert failed.filename == __file__
     assert df['source'].tolist() == ['estimate (the simulation failed)']
     assert df['simulation_mb'].iloc[0] > 0
 

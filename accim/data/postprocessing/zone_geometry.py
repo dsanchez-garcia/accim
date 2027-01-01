@@ -11,7 +11,9 @@ the CSV file of the simulation, which :class:`accim.data.postprocessing.main.Tab
 The models generated with accim 0.5.0 to 1.1.0 report half the area and half the volume: their EMS programs
 ``SetGeoVar<zone>`` divide the internal variables of EnergyPlus by 2. :func:`check_geometry_outputs` finds whether
 the CSV file of a simulation holds those halves from the files beside it: the ``eio`` file of the simulation, which
-has the areas and volumes of EnergyPlus, or else its IDF, which has the text of those programs.
+has the areas and volumes of EnergyPlus, or else its IDF, which has the text of those programs. And
+:func:`correct_concatenated_geometry` finds it for each simulation of a concatenated CSV file, which has the halves if
+accim 1.1.0 or earlier wrote it.
 """
 
 import math
@@ -22,6 +24,8 @@ from typing import Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional
 
 import pandas as pd
 
+from accim.data.postprocessing import simulation_csv
+
 __all__ = [
     'FLOOR_AREA',
     'AIR_VOLUME',
@@ -30,6 +34,7 @@ __all__ = [
     'accis_geometry_of_idf',
     'add_missing_geometry',
     'check_geometry_outputs',
+    'correct_concatenated_geometry',
     'correct_geometry_outputs',
     'file_beside',
     'geometry_columns',
@@ -62,7 +67,8 @@ class GeometryCheck:
     :ivar factor: The number to multiply its EMS outputs of the floor area and the air volume by: 2.0 if they
         are half those of EnergyPlus, and 1.0 otherwise.
     :ivar evidence: Where that comes from: 'eio' (the eio file of the simulation), 'idf' (the programs of its
-        IDF), 'argument' (the caller said so) or 'none' (no file beside the CSV file says it, so nothing was
+        IDF), 'model' (the floor areas of the zones of the model, for the simulations of a concatenated CSV file),
+        'argument' (the caller said so) or 'none' (no file beside the CSV file says it, so nothing was
         checked: see ``not_checked``; or the CSV file has none of these outputs).
     :ivar differences: The outputs that are neither those of the eio file nor half of them, as
         ``{column: (value of the CSV file, value of the eio file)}``; they are left as they are.
@@ -128,6 +134,18 @@ def _idf_objects(text: str) -> Iterable[List[str]]:
             yield fields
 
 
+def _objects_of_idf(idf_path: PathLike) -> Iterable[List[str]]:
+    """The objects of an IDF (:func:`_idf_objects`), read as text in UTF-8, or in Latin-1 if it is not (eppy is not
+    needed)."""
+    with open(idf_path, 'rb') as idf:
+        data = idf.read()
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        text = data.decode('latin-1')
+    return _idf_objects(text)
+
+
 class IdfGeometry(NamedTuple):
     """What an IDF says about the EMS outputs of the floor area and the air volume of its zones.
 
@@ -151,16 +169,10 @@ def accis_geometry_of_idf(idf_path: PathLike) -> IdfGeometry:
     :param idf_path: The IDF.
     :return: The :class:`IdfGeometry`.
     """
-    with open(idf_path, 'rb') as idf:
-        data = idf.read()
-    try:
-        text = data.decode('utf-8')
-    except UnicodeDecodeError:
-        text = data.decode('latin-1')
     halved: Optional[bool] = None
     zones: Dict[str, str] = {}
     data_types = set()
-    for fields in _idf_objects(text):
+    for fields in _objects_of_idf(idf_path):
         kind = fields[0].upper()
         if kind == 'ENERGYMANAGEMENTSYSTEM:PROGRAM':
             lines = [line for line in fields[2:] if _GEOMETRY_LINE.match(line)]
@@ -331,6 +343,96 @@ def correct_geometry_outputs(df: pd.DataFrame, csv_path: PathLike,
     return df, check
 
 
+def _factor_of_areas(values: Mapping[str, float], areas: Mapping[str, float]) -> Optional[float]:
+    """The number to multiply some EMS outputs of the floor area by to have the areas of the zones: 1.0 if they are
+    them and 2.0 if they are half of them (within 1 %), or None if they are neither, or if there is none to compare.
+
+    :param values: ``{column: value}``.
+    :param areas: ``{suffix of the EMS objects in capitals: floor area of the zone}``.
+    """
+    ratios = [_number(values[column]) / areas[suffix] for column, (output, suffix) in geometry_columns(values).items()
+              if output == FLOOR_AREA and areas.get(suffix, 0.0) > 0]
+    return next((factor for factor in (1.0, 2.0)
+                 if ratios and all(abs(ratio * factor - 1.0) <= 0.01 for ratio in ratios)), None)
+
+
+def _model_name(path: PathLike) -> str:
+    """The name of the model of a simulation or of an IDF, in capitals: that of its file up to the first '[', after
+    which accim writes the arguments of the ACCIS and the EPW ('MODEL' for 'Model[CS_INT EN16798[...[Seville.csv' and
+    'Model.idf')."""
+    return os.path.splitext(os.path.basename(os.fspath(path)))[0].split('[')[0].strip().upper()
+
+
+def correct_concatenated_geometry(df: pd.DataFrame, csv_path: PathLike,
+                                  areas_of_model: Callable[[], Mapping[str, float]],
+                                  halved: Optional[bool] = None, idf_path: Optional[PathLike] = None,
+                                  ) -> Tuple[pd.DataFrame, List[GeometryCheck]]:
+    """Check the EMS outputs of the floor area and the air volume of each simulation of a concatenated CSV file (the
+    file of the arguments ``concatenated_csv_name`` and ``source_concatenated_csv_filepath`` of
+    :class:`accim.data.postprocessing.main.Table`), and multiply by 2 those of the simulations that have them halved.
+
+    accim 1.1.0 and earlier wrote in it the outputs as the CSV files of the simulations had them, and this version
+    writes them corrected (:func:`correct_geometry_outputs`), so the IDFs beside the file do not say which it has: the
+    values do. Those of each simulation (the column ``Source``) are compared with its eio file, if it is beside the
+    concatenated file, or else with the floor areas of the zones of the model. Another building may have the same names
+    of zones, and one twice or half as large: what the model says of the simulations with another name of model counts
+    only if it is the same as what was found for some of the others, since one version wrote the whole file.
+
+    :param df: The table read from the file, with its columns as they are in it.
+    :param csv_path: The concatenated CSV file.
+    :param areas_of_model: The function that gives ``{suffix of the EMS objects in capitals: floor area}`` for the
+        occupied zones of the model; it is called only if some simulation has no eio file.
+    :param halved: True or False to say whether the outputs of all the simulations are halved; None to find out.
+    :param idf_path: The IDF of that model, whose name says which simulations are of it; None if all of them are.
+    :return: The table, with the outputs of those simulations corrected, and the :class:`GeometryCheck` of each one
+        (``csv`` is its CSV file), or one for the whole file with ``halved`` or if it has none of these outputs. In a
+        file of this version, the simulations that cannot be checked have no ``not_checked``: they were checked, or told
+        by a warning, when it was written.
+    """
+    csv = os.fspath(csv_path)
+    columns = list(geometry_columns(df.columns))
+    if halved is not None or not columns or 'Source' not in df.columns:
+        df, check = correct_geometry_outputs(df, csv, halved)
+        return df, [check]
+
+    names = [str(column).strip() for column in df.columns]
+    # This version writes the column Source after that of the number of rows (accim 1.1.0 wrote it before the others)
+    of_this_version = 'count' in names and names.index('Source') == names.index('count') + 1
+    numbers = df[columns].apply(pd.to_numeric, errors='coerce')
+    sources = df['Source'].astype(str)
+    areas: Optional[Mapping[str, float]] = None
+    checks: Dict[str, GeometryCheck] = {}
+    of_other_models = []
+    for source, row in numbers.groupby(sources, sort=False).first().iterrows():
+        values = row.dropna().to_dict()
+        file = os.path.join(os.path.dirname(csv), source)
+        check = check_geometry_outputs(file, values) if file_beside(file, '.eio') else None
+        if check is None or check.evidence != 'eio':
+            areas = areas_of_model() if areas is None else areas
+            factor = _factor_of_areas(values, areas)
+            check = GeometryCheck(file, 1.0, 'none', not_checked=(
+                '' if of_this_version or not values else
+                'there is no eio file with its zones beside it, and its floor areas are neither those of the zones of '
+                'the model of idf_path nor half of them')) if factor is None else GeometryCheck(file, factor, 'model')
+            if factor is not None and idf_path is not None and _model_name(source) != _model_name(idf_path):
+                of_other_models.append(source)
+        checks[source] = check
+    known = {check.factor for source, check in checks.items()
+             if check.evidence != 'none' and source not in of_other_models}
+    for source in of_other_models:
+        if known and checks[source].factor not in known:
+            # Another building, twice or half as large as that of the model
+            checks[source] = GeometryCheck(checks[source].csv, 1.0, 'none', not_checked=(
+                '' if of_this_version else
+                'there is no eio file with its zones beside it, and the model of idf_path is of another building'))
+    if any(check.halved for check in checks.values()):
+        df = df.copy()
+        factors = sources.map({source: check.factor for source, check in checks.items()})
+        for column in columns:
+            df[column] = numbers[column] * factors
+    return df, list(checks.values())
+
+
 def _zones_with_outputs(columns: Iterable[str], suffixes: Mapping[str, str], all_zones: Iterable[str]) -> Set[str]:
     """The suffixes of the zones that have some output among the columns of a CSV file: the EMS outputs end with the
     suffix, and the others contain the name of the zone (the longest one, so that the outputs of Block1:Zone10 are
@@ -343,7 +445,7 @@ def _zones_with_outputs(columns: Iterable[str], suffixes: Mapping[str, str], all
     by_length = sorted(suffixes, key=len, reverse=True)
     found, zones = set(), set()
     for column in columns:
-        head = str(column).split(' [')[0].strip().upper()
+        head = simulation_csv.split_units(column)[0].strip().upper()
         zones.add(next((name for name in names if name in head), None))
         if head.startswith('EMS:'):
             found.add(next((suffix for suffix in by_length if head.endswith('_' + suffix)), None))
@@ -406,15 +508,18 @@ def add_missing_geometry(df: pd.DataFrame, check: GeometryCheck, frequency_token
     return df, replace(check, evidence=evidence, from_eio=tuple(new))
 
 
-def geometry_warning(checks: Iterable[GeometryCheck]) -> Optional[str]:
+def geometry_warning(checks: Iterable[GeometryCheck], concatenated: Optional[PathLike] = None) -> Optional[str]:
     """The message about the checks of the CSV files of a table, or None if there is nothing to tell.
 
-    :param checks: The checks of :func:`check_geometry_outputs`.
+    :param checks: The checks of :func:`check_geometry_outputs`, or those of the simulations of a concatenated CSV file
+        (:func:`correct_concatenated_geometry`).
+    :param concatenated: That concatenated CSV file; None for the CSV files of the simulations.
     :return: The text for a warning: the files whose floor areas and air volumes were found halved (and are
         multiplied by 2), those that differ from their eio files otherwise (and are left as they are), and those
         that could not be checked (left as they are too).
     """
     checks = list(checks)
+    file = None if concatenated is None else repr(os.path.basename(os.fspath(concatenated)))
     halved = [check for check in checks if check.halved and check.evidence != 'argument']
     different = [check for check in checks if check.differences]
     parts = []
@@ -425,7 +530,13 @@ def geometry_warning(checks: Iterable[GeometryCheck]) -> Optional[str]:
             f'The CSV files of {len(halved)} simulation(s) hold half the floor area and half the air volume of '
             f'their zones, because their models were generated with accim 0.5.0 to 1.1.0 (found in their eio or '
             f'IDF files): {names}{more}. They are multiplied by 2 here, so that the energy per floor area is '
-            f'right. Generate the models again with this version of accim to get them right in the CSV files.')
+            f'right. Generate the models again with this version of accim to get them right in the CSV files.'
+            if file is None else
+            f'The concatenated CSV file {file} has half the floor area and half the air volume of the zones of '
+            f'{len(halved)} simulation(s), because accim 1.1.0 or earlier wrote it (found in the eio files of the '
+            f'simulations, or in the floor areas of the zones of the model of idf_path): {names}{more}. They are '
+            f'multiplied by 2 here, so that the energy per floor area is right. Write the file again from the CSV '
+            f'files of the simulations with this version of accim (concatenated_csv_name) to get them right in it.')
     if different:
         names = ', '.join(repr(os.path.basename(check.csv)) for check in different[:3])
         more = f' and {len(different) - 3} more' if len(different) > 3 else ''
@@ -440,10 +551,13 @@ def geometry_warning(checks: Iterable[GeometryCheck]) -> Optional[str]:
     if reasons:
         files = '; '.join(', '.join(map(repr, names[:3])) + (f' and {len(names) - 3} more' if len(names) > 3 else '')
                           + f' ({reason})' for reason, names in reasons.items())
+        of = '' if file is None else f' in the concatenated CSV file {file}'
+        written = '' if file is None else ' in the files that accim 1.1.0 or earlier wrote'
+        beside = 'its CSV file' if file is None else 'the concatenated file, with the name of its CSV file'
         parts.append(
-            f'The floor areas and air volumes of the CSV files of {sum(map(len, reasons.values()))} simulation(s) '
+            f'The floor areas and air volumes of the CSV files of {sum(map(len, reasons.values()))} simulation(s){of} '
             f'could not be checked, and are left as they are: {files}. Those of the models generated with accim 0.5.0 '
-            f'to 1.1.0 are half the real ones, which makes the energy per floor area twice the real one. Put the eio '
-            f'file of each simulation beside its CSV file, or say which they are with halved_floor_areas=True (they '
-            f'are multiplied by 2) or halved_floor_areas=False (they are right).')
+            f'to 1.1.0 are half the real ones{written}, which makes the energy per floor area twice the real one. Put '
+            f'the eio file of each simulation beside {beside}, or say which they are with halved_floor_areas=True '
+            f'(they are multiplied by 2) or halved_floor_areas=False (they are right).')
     return ' '.join(parts) or None

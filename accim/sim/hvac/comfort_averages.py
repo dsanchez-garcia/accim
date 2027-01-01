@@ -29,6 +29,7 @@ the mean radiant temperature of each space).
 import warnings
 from typing import Any, Dict, List, Tuple
 
+from accim._stack_level import find_stack_level
 from accim.sim.hvac.thermostats import objects
 from accim.utils.people import get_energyplus_spaces, get_people_definition, get_people_instances, is_people_instance
 
@@ -172,10 +173,10 @@ def follow_one_group(idf: Any) -> Dict[str, str]:
                       f"{version} calculates that average wrongly in all of those zones but the first: {followed}. "
                       f"Both give the same setpoint temperature if the groups of a zone have the same activity level, "
                       f"clothing insulation, air velocity and work efficiency. To follow another group, change the "
-                      f"field 'Specific People Name' of the thermostat.", UserWarning, stacklevel=4)
+                      f"field 'Specific People Name' of the thermostat.", UserWarning, stacklevel=find_stack_level())
     if of_lists:
         warnings.warn(f"The thermal comfort thermostats {[str(t.Name) for t in of_lists]} are of a ZoneList with zones "
                       f"that have several groups of occupants (several People objects, or one in several spaces): "
                       f"EnergyPlus {version} gives wrong setpoint temperatures to all of those zones but the first. "
-                      f"Give each zone a thermostat of its own.", UserWarning, stacklevel=4)
+                      f"Give each zone a thermostat of its own.", UserWarning, stacklevel=find_stack_level())
     return followed

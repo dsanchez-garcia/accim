@@ -172,9 +172,8 @@ def test_the_output_idfs_of_addaccis_give_the_results_of_add_accis_to_idf(tmp_pa
 
 
 #: run_ep with the backend of the API, in a new process, without numbers_as_text (eppy's own reading). The library of
-#: the API of EnergyPlus must stay out of the process of the tests: after it, the first call of numba of
-#: pythermalcomfort in another test stopped that process with an access violation (see
-#: accim.sim.energyplus_api.prepare_hooks), so the controls of the API run in a process of their own
+#: the API of EnergyPlus stays out of the process of the tests, where it can only be of one version (until 2026-12-31,
+#: the first call of numba after it stopped that process with an access violation, see load_energyplus_api)
 _API_WITHOUT_NUMBERS_AS_TEXT = """
 import contextlib
 import accim.sim.accis as accis

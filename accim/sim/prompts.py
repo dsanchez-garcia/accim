@@ -189,6 +189,11 @@ def ask_generation_arguments(script_type: str, ask: Optional[Callable[[str], str
     if 99 in args['comfort_standard']:
         print('\nYou have requested the use of a custom comfort model. Please enter the following data necessary '
               'to build the custom comfort model:')
+
+        def not_below(lower):
+            # (the limits change no setpoint with a slope of 0: accim.sim.arguments.check_custom_limits)
+            return lambda v: not custom['custom_slope'] or v >= custom[lower]
+
         questions = [
             ('custom_slope', 'Enter the m coefficient (slope) of comfort model linear regression (mx+n) '
                              '(any number greater than 0): ', lambda v: v >= 0),
@@ -201,15 +206,18 @@ def ask_generation_arguments(script_type: str, ask: Optional[Callable[[str], str
             ('custom_cooling_lower_limit',
              'Enter the value for the cooling setpoint applicability lower limit (ACSTall): ', lambda v: True),
             ('custom_cooling_upper_limit',
-             'Enter the value for the cooling setpoint applicability upper limit (ACSTaul): ', lambda v: True),
+             'Enter the value for the cooling setpoint applicability upper limit (ACSTaul): ',
+             not_below('custom_cooling_lower_limit')),
             ('custom_heating_lower_limit',
              'Enter the value for the heating setpoint applicability lower limit (AHSTall): ', lambda v: True),
             ('custom_heating_upper_limit',
-             'Enter the value for the heating setpoint applicability upper limit (AHSTaul): ', lambda v: True),
+             'Enter the value for the heating setpoint applicability upper limit (AHSTaul): ',
+             not_below('custom_heating_lower_limit')),
         ]
         for name, text, valid in questions:
+            why = ' The upper limit must not be below the lower one.' if name.endswith('_upper_limit') else ''
             custom[name] = _ask_number(ask, '\n' + text, '          ' + text, valid=valid,
-                                       invalid_message='          The number you entered is not allowed.')
+                                       invalid_message=f'          The number you entered is not allowed.{why}')
     args.update(custom)
 
     print('\n')
@@ -292,10 +300,13 @@ def ask_generation_arguments(script_type: str, ask: Optional[Callable[[str], str
                  '   3 = Ventilates above lower comfort limit and opens doors and windows based on the customised '
                  'venting opening factor;\n'
                  '   4 = Ventilates above neutral temperature and opens doors and windows as much as the zone needs to '
-                 'stay at it (automatic opening);\n): ',
-            '     Enter the Ventilation Control numbers separated by space: ', int, choices=[0, 1, 2, 3, 4],
-            invalid_message='          Ventilation Control numbers are not correct. Please enter the numbers again.')
-        if any(v in (2, 3) for v in args['ventilation_control']):
+                 'stay at it (automatic opening);\n'
+                 '(if omitted, will be 0 with HVACmode 1 and 4 with HVACmode 2)): ',
+            '     Enter the Ventilation Control numbers separated by space (if omitted, will be 0 with HVACmode 1 and '
+            '4 with HVACmode 2): ', int, choices=[0, 1, 2, 3, 4], default=[],
+            invalid_message='          Ventilation Control numbers are not correct. Please enter the numbers again.'
+        ) or None  # (None: the default of each HVAC mode)
+        if any(v in (2, 3) for v in args['ventilation_control'] or []):
             args['opening_factor_max_temp_diff'] = _ask_number(
                 ask, 'Enter the maximum temperature difference number for Ventilation Opening Factor '
                      '(any number larger than 0): ',

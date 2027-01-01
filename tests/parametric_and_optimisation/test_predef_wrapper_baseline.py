@@ -63,7 +63,7 @@ def test_the_baseline_is_a_valid_comfort_model(building, pmot, comf_temp):
     assert inputs
     for lines in inputs:
         assert lines[:5] == ['set ComfStand = 99', 'set CAT = 80', 'set ComfMod = 3', 'set HVACmode = 2',
-                             'set VentCtrl = 0']
+                             'set VentCtrl = 4']  # The default of mixed mode since 2026-12-31 (0 before)
         assert {'set SetpointAcc = 10000', 'set m = 0.31', 'set n = 17.8'} <= set(lines)
     # Below the lower applicability limit (10 C), the setpoints of the custom model keep those of the limit
     _, acst, ahst = _setpoints(building, pmot)

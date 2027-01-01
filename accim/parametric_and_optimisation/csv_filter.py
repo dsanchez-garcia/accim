@@ -10,6 +10,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from accim._stack_level import find_stack_level
 from accim.data.postprocessing import simulation_csv
 
 
@@ -500,6 +501,7 @@ class CsvFilterMixin:
                 'filter_simulation_output_csvs: some patterns had no matches '
                 f'(pattern: number of files): {unmatched_counts}.',
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
         if verbose:
             written = report[report['status'] == 'written']

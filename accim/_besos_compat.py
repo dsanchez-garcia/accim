@@ -2,7 +2,7 @@
 # Copyright (C) 2021-2026 Daniel Sánchez-García
 # Distributed under the GNU General Public License v3 or later.
 
-"""Patches for the versions of besos, dask, platypus and Python that besos does not support yet.
+"""Patches for the versions of besos, dask, eppy, platypus and Python that besos does not support yet.
 
 They are applied by :mod:`accim.parametric_and_optimisation`, the module that uses besos to run
 parametric simulations and optimisations. Each patch is applied once.
@@ -15,6 +15,8 @@ import sys
 import types
 import warnings
 from typing import Any, Optional
+
+from accim._stack_level import find_stack_level
 
 __all__ = ['apply_besos_patches', 'patch_besos_read_eso', 'provide_imp_module', 'unread_eso_message']
 
@@ -157,7 +159,7 @@ def patch_besos_read_eso() -> None:
             hint = _schedule_hint(reason)
             warnings.warn(f"BESOS failed to read the results file '{file_name}' due to error: {reason}. The simulation "
                           f"completed, but results could not be parsed by BESOS. Execution continues without output "
-                          f"data.{' ' + hint if hint else ''}")
+                          f"data.{' ' + hint if hint else ''}", stacklevel=find_stack_level())
             return None
 
     besos.objectives.read_eso = read_eso
@@ -188,11 +190,62 @@ def _patch_eval_single() -> None:
     EvaluatorEP.eval_single = eval_single
 
 
+def _with_the_name_of(reader: Any, results: Any) -> Any:
+    """The results of a simulation, ``{(name, frequency): values}``, with the output of a reader of besos named as the
+    reader names it, if they only have it with other capitals."""
+    name = reader.results_name()
+    if not results or any(known == name for known, _ in results):
+        return results
+    (key, _, variable) = name.rpartition(',')
+    renamed = {}
+    for (known, frequency), values in results.items():
+        (own_key, _, own_variable) = known.rpartition(',')
+        if own_variable.upper() == variable.upper() and key.upper() in (own_key.upper(), '*'):
+            known = f'{own_key},{variable}' if key == '*' else name
+        renamed[known, frequency] = values
+    return renamed
+
+
+@_once
+def _patch_readers() -> None:
+    """EnergyPlus takes the names of the outputs with any capitals and writes its own, and the readers of besos look for
+    the exact name in the results: ``MeterReader('electricity:hvac')`` did not find the meter ``Electricity:HVAC``,
+    after the simulation. With this patch (since 2027-01-01), the readers compare the names without capitals."""
+    try:
+        from besos.objectives import EPReader, VariableReader
+    except ImportError:
+        return
+
+    def patched(original):
+        @functools.wraps(original)
+        def call(self, results):
+            return original(self, _with_the_name_of(self, results))
+        return call
+
+    for reader_class in (EPReader, VariableReader):  # (that of the meters has the call of EPReader)
+        reader_class.__call__ = patched(reader_class.__call__)
+
+
+@_once
+def _patch_copies_of_models() -> None:
+    """besos copies the model for each simulation, and ``copy.deepcopy`` asks each object whether its class has a method
+    of its own for that, ``__deepcopy__``. eppy took that name for the one of a field, and looked for it among all those
+    of the objects with any number of fields, which it makes again each time: 10,001 for a ``Schedule:Compact`` of
+    EnergyPlus 25.1, so each copy of the sample model with the ACCIS took 4.3 s, and 0.3 s since 2027-01-01. Here the
+    class says that it has none."""
+    from eppy.bunch_subclass import EpBunch
+
+    if not hasattr(EpBunch, '__deepcopy__'):
+        EpBunch.__deepcopy__ = None
+
+
 def apply_besos_patches() -> None:
     """Apply all the patches."""
+    _patch_copies_of_models()
     provide_imp_module()
     _patch_dask_tokenizer()
     _patch_platypus_operators()
     _patch_freeze()
     patch_besos_read_eso()
+    _patch_readers()
     _patch_eval_single()

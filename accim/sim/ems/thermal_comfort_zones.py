@@ -47,6 +47,11 @@ The setpoints based on the PMV have a mixed mode of their own, with neither heat
 are open and with the same ``mixed_mode_control`` (:mod:`accim.sim.pmv_mixed_mode`), for the models without the ACCIS in
 mixed mode.
 
+The other arguments of the setpoints (the comfort standard, the category, their limits...) are not refused in those
+zones, since the outputs of the ACCIS read them (the hours of comfort, for instance), but they change neither the
+heating nor the cooling: :func:`accim.sim.accis.modify_accis` and the studies of the parametric module say it with a
+warning since 2027-01-01 (:func:`warn_unused_setpoints`, :func:`warn_unused_parameters`).
+
 The occupants of the zones with those thermostats cannot have the dynamic clothing model of ASHRAE 55 either, since
 2026-12-29 (:func:`check_dynamic_clothing`): EnergyPlus stops before it simulates (tried with 9.4, 9.6, 25.2, 26.1 and
 26.2).
@@ -54,20 +59,27 @@ The occupants of the zones with those thermostats cannot have the dynamic clothi
 
 import numbers
 import os
+import warnings
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+
+from accim._stack_level import find_stack_level
 
 __all__ = [
     'OPTIONS',
     'PARAMETRIC_ADVICE',
     'THERMAL_COMFORT_THERMOSTAT',
+    'WINDOW_ARGUMENTS',
     'check_dynamic_clothing',
     'check_options',
     'check_parameters',
     'check_thermostats',
     'control_type_schedule',
     'energyplus_zones',
+    'gives_setpoints',
     'model_label',
     'thermal_comfort_thermostats',
+    'warn_unused_parameters',
+    'warn_unused_setpoints',
     'zones_with_dynamic_clothing',
     'zones_with_options',
     'zones_with_thermostats',
@@ -76,6 +88,13 @@ __all__ = [
 THERMAL_COMFORT_THERMOSTAT = 'ZoneControl:Thermostat:ThermalComfort'
 #: The arguments of the two options, with the input of each one in the programs SetInputData_<zone>
 OPTIONS = {'hvac_off_with_windows_open': 'HVACoffVent', 'mixed_mode_control': 'MixedModeCtrl'}
+#: The arguments of modify_accis, and the parameters of a study, that only concern the windows: they act in a zone
+#: whatever its thermostat follows
+WINDOW_ARGUMENTS = ('ventilation_control', 'opening_factor_max_temp_diff', 'opening_factor_min_temp_diff',
+                    'min_opening_factor', 'ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed')
+#: The HVAC mode that acts through the setpoint temperatures: natural ventilation, which takes the heating and the
+#: cooling away with them. Those of full air-conditioning and of mixed mode say what the windows do
+_NATURAL_VENTILATION = 1
 
 #: What the HVAC system of a zone would go on doing with its windows open
 _STILL = 'heating and cooling'
@@ -234,6 +253,47 @@ def check_options(idf, given: Mapping[str, Iterable[str]], where: str = '',
         f"{(_ZONE_ADVICE if advice is None else advice).format(it=it)} {_OWN_MIXED_MODE}")
 
 
+def gives_setpoints(arguments: Mapping[str, Any]) -> bool:
+    """Whether some of these arguments of modify_accis, or parameters of a study, change the setpoints of the ACCIS:
+    none of :data:`WINDOW_ARGUMENTS` does, nor the options that are refused (:data:`OPTIONS`), nor an HVAC mode other
+    than natural ventilation.
+
+    :param arguments: Their values (one, or the list of those of a parameter); None for those that are not given.
+    """
+    def counts(name: str, value: Any) -> bool:
+        if value is None or name in WINDOW_ARGUMENTS or name in OPTIONS:
+            return False
+        if name == 'hvac_mode':
+            return _NATURAL_VENTILATION in (value if isinstance(value, (list, tuple)) else (value,))
+        return True
+
+    return any(counts(name, value) for name, value in arguments.items())
+
+
+def warn_unused_setpoints(idf, zones: Iterable[str], what: str = 'this call', where: str = '') -> None:
+    """Warn, once, of the zones of the ACCIS that get setpoints of it and do not follow them, since a thermal comfort
+    thermostat controls them with setpoints of the PMV. Nothing said it until 2027-01-01: the model of
+    ``setpoint_type='pmv'``, for instance, took a comfort standard from :func:`accim.sim.accis.modify_accis`, and its
+    heating and its cooling were those of before.
+
+    :param idf: The model.
+    :param zones: The zones that get some argument of the setpoints (their names in the EMS objects).
+    :param what: What gives it to them, for the message.
+    :param where: The name of the model, for the message (one of the models of a study).
+    """
+    controlled = zones_with_thermostats(idf, zones)
+    if not controlled:
+        return
+    names = list(dict.fromkeys(name for found in controlled.values() for name in found))
+    warnings.warn(
+        f"The zones {_shown(list(controlled))}{f' of {where}' if where else ''} have thermal comfort (Fanger) "
+        f"thermostats ({_shown(names)}), which control them with setpoints of the PMV and do not follow the setpoint "
+        f"temperatures of the ACCIS. What {what} gives to those setpoints is in the outputs of the ACCIS (the hours of "
+        f"comfort, for instance), and changes neither the heating nor the cooling of these zones. To control them with "
+        f"the setpoints of a comfort standard, add the ACCIS to the model without those thermostats, with "
+        f"setpoint_type='temperature'.", UserWarning, stacklevel=find_stack_level())
+
+
 def _is_on(value: Any) -> bool:
     """Whether the value of an input of a program is 1 for the EMS: the number, or a name of Erl that is 1."""
     if isinstance(value, numbers.Real):
@@ -362,3 +422,20 @@ def check_parameters(buildings: Iterable[Any], parameters: Mapping[str, Any]) ->
         zones = list(input_programs(building))
         where = model_label(building) or (f'the model {position} of the {len(models)}' if len(models) > 1 else '')
         check_options(building, {name: zones for name in given}, where=where, advice=PARAMETRIC_ADVICE)
+
+
+def warn_unused_parameters(buildings: Iterable[Any], parameters: Mapping[str, Any]) -> None:
+    """The same as :func:`warn_unused_setpoints` for a study of the parametric module, when its parameters are set: the
+    models that keep the ACCIS that they had (``bypass_add_accis=True``) can have those thermostats in its zones, and
+    all the simulations of a parameter of the setpoints would use the same heating and cooling.
+
+    :param buildings: The models of the study (what is not a model is left out).
+    :param parameters: Its parameters of accim, ``{name: options or range}``.
+    """
+    from accim.sim.ems.inputs import input_programs
+
+    if not gives_setpoints(parameters):
+        return
+    for building in buildings:
+        if hasattr(building, 'idfobjects'):
+            warn_unused_setpoints(building, list(input_programs(building)), 'a study', model_label(building))

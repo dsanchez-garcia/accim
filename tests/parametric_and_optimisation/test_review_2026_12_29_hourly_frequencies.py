@@ -248,6 +248,89 @@ def test_the_simulations_with_the_same_parameters_and_the_functions_of_the_user(
     assert list(without.columns) == [column] and len(without) == 2
 
 
+@pytest.mark.parametrize('kind, sizing', [('parametric', ()), ('optimisation', SIZING)])
+def test_the_averages_of_the_longer_outputs_of_a_file_with_hours(tmp_path, kind, sizing):
+    """The average of a monthly output in the run period was the plain mean of its months: the 3 days of June and the 10
+    of August counted as much as the whole July (0.11 and 0.06 K here)."""
+    sim = _study(tmp_path, 'Hourly+Daily+Monthly+RunPeriod', kind, sizing=sizing)
+    whole = sim.get_output_df(frequency='runperiod', skip_confirmation=True)
+    for output in (TEMPERATURE, ENERGY):
+        for frequency in ('Daily', 'Monthly', 'RunPeriod'):
+            assert whole[f'{output}({frequency})'].tolist() == pytest.approx(whole[f'{output}(Hourly)'].tolist())
+
+
+def test_the_functions_of_the_user_and_the_longer_outputs_of_a_file_with_hours(tmp_path):
+    (temperature, energy) = (f'{TEMPERATURE}(Monthly)', f'{ENERGY}(Monthly)')
+    files = [_file_of('Monthly', seed) for seed in (1, 2)]
+    means = [np.average(file[temperature], weights=[3, 31, 10]) for file in files]
+    for frequency in ('Hourly+Monthly', 'Monthly'):
+        sim = _study(tmp_path, frequency)
+        sim.outputs_param_simulation['p'] = 1.0  # (both simulations have the same parameters)
+        table = sim.get_output_df(frequency='runperiod', output_columns=['(Monthly)'], agg_funcs={
+            temperature: ['mean', 'min', 'max'], energy: ['sum', 'mean']})
+        assert table[(temperature, 'mean')].tolist() == pytest.approx(means)
+        assert table[(temperature, 'min')].tolist() == pytest.approx([file[temperature].min() for file in files])
+        assert table[(temperature, 'max')].tolist() == pytest.approx([file[temperature].max() for file in files])
+        assert table[(energy, 'sum')].tolist() == pytest.approx([file[energy].sum() for file in files])
+        # The mean energy of a month: its total between its months, whatever they last
+        assert table[(energy, 'mean')].tolist() == pytest.approx([file[energy].mean() for file in files])
+        alone = sim.get_output_df(frequency='runperiod', include_summary_columns=False, simulation_indices=[1])
+        assert alone[temperature].tolist() == pytest.approx(means[1:])
+
+
+@pytest.mark.parametrize('kind', ['parametric', 'optimisation'])
+def test_a_daily_output_with_a_schedule_of_its_own(tmp_path, kind):
+    """An output with the field Schedule Name of its object has no values in the days in which that is 0: the day after
+    a weekend has one day of the average of its month, and not three (until 2027-01-01)."""
+    times = pd.date_range('2023-01-02 00:30', '2023-02-28 23:30', freq='h')
+    table = _file_of('Hourly+Daily', 1, times)
+    work_days = pd.date_range('2023-01-02', '2023-02-28', freq='D').day_of_week < 5
+    column = f'{TEMPERATURE}(Daily:WORK DAYS)'
+    table = table.rename(columns={f'{TEMPERATURE}(Daily)': column}).drop(columns=f'{ENERGY}(Daily)')
+    table.loc[np.flatnonzero(table[column].notna())[~work_days], column] = np.nan
+    assert table[column].count() == work_days.sum() == 42
+    sim = _session([_write(tmp_path / 'sim', table, _eio_of(times))], kind)
+    sim.get_hourly_df(skip_confirmation=True)
+
+    expected = [table[column][:30 * 24].mean(), table[column][30 * 24:].mean()]
+    assert sim.get_output_df(frequency='monthly')[column].tolist() == pytest.approx(expected)
+    assert sim.get_output_df(frequency='runperiod')[column].tolist() == pytest.approx([table[column].mean()])
+
+
+def test_a_file_whose_outputs_all_have_a_schedule(tmp_path):
+    """ReadVarsESO writes no rows for the days in which all of them are 0: with the eio file, the design days are told
+    from the run period without them (until 2027-01-01, they were in the hourly table)."""
+    times = pd.date_range('2023-07-01 00:30', '2023-07-10 23:30', freq='h')
+    sizing = ('2023-08-15', '2023-01-15')
+    table = _file_of('Hourly', 1, times, sizing)
+    table.columns = [str(name).replace('(Hourly)', '(Hourly:WORK DAYS)') for name in table.columns]
+    # Its rows are in the order of the simulation, the design days first
+    table = pd.concat([table[table['Date/Time'].str.startswith(f' {day}')] for day in ('08/15', '01/15', '07/')])
+    hour = table['Date/Time'].str[8:10].astype(int)
+    table = table[~table['Date/Time'].str.contains('07/(?:01|02|08|09) ') & (hour > 8) & (hour <= 18)]
+    sim = _session([_write(tmp_path / 'sim', table, _eio_of(times, sizing))])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        hourly = sim.get_hourly_df(skip_confirmation=True)
+    of_july = table.loc[table['Date/Time'].str.startswith(' 07/'), f'{TEMPERATURE}(Hourly:WORK DAYS)']
+    assert len(hourly) == 6 * 10
+    assert hourly[of_july.name].tolist() == pytest.approx(of_july.tolist(), rel=1e-12)
+    assert not [item for item in caught if '.eio' in str(item.message)], [str(item.message) for item in caught]
+
+
+def test_two_run_periods_in_the_same_month(tmp_path):
+    """Their two values of July are one in the monthly table, which has the 10 days of the first and the 4 of the
+    second."""
+    runs = [pd.date_range(f'2023-07-{day} 00:30', periods=24 * days, freq='h')
+            for (day, days) in (('01', 10), ('20', 4))]
+    table = pd.concat([_file_of('Hourly+Monthly', seed, times) for (seed, times) in enumerate(runs)])
+    sim = _session([_write(tmp_path / 'sim', table, eio='\n'.join(map(_eio_of, runs)))])
+    for frequency in ('monthly', 'runperiod'):
+        row = sim.get_output_df(frequency=frequency)
+        for output in (TEMPERATURE, ENERGY):
+            assert row[f'{output}(Monthly)'].tolist() == pytest.approx(row[f'{output}(Hourly)'].tolist())
+
+
 @pytest.mark.parametrize('with_eio', [True, False])
 @pytest.mark.parametrize('times, start_date, expected', [
     # A run period that goes on in the next year (January is before December in its files), one with a 29 February, and
@@ -393,10 +476,16 @@ def test_the_dates_of_the_hourly_values_of_the_cells(tmp_path, kind, as_text):
     results = sim.outputs_param_simulation if kind == 'parametric' else sim.outputs_optimisation
     cells = [[float(value) for value in range(first, 96)] for first in (-96, 0, 0)]
     results['series'] = [str(cell) for cell in cells] if as_text else cells
+    # An output that only some of the models of the study have is empty in the others (since 2026-12-31)
+    results['of the first'] = [results['series'][0], np.nan, np.nan]
+    results['of the others'] = [np.nan, *results['series'][1:]]
 
     hourly = sim.get_hourly_df(skip_confirmation=True)
     assert hourly['datetime'].tolist() == _ends(times, times, summer)
     assert hourly['series'].tolist() == [*range(96)] * 3
+    first = hourly['p'] == 0
+    assert hourly['of the first'].equals(hourly['series'].where(first))
+    assert hourly['of the others'].equals(hourly['series'].where(~first))
     if kind == 'optimisation':  # (that table also has the outputs of the file, in the order of their dates)
         return
     # With the design days, each one with its date (they are simulated before the run period)

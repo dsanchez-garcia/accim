@@ -12,10 +12,15 @@ that says it: where that version is not installed they stop with the ``FileNotFo
 run of the tests on GitHub, on 2026-12-23, failed with 20 of them).
 """
 import re
+from pathlib import Path
 
 import pytest
 
 ENERGYPLUS = 'energyplus'
+#: The folders whose tests read models of EnergyPlus 25.1, but for the numbered files, whose models are of 9.6
+_FOLDERS_OF_25_1 = ('core', 'parametric_and_optimisation')
+_MODEL_25_1 = (Path(__file__).resolve().parents[1] / 'accim' / 'sample_files' / 'sample IDFs' / 'input_IDFs'
+               / 'TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf')
 #: The error of accim.energyplus.find_energyplus for a version that is not installed
 _NOT_INSTALLED = re.compile(r'EnergyPlus \d+\.\d+ was not found in ')
 #: The tests of the writer of the models, which compare that of eppy with that of accim
@@ -32,6 +37,36 @@ def pytest_collection_modifyitems(config, items):
         reasons = ' '.join(str(marker.kwargs.get('reason', '')) for marker in item.iter_markers(name='skipif'))
         if 'energyplus' in reasons.lower():
             item.add_marker(getattr(pytest.mark, ENERGYPLUS))
+
+
+@pytest.fixture(scope='session', autouse=True)
+def idd_of_the_session(request):
+    """Read a model of EnergyPlus 25.1 before the first test, where that version is installed.
+
+    eppy reads all the models of a Python session with one IDD, that of the first one, and ``load_idf`` and
+    ``AddAccis`` refuse a model of another EnergyPlus version than that of the IDD of the session. Most of the tests
+    read models of 25.1 with them; a few read the sample model of 25.2 with ``read_model`` of ``core/_optional.py``,
+    which takes the IDD that there is. So the tests passed or failed by which model their process read first: with the
+    files in their alphabetical order in one process, one of 25.1 (``test_addaccis_*.py``); in a process that began
+    with ``test_apmv_defaults.py``, the model of 25.2, and the 104 tests after it that read a model of 25.1 failed
+    ("eppy is already using the IDD...", found on 2026-12-23 in a run of the suite in four processes). The tests of
+    the parametric module did not have this fixture until 2026-12-31, and 13 of them failed after that model. With it
+    the IDD of the session is that of 25.1 whatever the order of the files and their split in processes (pytest-xdist,
+    or a run of some files).
+    """
+    if any(item.path.parent.name not in _FOLDERS_OF_25_1 or item.path.name[0].isdigit()
+           for item in request.session.items):
+        return
+    try:
+        from eppy.modeleditor import IDF
+
+        from accim.energyplus import idd_path
+    except ImportError:  # Without eppy no test reads a model
+        return
+    if IDF.getiddname() is None and _MODEL_25_1.exists() and Path(idd_path('25.1')).exists():
+        from accim.sim.accis import load_idf
+
+        load_idf(_MODEL_25_1)
 
 
 @pytest.fixture(scope='module', autouse=True)

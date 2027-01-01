@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Union
 
 from accim._deprecation import warn_deprecated
+from accim._stack_level import find_stack_level
 from accim.sim.arguments import (
     DEPRECATED_ARGUMENT_NAMES,
     LEGACY_ARGUMENT_NAMES,
@@ -314,8 +315,9 @@ def check_zone_arguments(zone_arguments: Optional[Mapping]) -> Dict[Any, Dict[st
                                      f'two names of the same argument.')
                 renamed[new] = value
             for name in legacy:
+                # In the line of the user, who wrote the dictionary (one level more, since warn_deprecated warns)
                 warn_deprecated(f'The argument {name!r} of zone_arguments', repr(DEPRECATED_ARGUMENT_NAMES[name]),
-                                stacklevel=4, version='1.2.0')
+                                stacklevel=find_stack_level() + 1, version='1.2.0')
             arguments = renamed
         for name, value in arguments.items():
             if name not in ZONE_ARGUMENTS:

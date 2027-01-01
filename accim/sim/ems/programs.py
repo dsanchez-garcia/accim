@@ -249,8 +249,9 @@ def _set_vst_registered_branches(idf, outdoor_metric: bool, comfort_standards: O
 
 
 def _earlier_vst_lines(comfort_standards: Set[int]) -> List[List[str]]:
-    """SetVST as earlier versions of accim write it: 1.0 and 1.1, and the development of 1.2.0 until 2026-12-29 (without
-    and with the outdoor metric of the custom model, and with the branches of some registered comfort standards)."""
+    """SetVST as earlier versions of accim write it: 1.0 and 1.1, and the development of 1.2.0 until 2026-12-29 and
+    until 2026-12-31 (without and with the outdoor metric of the custom model, and with the branches of some
+    registered comfort standards)."""
     return [lines for metric in (False, True) for lines in pl.vst_lines_of_earlier_versions(metric, comfort_standards)]
 
 
@@ -368,17 +369,20 @@ def standards_with_other_setpoints(idf, comfort_modes: Mapping[int, Iterable[flo
 def standards_with_other_ventilation_setpoint(idf, comfort_modes: Mapping[int, Iterable[float]]) -> Set[int]:
     """The comfort standards of ``comfort_modes`` (the comfort modes that matter of each one) whose ventilation setpoint
     of mixed mode, in a model with the program SetVST of an earlier version (:func:`_earlier_vst_lines`), is not that of
-    this one with the ventilation controls that take the comfort temperature or the middle of the setpoints (0 and 2):
+    this one with the ventilation controls that take the comfort temperature or the middle of the setpoints (0, 2, 4):
     the static setpoints (comfort mode 0) and CHN GBT50785 and CYM (4 to 6) have the middle of both, the comfort mode 1
     of INT EN16798 and INT ASHRAE55 has 22.5 °C from 7 to 15 h out of their limits, and other comfort standards compare
     another outdoor temperature with their limits. SetVST is written again with the code of the comfort standards
-    (:func:`set_comfort_standard_code`). The custom model and those of the registry are never among them."""
+    (:func:`set_comfort_standard_code`). The custom model and those of the registry are never among them, nor ESP CTE
+    (0), of which only the last timestep of each day changes, and only next to a zone with another ventilation setpoint
+    (:data:`accim.sim.ems.program_lines.VST_LAST_HOUR_OF_EARLIER_VERSIONS`)."""
     program = idf.getobject('EnergyManagementSystem:Program', 'SetVST')
     if program is None:
         return set()
     lines = pl.with_automatic_opening(get_program_lines(program), False)
     if lines not in _earlier_vst_lines(pl.registered_standards_in(lines)):
         return set()
+    lines = ['else' if line == pl.VST_LAST_HOUR_OF_EARLIER_VERSIONS else line for line in lines]
     found = set()
     for number in {int(number) for number in comfort_modes if int(number) < CUSTOM_COMFORT_STANDARD}:
         of_this_version = pl.set_vst_lines(True, {number})
@@ -394,7 +398,7 @@ def changes_of_the_code(idf, comfort_modes: Mapping[int, Iterable[float]],
     standards is written again with this one, for the warnings ('' if nothing).
 
     :param comfort_modes: The comfort modes that matter of each comfort standard.
-    :param ventilated: Those of the zones in mixed mode with the ventilation controls 0 and 2.
+    :param ventilated: Those of the zones in mixed mode with the ventilation controls 0, 2 and 4.
     """
     from accim.sim.standards import COMFORT_STANDARDS
 

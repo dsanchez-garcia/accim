@@ -11,6 +11,8 @@ from os import PathLike
 from pathlib import Path
 from typing import List, Optional, Union
 
+from accim._stack_level import find_stack_level
+
 __all__ = [
     'WorkspaceArtifactCleaner',
 ]
@@ -117,6 +119,7 @@ class WorkspaceArtifactCleaner:
                 "Some generated files are not selected for deletion. "
                 f"Count: {len(self.generated_files_not_selected_for_deletion)}",
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
 
         return plan

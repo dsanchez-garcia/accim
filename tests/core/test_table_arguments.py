@@ -16,6 +16,7 @@ import pandas as pd
 import pytest
 
 import accim.sim.accis
+from accim.data.postprocessing import table_stages
 from accim.data.postprocessing.main import Table, _joined
 
 from . import test_table_columns as table_tests
@@ -375,6 +376,15 @@ def test_the_rows_that_do_not_cover_a_whole_period_are_kept_apart(tmp_path, monk
     # Nothing is printed when it is asked not to
     _table(tmp_path, monkeypatch, write=False, frequency='daily', verbose=False)
     assert capsys.readouterr().out == ''
+
+
+@pytest.mark.parametrize('source_frequency, rows_per_day', [('timestep', 144), ('hourly', 24), ('daily', 1)])
+def test_a_leap_year_is_a_whole_year(source_frequency, rows_per_day):
+    """A run period of 366 days was among the rows that do not cover a whole year."""
+    counts = pd.DataFrame({'count': [days * rows_per_day for days in (365, 366, 364, 367)]})
+    found = table_stages.rows_not_fully_aggregated(counts, 'runperiod', source_frequency,
+                                                   rows_per_hour=6 if source_frequency == 'timestep' else 1)
+    assert found['count'].tolist() == [364 * rows_per_day, 367 * rows_per_day]
 
 
 @pytest.mark.parametrize('names', [['ComfMod'], ['ComfMod', 'EPW'], ['ComfStand', 'ComfMod', 'EPW']])

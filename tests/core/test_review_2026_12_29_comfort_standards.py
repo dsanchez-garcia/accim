@@ -190,6 +190,12 @@ def test_the_ventilation_setpoint_of_a_model_of_accim_1_1(tmp_path, monkeypatch)
     other = _model_of_accim_1_1(tmp_path / 'other', monkeypatch, 2, 80)
     _modify(other, comfort_mode=0, ventilation_control=1)
     assert not _modify(other, zone_arguments={ZONE_2: {'comfort_standard': 1, 'category': 2, 'comfort_mode': 3}})
+    # The automatic opening (4) has the ventilation setpoint of the control 0 (before 2027-01-01, nothing was said)
+    (tmp_path / 'automatic').mkdir()
+    automatic = _model_of_accim_1_1(tmp_path / 'automatic', monkeypatch, 2, 80)
+    _modify(automatic, comfort_mode=0, ventilation_control=4)
+    [message] = _modify(automatic, zone_arguments={ZONE_2: {'comfort_standard': 1, 'category': 2, 'comfort_mode': 3}})
+    assert 'The ventilation setpoint of the zones of INT ASHRAE55 (2) is not the same either' in message
 
 
 def _without(idf, number, mode=None, category=None):

@@ -8,13 +8,15 @@ timestep was as many times too high as timesteps an hour has; and the air change
 schedules were added up over time. The CSV files here have the names and dates that EnergyPlus writes, and
 made-up values.
 """
+import warnings
+
 import pandas as pd
 import pytest
 
 from accim.data.postprocessing import simulation_csv
 from accim.data.postprocessing.simulation_csv import (
     HOURS, aggregate_rows, check_frequencies, column_frequency, column_units, find_csv_files, name_fields,
-    read_columns, read_simulation_csv, split_epw_name)
+    read_columns, read_simulation_csv, split_epw_name, split_units)
 
 TEMPERATURE = 'BLOCK1:ZONE1:Zone Operative Temperature [C]'
 COOLING = 'BLOCK1:ZONE1 VRF INDOOR UNIT DX COOLING COIL:Cooling Coil Total Cooling Rate [W]'
@@ -85,6 +87,8 @@ def _file_with_four_frequencies(tmp_path, days=((7, 15), (7, 16)), timesteps_per
 
 def test_the_csv_files_of_a_folder_without_those_that_are_not_of_simulations(tmp_path):
     for name in (NAME, 'Other[Seville.csv', 'ModelTable.csv', 'ModelMeter.csv', 'ModelZsz.csv',
+                 # Those of the models with air loops, illuminance maps or screens
+                 'Model[SevilleSsz.csv', 'Model[SevilleSpsz.csv', 'Model[SevilleMap.csv', 'Model[SevilleScreen.csv',
                  'all[srcfreq-hourly[freq-hourly[frequency_agg_func-sum[standard_outputs-True[CSVconcatenated.csv',
                  'notes.txt'):
         (tmp_path / name).write_text('')
@@ -96,6 +100,15 @@ def test_the_csv_files_of_a_folder_without_those_that_are_not_of_simulations(tmp
     assert find_csv_files(['Other[Seville.csv', NAME], tmp_path) == [str(tmp_path / 'Other[Seville.csv'),
                                                                      str(tmp_path / NAME)]
     assert find_csv_files([tmp_path / NAME]) == [str(tmp_path / NAME)]
+
+
+def test_a_file_that_is_given_twice_is_once_in_the_files(tmp_path, monkeypatch):
+    # Its rows were read twice
+    for name in (NAME, 'Other[Seville.csv'):
+        (tmp_path / name).write_text('')
+    monkeypatch.chdir(tmp_path)
+    given = ['Other[Seville.csv', NAME, tmp_path / 'Other[Seville.csv', NAME]
+    assert find_csv_files(given) == ['Other[Seville.csv', NAME]
 
 
 def test_a_missing_file_and_a_folder_without_files_are_errors(tmp_path):
@@ -150,6 +163,12 @@ def test_the_frequency_and_the_units_of_a_column():
     assert column_units(f'{TEMPERATURE}(Hourly)') == 'C'
     assert column_units(f'{SCHEDULE}(RunPeriod)') == ''
     assert column_units('Date/Time') is None
+    assert column_units('OFFICE [A:Zone Mean Air Temperature [C](Hourly)') == 'C'
+    # A zone may have other brackets in its name
+    assert split_units('OFFICE [A]:Zone Mean Air Temperature [C](Hourly)') == ('OFFICE [A]:Zone Mean Air Temperature',
+                                                                               ' [C](Hourly)')
+    assert split_units('EMS:APMV_BLOCK1:[W] [](HOURLY)') == ('EMS:APMV_BLOCK1:[W]', ' [](HOURLY)')
+    assert split_units('BLOCK1:OFFICE [A]_aPMV') == ('BLOCK1:OFFICE [A]_aPMV', '')
 
 
 def test_the_frequency_of_the_table_cannot_be_shorter_than_that_of_the_outputs():
@@ -380,6 +399,53 @@ def test_hourly_rows_aggregated_to_longer_frequencies(tmp_path, frequency, rows,
     assert table['Date/Time'].iloc[0] == ' 01/01  01:00:00'
     if frequency == 'daily':
         assert table[['Month', 'Day']].values.tolist() == [['01', '01'], ['01', '02']]
+
+
+@pytest.mark.parametrize('frequency, hours', [('hourly', [1.0] * 72), ('daily', [24.0] * 3), ('monthly', [48.0, 24.0]),
+                                              ('runperiod', [72.0])])
+def test_the_hours_of_the_rows_of_each_period(tmp_path, frequency, hours):
+    simulation = read_simulation_csv(_hourly_file(tmp_path, days=((1, 30), (1, 31), (2, 1))), 'hourly')
+
+    table = _aggregated(simulation, frequency, keep_hours=True)
+
+    assert table.pop(HOURS).tolist() == hours
+    # The rest of the table is the same without them
+    pd.testing.assert_frame_equal(table, _aggregated(simulation, frequency))
+    # Those of a period are not known if those of one of its rows are not
+    simulation.rows.loc[5, HOURS] = float('nan')
+    assert _aggregated(simulation, frequency, keep_hours=True)[HOURS].isna().sum() == (1 if frequency == 'hourly' else
+                                                                                      len(hours))
+
+
+@pytest.mark.parametrize('frequency, energy', [('daily', [None, 1200.0, 2400.0]), ('monthly', [1200.0, 2400.0]),
+                                              ('runperiod', [3600.0])])
+def test_a_period_without_values_of_an_output_has_no_sum(tmp_path, frequency, energy):
+    # The output has no value in the first day, nor in half of the second one: the sum of no values was 0
+    path = _hourly_file(tmp_path, days=((1, 30), (1, 31), (2, 1)))
+    raw = pd.read_csv(path)
+    raw.loc[:35, f'{COOLING}(Hourly)'] = float('nan')
+    raw[f'{ELECTRICITY}(Hourly)'] = float('nan')
+    raw.to_csv(path, index=False)
+
+    table = _aggregated(read_simulation_csv(path, 'hourly'), frequency)
+
+    assert table[f'{COOLING}(Hourly)'].tolist() == pytest.approx(
+        [float('nan') if value is None else value for value in energy], nan_ok=True)
+    assert table[f'{ELECTRICITY}(Hourly)'].isna().all()
+    assert table[f'{COMFORT_HOURS}(Hourly)'].sum() == 72 and table['count'].sum() == 72
+
+
+@pytest.mark.parametrize('frequency', ['daily', 'monthly'])
+def test_a_file_of_hundreds_of_outputs_is_aggregated_without_warnings(tmp_path, frequency):
+    """pandas 3 gave a PerformanceWarning in each file of more than 100 outputs."""
+    stamps = _stamps([(1, 1), (1, 2)])
+    path = _write(tmp_path / NAME, stamps, {
+        f'ZONE {number}:Zone Mean Air Temperature [C](Hourly)': [20.0 + number] * 48 for number in range(150)})
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', pd.errors.PerformanceWarning)
+        table = aggregate_rows(read_simulation_csv(path, 'hourly'), frequency, 'sum')
+    assert len(table) == {'daily': 2, 'monthly': 1}[frequency]
+    assert table['ZONE 149:Zone Mean Air Temperature [C](Hourly)'].tolist() == [169.0] * len(table)
 
 
 def test_the_mean_of_the_outputs_that_are_not_averaged_anyway(tmp_path):

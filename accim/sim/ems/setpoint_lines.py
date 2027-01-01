@@ -8,6 +8,11 @@ and comfort mode (ComfMod), as in accim 0.x.
 The key ``(ComfStand, None)`` holds the lines of a comfort standard whose lines do not depend on
 the comfort mode, or that it uses for the comfort modes without their own key. The lines of every
 combination are followed by :data:`ROUNDING`.
+
+``CurrentTime`` is the end of the timestep: 24 in the last one of the day, for which the setpoints by
+hour of 0 and of comfort mode 1 of 1 and 2 have no line (``CurrentTime < 24``). In it, the zone keeps
+its own setpoints of the timestep before, which are those of the same hours of the night: its program
+``RunACCIS_<zone>`` gives them back to ACST and AHST.
 """
 
 from typing import Dict, Optional, Tuple, Union
@@ -705,7 +710,7 @@ endif
     # IND IMAC R 7DRM (9), comfort modes 1 to 3: the adaptive setpoints and their applicability read Tout_metric, the
     # arithmetic mean of the daily means of the 7 previous days that the EMS code of the outdoor metric calculates
     # (accim.sim.ems.standard_lines.BUILT_IN_METRICS; Rawal et al., 2022, model A), instead of PMOT, the mean of 30
-    # days, as until accim 1.2.0. The static setpoints of the Indian building code keep PMOT, as in 7, 8 and 10; in
+    # days, as before accim 1.2.0. The static setpoints of the Indian building code keep PMOT, as in 7, 8 and 10; in
     # comfort mode 1, the heating setpoint out of the limits is 2.72 or 1.5 K below their line (it was above, the
     # values of the cooling setpoint; the decisions of 2026-11-12, notes/decisions.md).
     (9, 1): _lines("""
@@ -793,7 +798,7 @@ set AHST = PMOT*0.078+23.25-1.5+AHSTtol
 endif
 """),
     # IND IMAC R 30DRM (10), comfort modes 1 to 3: PMOT, the running mean of 30 days of EnergyPlus (Rawal et al., 2022,
-    # model B), as its comfort temperature and its static setpoints; until accim 1.2.0 they read RMOT, the exponential
+    # model B), as its comfort temperature and its static setpoints; before accim 1.2.0 they read RMOT, the exponential
     # running mean of EnergyPlus (the decisions of 2026-11-12, notes/decisions.md).
     (10, 1): _lines("""
 if (PMOT >= ACSTall) && (PMOT <= ACSTaul)

@@ -150,12 +150,11 @@ def _comfort_modes(comfort_standards: Optional[Iterable[int]] = None) -> Dict[in
 def master_program_lines(comfort_standards: Optional[Iterable[int]] = None) -> List[str]:
     """Lines of SetAST_Master: the cooling season and the subprograms of the comfort standard (of some comfort
     standards only, or of all of them by default: those of :data:`MODULAR_COMFORT_MODES`; the comfort standards of a
-    hook, :data:`HOOK_COMFORT_MODES`, only if they are given)."""
-    lines = [
-        '! SetAST_Master - Evaluates Season and Routes to ComfStand-specific SetAST subprograms',
-        '! Season calculation logic',
-        *COOLING_SEASON_LINES,
-    ]
+    hook, :data:`HOOK_COMFORT_MODES`, only if they are given).
+
+    No program of accim has comments: the compressed format of eppy writes the model in one line, in which a '!'
+    comments out the rest of it (``tests/core/test_compressed_format.py``)."""
+    lines = list(COOLING_SEASON_LINES)
     for comfort_standard, comfort_modes in _comfort_modes(comfort_standards).items():
         lines.append(f'if (ComfStand == {comfort_standard})')
         lines.extend(f'run SetAST_CS{comfort_standard}_{n}' for n in range(len(_chunks(comfort_modes))))
@@ -163,32 +162,15 @@ def master_program_lines(comfort_standards: Optional[Iterable[int]] = None) -> L
     return lines
 
 
-def _subprogram_lines(comfort_standard: int, chunk: int, comfort_modes: Sequence[Number],
+def _subprogram_lines(comfort_standard: int, comfort_modes: Sequence[Number],
                       outdoor_metric: bool = False) -> List[str]:
-    name = f'SetAST_CS{comfort_standard}_{chunk}'
-    if comfort_standard in HOOK_COMFORT_MODES:
-        # The setpoints of a hook, or of the feedback of the EMS that follows it (accim.sim.ems.hook_setpoints): these
-        # lines set those of the timesteps in which neither gives them, whatever ComfMod is
-        return [
-            f'! {name}',
-            f'! SetAST subprogram for ComfStand == {comfort_standard}, Chunk {chunk}',
-            '! The setpoints of the timesteps without those of the hook or of the feedback of the EMS',
-            *get_setpoint_lines(comfort_standard, comfort_modes[0], outdoor_metric),
-        ]
     if not depends_on_comfort_mode(comfort_standard):
         # The static standards (ESP CTE, INT ISO7730) set the same setpoints whatever ComfMod is, so they also work
-        # with the ComfMod of the zone when it is not 0, as in the models of the parametric module
-        return [
-            f'! {name}',
-            f'! SetAST subprogram for ComfStand == {comfort_standard}, Chunk {chunk}',
-            '! The setpoints of this ComfStand do not depend on ComfMod',
-            *get_setpoint_lines(comfort_standard, comfort_modes[0], outdoor_metric),
-        ]
-    lines = [
-        f'! {name}',
-        f'! SetAST subprogram for ComfStand == {comfort_standard}, Chunk {chunk}',
-        '! ComfMod is resolved internally via if/elseif blocks',
-    ]
+        # with the ComfMod of the zone when it is not 0, as in the models of the parametric module. The lines of the
+        # comfort standards of a hook, or of the feedback of the EMS that follows it (HOOK_COMFORT_MODES,
+        # accim.sim.ems.hook_setpoints), set those of the timesteps in which neither gives them, whatever ComfMod is
+        return get_setpoint_lines(comfort_standard, comfort_modes[0], outdoor_metric)
+    lines = []
     for n, comfort_mode in enumerate(comfort_modes):
         keyword = 'if' if n == 0 else 'elseif'
         text = str(int(comfort_mode)) if comfort_mode == int(comfort_mode) else str(comfort_mode)
@@ -217,7 +199,7 @@ def subprograms(comfort_standards: Optional[Iterable[int]] = None,
     programs = {}
     for comfort_standard, comfort_modes in _comfort_modes(comfort_standards).items():
         for chunk, chunk_mods in enumerate(_chunks(comfort_modes)):
-            programs[f'SetAST_CS{comfort_standard}_{chunk}'] = _subprogram_lines(comfort_standard, chunk, chunk_mods,
+            programs[f'SetAST_CS{comfort_standard}_{chunk}'] = _subprogram_lines(comfort_standard, chunk_mods,
                                                                                  outdoor_metric)
     return programs
 

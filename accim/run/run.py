@@ -21,21 +21,24 @@ import sys
 import tempfile
 import warnings
 from pathlib import Path
-from typing import Callable, Iterator, List, Mapping, Optional, Sequence
+from typing import Callable, Dict, Iterator, List, Mapping, Optional, Sequence
 
 from eppy.modeleditor import IDDAlreadySetError, IDF
 
 from accim._deprecation import deprecated_alias
+from accim._stack_level import find_stack_level
 from accim.constants import SUPPORTED_ENERGYPLUS_VERSIONS
-from accim.energyplus import (FileNamesWarning, csv_output_names, file_names_message, find_energyplus, folder_of_runs,
-                              idd_path, read_idf_version, remove_files_in_use)
-from accim.run._simulations import Simulation, energyplus_command, run_all
+from accim.energyplus import (RUN_PREFIX, _extended, cannot_write, csv_output_names, file_to_open, find_energyplus,
+                              folder_of_runs, idd_path, read_idf_version, remove_files_in_use)
+from accim.run._simulations import Simulation, energyplus_command, run_all, same_files_message, say
 
 __all__ = ['BACKENDS', 'get_iddfile_from_idfs', 'make_eplaunch_options', 'remove_files', 'removefiles', 'runEp',
            'run_ep', 'simulation_name']
 
 #: 'ems' runs the EMS programs with the EMS of EnergyPlus; 'api', in Python through the API of EnergyPlus
 BACKENDS = ('ems', 'api')
+#: In the folder of a simulation, that of its results until they get their names
+_RESULTS = 'results'
 _VERSIONS = list(SUPPORTED_ENERGYPLUS_VERSIONS) + ['auto']
 
 
@@ -142,6 +145,19 @@ def _idf_names(only_accim_idfs: Optional[bool]) -> List[str]:
     return sorted(x for x in os.listdir() if x.endswith('.idf') and ('[' in x or not only_accim_idfs))
 
 
+def _warn_nothing_to_simulate(idfnames: Sequence[str], epwnames: Sequence[str]) -> None:
+    """Warn that the working folder has no simulations for :func:`run_ep`, and why: it would end without a word."""
+    missing = []
+    if not idfnames:
+        others = _idf_names(only_accim_idfs=False)
+        missing.append(f"none of its IDFs is an output IDF of accim, with '[' in its name ({others}): "
+                       f"only_accim_idfs=False simulates them all" if others else 'it has no IDF file (.idf)')
+    if not epwnames:
+        missing.append('it has no weather file (.epw)')
+    warnings.warn(f'run_ep has nothing to simulate in the working folder, {os.getcwd()}: {", and ".join(missing)}.',
+                  UserWarning, stacklevel=find_stack_level())
+
+
 def _confirm(confirm: Optional[bool], number: int) -> bool:
     if confirm is None:
         try:
@@ -171,7 +187,7 @@ def run_ep(
     """Run the simulations of the IDFs and EPWs in the working folder, with the EnergyPlus version of each IDF.
 
     :param only_accim_idfs: True to run only the output IDFs of accim (those with '[' in the name), False to
-        run all IDFs; None is True.
+        run all IDFs; None is True. If the folder has none of them, or no EPW, a warning says it (since 2027-01-01).
     :param confirm: True to run the simulations without asking, False to cancel them; None to ask, after printing
         them.
     :param processes: The number of simulations that run at the same time; 0 (since accim 1.2.0) runs them one after
@@ -228,21 +244,36 @@ def run_ep(
         the EMS backend simulates with the setpoints of the fallback, and the backend of the API with those of the
         hook that they keep.
 
-    Both backends simulate a copy of each IDF in another folder, so the Schedule:File objects whose files have relative
-    paths (:func:`accim.sim.schedule_files.relative_schedule_files`) get in the copy the absolute paths of those files,
-    in the working folder (since accim 1.2.0; before, EnergyPlus stopped with the severe error ``Schedule:File="...",
-    File Name: "..." not found``). The copy has the text of the numbers of the IDF
+    Both backends simulate a copy of each IDF in another folder, so the objects that read files with relative paths,
+    such as those of a Schedule:File, a Table:Lookup or a Construction:WindowDataFile, get in the copy the absolute
+    paths of those files, in the working folder, where EnergyPlus also finds the modules of the Python plugins of the
+    model (:func:`accim.sim.schedule_files.absolute_schedule_files`; since accim 1.2.0; before, EnergyPlus stopped with
+    an error such as ``Schedule:File="...", File Name: "..." not found``). The error of a simulation that fails names
+    the files that are not there, with their objects. The copy has the text of the numbers of the IDF
     (:func:`accim.sim.accis.numbers_as_text`, since accim 1.2.0), so the results are those of EnergyPlus with the IDF
     itself; before, eppy wrote the numbers wider than 18 characters with 7 significant digits, such as the
     coefficients of the curves of the VRF systems of the models of ``add_accis_to_idf``, whose results then differed
     in their last digits.
 
-    On Windows, EnergyPlus 25.1 and later write no CSV file of the outputs of a simulation, and give other names to its
-    other files, if the name of its IDF or of its EPW has characters that are not ASCII (an accent, for instance). With
-    ``backend='ems'``, there are no CSV files either in a working folder whose path has them. Since accim 1.2.0, a
-    warning names those files, or the folder, before the question of ``confirm``
-    (:class:`accim.energyplus.FileNamesWarning`; :func:`accim.energyplus.file_names_message` has what each version
-    does), and another one names the simulations that wrote no CSV file when all have ended.
+    The names of the IDF and EPW files, and the path of the working folder, can have any character (an accent, for
+    instance; since accim 1.2.0). On Windows, EnergyPlus does not write all the output files with those that are not
+    ASCII or an exclamation mark, nor if their paths have 260 characters or more
+    (:func:`accim.energyplus.cannot_write`). It writes the files of these simulations with other names, in a folder of
+    their own, and they get their names in the working folder when each simulation ends, also if it failed, but for its
+    CSV files. If the run is interrupted, the files of a simulation of before stay as they were. If a file cannot be
+    put there (one of before is open in another program, for instance), the simulation counts as failed, and its error
+    says where the file is. A warning names the simulations that wrote no CSV file when all have ended, and another one,
+    before they run, those with the same name ('a.idf' with 'b[c.epw', and 'a[b.idf' with 'c.epw'), of which only the
+    files of one stay.
+
+    Ctrl+C, or the interruption of a notebook, ends the simulations in course and those that wait, with both backends
+    and any number of ``processes``, and is raised as ``KeyboardInterrupt``. With ``backend='api'`` and
+    ``processes=0``, EnergyPlus runs in the current process and first ends the sizing, if it is sizing the systems
+    (:func:`accim.sim.energyplus_api.run_simulation`).
+
+    EnergyPlus sizes the HVAC systems of each IDF with its design days, whatever the weather file is: a warning names,
+    before the simulations, the IDFs whose design days are much milder than some of the EPWs
+    (:class:`accim.sim.design_days.DesignDaysWarning`, since 2027-01-01).
 
     :func:`accim.run.estimate_results_size` estimates the size of the results before running them.
     """
@@ -263,20 +294,24 @@ def run_ep(
     _check_setpoint_hooks(idfnames, backend, hooks)
 
     print('The IDFs we are going to run are:')
-    print(*idfnames, sep='\n')
+    say('\n'.join(idfnames))
     print(f' and the No. of IDFs is going to be {len(idfnames)}')
     print('The EPWs we are going to run are:')
-    print(*epwnames, sep='\n')
+    say('\n'.join(epwnames))
     print(f' and the No. of EPWs is going to be {len(epwnames)}')
     print('Therefore, the simulations are going to be:')
     pairs = [(idf, epw) for idf in idfnames for epw in epwnames]
     for idf, epw in pairs:
-        print(simulation_name(idf, epw))
+        say(simulation_name(idf, epw))
     print(f' and the No. of simulations is going to be {len(pairs)}')
+    if not pairs:
+        _warn_nothing_to_simulate(idfnames, epwnames)
+
+    from accim.sim.design_days import warn_mild_design_days
+
+    warn_mild_design_days((idf, idf, epwnames) for idf in idfnames)
 
     if backend == 'api':
-        if pairs:
-            _warn_of_file_names([*idfnames, *epwnames], folder_of_runs(os.getcwd()))
         if not _confirm(confirm, len(pairs)):
             return []
         from accim.sim.energyplus_api import run_simulations
@@ -293,18 +328,17 @@ def run_ep(
         if hooks:
             after = [hook for hook in hooks if not getattr(hook, 'runs_before_programs', False)]
             arguments.update(before_programs=before, after_programs=after)
-        with warnings.catch_warnings():
-            # The names of the files have their warning above
-            warnings.simplefilter('ignore', FileNamesWarning)
-            return run_simulations(jobs, processes=processes, **arguments)
+        return run_simulations(jobs, processes=processes, **arguments)
 
     if energyplus_version == 'auto':
         iddfile = get_iddfile_from_idfs(idfnames) if idfnames else None
     else:
         _check_version_of_idfs(idfnames, energyplus_version)
         iddfile = idd_path(energyplus_version)
-    if pairs:
-        _warn_of_file_names([*idfnames, *epwnames], os.getcwd(), read_idf_version(idfnames[0]))
+    same_files = same_files_message((simulation_name(idf, epw), idf, epw) for idf, epw in pairs)
+    if same_files:
+        # The backend of the API gives it too, when it runs them
+        warnings.warn(same_files, RuntimeWarning, stacklevel=find_stack_level())
     if not _confirm(confirm, len(pairs)):
         return None
     # Before the IDD is set: eppy keeps it for the whole session, and that of a version that is not installed would
@@ -318,22 +352,31 @@ def run_ep(
             IDF.setiddname(iddfile)
         except IDDAlreadySetError:
             print('IDD was already set.')
-    # In the working folder, where the outputs are, and not in that of the temporary files, whose path has the name of
-    # the user: ReadVarsESO also reads a file next to the copies, and cannot if the path has an accent
-    work = tempfile.mkdtemp(prefix='accim_run_ep_', dir=os.getcwd())
+    # In the working folder, where the outputs are, unless EnergyPlus cannot run in a folder there
+    work = tempfile.mkdtemp(prefix='accim_run_ep_', dir=folder_of_runs([os.getcwd(), tempfile.gettempdir()]))
     try:
         run_all(_prepared_simulations(idfnames, epwnames, folders, Path(work), idf_writer), len(pairs), processes)
     finally:
-        remove_files_in_use([work])
+        _remove_work(work)
     return None
 
 
-def _warn_of_file_names(names: Sequence[str], folder: str, version: str = '25.1') -> None:
-    """Warn, before the simulations of run_ep, of the names of their files and of the folder with which EnergyPlus does
-    not write their results as it should (:func:`accim.energyplus.file_names_message`)."""
-    message = file_names_message(names, folder, version)
-    if message:
-        warnings.warn(message, FileNamesWarning, stacklevel=3)
+def _remove_work(work: str) -> None:
+    """Remove the folder of the copies of run_ep, but for the results that are still there because they could not be put
+    in the working folder (:func:`accim.energyplus.put_output_files`), which the error of their simulation names."""
+    results = {folder for folder, _, files in os.walk(work)
+               if files and _RESULTS in Path(folder).relative_to(work).parts}
+    if not results:
+        remove_files_in_use([work])
+        return
+    for folder, _, files in os.walk(work, topdown=False):
+        if folder not in results:
+            remove_files_in_use(os.path.join(folder, file) for file in files)
+            try:
+                os.rmdir(folder)
+            except OSError:
+                # It has some of those results
+                pass
 
 
 def _prepared_simulations(idfnames: Sequence[str], epwnames: Sequence[str], folders: Mapping[str, Path], work: Path,
@@ -348,8 +391,10 @@ def _prepared_simulations(idfnames: Sequence[str], epwnames: Sequence[str], fold
     :param idf_writer: How eppy writes the copies.
     """
     from accim.sim.accis import check_that_eppy_reads, numbers_as_text, units_from_table
-    from accim.sim.schedule_files import absolute_schedule_files
+    from accim.sim.schedule_files import absolute_schedule_files, missing_files_message
 
+    # The path of each weather file, or that of its copy
+    weather: Dict[str, str] = {}
     for number, idf in enumerate(idfnames if epwnames else ()):
         copy = work / f'idf_{number}' / 'in.idf'
         try:
@@ -360,8 +405,9 @@ def _prepared_simulations(idfnames: Sequence[str], epwnames: Sequence[str], fold
             with numbers_as_text():
                 model = IDF(idf)
             # EnergyPlus simulates the copy in other folders, where it would not find the files of the relative paths
-            # of the Schedule:File objects of the model
-            absolute_schedule_files(model)
+            # of the model
+            missing_files = missing_files_message(model)
+            absolute_schedule_files(model, copies=copy.parent, run_folder=copy.parent / 'epw_0' / 'run')
             with units_from_table(idf_writer):
                 model.saveas(str(copy))
             # saveas gives the model the name of the copy, and the output files have that of the IDF
@@ -377,13 +423,30 @@ def _prepared_simulations(idfnames: Sequence[str], epwnames: Sequence[str], fold
         for order, (epw, option) in enumerate(zip(epwnames, options)):
             # A copy for each simulation: EnergyPlus writes the files of ReadVarsESO (in.rvi) next to its IDF
             folder = copy.parent / f'epw_{order}'
-            (folder / 'run').mkdir(parents=True)
+            run_folder = str(folder / 'run')
+            os.makedirs(run_folder)
             shutil.copyfile(copy, folder / 'in.idf')
-            command = energyplus_command(energyplus, str(folder / 'in.idf'), epw, option)
-            output = os.path.abspath(os.path.join(option['output_directory'], option['output_prefix']))
-            yield Simulation(option['output_prefix'], command, str(folder / 'run'), output + '.err',
-                             csv_file=output + '.csv' if option.get('readvars') else '',
-                             csv_files=csv_output_names(output, option['output_suffix']))
+            name = option['output_prefix']
+            # Not the absolute path of both: Windows takes the dots and the blanks at the end off it, and the files of
+            # 'Seville .epw' would have the names of those of 'Seville.epw'
+            output = os.path.join(os.path.abspath(option['output_directory']), name)
+            csv_files = csv_output_names(output, option['output_suffix'])
+            try:
+                if epw not in weather:
+                    weather[epw] = file_to_open(epw, work / f'weather_{order}.epw')
+            except OSError as error:
+                yield Simulation(name, csv_files=csv_files, error=f'the weather file could not be copied: {error}')
+                continue
+            written, elsewhere = output, cannot_write(output)
+            if elsewhere:
+                (folder / _RESULTS).mkdir()
+                written = str(folder / _RESULTS / RUN_PREFIX)
+            directory, prefix = os.path.split(written)
+            command = energyplus_command(energyplus, str(folder / 'in.idf'), weather[epw],
+                                         dict(option, output_directory=directory, output_prefix=prefix), run_folder)
+            yield Simulation(name, command, run_folder, written + '.err',
+                             missing_files=missing_files, csv_file=written + '.csv' if option.get('readvars') else '',
+                             csv_files=csv_files, output=output, elsewhere=elsewhere)
 
 
 def _models_keeping_a_hook(idfnames: Sequence[str]) -> List[str]:
@@ -425,18 +488,19 @@ def remove_files() -> None:
     """Delete the simulation files written by :func:`run_ep` in the working folder, except '.py', '.idf',
     '.epw', '.csv', '.eso' and '.eio'.
 
-    'Table.csv', 'Meter.csv' and 'Zsz.csv' files are deleted as well. run_ep names the simulation files
-    'IDF name[EPW name', so only the files whose name contains '[' are deleted: other files and subfolders
-    are kept. The '.eio' files are kept (since accim 1.2.0): they have the floor area and the volume of the
+    'Table.csv', 'Meter.csv', 'Zsz.csv', 'Ssz.csv' and 'Spsz.csv' files are deleted as well. run_ep names the
+    simulation files 'IDF name[EPW name', so only the files whose name contains '[' are deleted: other files and
+    subfolders are kept. The '.eio' files are kept (since accim 1.2.0): they have the floor area and the volume of the
     zones as EnergyPlus calculated them, which :class:`accim.data.postprocessing.main.Table` checks those
     of the CSV files with.
     """
     extensions = ('.py', '.idf', '.epw', '.csv', '.eso', '.eio')
-    csv_extensions = ('Table.csv', 'Meter.csv', 'Zsz.csv')
-    simulation_files = [file for file in os.listdir() if '[' in file and os.path.isfile(file)]
-    for file in simulation_files:
-        if not file.endswith(extensions) or file.endswith(csv_extensions):
-            os.remove(file)
+    csv_extensions = ('Table.csv', 'Meter.csv', 'Zsz.csv', 'Ssz.csv', 'Spsz.csv')
+    for file in os.listdir():
+        # run_ep can write files whose paths Windows only opens as extended ones
+        path = _extended(os.path.abspath(file))
+        if '[' in file and os.path.isfile(path) and (not file.endswith(extensions) or file.endswith(csv_extensions)):
+            os.remove(path)
 
 
 runEp = deprecated_alias(

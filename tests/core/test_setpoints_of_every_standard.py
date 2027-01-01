@@ -13,6 +13,7 @@ import pytest
 from accim.sim.ems import program_lines as pl
 from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
 from accim.sim.ems.setast import master_program_lines, subprograms
+from accim.sim.ems.standard_lines import BUILT_IN_METRICS
 from accim.sim.generation import generates_output_idf
 from accim.sim.standards import COMFORT_STANDARDS
 
@@ -84,6 +85,29 @@ def _table_rows():
                 cells[place] = text
             column += width
     return [[cells.get((number, column), '') for column in range(12)] for number in range(len(rows))]
+
+
+def test_the_summer_of_the_mexican_standards_is_that_of_the_guide(setpoints):
+    # The table has a row for each season of 17 to 20, and nothing said their days until 2027-01-01
+    page = (TABLE.parents[1] / '4_detailed use.md').read_text(encoding='utf-8')
+    [(first, last)] = re.findall(r'In 17 to 20, [^(]*\(days (\d+) to (\d+)\)', page)
+    for number in (17, 18, 19, 20):
+        winter, summer = (setpoints(number, 80, 3, 24.0, day)('ACST') for day in (15, 180))
+        found = [setpoints(number, 80, 3, 24.0, day)('ACST') for day in range(1, 367)]
+        assert found == [summer if int(first) <= day <= int(last) else winter for day in range(1, 367)], number
+
+
+def test_the_note_of_the_table_has_the_weights_of_each_comfort_standard():
+    # The comparison of the setpoints does not see them: '7DWRM' is Tout_metric in all. Until 2027-01-01 the note had
+    # the weights of EN 15251 for 14, whose α is 0.6
+    [note] = re.findall(r'7DWRM: (.*?); WS: ', TABLE.read_text(encoding='utf-8'))
+    found = {}
+    for weights, standards in re.findall(r'(EN 15251|α = 0\.\d+)[^α]*?ComfStand ([\d, and]+)\)', note):
+        for number in re.findall(r'\d+', standards):
+            found[int(number)] = weights
+
+    assert found == {number: 'EN 15251' if metric == 'rmot_7day' else f'α = {alpha}'
+                     for number, (metric, alpha, _) in BUILT_IN_METRICS.items() if metric != 'ndrm'}
 
 
 def _expected(text, metrics):

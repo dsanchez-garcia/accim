@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 from accim._besos_compat import patch_besos_read_eso, unread_eso_message
+from accim._stack_level import find_stack_level
 from accim.constants import SUPPORTED_ENERGYPLUS_VERSIONS
 from accim.energyplus import find_energyplus
 from accim.utils.editing import reduce_runtime
@@ -56,6 +57,27 @@ def _outputs_without_schedule(building: Any) -> Iterator[None]:
             output.Schedule_Name = schedule
 
 
+@contextmanager
+def _paths_from_another_folder(building: Any) -> Iterator[None]:
+    """A model with the paths of its files with which EnergyPlus finds them for the copy that besos simulates in another
+    folder (:func:`accim.sim.schedule_files.absolute_schedule_files`) within the context, and with its own ones after
+    it."""
+    from accim.sim.schedule_files import FILE_FIELDS, _objects, absolute_schedule_files
+
+    paths_of_plugins = 'PythonPlugin:SearchPaths'
+    before = [(item, list(item.obj)) for object_type in (*FILE_FIELDS, paths_of_plugins)
+              for item in _objects(building, object_type)]
+    number = len(_objects(building, paths_of_plugins))
+    try:
+        absolute_schedule_files(building, run_folder=os.getcwd())
+        yield
+    finally:
+        for item, fields in before:
+            item.obj[:] = fields
+        for item in _objects(building, paths_of_plugins)[number:]:
+            building.removeidfobject(item)
+
+
 class print_available_outputs_mod:
     def __init__(
             self,
@@ -74,7 +96,10 @@ class print_available_outputs_mod:
         their schedule (their field Schedule Name), whose lines of the ESO file besos does not read: the outputs are
         listed with their frequency, and the model keeps its schedules. If besos cannot read the ESO file of the test
         simulation, a ``RuntimeError`` says why (until then, ``AttributeError: 'NoneType' object has no attribute
-        'keys'``), and the files of the test simulation stay in ``out_dir``.
+        'keys'``), and the files of the test simulation stay in ``out_dir``. That copy has the absolute paths of the
+        files that the objects of the model read from relative ones, in the current folder or in that of the model
+        (:func:`accim.sim.schedule_files.absolute_schedule_files`; before, EnergyPlus only found those of the current
+        folder).
 
         :param building: The besos or eppy idf class instance.
         :param version: Deprecated.
@@ -95,6 +120,7 @@ class print_available_outputs_mod:
                 "the version argument is deprecated for print_available_outputs,"
                 " and will be removed in the future",
                 FutureWarning,
+                stacklevel=find_stack_level(),
             )
             from besos.eplus_funcs import get_idf_version
             assert version == get_idf_version(building), "Incorrect version"
@@ -111,7 +137,7 @@ class print_available_outputs_mod:
         existed = os.path.isdir(out_dir)
         before = set(os.listdir(out_dir)) if existed else set()
         # besos writes the model with eppy before simulating it: its copy, without the schedules of the outputs
-        with units_from_table(idf_writer), _outputs_without_schedule(building):
+        with units_from_table(idf_writer), _outputs_without_schedule(building), _paths_from_another_folder(building):
             results = run_building(building, stdout_mode="Verbose", out_dir=out_dir)
         if results is None:
             raise RuntimeError(f'The test simulation of the outputs of the model ended, but its outputs cannot be '
@@ -311,9 +337,11 @@ def _rows_of_the_run_period(table: pd.DataFrame, csv_path: str, first_stamp: Opt
     with_run_period = not environments or not all(environment.sizing for environment in environments)
     if rows is not None and with_run_period:
         return table.iloc[-rows:].reset_index(drop=True)
-    kept = simulation_csv.run_period_rows(table['Date/Time'], environments, last_only=True)
+    kept = simulation_csv.run_period_rows(table['Date/Time'], environments, last_only=True,
+                                          left_out=simulation_csv.have_schedules(table.columns))
     if kept.attrs['notes'] and first_stamp is None:
-        warnings.warn(f"The CSV file '{csv_path}' was read, but {'; '.join(kept.attrs['notes'])}.", UserWarning)
+        warnings.warn(f"The CSV file '{csv_path}' was read, but {'; '.join(kept.attrs['notes'])}.", UserWarning,
+                      stacklevel=find_stack_level())
     if first_stamp is not None:
         stamps = table['Date/Time'].astype(str).str.strip().to_numpy()[kept.index.to_numpy()]
         first = np.flatnonzero(stamps == first_stamp.strip())
@@ -347,7 +375,7 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True, run_period_sta
     dates, with the design days among the days of the run period (:func:`_rows_of_the_run_period`; before accim
     1.2.0, and in its first versions, the last rows that followed each other were taken, which in such a file can be
     those of a design day). The eio file of the simulation, beside the CSV file, says which environments were
-    simulated; without it, they are told from the rows. Until accim 1.2.0, a jump back of the
+    simulated; without it, they are told from the rows. Before accim 1.2.0, a jump back of the
     month told them apart, so the rows of a sizing period of the same month as the first day of the run period were
     taken as part of it, and, without such a jump, the rows of an output file of more than 8800 rows were cut to the
     last 8760 (those of an hourly year), so the outputs at timestep frequency of a run period of more than about 61
@@ -361,7 +389,7 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True, run_period_sta
     once (the same key, variable, units and frequency, without a schedule or with other schedules), each of those
     with a schedule has the name of its schedule after the variable (``'Zone Mean Air Temperature (ON)'``), and the
     one without a schedule has its name. The metadata of a file with such outputs have a fourth column,
-    ``Schedule``, with the name of the schedule of each output ('' without one). Until accim 1.2.0, those outputs
+    ``Schedule``, with the name of the schedule of each output ('' without one). Before accim 1.2.0, those outputs
     were under the frequency 'Other', with the end of the name of the schedule as the variable (``'ON)'``).
 
     :param csv_path: The CSV file.
@@ -430,12 +458,12 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True, run_period_sta
         # 1. Quitar sufijo de frecuencia
         clean_col = re.sub(r'\([a-zA-Z]+\)$', '', raw_col_name).strip()
 
-        # 2. Extraer Unidades
+        # 2. Extraer Unidades (the last brackets: the key can have others, 'OFFICE [A]:Zone Mean Air Temperature [C]')
         units = "-"
-        unit_match = re.search(r'\[(.*?)\]', clean_col)
-        if unit_match:
-            units = unit_match.group(1)
-            clean_col = re.sub(r'\s*\[.*?\]', '', clean_col).strip()
+        pairs = list(re.finditer(r'\s*\[([^\[\]]*)\]', clean_col))
+        if pairs:
+            units = pairs[-1].group(1)
+            clean_col = (clean_col[:pairs[-1].start()] + clean_col[pairs[-1].end():]).strip()
 
         # 3. Extraer Area y Variable
         # CORRECCIÓN AQUÍ: Usar rsplit en lugar de split
@@ -609,6 +637,7 @@ def identify_variable_key_pattern(
     then, ``"Error: Variable '...' was not found in the simulation output."``). The file of the model is not changed.
 
     It uses a two-level search strategy:
+
     1. **Direct Object Match:** Checks the first field of every object in the IDF (obj.obj[1])
        to see if it matches the ESO Key. This handles systems like VRF, Boilers, Chillers, etc.
     2. **Hierarchy Match:** If no direct object is found, it analyzes the Zone/Space/People
@@ -633,9 +662,9 @@ def identify_variable_key_pattern(
     from accim.sim.schedule_files import absolute_schedule_files
     patch_besos_read_eso()
     building = get_building(idf_path)
-    # besos simulates a copy of the model in another folder, where EnergyPlus would not find the files of the relative
-    # paths of its Schedule:File objects
-    absolute_schedule_files(building)
+    # besos simulates a copy of the model in another folder, where EnergyPlus would not find the files of its relative
+    # paths
+    absolute_schedule_files(building, run_folder=os.getcwd())
 
     # Check if the requested Output:Variable exists in the IDF.
     # We check for Key_Value='*' to ensure we capture all instances.

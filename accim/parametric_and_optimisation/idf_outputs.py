@@ -5,14 +5,17 @@ The functions that read the RDD, MDD and MTD files, and the mixin with ``discove
 :class:`accim.parametric_and_optimisation.main.SimulationBase`.
 """
 
+import copy
 import os
 import re
-from typing import Literal, Union, Optional, Any
+from collections.abc import Hashable
+from typing import List, Literal, Sequence, Union, Optional, Any
 import warnings
 import difflib
 import pandas as pd
 from besos.objectives import VariableReader, MeterReader
 from besos.IO_Objects import Objective
+from accim._stack_level import find_stack_level
 from accim.utils import reduce_runtime
 import accim.sim.accis as accis
 from accim.parametric_and_optimisation.patches import _without_setpoint_hooks
@@ -104,6 +107,58 @@ def get_mdd_file_as_df(out_dir: str = 'available_outputs'):
     return mdd_df
 
 
+#: The frequencies of the outputs that besos reads, as the ESO file of a simulation has them, by their names without
+#: capitals in the models and in the arguments of accim (``Environment`` is another name of ``RunPeriod``)
+_FREQUENCIES_OF_ESO = {
+    **{name.lower(): name for name in ('TimeStep', 'Hourly', 'Daily', 'Monthly', 'RunPeriod', 'Annual')},
+    'environment': 'RunPeriod'}
+
+
+def _frequency_of_eso(frequency: Any, output: str) -> Optional[str]:
+    """The frequency of an output as the ESO file of the simulations has it, which is the only one that besos finds:
+    ``'Hourly'`` for ``'hourly'`` (as in the argument ``output_frequencies``), ``'TimeStep'`` for ``'Timestep'`` (as in
+    the models).
+
+    :param frequency: the frequency that the user gives. An empty one is that of the first output with the name.
+    :param output: the name of the output, for the error.
+    :raises ValueError: if besos does not read outputs with that frequency.
+    """
+    if pd.isna(frequency) or not str(frequency).strip():
+        return None
+    # The ESO file has the name of the schedule of an output after its frequency ('Hourly,ON')
+    (name, *schedule) = str(frequency).strip().split(',', 1)
+    if name.strip().lower() not in _FREQUENCIES_OF_ESO:
+        raise ValueError(f"The frequency of the output '{output}' is {frequency!r}, and those that can be read are "
+                         f"{', '.join(dict.fromkeys(_FREQUENCIES_OF_ESO.values()))}.")
+    return ','.join([_FREQUENCIES_OF_ESO[name.strip().lower()], *schedule])
+
+
+def _readers_of_eso(readers: Any) -> Any:
+    """The readers of besos of a list, or one reader, with their frequencies as the ESO file has them
+    (:func:`_frequency_of_eso`): a copy of each one that has it in another way, so that the object of the user stays as
+    it is. The readers that look for the results in a way of their own (those of accim, or of a class of the user) are
+    left as they are.
+
+    :raises ValueError: if a reader would not find its output in any simulation.
+    """
+    if not isinstance(readers, (list, tuple)):
+        return None if readers is None else _readers_of_eso([readers])[0]
+    of_eso = []
+    for reader in readers:
+        if type(reader).__call__ in (MeterReader.__call__, VariableReader.__call__):
+            frequency = _frequency_of_eso(reader.frequency, reader.name)
+            if frequency and getattr(reader, 'key_value', None) == '*':
+                raise ValueError(f"The output '{reader.name}' has the key '*', which asks a model for those of all its "
+                                 f'zones or objects, and a reader finds one of them. Give a row, or a reader, for each '
+                                 f'one, with its key as in the tables of select_outputs(): the name of the zone, or '
+                                 f"'EMS' for the outputs of the EMS.")
+            if frequency != reader.frequency:
+                reader = copy.copy(reader)
+                reader.frequency = frequency
+        of_eso.append(reader)
+    return of_eso
+
+
 def _names_of_readers(table: pd.DataFrame, output: str, key: Optional[str] = None) -> pd.Series:
     """The names of the readers of a table: its column ``name``, or the name of the output where that is empty.
 
@@ -121,6 +176,40 @@ def _names_of_readers(table: pd.DataFrame, output: str, key: Optional[str] = Non
         several_zones = keys.str.upper().groupby(names, sort=False).transform('nunique') > 1
         names = names.where(~(without_name & several_zones), names.astype(str) + '_' + keys)
     return names
+
+
+def _rows_of_each_reader(table: pd.DataFrame, output: str, key: Optional[str] = None) -> List[list]:
+    """The labels of the rows of a table that are the same reader: those with the same name (``output_name``, that of
+    :func:`_names_of_readers`), output, zone (``key``), frequency and function.
+
+    In a study of several IDFs, the tables of ``select_outputs`` have a row for each IDF that has the output. The
+    simulations of all the IDFs read all the outputs, so each of those rows would be read in all of them.
+    """
+    def function(value: Any) -> Any:
+        value = _resolve_output_func(value)
+        return value if isinstance(value, Hashable) else id(value)
+
+    functions = map(function, table['func']) if 'func' in table.columns else [None] * len(table)
+    keys = [None] * len(table) if key is None else table[key].astype(str).str.strip().str.upper()
+    rows = {}
+    for (label, *reader) in zip(table.index, table['output_name'], table[output], keys, table['frequency'], functions):
+        rows.setdefault(tuple(reader), []).append(label)
+    return list(rows.values())
+
+
+def _idfs_of_rows(rows: pd.DataFrame, models: List[str]) -> Optional[tuple]:
+    """The IDFs of a study (``models``) that some rows of a table of outputs name (``idf``), or None if they are all of
+    them: the rows without an IDF are of all of them, as in ``set_output_meters_to_idf``."""
+    if 'idf' not in rows.columns:
+        return None
+    named = set(rows['idf'].astype(object).where(rows['idf'].notna(), '').astype(str))
+    idfs = tuple(model for model in models if model in named)
+    return idfs if idfs and '' not in named and len(idfs) < len(models) else None
+
+
+def _first_ones(names: Sequence[str], most: int = 8) -> str:
+    """Some names for a message, and how many others there are."""
+    return ', '.join(names[:most]) + (f' and {len(names) - most} more' if len(names) > most else '')
 
 
 class IdfOutputsMixin:
@@ -198,10 +287,13 @@ class IdfOutputsMixin:
 
     @classmethod
     def _ensure_output_control_files_for_building(cls, building: Any) -> None:
-        """Ensure OutputControl:Files exists and enables CSV/MTR/ESO outputs."""
+        """Ensure OutputControl:Files exists and enables CSV/MTR/ESO outputs. EnergyPlus 9.1 to 9.3 have no such object,
+        and always write the ESO and MTR files."""
         output_control_files = cls._idfobjects_get_case(building, 'OutputControl:Files')
         if len(output_control_files) > 0:
             output_control_file = output_control_files[0]
+        elif 'OUTPUTCONTROL:FILES' not in {str(key).upper() for key in getattr(building, 'idfobjects', {})}:
+            return
         else:
             output_control_file = building.newidfobject(key='OUTPUTCONTROL:FILES')
 
@@ -410,7 +502,7 @@ class IdfOutputsMixin:
             if warn and (removed_vars > 0 or removed_meters > 0):
                 warnings.warn(
                     f"Detected and removed duplicated output objects in IDF '{idf_id}': "
-                    f"Output:Variable={removed_vars}, Output:Meter={removed_meters}"
+                    f"Output:Variable={removed_vars}, Output:Meter={removed_meters}", stacklevel=find_stack_level()
                 )
 
         return report
@@ -559,6 +651,7 @@ class IdfOutputsMixin:
         :param df_output_variable: DataFrame with columns key_value, variable_name,
             frequency and optionally schedule_name.
         :param output_variables: alternative list to define variables. Supports:
+
             - str: variable_name (with key_value='*' and frequencies from self.output_frequencies)
             - tuple/list of 2 elements: (key_value, variable_name)
             - dict: variable_name (+ optional key_value, frequency, schedule_name)
@@ -726,7 +819,8 @@ class IdfOutputsMixin:
             if len(available_pairs_by_idx) == 0:
                 warnings.warn(
                     'Output validation was requested but no available Output:Variable outputs '
-                    'could be discovered; requested variables will be added without validation.'
+                    'could be discovered; requested variables will be added without validation.',
+                    stacklevel=find_stack_level()
                 )
 
         report['validated'] = validate and len(available_pairs_by_idx) > 0
@@ -792,7 +886,7 @@ class IdfOutputsMixin:
                     if on_missing == 'raise':
                         raise ValueError(msg)
                     if on_missing == 'warn':
-                        warnings.warn(msg)
+                        warnings.warn(msg, stacklevel=find_stack_level())
 
                 if auto_filter:
                     outputs_for_building = outputs_for_building.loc[availability_mask]
@@ -805,7 +899,7 @@ class IdfOutputsMixin:
                 if len(outputs_for_building) == 0:
                     warnings.warn(
                         f"mode='replace' removed all existing Output:Variable objects in IDF '{idf_id}' "
-                        'but no requested variables remained to be added.'
+                        'but no requested variables remained to be added.', stacklevel=find_stack_level()
                     )
 
             if len(outputs_for_building) == 0:
@@ -1105,6 +1199,7 @@ class IdfOutputsMixin:
         :param df_output_meter: optional DataFrame with a key_name column and optionally
             frequency. When frequency is missing/empty, self.output_frequencies is used.
         :param output_meters: optional meter list. Each item can be:
+
             - str: key_name (frequencies from self.output_frequencies)
             - dict: key_name (+ optional frequency or Reporting_Frequency)
         :param validate: when True (default), validates requested meters against
@@ -1233,7 +1328,8 @@ class IdfOutputsMixin:
             if len(available_by_idx) == 0:
                 warnings.warn(
                     'Output validation was requested but no available Output:Meter outputs '
-                    'could be discovered; requested meters will be added without validation.'
+                    'could be discovered; requested meters will be added without validation.',
+                    stacklevel=find_stack_level()
                 )
 
         report['validated'] = validate and len(available_by_idx) > 0
@@ -1276,7 +1372,7 @@ class IdfOutputsMixin:
                     if on_missing == 'raise':
                         raise ValueError(msg)
                     if on_missing == 'warn':
-                        warnings.warn(msg)
+                        warnings.warn(msg, stacklevel=find_stack_level())
 
             meters_to_add = requested
             if has_validation_result and auto_filter:
@@ -1299,7 +1395,7 @@ class IdfOutputsMixin:
                 if len(meters_to_add) == 0:
                     warnings.warn(
                         f"mode='replace' removed all existing Output:Meter objects in IDF '{idf_id}' "
-                        'but no requested meters remained to be added.'
+                        'but no requested meters remained to be added.', stacklevel=find_stack_level()
                     )
 
             existing_meter_keys = {
@@ -1751,6 +1847,7 @@ class IdfOutputsMixin:
                     f"The column 'object' of the output variables has the names of People objects ({names}), whose "
                     'space or zone was not found, instead of those of spaces or zones.',
                     UserWarning,
+                    stacklevel=find_stack_level(),
                 )
 
         return {
@@ -1860,7 +1957,7 @@ class IdfOutputsMixin:
                     warnings.warn(
                         f"prefer='rdd_mdd' simulates only the first of the {len(scoped_buildings)} IDFs, so the "
                         "outputs that only the others have are not in the list. The default prefer='testsimeplus' "
-                        "simulates all of them; idf_scope chooses the IDF.", UserWarning)
+                        "simulates all of them; idf_scope chooses the IDF.", UserWarning, stacklevel=find_stack_level())
                 selected_idx, selected_building = scoped_buildings[0]
                 building_for_testsim, temp_path = self._prepare_reduced_testsim_building(
                     selected_idx=selected_idx,
@@ -2108,7 +2205,7 @@ class IdfOutputsMixin:
                 if on_missing == 'raise':
                     raise ValueError(msg)
                 if on_missing == 'warn':
-                    warnings.warn(msg)
+                    warnings.warn(msg, stacklevel=find_stack_level())
 
         # ---------------------------
         # Select variables
@@ -2195,7 +2292,7 @@ class IdfOutputsMixin:
                 if on_missing == 'raise':
                     raise ValueError(msg)
                 if on_missing == 'warn':
-                    warnings.warn(msg)
+                    warnings.warn(msg, stacklevel=find_stack_level())
 
         # Ensure compatibility with set_output_variables_to_idf (non-ACCIM expects schedule_name)
         if 'schedule_name' not in df_vars_sel.columns:
@@ -2292,6 +2389,7 @@ class IdfOutputsMixin:
                             f"{not_removed} of the {len(objs)} objects {k} of the IDF '{idf_id}' could not be removed, "
                             'so the simulations will still write those outputs.',
                             UserWarning,
+                            stacklevel=find_stack_level(),
                         )
 
             report['buildings'][idf_id] = {'removed': removed_counts, 'keys': keys_to_remove}
@@ -2311,6 +2409,7 @@ class IdfOutputsMixin:
         validation_idf_scope: Any = None,
     ) -> dict:
         """Orchestrates a complete outputs preflight:
+
         - (optional) discover/validate available outputs
         - (optional) clear existing output objects in the IDF(s)
         - apply selected Output:Variable and Output:Meter
@@ -2528,6 +2627,22 @@ class IdfOutputsMixin:
         The 'func' value can be either a callable or an import path string with format
         'module.submodule:callable_name'.
 
+        The simulations of all the IDFs of a study read all the outputs. So the rows with the same output, name,
+        frequency and function, such as those of each IDF in the tables of ``select_outputs``, are read once, with a
+        message (until 2026-12-31, as many times, and the results had the columns ``Heating:Electricity`` and
+        ``Heating:Electricity_1`` with the same values). An output whose rows only name some of the IDFs (their column
+        'idf') is read in the simulations of the others too, and it is empty (NaN) in those that do not have it, such as
+        the gas of a model without it (until 2026-12-31, they failed). An objective or a constraint of an optimisation
+        cannot be empty: the evaluations of an IDF without it fail.
+
+        The frequencies (``'timestep'``, ``'hourly'``, ``'daily'``, ``'monthly'``, ``'runperiod'`` or ``'annual'``) can
+        have any capitals, as in ``output_frequencies`` and in the models. Until 2026-12-31, only the words of the ESO
+        files were found (``'TimeStep'``, ``'Hourly'``, ``'RunPeriod'``...), and with any other all the simulations
+        failed. So can the names of the outputs and their keys, which EnergyPlus takes so (``'electricity:hvac'``, since
+        2027-01-01; before, all the simulations failed too); the columns of the results have the names as they are
+        given. The reader of a variable is that of one zone or object: its key cannot be ``'*'``, which asks a model for
+        those of all of them.
+
         :param df_output_variable: a pandas DataFrame containing the Output:Variable objects, similar to that one
             returned in key ``variables`` from method discover_available_outputs()
         :param df_output_meter: a pandas DataFrame containing the Output:Meter objects, similar to that one
@@ -2538,6 +2653,8 @@ class IdfOutputsMixin:
             :mod:`accim.parametric_and_optimisation.objectives`, which the simulations of
             ``run_parametric_simulation`` cannot read (a ``ValueError``).
         :raises TypeError: If ``readers`` is not a list of readers of besos.
+        :raises ValueError: If besos cannot read the frequency of an output (``'Detailed'``, for example), or its key is
+            ``'*'`` (since 2026-12-31; before, all the simulations failed).
 
         Usage
         -----
@@ -2552,37 +2669,43 @@ class IdfOutputsMixin:
         elif not isinstance(readers, (list, tuple)) or not all(isinstance(reader, Objective) for reader in readers):
             raise TypeError('readers must be a list of readers of besos (MeterReader, VariableReader, or the readers '
                             'of accim.parametric_and_optimisation.objectives), given as objects.')
-        # Work on copies so the caller's DataFrames are never mutated, with an index of their own: that of two tables
-        # put together can have repeated labels, and the rows are read by them.
-        if df_output_variable is not None:
-            df_output_variable = df_output_variable.reset_index(drop=True)
-        if df_output_meter is not None:
-            df_output_meter = df_output_meter.reset_index(drop=True)
-        if df_output_variable is not None:
-            df_output_variable['output_name'] = _names_of_readers(df_output_variable, 'variable_name', 'key_value')
-        if df_output_meter is not None:
-            df_output_meter['output_name'] = _names_of_readers(df_output_meter, 'key_name')
-        objs_meters = []
-        if df_output_meter is not None:
-            for i in df_output_meter.index:
-                output_func = None
-                if 'func' in [c for c in df_output_meter.columns]:
-                    output_func = _resolve_output_func(df_output_meter.loc[i, 'func'])
-                if output_func is not None:
-                    objs_meters.append(MeterReader(key_name=df_output_meter.loc[i, 'key_name'], frequency=df_output_meter.loc[i, 'frequency'], name=df_output_meter.loc[i, 'output_name'], func=output_func))
-                else:
-                    objs_meters.append(MeterReader(key_name=df_output_meter.loc[i, 'key_name'], frequency=df_output_meter.loc[i, 'frequency'], name=df_output_meter.loc[i, 'output_name']))
-        objs_variables = []
-        if df_output_variable is not None:
-            for i in df_output_variable.index:
-                output_func = None
-                if 'func' in [c for c in df_output_variable.columns]:
-                    output_func = _resolve_output_func(df_output_variable.loc[i, 'func'])
-                if output_func is not None:
-                    objs_variables.append(VariableReader(key_value=df_output_variable.loc[i, 'key_value'], variable_name=df_output_variable.loc[i, 'variable_name'], frequency=df_output_variable.loc[i, 'frequency'], name=df_output_variable.loc[i, 'output_name'], func=output_func))
-                else:
-                    objs_variables.append(VariableReader(key_value=df_output_variable.loc[i, 'key_value'], variable_name=df_output_variable.loc[i, 'variable_name'], frequency=df_output_variable.loc[i, 'frequency'], name=df_output_variable.loc[i, 'output_name']))
-        self.sim_outputs = objs_meters + objs_variables + list(readers)
+        models = [self._get_idf_identifier(building, number)
+                  for (number, building) in enumerate(getattr(self, 'buildings', None) or [])]
+        (from_tables, repeated, of_some_idfs) = ([], [], [])
+        for (table, reader_class, output, key) in ((df_output_meter, MeterReader, 'key_name', None),
+                                                   (df_output_variable, VariableReader, 'variable_name', 'key_value')):
+            if table is None:
+                continue
+            # A copy, so that the table of the caller is never changed, with an index of its own: that of two tables put
+            # together can have repeated labels, and the rows are read by them.
+            table = table.reset_index(drop=True)
+            table['frequency'] = pd.Series([_frequency_of_eso(frequency, name) for (frequency, name)
+                                            in zip(table['frequency'], table[output])], index=table.index, dtype=object)
+            table['output_name'] = _names_of_readers(table, output, key)
+            for rows in _rows_of_each_reader(table, output, key):
+                row = table.loc[rows[0]]
+                arguments = {field: row[field] for field in (output, key) if field is not None}
+                func = _resolve_output_func(row.get('func'))
+                if func is not None:
+                    arguments['func'] = func
+                reader = reader_class(frequency=row['frequency'], name=row['output_name'], **arguments)
+                from_tables.append(reader)
+                if len(rows) > 1:
+                    repeated.append(f'{reader.name}')
+                idfs = _idfs_of_rows(table.loc[rows], models)
+                if idfs is not None:
+                    # Those that do not have it give NaN (_reader_for_idf)
+                    reader._accim_idfs = idfs
+                    of_some_idfs.append(f'{reader.name} ({_first_ones(idfs, 3)})')
+        self.sim_outputs = _readers_of_eso([*from_tables, *readers])
+        if repeated:
+            print(f'[set_output_readers] The outputs with several rows in the tables, such as one for each IDF, are '
+                  f'read once and have one column in the results: {_first_ones(repeated)}. Since accim 1.2.0 there are '
+                  f"no columns with the same values and a number in the name, such as '{repeated[0]}_1'.")
+        if of_some_idfs:
+            print(f'[set_output_readers] The tables only have rows of some of the IDFs for '
+                  f'{_first_ones(of_some_idfs)}. If the model of another IDF does not have the output, its simulations '
+                  f'give an empty value (NaN), or fail if it is an objective of an optimisation.')
 
     def set_outputs_for_simulation(self, df_output_variable: pd.DataFrame=None, df_output_meter: pd.DataFrame=None):
         """Deprecated alias. Use set_output_readers instead.

@@ -14,6 +14,7 @@ tests/parametric_and_optimisation/test_reduce_runtime_messages.py.
   of warning and returning an empty list, as with source='idd' and as its docstring says.
 """
 import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -161,6 +162,80 @@ def test_reduce_runtime_rejects_values_out_of_range(arguments, message):
     # The values are checked before the model is changed
     with pytest.raises(ValueError, match=message):
         reduce_runtime(SimpleNamespace(), **arguments)
+
+
+def _with_run_period(**years):
+    run_period = SimpleNamespace(Begin_Month=1, Begin_Day_of_Month=1, End_Month=12, End_Day_of_Month=31, **years)
+    return run_period, SimpleNamespace(idfobjects={
+        'Building': [SimpleNamespace(Solar_Distribution='FullExterior')], 'Runperiod': [run_period],
+        'ShadowCalculation': [], 'Timestep': [SimpleNamespace(Number_of_Timesteps_per_Hour=6)]})
+
+
+def _dates(begin, end):
+    return dict(zip(('runperiod_begin_month', 'runperiod_begin_day_of_month', 'runperiod_end_month',
+                     'runperiod_end_day_of_month'), (*begin, *end)))
+
+
+@pytest.mark.parametrize('years, begin, end, expected', [
+    # Across the end of the year: EnergyPlus stops with the same year in both ("start Julian date... is after the end")
+    ((2002, 2002), (12, 30), (1, 2), (2002, 2003)),
+    # Within a year: in the model of a period of July to June, or of several years, it simulated the years between them
+    ((2002, 2003), (1, 1), (1, 7), (2002, 2002)),
+    ((2002, 2004), (1, 1), (12, 31), (2002, 2002)),
+    ((2002.0, 2002.0), (6, 1), (6, 1), (2002.0, 2002.0)),
+    # EnergyPlus chooses those that the model has not
+    (('', ''), (12, 30), (1, 2), ('', '')),
+    ((2002, ''), (12, 30), (1, 2), (2002, '')),
+    # EnergyPlus stops with the End Year alone ("end year cannot be specified if the start year is not")
+    (('', 2002), (12, 30), (1, 2), ('', '')),
+    ((2003, 2003), (12, 30), (2, 29), (2003, 2004)),
+])
+def test_reduce_runtime_gives_the_run_period_its_end_year(years, begin, end, expected, capsys):
+    run_period, idf = _with_run_period(Begin_Year=years[0], End_Year=years[1])
+    reduce_runtime(idf, **_dates(begin, end))
+    assert (run_period.Begin_Year, run_period.End_Year) == expected
+    assert (run_period.Begin_Month, run_period.Begin_Day_of_Month) == begin
+    assert (run_period.End_Month, run_period.End_Day_of_Month) == end
+    assert ('End Year of the run period was previously set to' in capsys.readouterr().out) == (years != expected)
+
+
+@pytest.mark.parametrize('year, begin, end, message', [
+    (2002, (2, 30), (3, 1), r'cannot begin on 30/2 \(day/month\): there is no such day'),
+    ('', (6, 1), (6, 31), r'cannot end on 31/6 \(day/month\): there is no such day'),
+    (2002, (13, 1), (1, 1), r'cannot begin on 1/13'),
+    # EnergyPlus goes on until the next leap year, 759 days with 2002 and 1,124 without years
+    (2002, (2, 1), (2, 29), r'cannot end on 29/2 .* has the Begin Year 2002\.'),
+    ('', (2, 1), (2, 29), r'cannot end on 29/2 .* has no Begin Year\.'),
+])
+def test_reduce_runtime_rejects_the_days_that_do_not_exist(year, begin, end, message):
+    run_period, idf = _with_run_period(Begin_Year=year, End_Year=year)
+    before = dict(vars(run_period))
+    with pytest.raises(ValueError, match=message):
+        reduce_runtime(idf, **_dates(begin, end))
+    # Before the model is changed
+    assert vars(run_period) == before and idf.idfobjects['Building'][0].Solar_Distribution == 'FullExterior'
+
+
+def test_reduce_runtime_takes_29_february_with_a_leap_year():
+    for year in (2004, ''):                                          # (without years, EnergyPlus takes a leap year)
+        run_period, idf = _with_run_period(Begin_Year=year, End_Year=year)
+        reduce_runtime(idf, **_dates((2, 29), (3, 1)))
+        assert (run_period.Begin_Year, run_period.End_Year) == (year, year)
+
+
+@needs_energyplus_25_1
+def test_energyplus_simulates_the_days_across_the_end_of_the_year(building, tmp_path):
+    reduce_runtime(building, timesteps=2, **_dates((12, 30), (1, 2)))
+    run_period = building.idfobjects['RunPeriod'][0]
+    assert (run_period.Begin_Year, run_period.End_Year) == (2002, 2003)
+    building.idfobjects['SimulationControl'][0].Run_Simulation_for_Sizing_Periods = 'No'
+    building.saveas(str(tmp_path / 'in.idf'))
+    subprocess.run([str(IDD_25_1.parent / 'energyplus.exe'), '-w', str(REPO / 'Seville_Present.epw'), '-d',
+                    str(tmp_path), str(tmp_path / 'in.idf')], cwd=str(tmp_path), check=True,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    environments = [line.split(',') for line in (tmp_path / 'eplusout.eio').read_text(encoding='latin-1').splitlines()
+                    if line.startswith('Environment,') and 'WeatherFileRunPeriod' in line]
+    assert [(e[3], e[4], e[6]) for e in environments] == [('12/30/2002', '01/02/2003', '4')]
 
 
 @pytest.mark.parametrize('timesteps', [0, 7, 61])

@@ -61,6 +61,7 @@ __all__ = [
     'vst_lines_of_earlier_versions',
     'with_automatic_opening',
     'without_hours_without_cooling',
+    'without_the_last_timestep',
 ]
 
 _COMFORT_STANDARD = re.compile(r'\(?\s*ComfStand\s*==\s*(\d+)\s*\)?', re.IGNORECASE)
@@ -205,7 +206,7 @@ def chain_comfort_standards(lines: Iterable[str]) -> Optional[Set[int]]:
 #: Comfort (neutral) temperature of each comfort standard. That of IND IMAC R 7DRM (9) is a line of the arithmetic mean
 #: of the daily means of the 7 previous days, which the EMS code of the outdoor metric calculates (Tout_metric,
 #: :data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`), and that of IND IMAC R 30DRM (10), of the running mean of 30
-#: days of EnergyPlus (PMOT): models A and B of Rawal et al. (2022), Building and Environment 219, 109187. Until accim
+#: days of EnergyPlus (PMOT): models A and B of Rawal et al. (2022), Building and Environment 219, 109187. Before accim
 #: 1.2.0, 9 read PMOT and the setpoints of 10 read RMOT (the decisions of 2026-11-12, ``notes/decisions.md``). Those of
 #: JPN Rijal (3), AUS Williamson and DeDear (13 and 14), BRA Rupp NV and AC (15 and 16) and CHL Perez-Fargallo (21) read
 #: PMOT too until 2026-12-29: 3 reads RMOT, the exponential running mean with α = 0.8 of its paper, and the others the
@@ -320,7 +321,7 @@ def _count_hours_body(metric: str) -> str:
 #: counters is the length of the timestep and the others are 0. The operative temperature is compared with the
 #: setpoints without tolerance of the timestep (RunACCIS_<zone> runs it after SetASTnoTol). The running mean compared
 #: with the applicability limits is RMOT for INT EN16798 (1) and PMOT for the others (also for IND IMAC R 30DRM, 10,
-#: which read RMOT until accim 1.2.0), but for the comfort standards with their own branch, whose running mean is
+#: which read RMOT before accim 1.2.0), but for the comfort standards with their own branch, whose running mean is
 #: another one (:data:`BUILT_IN_BRANCHES` and :data:`REGISTERED_BRANCHES`, :func:`count_hours_lines`).
 COUNT_HOURS = _join('if ComfStand == 1', _count_hours_body('RMOT'), 'else', _count_hours_body('PMOT'), 'endif')
 
@@ -718,7 +719,9 @@ set ZoneAirVolume_{zone} = ZAV_{zone}
 #: 15 h, 22.5 °C with ESP CTE (the middle of its 20 and 25 °C) and, since accim 1.2.0 (the decision of 2026-12-29), with
 #: the comfort mode 1 of INT EN16798 and INT ASHRAE55 out of their limits, whose setpoints are 20 and 50 °C in those
 #: hours (no cooling): the middle of these two kept the windows closed up to 35 °C. With the ventilation controls 1 and
-#: 3, the heating setpoint.
+#: 3, the heating setpoint. Every branch has a line for every hour: the zones share the variable VST, so the one that a
+#: timestep leaves without a value takes that of the zone before it (CurrentTime is the end of the timestep, 24 in the
+#: last one of the day).
 SET_VST = _lines("""
 set MinOutTemp = roundedAHST - MinOToffset
 if (VentCtrl == 0) || (VentCtrl==2)
@@ -729,7 +732,7 @@ elseif (CurrentTime < 15)
 set VST = 22.5+VSToffset
 elseif (CurrentTime < 23)
 set VST = (roundedACST+roundedAHST)/2+VSToffset
-elseif (CurrentTime < 24)
+else
 set VST = (roundedACST+roundedAHST)/2+VSToffset
 endif
 elseif ComfMod < 1
@@ -768,13 +771,26 @@ endif
 #: The condition of SetVST of the hours without cooling of the comfort mode 1 of INT EN16798 and INT ASHRAE55, whose
 #: ventilation setpoint is that of ESP CTE in them (since 2026-12-29)
 VST_WITHOUT_COOLING = 'elseif (ComfMod == 1) && (CurrentTime >= 7) && (CurrentTime < 15)'
+#: The condition of the last branch of the hours of ESP CTE in SetVST until 2026-12-31, ``else`` since then: with it,
+#: the last timestep of the day, whose CurrentTime is 24, had no ventilation setpoint, and the zone took that of the
+#: zone before it
+VST_LAST_HOUR_OF_EARLIER_VERSIONS = 'elseif (CurrentTime < 24)'
+
+
+def without_the_last_timestep(lines: Iterable[str]) -> List[str]:
+    """Some lines of SetVST as they were until 2026-12-31: without a branch of ESP CTE for the last timestep of the day
+    (:data:`VST_LAST_HOUR_OF_EARLIER_VERSIONS`)."""
+    lines = list(lines)
+    evening = lines.index('elseif (CurrentTime < 23)')
+    lines[lines.index('else', evening)] = VST_LAST_HOUR_OF_EARLIER_VERSIONS
+    return lines
 
 
 def without_hours_without_cooling(lines: Iterable[str]) -> List[str]:
-    """Some lines of SetVST as they were until 2026-12-29: without the hours of the comfort mode 1 of INT EN16798 and
-    INT ASHRAE55 (:data:`VST_WITHOUT_COOLING`), and hence INT ASHRAE55 in the branch of those that compare PMOT with
-    their limits."""
-    lines = list(lines)
+    """Some lines of SetVST as they were until 2026-12-29: those of until 2026-12-31 (:func:`without_the_last_timestep`)
+    without the hours of the comfort mode 1 of INT EN16798 and INT ASHRAE55 (:data:`VST_WITHOUT_COOLING`), and hence INT
+    ASHRAE55 in the branch of those that compare PMOT with their limits."""
+    lines = without_the_last_timestep(lines)
     ashrae = lines.index('elseif ComfStand == 2')
     del lines[ashrae:lines.index('elseif ComfStand == 4 || ComfStand == 5 || ComfStand == 6')]
     hours = lines.index(VST_WITHOUT_COOLING)
@@ -1280,13 +1296,14 @@ def set_vst_lines(outdoor_metric: bool = False, comfort_standards: Optional[Iter
 def vst_lines_of_earlier_versions(outdoor_metric: bool = False,
                                   comfort_standards: Optional[Iterable[int]] = None) -> List[List[str]]:
     """SetVST as earlier versions of accim write it: that of accim 1.0 and 1.1 (:data:`SET_VST_OF_EARLIER_VERSIONS`),
-    and that of the development of 1.2.0 until 2026-12-29, with the branches of some comfort standards defined by their
-    data. With ``outdoor_metric``, they have the branch of the custom model with its outdoor metric (accim 1.0 and 1.1
-    do not have those metrics: it is what a model of theirs gets with one)."""
+    and those of the development of 1.2.0 until 2026-12-29 and until 2026-12-31, with the branches of some comfort
+    standards defined by their data. With ``outdoor_metric``, they have the branch of the custom model with its outdoor
+    metric (accim 1.0 and 1.1 do not have those metrics: it is what a model of theirs gets with one)."""
     released = SET_VST_OF_EARLIER_VERSIONS
     if outdoor_metric:
         released = _set_vst_outdoor_metric(released)
-    return [list(released), without_hours_without_cooling(set_vst_lines(outdoor_metric, comfort_standards))]
+    lines = set_vst_lines(outdoor_metric, comfort_standards)
+    return [list(released), without_hours_without_cooling(lines), without_the_last_timestep(lines)]
 
 
 def registered_standards_in(lines: Iterable[str]) -> Set[int]:

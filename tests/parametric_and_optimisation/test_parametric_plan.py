@@ -60,14 +60,11 @@ def _fake_worker(idf_path, epw, epwname, idf_basename, out_dir, problem_names_in
 class _InlineExecutor:
     """Runs each task when it is submitted, in this process."""
 
-    def __init__(self, max_workers=None):
+    def __init__(self, max_workers=None, **options):
         self.max_workers = max_workers
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc_info):
-        return False
+    def shutdown(self, wait=True, cancel_futures=False):
+        pass
 
     def submit(self, fn, *args, **kwargs):
         future = concurrent.futures.Future()
@@ -87,11 +84,7 @@ def fake_run(monkeypatch):
 def parallel_finishing_in_reverse(monkeypatch):
     # Parallel simulations finish in any order: here, the last submitted finishes first.
     monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', _InlineExecutor)
-    monkeypatch.setattr(
-        concurrent.futures,
-        'as_completed',
-        lambda futures, *args, **kwargs: list(reversed(list(futures))),
-    )
+    monkeypatch.setattr(main_module, 'as_completed', lambda futures: list(reversed(list(futures))))
 
 
 # ----------------------------------------------------------------------------- idf column
@@ -196,34 +189,20 @@ def test_results_of_several_epws_follow_the_tasks_of_each_epw(fake_run, parallel
 
 # ----------------------------------------------------------------------------- custom-model baseline
 
-CUSTAST_SETTERS = [
-    'modify_ComfStand', 'modify_ComfMod', 'modify_CAT',
-    'modify_CustAST_m', 'modify_CustAST_n',
-    'modify_CustAST_ASToffset', 'modify_CustAST_ASTaul', 'modify_CustAST_ASTall',
-    'modify_CustAST_ACSToffset', 'modify_CustAST_AHSToffset',
-    'modify_CustAST_ACSTaul', 'modify_CustAST_AHSTaul',
-    'modify_CustAST_ACSTall', 'modify_CustAST_AHSTall',
-]
-
-
-def test_custom_model_baseline_is_written_in_every_building(monkeypatch):
-    calls = []
-
-    def _recorder(setter_name):
-        return lambda building, value: calls.append((building.idfname, setter_name, value))
-
-    for setter_name in CUSTAST_SETTERS:
-        monkeypatch.setattr(main_module.bf_accim, setter_name, _recorder(setter_name))
-    # These models have no EMS programs: they do not have the custom model before the study
-    monkeypatch.setattr(main_module.bf_accim, 'has_custom_model', lambda building: False)
-    monkeypatch.setattr(
-        main_module.bf_accim,
-        'get_custom_model_arguments',
-        lambda building: {k: 0 for k in ['custom_slope', 'custom_intercept', 'custom_cooling_offset',
-                                         'custom_heating_offset', 'custom_cooling_upper_limit',
-                                         'custom_heating_upper_limit', 'custom_cooling_lower_limit',
-                                         'custom_heating_lower_limit']},
-    )
+def test_custom_model_baseline_is_written_in_every_building(monkeypatch, capsys):
+    # These models have no EMS programs. A zone of the first one has the custom model before the study
+    own = {'office_a.idf': {'Zone2'}, 'office_b.idf': set()}
+    given = {name: {'Zone1': {}, 'Zone2': {}} for name in own}
+    coefficients = list(main_module._CUSTOM_MODEL_DEFAULTS)
+    for name, function in {
+        'custom_model_zones': lambda building: own[building.idfname],
+        'give_custom_model': lambda building, own_zones: given[building.idfname].update(kept=own_zones),
+        'custom_model_arguments_not_set': lambda building: {
+            zone: [] if zone in own[building.idfname] else coefficients for zone in ('Zone1', 'Zone2')},
+        'set_custom_model_arguments': lambda building, arguments: [
+            given[building.idfname][zone].update(values) for zone, values in arguments.items()],
+    }.items():
+        monkeypatch.setattr(main_module.bf_accim, name, function)
 
     sim = _make_lightweight_parametric()
     sim.parameters_type = 'accim custom model'
@@ -239,14 +218,10 @@ def test_custom_model_baseline_is_written_in_every_building(monkeypatch):
         'custom_offset': (1.0, 4.0),
     })
 
-    for idfname in ['office_a.idf', 'office_b.idf']:
-        written = {(setter, value) for (name, setter, value) in calls if name == idfname}
-        assert ('modify_ComfStand', 99) in written
-        assert ('modify_ComfMod', 3) in written
-        assert ('modify_CAT', 80) in written
-        # Limits not among the parameters get the default values in both buildings.
-        assert ('modify_CustAST_ACSTaul', 33.5) in written
-        assert ('modify_CustAST_AHSTaul', 33.5) in written
-        assert ('modify_CustAST_ACSTall', 10) in written
-        assert ('modify_CustAST_AHSTall', 10) in written
-        assert not any(setter == 'modify_CustAST_ACSToffset' for (setter, _) in written)
+    # Limits not among the parameters get the default values in both buildings.
+    limits = {'custom_cooling_upper_limit': 33.5, 'custom_heating_upper_limit': 33.5,
+              'custom_cooling_lower_limit': 10, 'custom_heating_lower_limit': 10}
+    assert given == {'office_a.idf': {'Zone1': limits, 'Zone2': {}, 'kept': {'Zone2'}},
+                     'office_b.idf': {'Zone1': limits, 'Zone2': limits, 'kept': set()}}
+    said = capsys.readouterr().out
+    assert "Only in the zones ['Zone1'] of office_a; the zones ['Zone1', 'Zone2'] of office_b" in said

@@ -612,7 +612,8 @@ def _plan_one(path: str, given: Mapping[str, Any], places: Optional[_Places]) ->
     country, country_source = found.get('country', ('', ''))
     city, city_source = found.get('city', ('', ''))
     if not f'{country}{city}'.isascii():
-        notes.append('the new name is not ASCII: EnergyPlus writes no CSV file for the simulations with such names')
+        notes.append('the new name is not ASCII: accim.run.run_ep() takes it, but EnergyPlus without accim writes no '
+                     'CSV file for the simulations with such names on Windows')
     return EpwName(path=path, country=country, city=city, scenario=scenario, year=year,
                    country_source=country_source, city_source=city_source, scenario_source=scenario_source,
                    year_source=year_source, address=address, ambiguous=tuple(ambiguous), notes=tuple(notes))
@@ -647,7 +648,8 @@ def plan_epw_names(
     :param locations: The values given for some files, by the name of the file (with or without its extension): a
         dictionary with any of the keys 'country', 'city', 'scenario' and 'year'. The blanks and underscores of the
         countries and cities become hyphens. The letters that are not ASCII are kept, with a note in the plan, since
-        EnergyPlus writes no CSV file for the names that have them; the other sources give ASCII names only.
+        EnergyPlus without accim (:func:`accim.run.run_ep`) writes no CSV file for the names that have them on Windows;
+        the other sources give ASCII names only.
     :param geocode: True to find the places of the coordinates of the files whose country or city is not given. It needs
         an internet connection with the default geocoder. Without a connection, the plan goes on with the other
         sources, and its notes say so.

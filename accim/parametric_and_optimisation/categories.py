@@ -8,6 +8,8 @@ import os
 import warnings
 import pandas as pd
 
+from accim._stack_level import find_stack_level
+
 
 class CategoriesMixin:
     """The category columns of the results (a base of ``SimulationBase``)."""
@@ -175,7 +177,7 @@ class CategoriesMixin:
                 f"(e.g. 'type' -> 'epw_type') to avoid silent data loss. "
                 f"Update your highlight_dict / col / row / hue arguments accordingly.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_stack_level(),
             )
         # Build the effective EPW rules dict with collision-safe names
         safe_epw_rules = {
@@ -202,6 +204,7 @@ class CategoriesMixin:
                         warnings.warn(
                             f"Column '{category}' already exists in {attr} and will be overwritten.",
                             UserWarning,
+                            stacklevel=find_stack_level(),
                         )
                         df[category] = col_values
                     else:
@@ -219,6 +222,7 @@ class CategoriesMixin:
                         warnings.warn(
                             f"Column '{category}' already exists in {attr} and will be overwritten.",
                             UserWarning,
+                            stacklevel=find_stack_level(),
                         )
                         df[category] = col_values
                     else:

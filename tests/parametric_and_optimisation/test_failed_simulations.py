@@ -112,7 +112,7 @@ def test_stop_at_first_failure_raises_the_error_of_the_simulation(tmp_path, monk
 class _PoolWithoutProcesses:
     """The part of ProcessPoolExecutor that run_parametric_simulation uses, in this process."""
 
-    def __init__(self, max_workers=None):
+    def __init__(self, max_workers=None, **options):
         pass
 
     def __enter__(self):
@@ -164,7 +164,7 @@ def test_a_process_that_always_dies_loses_only_its_simulation(tmp_path, monkeypa
         return _fake_worker(*args, **kwargs)
 
     monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', _PoolWithoutProcesses)
-    monkeypatch.setattr(concurrent.futures, 'as_completed', _the_dead_ones_first)
+    monkeypatch.setattr(main_module, 'as_completed', _the_dead_ones_first)
     monkeypatch.setattr('time.sleep', lambda seconds: None)
     monkeypatch.setattr(main_module, '_run_single_evaluation_worker', worker)
 
@@ -194,7 +194,7 @@ def test_a_simulation_that_fails_beside_a_process_that_dies_keeps_its_own_error(
         return _worker_that_fails({3})(*args, **kwargs)
 
     monkeypatch.setattr(concurrent.futures, 'ProcessPoolExecutor', _PoolWithoutProcesses)
-    monkeypatch.setattr(concurrent.futures, 'as_completed', _the_dead_ones_first)
+    monkeypatch.setattr(main_module, 'as_completed', _the_dead_ones_first)
     monkeypatch.setattr('time.sleep', lambda seconds: None)
     monkeypatch.setattr(main_module, '_run_single_evaluation_worker', worker)
 
@@ -264,7 +264,7 @@ def test_the_sensitivity_analysis_refuses_results_with_failed_simulations(monkey
     monkeypatch.setattr(sim, '_get_salib_problem',
                         lambda: {'num_vars': 1, 'names': ['x'], 'bounds': [[0, 1]]}, raising=False)
 
-    with pytest.raises(ValueError, match='1 of the 2 simulations failed'):
+    with pytest.raises(ValueError, match='1 of the 2 simulations failed.*first one: ValueError: stopped.*fail again'):
         sim.run_sensitivity_analysis(method='morris')
 
 

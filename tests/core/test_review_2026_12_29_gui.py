@@ -215,12 +215,23 @@ def test_the_window_says_what_the_ventilation_controls_do_with_natural_ventilati
     mode_1 = lines.index('elseif HVACmode == 1')
     assert lines[mode_1 + 2] == 'set {window}_VentOpenFact = {window}_MyVOF'
 
-    def texts(widget):
-        return ([str(widget.cget('text'))] if 'text' in widget.keys() else []) + sum(
-            (texts(child) for child in widget.winfo_children()), [])
-
-    note = [text for text in texts(app.add_accis.body) if 'HVAC mode 1' in text]
+    note = [text for text in _texts(app.add_accis.body) if 'HVAC mode 1' in text]
     assert note == [forms.VENTILATION_NOTE] and '1, above the upper comfort limit, both with the opening' in note[0]
+
+
+def _texts(widget):
+    """The texts of a widget and of those that it has."""
+    return ([str(widget.cget('text'))] if 'text' in widget.keys() else []) + sum(
+        (_texts(child) for child in widget.winfo_children()), [])
+
+
+def test_the_window_says_what_the_thermostats_get_on_the_minimum_and_the_maximum(app):
+    from accim.sim.ems.setpoint_limits import thermostat_limits
+
+    # Until 2027-01-01 it said that they get the minimum and the maximum themselves, as until 2026-11-12
+    assert thermostat_limits(20, 26, 0.1, -0.1) == (20.1, 25.9)
+    [note] = [text for text in _texts(app.add_accis.body) if text.startswith('The heating setpoint is not lower')]
+    assert 'the thermostats get the minimum plus the tolerance and the maximum minus it' in note
 
 
 def test_a_task_that_cannot_start_does_not_leave_the_window_busy(app, tmp_path, monkeypatch):

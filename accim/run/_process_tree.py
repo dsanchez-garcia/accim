@@ -70,6 +70,11 @@ class ProcessTrees:
                 raise error
             self._job = job
 
+    @property
+    def ended(self) -> bool:
+        """Whether :meth:`end` has been called: a program that ends then with an error may not have ended by itself."""
+        return self._ended
+
     def run(self, command: Sequence[str], folder: str, output) -> int:
         """Run a program, wait for it and return its exit code.
 

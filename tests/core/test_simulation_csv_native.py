@@ -523,14 +523,17 @@ def test_the_means_of_rows_of_the_same_length_are_the_plain_ones(tmp_path):
 
 # The dates and the eio file ----------------------------------------------------------------------------------------
 
-def test_dates_that_are_not_read_are_an_error(tmp_path):
+@pytest.mark.parametrize('frequency, dates', [
+    ('hourly', ['1 January 01:00', '1 January 02:00']),
+    # The last days of two months, without the eio file: they do not say in which day each one begins
+    ('monthly', [' 2017-01-31T24:00:00', ' 2017-02-28T24:00:00'])])
+def test_dates_that_are_not_read_are_an_error(tmp_path, frequency, dates):
     path = tmp_path / 'Model[Seville.csv'
-    pd.DataFrame({'Date/Time': ['2017-01-01T01:00:00', '2017-01-01T02:00:00'],
-                  f'{RATE}(Hourly)': [1.0, 2.0]}).to_csv(path, index=False)
+    pd.DataFrame({'Date/Time': dates, f'{RATE}({TOKENS[frequency]})': [1.0, 2.0]}).to_csv(path, index=False)
 
-    with pytest.raises(ValueError, match="2 rows with values whose dates are not\\s+read, such as "
-                                         "'2017-01-01T01:00:00'.*ISO 8601"):
-        read_simulation_csv(path, 'hourly')
+    with pytest.raises(ValueError, match=f"2 rows with values whose dates are not\\s+read, such as '{dates[0]}'.*"
+                                         "ISO 8601"):
+        read_simulation_csv(path, frequency)
 
 
 def test_a_date_that_does_not_exist_is_not_read(tmp_path):
@@ -599,7 +602,8 @@ SPECIAL_DAYS = ''.join(f'Environment:Special Days,{name},Holiday,InputFile,{day}
     ([HEATING, COOLING, YEAR, PASSES[0], *WARM_UP, PASSES[1], *WARM_UP, HEATING, COOLING, YEAR, *PASSES,
       HEATING, *WARM_UP, COOLING, *WARM_UP, YEAR, *WARM_UP, *PASSES],
      ['HEATING HVAC Sizing Pass 1', 'COOLING HVAC Sizing Pass 1', 'HEATING', 'COOLING', 'THE YEAR']),
-    ([YEAR, *WARM_UP, *WARM_UP, YEAR, YEAR, *WARM_UP], ['THE YEAR']),
+    # The passes with days of the weather file have no line, nor any data: only their warm-up days
+    ([YEAR, *WARM_UP, *WARM_UP, YEAR, YEAR, *WARM_UP], ['HVAC Sizing 0', 'HVAC Sizing 1', 'THE YEAR']),
     ([HEATING, YEAR, HEATING, YEAR], ['HEATING', 'THE YEAR']),
     # EnergyPlus 9.4 and 9.6 do not end the lines of the special days: the first pass is in that of the run period
     ([HEATING, COOLING, YEAR, WARM_UP[0], SPECIAL_DAYS + PASSES[0], *WARM_UP, PASSES[1], *WARM_UP, HEATING, COOLING,
@@ -809,7 +813,7 @@ def test_the_outputs_with_a_schedule_of_their_own_give_a_warning(tmp_path, token
         pd.testing.assert_frame_equal(read, pd.read_csv(path))
     else:
         pd.testing.assert_frame_equal(read, table)
-    assert len(caught) == 1 and 'Read the ESO file' in caught[0]
+    assert len(caught) == 1 and 'The ESO file of the simulation has their dates' in caught[0]
     assert f"({', '.join(repr(names[place]) for place in fewer)})" in caught[0]
     # Those of the other columns do not
     others = ['Date/Time', *(name for place, name in enumerate(names) if place not in fewer)]

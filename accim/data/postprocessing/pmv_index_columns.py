@@ -36,6 +36,8 @@ block and building values (:func:`zone_columns`).
 from functools import lru_cache
 from typing import Callable, Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
+from accim.data.postprocessing import simulation_csv
+
 __all__ = ['MEAN_AIR_TEMPERATURE', 'MIXED_MODE_OPENING_FACTOR', 'averaged_outputs', 'comfort_hours',
            'metabolic_correction_columns', 'metabolic_correction_suffixes', 'power_outputs', 'standard_outputs',
            'zone_columns']
@@ -188,7 +190,7 @@ def zone_columns(columns: Iterable[str], zone_of: Callable[[str], Optional[str]]
         zone = zone_of(column)
         if zone is None or zone not in zones:
             continue
-        head = column.split(' [')[0].upper()
+        head = simulation_csv.split_units(column)[0].upper()
         for output, name, levels in outputs:
             prefix = f'EMS:{output}_'
             if head.startswith(prefix) and head[len(prefix):].startswith(zone.upper()):

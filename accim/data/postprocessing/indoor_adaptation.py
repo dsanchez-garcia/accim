@@ -60,6 +60,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Unio
 import numpy as np
 import pandas as pd
 
+from accim._stack_level import find_stack_level
 from accim.data.postprocessing import simulation_csv
 from accim.data.postprocessing.long_term_discomfort import _DESCRIPTIVE_COLUMNS, _frame, _zone_column
 
@@ -145,8 +146,9 @@ PEOPLE_INPUTS = 'people'
 _MODEL_KEY = 'idf'
 #: The beginning of the keys of the results of the indicators of the SET of pythermalcomfort
 _PYTHERMALCOMFORT = 'pythermalcomfort_'
-#: The month, day, hour and minute of the dates of the CSV files of EnergyPlus (' 07/15  10:20:00')
-_DATE_TIME = re.compile(r'\s*(\d+)/(\d+)\s+(\d+):(\d+)')
+#: The month, day, hour and minute of the dates of the CSV files of EnergyPlus (' 07/15  10:20:00' and, with the ISO
+#: 8601 format of OutputControl:Timestamp, ' 2022-07-15T10:20:00')
+_DATE_TIME = re.compile(r'\s*(?:\d+-)?(\d+)[/-](\d+)(?:\s+|T)(\d+):(\d+)')
 _BUILDING_TYPES = tuple(EXPOSURE_NEUTRAL_TEMPERATURE)
 _SET_OUTPUT = 'Zone Thermal Comfort Pierce Model Standard Effective Temperature'
 _COOLING_EFFECT_OUTPUT = 'Zone Thermal Comfort ASHRAE 55 Elevated Air Speed Cooling Effect'
@@ -372,7 +374,7 @@ def _people_columns(columns: Sequence[str], zone: str, output: str, zone_of: Cal
     if renamed:
         return renamed
     return [column for column in columns
-            if str(column).upper().split(' [')[0].endswith(f':{output.upper()}')
+            if simulation_csv.split_units(column)[0].upper().endswith(f':{output.upper()}')
             and (zone_of(column) or '').upper() == zone.upper()]
 
 
@@ -440,13 +442,21 @@ def _pythermalcomfort_hook(pythermalcomfort_set: Any, zones: Sequence[str], tsv_
 
 
 def _date_parts(values: Iterable[Any]) -> np.ndarray:
-    """The month, day, hour and minute of the dates of the rows of a CSV file of EnergyPlus (4 columns; NaN in the rows
-    without a date)."""
+    """The month, day, hour and minute in which each row of a CSV file of EnergyPlus ends (4 columns; NaN in the rows
+    without a date), also if the dates of the file are the beginnings (``OutputControl:Timestamp``)."""
+    values = list(values)
     parts = []
     for value in values:
         match = _DATE_TIME.match(str(value))
         parts.append([float(part) for part in match.groups()] if match else [np.nan] * 4)
-    return np.array(parts, dtype=float).reshape(-1, 4)
+    parts = np.array(parts, dtype=float).reshape(-1, 4)
+    if simulation_csv.are_beginnings(values):
+        # (the minutes between the rows: those of a timestep or of an hour)
+        parts[:, 3] += np.gcd.reduce(np.r_[60, parts[~np.isnan(parts[:, 3]), 3].astype(int)])
+        ends_an_hour = parts[:, 3] == 60
+        parts[ends_an_hour, 2] += 1
+        parts[ends_an_hour, 3] = 0
+    return parts
 
 
 def _output_key(zone: Any, keys: Iterable[str]) -> Optional[str]:
@@ -539,6 +549,8 @@ def _pythermalcomfort_set_of_rows(group: pd.DataFrame, source: Any, hook, zones:
     results.columns = [str(column).strip() for column in results.columns]
     if 'Date/Time' not in results.columns:
         raise ValueError(f'The CSV file {path!r} has not the column Date/Time.')
+    # Without the rows of the other outputs, such as those of each step of the systems, whose minutes are others
+    results = results.dropna(how='all', subset=[name for name in results.columns if name != 'Date/Time'])
     parts = _date_parts(results['Date/Time'])
     month, day, hour, minute = (pd.to_numeric(group[name], errors='coerce').to_numpy(dtype=float)
                                 if name in group.columns else np.zeros(len(group))
@@ -737,7 +749,7 @@ def table_indicators(df: pd.DataFrame, zones: Sequence[str], tsv_limit: Optional
     if without_set:
         warnings.warn(f'The zones {without_set} have no SET of the Pierce model of EnergyPlus (request it with '
                       f'accim.sim.people.add_thermal_comfort_outputs): their indicators of the causal band are NaN.',
-                      UserWarning, stacklevel=2)
+                      UserWarning, stacklevel=find_stack_level())
     descriptive = [column for column in _DESCRIPTIVE_COLUMNS if column in df.columns]
     nan = float('nan')
     rows = []
@@ -808,7 +820,7 @@ def table_indicators(df: pd.DataFrame, zones: Sequence[str], tsv_limit: Optional
         warnings.warn(f'The zones {without_inputs} have not the outputs Zone Mean Air Temperature, Zone Mean Radiant '
                       f'Temperature and Zone Air Relative Humidity, keyed by their names, in the CSV files of some '
                       f'simulations: their indicators of the SET of pythermalcomfort are NaN.', UserWarning,
-                      stacklevel=2)
+                      stacklevel=find_stack_level())
     return pd.DataFrame(rows)
 
 

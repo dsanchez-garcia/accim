@@ -323,7 +323,7 @@ def _limit_program(arguments: dict) -> List[str]:
     sl.check_setpoint_limits(minimum, maximum, setpoint_tolerance=arguments.get('setpoint_tolerance'))
     if minimum is None and maximum is None:
         return []
-    return sl.limit_program_lines(minimum is not None, maximum is not None)
+    return sl.limit_program_lines(minimum is not None, maximum is not None, arguments.get('drift_mode') is not None)
 
 
 def _drift_programs(arguments: dict) -> Dict[str, List[str]]:
@@ -337,11 +337,13 @@ def _drift_programs(arguments: dict) -> Dict[str, List[str]]:
             f'{dl.PROGRAM_PREFIX}{_ZONE}': dl.program_lines(_ZONE, initial=given['initial_T_rm_in'] is not None)}
 
 
-def _check_static_setpoints(comfort_standard: int, arguments: dict) -> None:
+def _check_static_setpoints(comfort_standard: int, comfort_mode: Optional[Number], arguments: dict) -> None:
     """Check the static setpoints of JPN Aqilah 2025 and of INT Sun2026 SET (:mod:`accim.sim.ems.static_setpoints`),
-    which the other comfort standards ignore."""
+    which the other comfort standards ignore, also with the tolerance of the setpoints."""
     if ss.has_static_setpoints(comfort_standard):
         ss.check_static_setpoints(*(arguments.get(name, default) for name, default in zip(ss.ARGUMENTS, ss.DEFAULTS)))
+        ss.check_thermostat_setpoints(input_values(dict(arguments, comfort_standard=comfort_standard,
+                                                        comfort_mode=comfort_mode)))
 
 
 def _regimes(comfort_standard: int, arguments: dict) -> tuple:
@@ -605,7 +607,7 @@ def get_setpoint_ems_code(
     weather_file = outdoor_metric and comfort_standard in WEATHER_FILE_METRICS
     limit_lines = _limit_program(arguments)
     drift_programs = _drift_programs(arguments)
-    _check_static_setpoints(comfort_standard, arguments)
+    _check_static_setpoints(comfort_standard, comfort_mode, arguments)
     regime_lines = _regime_program(comfort_standard, arguments, outdoor_metric)
 
     def branches(lines, name=''):
@@ -774,7 +776,7 @@ def get_setpoint_ems_programs(
     # JPN Rijal and JPN Aqilah 2025 with the weather file read their outdoor metric, Tout_metric (finding B4-1 of
     # accim 1.2.0)
     weather_file = outdoor_metric and comfort_standard in WEATHER_FILE_METRICS
-    _check_static_setpoints(comfort_standard, arguments)
+    _check_static_setpoints(comfort_standard, comfort_mode, arguments)
 
     def branches(lines, name=''):
         lines = pl.for_comfort_standards(lines, [comfort_standard]) or ['return']

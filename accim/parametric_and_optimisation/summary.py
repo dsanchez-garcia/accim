@@ -10,6 +10,7 @@ import json
 from typing import Optional, Any
 import pandas as pd
 import accim.parametric_and_optimisation.params_dicts as params_dicts
+from accim.parametric_and_optimisation.analysis import _ENERGY_RESOURCES, _meter_resource
 
 
 class SummaryMixin:
@@ -99,7 +100,7 @@ class SummaryMixin:
         ----------
         numeric_columns : Any
             Names of the numeric columns, of which those with a word of energy (heating, electricity, kWh...) are
-            returned.
+            returned. A meter of EnergyPlus is energy if its resource is: 'Diesel:Facility', and not 'Cooling:Water'.
         
         Usage
         -----
@@ -114,7 +115,12 @@ class SummaryMixin:
             r'kwh|mwh|gj|mj|kj|btu|therm|eui|end[_\s-]?use',
             flags=re.IGNORECASE,
         )
-        return [column for column in numeric_columns if energy_pattern.search(str(column))]
+        found = []
+        for column in numeric_columns:
+            resource = _meter_resource(str(column))
+            if resource in _ENERGY_RESOURCES or resource is None and energy_pattern.search(str(column)):
+                found.append(column)
+        return found
 
     def _get_rule_based_category_candidates(self, df_columns: list[str]) -> list[str]:
         """Returns category columns requested by mapping rules and available in the DataFrame.

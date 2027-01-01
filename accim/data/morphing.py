@@ -51,6 +51,7 @@ import zipfile
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
+from accim._stack_level import find_stack_level
 from accim.data.epw_names import _path_key, _without_repetitions
 
 __all__ = ['DEFAULT_GCMS', 'ENGINES', 'ENGINE_INTERPOLATION_METHODS', 'SCENARIOS', 'fwg_jar_info', 'morph_epws']
@@ -327,7 +328,7 @@ def morph_epws(
         warnings.warn('With fwg_options_ensemble=0, the Future Weather Generator writes an EPW for each climate model '
                       'and scenario, which morph_epws renames to the same <EPW>_<scenario>.epw, so only one of them '
                       'is kept for each scenario: use fwg_options_ensemble=1 (the ensemble of the models), or run '
-                      'pyfwg directly to keep the EPW of each model.', stacklevel=2)
+                      'pyfwg directly to keep the EPW of each model.', stacklevel=find_stack_level())
     if fwg_options_gcms is None:
         fwg_options_gcms = ','.join(DEFAULT_GCMS)
     epw_paths = _epw_paths(epw_filepaths)
@@ -396,7 +397,8 @@ def morph_epws(
 
     if without_files:
         warnings.warn(f'FutureWeatherGenerator ended without an error, but it wrote no EPW file of a scenario for '
-                      f'{", ".join(without_files)}: look at what it printed.', UserWarning, stacklevel=2)
+                      f'{", ".join(without_files)}: look at what it printed.', UserWarning,
+                      stacklevel=find_stack_level())
     if failed:
         raise RuntimeError('FutureWeatherGenerator could not morph ' + '; '.join(failed) + advice)
     return written

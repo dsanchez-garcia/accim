@@ -41,6 +41,7 @@ first in ``PYTHONPATH``.
 """
 import argparse
 import json
+import re
 import shutil
 import sys
 import time
@@ -116,6 +117,16 @@ _INPUT_PREFIX = (
 )
 
 
+def _without_prefix_lines(outputs):
+    """Give the lines that the warnings of a cell run with ``_INPUT_PREFIX`` show their numbers in the notebook."""
+    def in_the_notebook(match):
+        return f'{match[1]}{int(match[2]) - _INPUT_PREFIX.count(chr(10))}'
+
+    for output in outputs:
+        if output['output_type'] == 'stream':
+            output['text'] = re.sub(r'(ipykernel_\d+[\\/]+\d+\.py:)(\d+)(?=: )', in_the_notebook, output['text'])
+
+
 def _selected(only=None):
     if not only:
         return NOTEBOOKS
@@ -130,8 +141,8 @@ def _client_class():
         """Runs a notebook answering the questions of ``input()`` with scripted answers.
 
         The cell is run with a few lines before its code that replace ``input()`` with a function
-        that takes the next answer; the notebook keeps the original code. The kernel restores
-        ``input()`` at the end of the cell.
+        that takes the next answer; the notebook keeps the original code, and the warnings of the
+        cell show its lines. The kernel restores ``input()`` at the end of the cell.
         """
 
         def __init__(self, nb, answers, **kwargs):
@@ -151,6 +162,7 @@ def _client_class():
                 cell = await super().async_execute_cell(cell, cell_index, execution_count, store_history)
             finally:
                 cell.source = source
+            _without_prefix_lines(cell.outputs)
             left = await self._answers_left()
             if left:
                 self.problems.append(f'cell {cell_index}: {left} answers were not used')
