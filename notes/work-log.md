@@ -15,6 +15,22 @@ This log is a lightweight, session-scoped complement to the repository's
 existing tracking files — it does not replace them (see
 [[decisions.md#2026-09-13 — `notes/work-log.md` complements, not replaces, existing tracking files|the related decision]]).
 
+## 2027-01-01 — The reviews of the whole package, the small pending tasks, and the checks of the whole (same branch)
+
+- **Objective**: to go on without the author, after the change of the default of the ventilation control: the entries of `TODO.md` that did not need them, and reviews of what nobody had read.
+- **Affected files**: 351: 8 new modules and 54 new files of tests; the guides; the notebooks, with 25 of their pages run again; and 25 of the 41 golden files.
+- **Finding or decision**: [[code-review-2026-12-22.md]], 7.42 to 7.81; [[decisions.md]], the entries of 2026-12-31 and 2027-01-01, provisional. Two errors that accim 1.1.0 has too: the means of the totals of energy of `Table` (half of the real ones), and the models of EnergyPlus 9.1 to 9.3, with which `AddAccis()` stopped. One of EnergyPlus: the weights of the running mean of CEN 15251 in 9.5 and before.
+- **Validation**: [[../DEVLOG.md]], 2027-01-01: all the tests, the notebooks, the documentation and six versions of EnergyPlus.
+- **Next step**: [[../TODO.md]]. The author asked that day for the commits and the push, and to leave the rest as pending tasks: their answer to the 26 decisions, and six changes that are recommended.
+
+## 2026-12-31 — The automatic opening of the windows, by default in mixed mode (same branch)
+
+- **Objective**: the author left to Claude Code whether `ventilation_control=4` becomes the default ("Haz lo que creas mejor"), and asked to go on with the pending tasks with as many agents as needed.
+- **Affected files**: `accim/sim/generation.py` and `accis.py`, `param_accis.py` and `main.py` of the parametric module, the prompts and the graphical user interface; 8 notebooks with their pages; the user guide.
+- **Finding or decision**: [[decisions.md]], 2026-12-31, provisional. The full air-conditioning of `vrf_ac` and HVAC mode 0 of `vrf_mm` are not the same: the first one also has the setpoints without occupants.
+- **Validation**: [[../DEVLOG.md]].
+- **Next step**: the author confirms the default, or it goes back to 0 with one line.
+
 ## 2026-12-31 — The dates over the end of the year, and the automatic opening in the notebooks (same branch)
 
 - **Objective**: the two things that the author accepted on 2026-12-30: the dates of the hourly tables of a run period that goes over the end of the year, and `ventilation_control=4` in the examples of mixed mode.

@@ -6383,7 +6383,9 @@ de Sevilla conserva sus cifras.
 ## 118. Las ventanas se abren lo que la zona necesita (`ventilation_control=4`)
 
 > Las cifras de `'rule'` con el control 0 son de antes de la sección 119, que las cambia poco, y `'trial_and_lock'` ya no
-> existe.
+> existe. Todas son de antes de los tamaños de la sección 128, con los que la electricidad baja (en Sevilla, con ocupación
+> permanente y `'default'`, de 9.355 a 6.917 kWh): las de ahora están en la sección 4.2.8.2 de la guía. Desde la sección
+> 137, el control 4 es el valor por defecto del modo mixto.
 
 Pedido por el autor el 28 de diciembre, al ver que en días frescos la ventilación enfriaba las zonas de más: «¿habría
 forma de automatizar el % de apertura de la ventana para evitar ese exceso de frío?».
@@ -6536,7 +6538,7 @@ Como la regla compara temperaturas y estas consignas son valores de un índice, 
 operativas en cada timestep, con lo que el índice crece por cada kelvin según el termostato de la zona. Con −0,5 y 0,5, las
 consignas distan solo 2-3 K entre sí y los dos modos abren poco las ventanas. `'rule'` evita casi todas las horas por debajo
 de la consigna de calefacción que deja `'default'` (en Londres, de 280 a unas 10 en cada zona), pero en los climas fríos no
-llega a abrirlas y gasta hasta un 17 % más. Con −0,7 y 0,7 las abre 455 y 466 horas al año en Sevilla, con un 5 % menos de
+llega a abrirlas y gasta hasta un 17 % más. Con −0,7 y 0,7 las abre 457 y 465 horas al año en Sevilla, con un 5 % menos de
 electricidad que `'default'`. La sección 4.8.3 de la documentación tiene nueve climas.
 
 **6. Los sistemas VRF en modelos que ya tienen climatización** (`accim/sim/hvac/zone_systems.py`, nuevo). Si sus zonas
@@ -6599,8 +6601,8 @@ subirlas. Los quince se han corregido, con pruebas (`notes/code-review-2026-12-2
 **Una pregunta para el autor**, que no es de estos cambios sino de siempre: en las zonas cuya climatización solo calienta
 (radiadores, por ejemplo), el modo mixto cierra las ventanas por encima de la consigna de refrigeración y deja la zona a un
 sistema que no puede enfriarla. En dos semanas de mayo en Sevilla, las dos zonas del modelo de prueba con radiadores
-eléctricos llegan a 51,4 y 47,9 °C; con las ventanas abiertas (`hvac_mode` 1), a 43,1 y 41,4 °C. Está en `TODO.md`, con las
-opciones.
+eléctricos llegan a 51,4 y 47,9 °C; con las ventanas abiertas (`hvac_mode` 1), a 43,1 y 41,4 °C. (La contestó el 29 de
+diciembre: sección 124.)
 
 **Verificación.** Las pruebas completas, en una copia congelada con este código: sin EnergyPlus, 2.675 superadas y 265
 omitidas; las mismas con él instalado, 2.936 y 4; y las que simulan con él, 713 y 3. Ninguna falla. La documentación compila
@@ -6784,7 +6786,7 @@ migración los lista):
 hay que dar también `category`. Otros cambios: las filas que se descartaban como repetidas sin que ninguna otra las repitiera,
 `normalize_outputs()`, que dividía temperaturas y horas entre la superficie, los conglomerados y las comparaciones entre
 estudios. **Ojo**: los argumentos que un estudio no varía tienen los valores de `add_accis_to_idf()` (tolerancia de 0,25 K, 7 K de
-temperatura exterior mínima y 6 m/s de viento), no los de `AddAccis()`; la página lo dice ahora, y unificarlos queda para el autor.
+temperatura exterior mínima y 6 m/s de viento), no los de `AddAccis()`. (El autor los unificó el mismo día: sección 133.)
 
 **3. La interfaz gráfica.** Una zona con el modelo personalizado (99) en la tabla de zonas, si ninguna norma marcada era la 99, no
 recibía los coeficientes: sus consignas eran 0 °C. Las comas decimales (`0,5`) se leían como dos números, y ahora se rechazan con
@@ -6805,8 +6807,8 @@ desde ahora las tablas y los ejemplos con el código.
 
 **6. Las normas del mismo día (sección 123)** tuvieron su revisión independiente, con diez hallazgos corregidos. El que más pesa: al
 dimensionar los sistemas, las medias móviles de EnergyPlus son 0 °C, así que las normas 4 y 5 salían con sistemas un 30-54 %
-mayores de lo necesario; ahora, la media que calcula el EMS es allí la del día de diseño. Las normas que leen las medias de
-EnergyPlus siguen como desde accim 1.0, y queda para el autor (`TODO.md`).
+mayores de lo necesario; ahora, la media que calcula el EMS es allí la del día de diseño. (La sección 128 lo cambió después: con
+los VRF de accim y una diferencia de temperaturas, así es con todas las normas, y con los demás sistemas la media sigue en 0 °C.)
 
 Lo que cambiaría resultados sin ser un error claro no se ha tocado: está en `TODO.md`, para que el autor lo decida.
 
@@ -6816,8 +6818,8 @@ Estaba en `TODO.md` como decisión del autor. Es una opción: sin ella, los mode
 
 **Qué es.** El modo mixto de `apply_apmv_setpoints()`, `apply_epmv_setpoints()` y `apply_pmv_setpoints()`
 (`mixed_mode=True`) abría las ventanas según la diferencia entre la temperatura interior y la exterior, un 25 % como mínimo.
-El argumento nuevo `ventilation_control`, por zona como los demás, tiene dos de los códigos del ACCIS: 2, el de siempre y el
-valor por defecto, y 4, la apertura automática de la sección 118: en cada timestep, el EMS calcula la que mantiene la zona en
+El argumento nuevo `ventilation_control`, por zona como los demás, tiene dos de los códigos del ACCIS: 2, el de siempre (el
+valor por defecto hasta la sección 129), y 4, la apertura automática de la sección 118: en cada timestep, el EMS calcula la que mantiene la zona en
 su consigna de ventilación (neutral, por defecto). Funciona con `'default'` y con `'rule'`, con AirflowNetwork y con objetos de
 ventilación natural, con los VRF de accim y con los sistemas del modelo, y en las zonas que nada refrigera.
 
@@ -6829,15 +6831,15 @@ debajo del límite de calefacción en cada zona, del control 2 al 4:
 
 | | `'default'` (kWh) | Horas por debajo | `'rule'` (kWh) | Horas por debajo |
 | :--- | :--- | :--- | :--- | :--- |
-| Sevilla | 9.556 → 7.656 | 55 y 84 → 0 | 9.673 → 6.762 | 0 → 0 |
+| Sevilla | 9.556 → 7.656 | 55 y 84 → 0 | 9.609 → 6.762 | 0 → 0 |
 | Aberdeen | 4.378 → 2.811 | 373 y 361 → 22 y 20 | 5.132 → 2.632 | 19 y 17 → 22 y 20 |
 | Londres | 4.974 → 3.105 | 281 y 280 → 14 y 11 | 5.649 → 2.595 | 11 y 9 → 14 y 11 |
 | Chicago | 6.895 → 5.655 | 196 y 217 → 33 y 27 | 7.248 → 4.759 | 31 y 26 → 33 y 27 |
 | Golden (Colorado) | 7.614 → 5.517 | 194 y 217 → 12 y 10 | 8.137 → 4.440 | 12 y 10 → 12 y 11 |
-| Washington | 6.709 → 5.246 | 211 y 219 → 10 y 8 | 7.010 → 4.511 | 8 y 7 → 10 y 8 |
+| Washington | 6.709 → 5.246 | 211 y 219 → 10 y 8 | 6.997 → 4.511 | 8 y 7 → 10 y 8 |
 | San Francisco | 6.292 → 2.553 | 165 y 224 → 0 | 7.130 → 1.936 | 0 → 0 |
 | Shimla | 6.800 → 4.629 | 107 y 117 → 2 y 2 | 7.314 → 3.689 | 2 y 2 → 2 y 2 |
-| Sídney | 8.313 → 6.552 | 84 y 105 → 0 | 8.196 → 4.948 | 0 → 0 |
+| Sídney | 8.313 → 6.552 | 84 y 105 → 0 | 8.200 → 4.948 | 0 → 0 |
 
 Con −0,7 y 0,7 en Sevilla, 8.802 → 7.010 kWh con `'default'` y 8.325 → 6.221 kWh con `'rule'`. Con las ventanas abiertas en
 parte, las zonas están a 0,06-0,11 K de su consigna de ventilación de media, y nunca por debajo de la de calefacción. En otros
@@ -6955,7 +6957,7 @@ Dos cosas del mismo módulo, `accim/sim/pmv_mixed_mode.py`. La primera es la dec
 **1. `ventilation_control=4` es el valor por defecto.** Con `mixed_mode=True`, `apply_apmv_setpoints()`,
 `apply_epmv_setpoints()` y `apply_pmv_setpoints()` abren las ventanas de cada zona lo que necesita para quedarse en su
 consigna de ventilación, y no según la diferencia entre la temperatura interior y la exterior. Los resultados son los de
-la sección 126: en Sevilla, 7.656 kWh en lugar de 9.556 con `'default'`, y 6.762 en lugar de 9.673 con `'rule'`, sin
+la sección 126: en Sevilla, 7.656 kWh en lugar de 9.556 con `'default'`, y 6.762 en lugar de 9.609 con `'rule'`, sin
 horas ocupadas por debajo del límite de calefacción. Con `ventilation_control=2` se tiene lo de antes. Lo que ha
 cambiado con ello:
 
@@ -7022,10 +7024,9 @@ salida como suma (`Summed`), y EnergyPlus sumaba sus timesteps. Ahora es una med
 
 Cambia ese campo en los IDF de salida (936 salidas en 36 de las 41 configuraciones de los archivos golden) y nada más:
 las consignas, los contadores de horas y `verify_accim_simulation()` leen el valor de cada timestep, que era correcto.
-**Ojo**: los CSV de los modelos de versiones anteriores tienen la suma, y nada en ellos lo dice, así que `Table` (que
-solo toma esta salida con `standard_outputs=False`) los lee como están: hay que dividirlos entre los timesteps de cada
-fila o volver a generar y simular los modelos. Está en la guía de migración. Ninguna otra salida del ACCIS tiene el
-problema.
+**Ojo**: los CSV de los modelos de versiones anteriores tienen la suma. `Table`, que solo toma esta salida con
+`standard_outputs=False`, los divide desde el 31 de diciembre si su IDF está al lado (sección 141). Ninguna otra salida del
+ACCIS tiene el problema.
 
 Las tablas de los estudios paramétricos también la promedian. Sumaban las salidas del ACCIS sin unidades que no
 conocían, lo que coincidía con EnergyPlus mientras era una suma; ahora un día tendría 36,17 ocupantes en vez de 1,507.
@@ -7072,7 +7073,8 @@ para el EMS y con los que eppy no puede leer. Si no queda ninguno, un `ValueErro
 un argumento de la llamada y un modelo no puede tener sigue parándola antes de escribir ningún IDF (una zona de
 `zone_arguments` que no está en ningún modelo, por ejemplo): eso es de la llamada, no del modelo.
 
-**2. `run_ep()` avisa antes de simular si los nombres tienen acentos.** Medido en Windows:
+**2. `run_ep()` avisa antes de simular si los nombres tienen acentos.** (Desde el 31 de diciembre `run_ep()` simula estos
+archivos: sección 143.) Medido en Windows:
 
 | | Nombre del IDF o del EPW con acentos | Carpeta con acentos |
 | :--- | :--- | :--- |
@@ -7192,17 +7194,18 @@ predefinidos, al modelo personalizado y a las consignas de los hooks:
 | velocidad máxima del viento para ventilar (`max_wind_speed`) | 6 m/s | 50 m/s |
 
 **Cambia los resultados de los estudios que no los varían.** Un año en Sevilla, modelo de ejemplo de dos zonas,
-EnergyPlus 25.1, electricidad de la climatización en kWh:
+EnergyPlus 25.1, electricidad de la climatización en kWh (con el código del 31 de diciembre):
 
 | | Total | Calefacción | Refrigeración |
 | :--- | ---: | ---: | ---: |
-| modo mixto, antes | 10.194 | 55 | 8.590 |
-| modo mixto, ahora | 10.253 | 864 | 7.848 |
-| climatización completa, antes | 11.153 | 1.741 | 7.863 |
-| climatización completa, ahora | 10.451 | 1.414 | 7.496 |
+| modo mixto, antes | 10.167 | 58 | 8.560 |
+| modo mixto, con los tres valores nuevos | 10.211 | 829 | 7.842 |
+| modo mixto, ahora (con la apertura automática: apartado 137) | 7.405 | 41 | 5.824 |
+| climatización completa (`vrf_ac`), antes | 11.164 | 1.744 | 7.871 |
+| climatización completa (`vrf_ac`), ahora | 10.462 | 1.415 | 7.506 |
 
-En modo mixto el total casi no cambia, pero la calefacción pasa de 55 a 864 kWh: con 50 K y 50 m/s las ventanas se abren
-también con frío y con viento. Para tener los de antes, `modify_accis(building, setpoint_tolerance=0.25,
+En modo mixto, con las ventanas abiertas del todo, el total casi no cambia, pero la calefacción pasa de 58 a 829 kWh: con
+50 K y 50 m/s las ventanas se abren también con frío y con viento. Para tener los de antes, `modify_accis(building, setpoint_tolerance=0.25,
 min_outdoor_temp_offset=7, max_wind_speed=6)` con cada modelo de `sim.buildings`, antes de simular. No cambian ni
 `add_accis_to_idf()`, que conserva sus valores por defecto, ni los modelos que ya tenían el ACCIS cuando se crea el
 estudio, que conservan lo que eligió el usuario.
@@ -7343,7 +7346,7 @@ de una salida diaria. Los archivos que no tienen nada fuera de sitio, que son ca
 versiones 9.4 a 26.2: si el horario deja valores fuera, escribe los demás en el CSV uno detrás de otro desde la primera
 fila, con fechas que no son las suyas, y sin decir que tienen horario. Con un horario siempre encendido están bien. accim
 no puede saber de qué fecha es cada uno, así que ahora avisa. En el ESO están bien: `get_hourly_df(file_source='eso')` da
-cada valor con su fecha.
+cada valor con su fecha. (Desde la sección 145, accim los lee del ESO de la simulación, si está junto al CSV.)
 
 **4. La comprobación.** Las tablas horarias, diarias y mensuales de 627 simulaciones, desde el CSV y desde el ESO, frente
 a los registros de los ESO leídos sin accim: 3.144 tablas y ninguna mal. Son archivos de ejemplo de EnergyPlus 8.9, 9.4,
@@ -7358,14 +7361,14 @@ tolerancia habitual.
 
 ## 136. Los cuadernos de ejemplo en modo mixto, con la apertura automática de las ventanas
 
-Con los valores por defecto, las ventanas del modo mixto se abren del todo aunque haga frío, y la calefacción de los
-ejemplos era sobre todo la de las zonas que se acababan de enfriar. El autor aceptó el 30 de diciembre que usen
-`ventilation_control=4`, con el que se abren solo lo que cada zona necesita.
+Con `ventilation_control=0`, el valor por defecto que tenían, las ventanas del modo mixto se abren del todo aunque haga
+frío, y la calefacción de los ejemplos era sobre todo la de las zonas que se acababan de enfriar. El autor aceptó el 30 de
+diciembre que usen `ventilation_control=4`, con el que se abren solo lo que cada zona necesita.
 
 | Cuaderno | Cambio |
 | :--- | :--- |
-| 02, 11 y `wf2` (módulo paramétrico) y el del registro de normas | `ventilation_control` 4 |
-| 00, 01, 04 a 08 y 10 | `modify_VentCtrl(building, 4)`: su modelo personalizado está en modo mixto por defecto, y sus textos no lo decían |
+| 02, 11 y `wf2` (módulo paramétrico) y el del registro de normas | `ventilation_control` 4, escrito en el cuaderno: tratan del modo mixto |
+| 00, 01, 04 a 08 y 10 | El 4, que ya es el valor por defecto (apartado 137): su modelo personalizado está en modo mixto, y sus textos no lo decían |
 | El caso del artículo, el ejemplo completo del webinar de la IBPSA y `using_addAccis` | No cambian: los dos primeros reproducen algo publicado, y el tercero explica el control 2 |
 | 09 | Solo su página, ejecutada de nuevo: no simula, lee los resultados del 02 y del 07 |
 | 03, `wf1`, `wf3`, `wf4` y `wf5` | No cambian: son de aire acondicionado |
@@ -7390,4 +7393,1085 @@ detrás de la abertura (17 y 48), había calma (8 y 14) o arreció (20 y 34). Co
 Con el viento por detrás, EnergyPlus no le da caudal a la abertura: nada a partir de 99° (versiones 25.1 a 26.2), aunque
 su manual da otra ecuación, con la que siempre entraría algo. El cuaderno y la guía (sección 4.1.2) lo explican.
 
-Los valores por defecto de accim no cambian: siguen siendo los de `AddAccis()`.
+## 137. La apertura automática de las ventanas, por defecto en el modo mixto
+
+**Decisión provisional**: el autor la dejó en manos de Claude Code el 31 de diciembre de 2026 («Haz lo que creas mejor»).
+Si no la confirma, basta con volver a poner 0 en `DEFAULT_VENTILATION_CONTROLS` (`accim/sim/generation.py`).
+
+Antes, `AddAccis()` pedía siempre `ventilation_control` en modo mixto, y los modelos de los estudios paramétricos tenían 0:
+las ventanas se abren del todo, también en invierno, y la calefacción repone después el calor perdido. Con 4 se abren solo
+lo que cada zona necesita para quedarse en su consigna de ventilación.
+
+| Dónde | Antes | Ahora |
+| :--- | :--- | :--- |
+| `AddAccis()`, modo mixto | había que darlo | 4 si no se da |
+| `AddAccis()`, ventilación natural | había que darlo | 0 si no se da (la apertura automática no existe en ella) |
+| Los modelos que preparan los estudios y las optimizaciones | 0 | 4; con `hvac_mode` 1, 0 |
+| `modify_accis()`, la primera vez después de `add_accis_to_idf()` | se quedaba en 0 | el valor por defecto del modo de cada zona |
+| `modify_accis()`, después | se queda como está | igual, salvo si la llamada cambia el modo de una zona que tenía el valor por defecto del modo anterior: recibe el del nuevo, y un aviso dice qué zonas pasan de 0 a 4 |
+| `add_accis_to_idf()` y los modelos hechos con versiones anteriores | 0 | igual: su estado inicial no cambia |
+
+Los nombres de los IDF de salida llevan el valor: `VC_4` en lugar de `VC_0`.
+
+**Resultados de un año**, con EnergyPlus 25.1 y el modelo de dos zonas (EN 16798-1, categoría III), en kWh de electricidad
+del sistema de climatización, con el calor que dan las baterías a las zonas entre paréntesis (también en kWh):
+
+| Ciudad | Solo aire acondicionado | Modo mixto, control 0 | Modo mixto, control 4 |
+| :--- | ---: | ---: | ---: |
+| Sevilla | 8.017 (0) | 5.145 (786) | 4.795 (0) |
+| Sídney | 7.739 (0) | 3.620 (348) | 3.343 (0) |
+| Ahmedabad | 9.662 (0) | 8.564 (49) | 8.511 (0) |
+| Londres | 5.129 (107) | 3.574 (2.199) | 2.535 (126) |
+| Aberdeen | 4.516 (240) | 3.474 (3.268) | 2.175 (250) |
+
+Con las medias horarias, las horas ocupadas fuera de las consignas son las mismas con los tres (de 0 a 4 de las 3.132 de cada zona). Contadas por intervalos de cálculo, el control 0 deja más: 49 en Sevilla y 118 en Londres (la suma de las dos zonas), frente a 3 y 8 con el control 4.
+
+El contador `Heating:Electricity` no sirve aquí para medir la calefacción: EnergyPlus cuenta en él el consumo de las unidades
+interiores apagadas (20 W cada una) hasta que vuelven a refrigerar. En Sevilla, con el control 4, marca 55 kWh sin que las
+baterías hayan dado calor.
+
+**Dónde lo hace peor que el control 0.** El control 4 mantiene la zona en su consigna de ventilación y no la enfría por debajo, así que de noche acumula menos frío en los cerramientos. Se nota en tres casos (300 simulaciones de un año, 121 parejas de los dos controles):
+
+- *Edificios pesados y ocupados día y noche, con `mixed_mode_control='rule'`.* El modelo de dos zonas con 20 cm de hormigón a la vista gasta 2.965 kWh en lugar de 2.565 en Sevilla, 2.999 en lugar de 2.697 en Madrid y 2.387 en lugar de 2.132 en Tampa, casi sin horas fuera de las consignas con ninguno de los dos (media hora en Madrid con el control 0). Con `ventilation_setpoint_offset=-2` gasta 2.393, 2.531 y 2.074, sin horas fuera.
+- *Zonas que nada refrigera, en esos mismos edificios.* 1.009 horas por encima de la consigna de refrigeración en lugar de 551, en Sevilla; 389 con ese desplazamiento.
+- *Con `min_outdoor_temp_offset=7` y `max_wind_speed=6`.* Hasta un 10 % más. El control 4 no necesita esos límites: conviene dejar los dos en 50, su valor por defecto.
+
+En los demás casos gasta entre un 54 % menos y un 1 % más con `'default'`, y entre un 36 % menos y un 4 % más con `'rule'`.
+
+**A quién le cambian los resultados**: a los estudios en modo mixto que no varían el control, y a los programas que llaman a
+`add_accis_to_idf()` y a `modify_accis()` sin darlo. Para tener los de antes, `ventilation_control=0`.
+
+**Dos avisos nuevos.**
+
+- `opening_factor_max_temp_diff`, `opening_factor_min_temp_diff` y `min_opening_factor` solo sirven en ventilación natural
+  y, en modo mixto, con los controles 2 y 3. Si se dan y ninguna ventana los usa, `AddAccis()`, `modify_accis()` y los
+  estudios lo dicen. Antes no hacían nada y nadie avisaba.
+- `AddAccis()` dice qué modos de climatización se quedan sin IDF de salida, si otros sí los tienen. Por ejemplo, la
+  ventilación natural con `ventilation_control=[4]`, que solo admite 0 y 1. Antes se quedaban fuera sin decir nada.
+
+**Las filas de una optimización**, en el orden de sus evaluaciones. Con varios procesos salían en el orden en que terminaba
+cada proceso, distinto cada vez. Ahora la misma semilla (`random.seed()` antes de `run_optimisation()`) da la misma tabla.
+Las soluciones eran las mismas que antes hasta la sección 138, con la que una semilla da otros candidatos.
+
+**Para comparar el modo mixto con el aire acondicionado** hay que usar el modo 0 del mismo tipo (`vrf_mm`), y no `vrf_ac`:
+`vrf_ac` mantiene las consignas también sin ocupantes, y los modos 0 y 2 de `vrf_mm` solo con ellos. En Sevilla, con la
+categoría I y el modo de confort 2, son 10.462 kWh con `vrf_ac` y 10.171 con el modo 0 de `vrf_mm`. No es un cambio: ya era así, y la guía no lo
+decía.
+
+## 138. Las optimizaciones: los algoritmos, la reanudación y las carpetas
+
+**Decisión provisional** de Claude Code, como la anterior. NSGA-II, el algoritmo por defecto, busca igual que antes.
+
+Una revisión probó los 15 algoritmos de `run_optimisation()` con problemas de los que se conoce la solución. Tres no buscaban
+como deben, porque besos da a todos el mismo cruce y platypus unos valores que aquí no sirven:
+
+| Algoritmo | Qué pasaba | Ahora |
+| :--- | :--- | :--- |
+| `GDE3` | usaba el cruce de besos y no su evolución diferencial: con 500 evaluaciones, un frente peor que el de NSGA-II | usa la suya si todos los parámetros son rangos: un frente mejor que el de NSGA-II en los dos problemas de la literatura |
+| `MOEAD` | comparaba los objetivos en sus unidades: con energía en J y horas de disconfort, solo contaba la energía | divide cada objetivo por su rango en el frente: da lo mismo con cualquier unidad. NSGA-II sigue siendo algo mejor |
+| `CMAES` | sus primeros pasos eran de 0,5 en las unidades de cada parámetro: con una infiltración de 0 a 0,01 no terminaba, y con un rango de 50 solo miraba una parte | cada parámetro va de 0 a 1 |
+
+Si el algoritmo no puede resolver el problema, el error sale antes de empezar: por ejemplo, objetivos que se maximizan con
+`MOEAD`, o restricciones con `IBEA`. Antes, algunos paraban a la mitad y `CMAES` buscaba el mínimo de lo que había que maximizar.
+
+**La semilla.** Con `random.seed()`, los candidatos eran otros según se guardasen o no las carpetas de las simulaciones, y con
+varios procesos. Ahora son siempre los mismos. A cambio, una semilla de una versión anterior da otros candidatos.
+
+**Reanudar un estudio** (`resume_from_checkpoint`):
+
+- Las funciones de las salidas se identificaban por su nombre. Si cambiaba la función, o lo que leía la salida, se devolvían los
+  resultados de antes, también en los estudios paramétricos. Ahora cuenta su código. Los puntos de control de versiones
+  anteriores se simulan de nuevo.
+- Al reanudar con otros ajustes se empezaba de cero y el punto de control del otro estudio se perdía. Ahora se le cambia el
+  nombre, y el aviso dice cuál es el nuevo.
+- Con menos archivos climáticos o modelos que la primera vez, se perdían los casos de los demás. Ahora se quedan.
+- Cambiar `keep_df` o las opciones de Pareto ya no obliga a simular otra vez.
+
+**Los archivos climáticos en una carpeta con `.epw` en su nombre** (por ejemplo, `mis.epws`) tenían todos el mismo nombre en los
+resultados, y la optimización tomaba el segundo por el primero.
+
+**Las carpetas de las simulaciones.** Con varios procesos, `keep_sim_files='non-dominated'` no borraba nada hasta el final; ahora
+borra al terminar cada generación. `keep_sim_files='none'` solo borra las carpetas de sus propios procesos. Y
+`sim_files_extensions='*'`, que borraba todos los archivos con `sim_files_policy='keep'`, es un error.
+
+**Los candidatos repetidos, con varios procesos.** Si los parámetros son listas de opciones, el algoritmo pide muchas veces el
+mismo candidato. Con un proceso, besos recuerda sus resultados. Con varios, cada proceso lo simulaba otra vez: en un ejemplo, 160
+simulaciones en lugar de 70. Ahora se simula una vez, y la tabla es la misma.
+
+**Los modelos con objetos `HVACTemplate` y varios procesos (importante).** EnergyPlus expande esos objetos en la carpeta de trabajo,
+con archivos de nombre fijo, y todos los procesos comparten esa carpeta. Una fila podía salir con los resultados de otra, sin
+ningún aviso: con 2 procesos, que es el valor por defecto de `run_parametric_simulation()`, fallaron 11 filas de 30 y una tenía
+la energía de otra; en una optimización, 3 evaluaciones de 40. Ahora cada modelo se expande en su propia carpeta y salen todas
+bien. **Conviene repetir los estudios de modelos con `HVACTemplate` hechos con varios procesos.** Los modelos que prepara
+`AddAccis` no tienen estos objetos, porque accim ya los expande.
+
+**Reanudar con otros rangos.** Si se sorteaba otra vez el plan con otros rangos (o con otro filtro m-n), la reanudación seguía con
+el plan anterior y daba sus resultados. Ahora es un error. También cuenta el contenido de los archivos de los `Schedule:File`.
+
+**Lo que una reanudación no veía.** Si cambiaba el código de una función, el estudio ya se simulaba de nuevo. No era así si lo que cambiaba era un módulo propio
+al que esa función llama, la clase de un objeto que hace de función, o un archivo que no es el de un `Schedule:File`: el de un `Table:Lookup`, un
+`Schedule:File:Shading` o un `Construction:WindowDataFile`, el módulo de un plugin de Python, o el perfil que elige un parámetro del estudio. Se devolvían los
+resultados de antes, sin aviso. Ahora cuentan todo lo que la función nombra y el contenido de todos esos archivos, en los estudios paramétricos y en las
+optimizaciones.
+
+**Dos estudios por turnos en la misma carpeta.** Si se reanudaba un estudio paramétrico con el punto de control de otro del que no servía nada (el mismo plan con otra función,
+por ejemplo), se escribía encima, y el otro se perdía. Ahora se le cambia el nombre, como en las optimizaciones, y el aviso dice cuál es el nuevo: basta con
+dar esa ruta en `resume_from_checkpoint` para seguir con él. Con menos archivos climáticos o modelos que la primera vez, los resultados de los demás también se
+quedan.
+
+**Lo que sigue sin verse.** El contenido de un archivo que la función abre por su cuenta, los módulos que importa un plugin de Python y, a veces, otra versión de los
+paquetes instalados, accim entre ellos. Después de un cambio así conviene simular desde cero, y la guía lo dice (*Long runs*).
+
+**Unir sesiones** (`merge()`):
+
+- `pareto-optimal` se calcula de nuevo entre las evaluaciones de todas las sesiones. Antes, cada una conservaba los suyos, y
+  quedaban como óptimos candidatos que otra sesión mejoraba (4 de 16 en un ejemplo). Solo se hace si las dos sesiones
+  tienen los mismos objetivos y las mismas restricciones. Si no, cada fila conserva lo que tenía y un aviso dice por qué.
+- Las tablas diarias y del periodo completo, y las listas de archivos CSV, son las de todas. Antes, solo las de la primera.
+- Unir resultados en J con otros en kWh/m2 es un error. Antes, la energía quedaba en dos columnas con huecos.
+
+**Cargar dos resultados en la misma sesión.** Con `load_outputs_optimisation()`, los del segundo archivo tomaban los nombres de
+los objetivos del primero, y si cada uno se minimiza o se maximiza. Ahora tienen los suyos.
+
+**Los lectores de las salidas.**
+
+- Volver a llamar a `set_output_readers()` sin `set_problem()` daba los valores de las salidas nuevas con los nombres de las
+  anteriores en los estudios paramétricos. Volver a llamar a `set_parameters()` sorteaba los planes en los rangos de antes. Ahora
+  los dos casos son un error que pide `set_problem()`.
+- Un lector de una clase propia (una subclase de `MeterReader`, por ejemplo) se leía en los estudios paramétricos como uno de
+  besos, sin aviso. Ahora lee a su manera, como en las optimizaciones.
+- Una función `lambda` de un módulo, o un método de un objeto, hacía fallar todas las simulaciones paramétricas. Ahora funcionan.
+  Con varios procesos, las que Python no puede enviar son un error antes de simular.
+- Una salida que solo se enseña (`add_outputs`) con el nombre de otra columna paraba la optimización al final, después de todas
+  las simulaciones. Con varios procesos, y en los estudios paramétricos, su valor sustituía al de la otra columna, también si
+  era un objetivo, sin aviso. Ahora se quita si es la misma lectura, y si no, es un error que pide otro nombre.
+- Algunas salidas del EMS solo existen con ciertas opciones: las de la apertura automática y la regla del modo mixto, las del limitador de
+  la deriva (`DriftLimitedHours_<zona>`...) y `Tout_metric`. En un estudio con `hvac_mode=[1, 2]` o con `drift_mode=[0, 1]` que las leyera,
+  las simulaciones sin esa opción fallaban y perdían todos sus resultados. Ahora esas celdas quedan vacías (NaN), y un aviso dice qué
+  salidas son y qué opciones necesitan. Las tablas horarias, diarias y mensuales que piden esas salidas dejan fuera
+  las simulaciones que no las tienen, con un aviso que dice cuántas son. Antes, una sola hacía fallar la tabla entera.
+- **La frecuencia de las salidas se puede escribir con mayúsculas o sin ellas**: `'hourly'` y `'Hourly'` son lo mismo. Antes, un estudio con
+  `'hourly'` (o con `'Timestep'`, como lo escriben los modelos) hacía todas las simulaciones y luego decía que habían fallado todas. Una
+  frecuencia que no existe, o la clave `'*'` en una variable, es un error antes de simular. Comprobado con EnergyPlus 25.1: con las dos
+  formas de escribirla salen los mismos valores, dígito a dígito.
+- Un problema hecho a mano con besos (`sim.problem = EPProblem(...)`) daba, en los estudios paramétricos, los valores de las salidas de
+  `set_output_readers()` con los nombres de las del problema, sin aviso. Ahora se leen las del problema.
+- Una optimización con varios procesos y una función `lambda` se paraba con un error que no decía cuál era, o no terminaba nunca. Ahora es
+  un error antes de simular que nombra la salida.
+
+**Los errores.** La columna `simulation_error` dice cuál es el primer error grave del archivo `.err` de EnergyPlus. Antes, solo decía
+el comando. Y si muere un proceso de una optimización, el error dice la causa probable: casi siempre, una función definida en el
+cuaderno, que los otros procesos no encuentran.
+
+**Otros.** `estimate_optimisation_sims()` cuenta las simulaciones de todos los modelos del estudio, y ya no cambia sus archivos
+climáticos. `set_parameters()` admite un estudio solo con `additional_params`. Un plan con celdas vacías en `epw` o `idf` dice en
+qué filas. Un parámetro adicional no puede llamarse como uno de accim (`air_velocity`, `category`…): los estudios paramétricos
+nunca lo aplicaban. Dos modelos cuyos nombres solo se distinguen en las mayúsculas son un error: en Windows, las filas de los dos
+tenían los resultados del segundo.
+
+## 139. Las unidades y los grupos de las figuras del módulo paramétrico
+
+La entrada de `TODO.md` sobre los resultados del módulo paramétrico dejaba cinco cosas en sus figuras. Al comprobarlas
+apareció otra (punto 4).
+
+**1. Unos resultados en kWh/m² que se guardan y se vuelven a cargar.** `normalize_outputs()` apunta en la sesión que
+la tabla está en kWh/m², y eso no va en el archivo. Al cargarla en otra sesión, las figuras la dividían otra vez entre
+3,6e6: 1 kWh/m² se dibujaba como 2,8e-07. Ahora la unidad de cada columna es la de su nombre
+(`Heating:Electricity_kWh/m2`, `[kWh/m2]` o `[J]`) y, si el nombre no la tiene, la de su tabla, como antes. En
+`plotting.py`, `_plot_units()` y `_in_plot_unit()` lo hacen para todas las figuras, en lugar de cuatro copias del
+mismo código.
+
+**Ojo con los totales propios.** Una columna en kWh/m² que se añade a esa tabla necesita la unidad en su nombre
+(`Total energy [kWh/m2]`). Sin ella, en la tabla cargada se toma por J.
+
+**2. El agua y las emisiones no son energía.** Por la palabra «Facility», `Water:Facility` (m³) y `CO2:Facility` (kg)
+se tomaban por energía en J: `normalize_outputs()` los dividía entre 3,6e6 y entre la superficie, y añadía `_kWh/m2` a
+sus nombres. Ahora decide el recurso del contador, que está en su nombre antes del lugar (`Water:Facility`) o al final
+(`Cooling:Water`). Los recursos son los de EnergyPlus 9.1 a 26.2 (`_meter_resource()`, en `analysis.py`). Con los
+1.277 contadores de 113 archivos de ejemplo de EnergyPlus 25.1:
+
+| Contadores | Antes | Ahora |
+| :--- | :--- | :--- |
+| Los 159 que no están en J: se tomaban por energía | 59 | 0 |
+| Los 1.118 que están en J: no se tomaban por energía (`Diesel:Plant`, `SolarAir:HVAC`...) | 35 | 11, con nombres propios de su modelo |
+
+**3. Las figuras.** Lo que cambia al repetirlas:
+
+| Figura | Antes | Ahora |
+| :--- | :--- | :--- |
+| Frente de Pareto con `color_by` | la escala iba del menor al mayor valor de todas las soluciones. En la figura de la prueba, de 30 a 1.964 h, y el frente, de 30 a 37 h, era de un solo color | la escala es la de los puntos del frente |
+| Hexágonos (`plot_parametric_density_2d()`) con paneles | cada panel, con su escala y con hexágonos de otro tamaño: el amarillo era 18 simulaciones en uno y 2 en el otro | los mismos hexágonos y una escala para todos; `share_color_scale=False` da la de antes |
+| Las que tienen dos o más grupos (`hue`) | los colores de matplotlib: con protanopia, el segundo y el tercero son el mismo | doce colores que se distinguen, y un marcador, un trazo o una trama para cada grupo |
+
+Las figuras sin `hue`, con un solo grupo o con números en `hue` no cambian.
+
+**Los colores están elegidos con un cálculo**: se simula cómo se ven con protanopia, deuteranopia y tritanopia (las
+matrices de Machado y otros, 2009) y se mide la distancia entre ellos (en OKLab × 100). La menor entre dos seguidos
+pasa de 0,7 a 11,4 con protanopia, de 3,9 a 9,6 con deuteranopia y de 10,7 a 15,7 con tritanopia. Están en
+`GROUP_COLOURS`, y las otras señales, en `GROUP_MARKERS`, `GROUP_DASHES` y `GROUP_HATCHES` (`hourly_plotting.py`). Lo
+que elige el usuario va primero: `style`, `markers`, `dashes`, `scatter_kws`, `line_kws` y los colores de matplotlib
+(`axes.prop_cycle`).
+
+**4. El nombre de la imagen del frente de Pareto.** Con un contador en `color_by` o en `size_by`, el nombre llevaba
+sus dos puntos, y Windows guardaba la imagen escondida en un archivo vacío y sin extensión. Con un contador en los
+dos, o con una columna en kWh/m², era un error. Ahora tiene `_` en su lugar, en todos los sistemas.
+
+**Qué hay que repetir**: lo que se calculó con las columnas de agua o de emisiones después de `normalize_outputs()`, y
+las figuras de tablas normalizadas en otra sesión. En las páginas de los cuadernos 08, 10, `wf1`, `wf2` y `wf4` hay
+figuras que cambian de aspecto; están por ejecutar de nuevo.
+
+## 140. Los valores de un estudio que tienen que estar de acuerdo, y los límites del modelo personalizado
+
+`AddAccis()` y `modify_accis()` rechazan algunos pares de valores, y el plan completo de un estudio (`sampling_full_set()`) deja fuera
+las filas que los tienen. Los planes propios, los de rangos y las optimizaciones las simulaban: EnergyPlus se paraba sin decir por
+qué, o daba los resultados de otra cosa sin ningún mensaje. Y nada miraba los límites del modelo personalizado (norma 99). Las
+decisiones son provisionales y están en `notes/decisions.md` (2026-12-31).
+
+**1. Cada simulación de un estudio mira sus pares de valores**, cuando su modelo ya tiene todos los parámetros y en cualquier orden,
+como desde el 29 de diciembre con los límites de las consignas (sección 133). Un par que no vale es una simulación que falla con un
+mensaje, sin ejecutar EnergyPlus: una fila sin resultados, con el mensaje en `simulation_error`, o un candidato sin objetivos en una
+optimización. El estudio sigue. Lo que hacía antes cada uno (EnergyPlus 25.1, modelo de ejemplo de dos zonas, Sevilla; las horas, del 1 al
+14 de mayo):
+
+| Par de valores | Antes |
+| :--- | :--- |
+| `ventilation_control` 2, 3 o 4 con `hvac_mode` 1, si el control es un parámetro del estudio | EnergyPlus se paraba. Con 4, y el control antes que el modo en el plan, la fila tenía los resultados de 0 |
+| las dos diferencias de temperatura del factor de apertura, iguales | EnergyPlus se paraba, también con climatización completa |
+| la diferencia máxima por debajo de la mínima, donde las ventanas las usan | otra apertura: 27,8 h de ventilación en vez de 30,5 con el control 2 del modo mixto, y 68,8 en vez de 80,0 con el 3 |
+| con `drift_mode` 2, una ventana más estrecha que dos veces la tolerancia de las consignas | EnergyPlus se paraba |
+| un límite inferior del modelo personalizado por encima del superior | una consigna que no sigue la temperatura exterior |
+
+El primero es el más importante: en una optimización de prueba con el control antes que el modo, 4 de los 8 candidatos eran (4, 1) con
+los resultados de (0, 1), y los cuatro estaban en el frente de Pareto. Un estudio sin `ventilation_control` no cambia: con
+`hvac_mode` 1, un modelo con la apertura automática sigue teniendo el control 0.
+
+Solo se mira lo que la zona usa, para no parar lo que hoy da buenos resultados: las diferencias al revés, en ventilación natural y con los
+controles 2 y 3 del modo mixto; la ventana del limitador, no en ventilación natural; y los límites, no con pendiente 0 ni si el último
+régimen es `'always'`.
+
+**2. Los modificadores de `max_wind_speed` y de `min_outdoor_temp_offset` rechazan un valor negativo**, como `AddAccis()`. En modo mixto
+no se abría ninguna ventana, sin un mensaje (3,2 h de ventilación con 6 m/s y 7 K). Un modelo que ya tiene uno sigue como estaba.
+
+**3. `set_parameters()` avisa** si algunas simulaciones del estudio no van a poder hacerse: dos rangos que se solapan
+(`custom_lower_limit` de 5 a 25 con `custom_upper_limit` de 20 a 35), o un valor que no va con el que tienen los modelos. Importa sobre
+todo en un análisis de sensibilidad, que necesita todas las filas. Y `sampling_full_set()` deja fuera también los límites cruzados y los
+valores negativos.
+
+**4. Los límites cruzados del modelo personalizado son un `ValueError`** en `AddAccis()`, `zone_arguments`, `modify_accis()`, los regímenes
+de `custom_regimes`, los estudios y la interfaz; las preguntas de la consola piden otra vez el superior. Con los coeficientes de
+ASHRAE 55 y los límites 33,5 y 10 °C, la consigna de refrigeración era siempre 31,69 °C; con 10 y 33,5 °C va de 25,97 a 29,22 °C (del 1 de
+mayo al 15 de julio). Un límite que no se da vale 0, así que `custom_cooling_lower_limit=10` sin el superior también es un error, y sin
+ninguno de los dos hay un aviso. `modify_accis()` rechaza los dos de una misma llamada, y avisa si la llamada da uno solo que queda al otro
+lado del que conserva la zona, para no parar un script que los cambia en dos llamadas.
+
+**5. Los estudios de modelos que ya tienen el ACCIS en otro modo.** Un parámetro solo cambia su propio valor. Si el modelo está en
+climatización completa o en ventilación natural, sus simulaciones con `hvac_mode` 2 conservan el control 0 y abren las ventanas del
+todo, mientras que el mismo estudio con el modelo sin el ACCIS tiene la apertura automática. `set_parameters()` avisa ahora, y dice
+cómo tenerla: `modify_accis(building, hvac_mode=2)` antes del estudio.
+
+## 141. Los ocupantes de los CSV antiguos, y las comparaciones de `wrangled_table()` entre simulaciones distintas
+
+Son las dos cosas que `Table` podía decir, según `TODO.md`, y la misma pregunta en las columnas de comparación: ¿qué simulación que falta, o que
+está repetida, da un número sin ningún aviso?
+
+**1. `Table` divide los ocupantes de los CSV de accim 1.1.0 o anterior.** En esos modelos, `People Occupant Count_<zona>` es la suma de los timesteps
+de cada fila (sección 130). El IDF que está junto al CSV lo dice (`Summed`), y el `.eio`, o si no el IDF, cuántos timesteps tiene cada hora. Medido
+con EnergyPlus 25.1 en el modelo de ejemplo, 6 y 7 de mayo, 6 timesteps por hora; valor máximo de una zona:
+
+| Tabla | Antes | Ahora |
+| :--- | :--- | :--- |
+| Hora | 24,110 | 4,018 |
+| Día | 216,99 | 1,507 |
+| Mes y periodo de simulación | 433,99 | 1,507 |
+| Día y periodo de simulación, desde las horas | 9,041 | 1,507 |
+
+Un aviso nombra los archivos que se dividen, y otro, los que no se pueden comprobar, que se quedan como están. Nada más de `Table` depende de esa
+columna: de 203 columnas, y de las 34 y 58 de los indicadores, solo cambian las dos de los ocupantes. El código está en
+`accim/data/postprocessing/occupant_counts.py`.
+
+El `.eio` va antes que el IDF porque EnergyPlus no siempre usa el número del IDF: con `Timestep, 7` usa 6, y con `ConductionFiniteDifference`, 20.
+
+**2. Una categoría solo se compara con la de referencia donde las dos tienen las mismas simulaciones, con las mismas horas en cada una.** En estos
+casos todas las simulaciones gastan la misma potencia, así que cualquier ahorro es falso:
+
+| Caso | Ahorro antes | Ahora |
+| :--- | :--- | :--- |
+| Falta una de las dos ciudades que `vars_to_keep` deja fuera, o su salida | 50 % | Sin valor, con aviso |
+| Un periodo de simulación de 2 horas frente a uno de 3 | 33 % | Sin valor, con aviso |
+| Un mes con la mitad de las horas | 50 % | Sin valor, con aviso |
+| Un CSV repetido en `datasets` | 50 % | Se lee una vez: 0 % |
+| Dos tandas que solo distingue el sufijo (`NS_X` y `NS_new`) | 50 % | Una fila para cada una: 0 % |
+
+Las sumas se quedan en sus columnas, y el aviso dice qué falta: `'CM_3' lacks EPW_City_or_subcountry=Aberdeen in ASTtol=AT_0.1`. Las horas se cuentan;
+no se mira cuáles son. Las simulaciones de las dos categorías se emparejan por las variables que se quedan fuera y tienen algún valor en común. Las demás cambian con
+la categoría (`CAT` con la norma), y siempre faltarían. El código está en `accim/data/postprocessing/compared_rows.py`.
+
+**3. Los modos de climatización se comparan con sus controles de ventilación por defecto.** Con `AddAccis(hvac_mode=[0, 1, 2])`, `HM_1` tiene `VC_0`, y `HM_2`,
+`VC_4`. El control cambiaba con el modo, así que cada modo tenía su propia fila y no se comparaba nada, sin aviso. Si cada modo tiene un solo control,
+este ya no está en las filas; los nombres de las columnas no cambian (`HM_0`, `1-(HM_2/HM_0)`).
+
+**4. Las categorías que no coinciden con la de referencia en ninguna fila tienen un aviso**, que dice con qué variables cambian y cuáles hay que agrupar
+o dejar fuera. Es lo que pasa con dos normas, cada una con sus categorías (`CAT`).
+
+**5. En las figuras, una combinación que no se simuló deja su panel vacío.** Antes `scatter_plot_with_baseline()` se paraba, `scatter_plot()` también con
+líneas de ajuste, y `time_plot()` podía perder la leyenda. La figura con caso de referencia avisa además de los puntos que comparan
+simulaciones con otras horas, y los dibuja.
+
+**6. De paso.** `wrangled_table(reshaping='unstack')` se paraba con un `KeyError` si una variable agrupada tenía un solo valor. Y la suma de una salida sin
+ningún valor en un día o en un mes era 0; ahora no tiene valor.
+
+**Verificación.** Con el código anterior fallan 62 de las 139 pruebas de `test_compared_rows.py` y `test_simulation_csv.py`, y 11 de las 22 de
+`test_occupant_counts.py`. Además, 1.330 diseños al azar, con simulaciones que faltan, sufijos, controles y meses distintos, se compararon con el código
+anterior y con una cuenta aparte de lo que tiene cada celda. De 189.884 comparaciones, solo se quedan sin valor las 2.080 en las que las simulaciones no son las de la
+categoría de referencia; donde las filas son las de antes, las sumas y las demás comparaciones son idénticas. Con los tres modos de climatización y sus controles por defecto, del 6 al 8 de mayo en Sevilla, salen 2,43, 0,0 y 0,83 kWh/m2, con
+ahorros del 100 % y del 66 %; antes, ninguno.
+
+## 142. Los estudios de varios modelos leen cada salida una vez, y los meses de los archivos con horas
+
+**1. Las columnas con un número.** En un estudio de varios IDF, `select_outputs()` da una fila por cada IDF que tiene la
+salida, y `set_output_readers()` hacía una columna de cada fila: `Heating:Electricity`, `Heating:Electricity_1`... Todas
+tenían los mismos valores, los de las simulaciones de todos los modelos: el número no era el de un modelo, que se sabe por la
+columna `idf`. Ahora las filas con la misma salida, nombre, frecuencia y función son una sola columna, y un mensaje dice qué
+salidas tenían varias. **En los guiones hay que escribir el nombre sin el número**, y `minimize_outputs` de `set_problem()`
+lleva un valor por salida (si hay más o menos, un `ValueError` las enumera).
+
+**2. Las salidas que solo tiene alguno de los modelos.** Todas las simulaciones leían las salidas de todos los modelos, así que
+las de un modelo sin alguna de ellas fallaban. Ahora esa salida queda vacía (NaN) en ellas, y un mensaje dice cuáles son y de
+qué modelos. Un estudio de dos modelos, uno con un equipo de gas y otro sin él (EnergyPlus 25.1, dos días de julio):
+
+| | Antes | Ahora |
+| :--- | :--- | :--- |
+| Columnas de los resultados | 8, tres de ellas repetidas | 5 |
+| Simulación del modelo sin gas | fallaba (`KeyError`), sin ninguna de sus salidas | 190,9 MJ de electricidad, sus temperaturas y el gas vacío |
+| Optimización de la electricidad, con las otras salidas solo mostradas | un error después de todas las simulaciones | sus resultados |
+
+Los objetivos y las restricciones de una optimización no pueden quedar vacíos: el algoritmo tomaría el NaN por un resultado,
+así que esas evaluaciones siguen fallando. `run_sensitivity_analysis()` deja fuera, con un aviso, una salida con valores
+vacíos, porque SALib da ceros para ella con Sobol, como si ningún parámetro la cambiase.
+
+**3. La media de los meses.** En un archivo con salidas horarias y mensuales, la media de una salida mensual en la tabla del
+periodo (`get_output_df(frequency='runperiod')`) contaba igual todos los meses, también uno con dos días. Ahora cada mes cuenta
+los días que tiene en el periodo, como ya hacían los archivos sin salidas horarias (sección 132). Temperatura operativa media de
+una zona, en °C:
+
+| Periodo | Con su salida horaria | Con la mensual, antes | Con la mensual, ahora |
+| :--- | ---: | ---: | ---: |
+| 15 de enero a 10 de marzo | 23,21 | 23,24 | 23,21 |
+| 28 de junio a 10 de agosto | 27,76 | 27,53 | 27,76 |
+| Un año | 24,94 | 24,93 | 24,94 |
+
+Las sumas, los mínimos, los máximos y las tablas diarias y mensuales no cambian.
+
+**4. De paso.** `get_hourly_df()` dejaba fuera, sin decirlo, una salida con los valores horarios en las celdas
+(`return_time_series`) si alguna celda estaba vacía; ahora la incluye. Una celda vacía en la columna `func` de las tablas de
+salidas se tomaba por la función del lector, y fallaban todas las simulaciones. Y los resultados de un estudio que se reanuda
+desde un punto de control con otras salidas ya no llevan las columnas de aquellas, vacías.
+
+## 143. `run_ep()` simula los archivos cuyos nombres tienen acentos
+
+Era una entrada de `TODO.md`: hasta ahora `run_ep()` solo avisaba (sección 131, punto 2), y había que cambiar los nombres. **Ya no hay que cambiar nada**: los IDF, los EPW y la carpeta
+pueden tener acentos o cualquier otro carácter, con los dos backends y en la interfaz. El aviso se ha quitado, porque no queda ningún caso en el que haga falta.
+
+**Cómo lo hace.** EnergyPlus simula en una carpeta propia, con otros nombres, y recibe las rutas relativas a esa carpeta, que no tienen acentos aunque la carpeta los tenga. Al terminar
+cada simulación, sus archivos pasan a la carpeta de trabajo con sus nombres. Las simulaciones que ya salían bien se ejecutan igual que antes.
+
+| Caso | Qué pasa |
+| :--- | :--- |
+| La simulación falla | sus archivos llegan a la carpeta con sus nombres, menos los CSV, y el error da la ruta de su `.err` |
+| Se interrumpe (Ctrl+C, o se cierra la ventana) | no llega ninguno de sus archivos, que están a medias, y los de una simulación anterior se quedan como estaban |
+| Un resultado anterior está abierto en Excel | se intenta durante 3 segundos; después la simulación cuenta como fallida, y el error dice en qué carpeta está el archivo nuevo, con su nombre |
+| Nombres que serían iguales sin acentos (`Cadiz` y `Cádiz`) | cada simulación tiene su carpeta, así que no se mezclan |
+| Rutas de 260 caracteres o más | funcionan: antes EnergyPlus se paraba |
+| Carpetas de red (`\\servidor\carpeta`) | tienen sus CSV: antes, con el EMS, no se escribían, aunque los nombres no tuvieran acentos |
+
+**Comprobado** archivo por archivo contra la misma simulación sin acentos, con EnergyPlus 9.4, 9.6, 25.1, 25.2, 26.1 y 26.2 y con los dos backends: son los mismos archivos con el mismo contenido.
+Solo cambian las fechas, las horas y las rutas que hay dentro de `.rvaudit` y de `Sqlite.err`.
+
+**También se han corregido** cosas que aparecieron por el camino:
+
+- Backend de la API con varios procesos: al interrumpir, los archivos a medias sustituían a los de una simulación anterior y se borraban sus CSV.
+- Backend de la API: se perdía la carpeta `eplus_ghedesigner_outputs`, que EnergyPlus 26.2 crea al dimensionar un campo de sondeos geotérmicos.
+- `run_ep()` con la salida redirigida a un archivo se paraba con `UnicodeEncodeError`, antes de simular, si un nombre tenía un carácter que no es de la página de códigos de Windows (`Łódź`).
+- `estimate_results_size(simulate=True)` mide también los IDF con acentos.
+
+**Una revisión independiente** encontró otros doce defectos, nueve de ellos de antes, ya corregidos. Los que se notan:
+
+- `run_ep(backend='api')` y `run_simulations()` sustituían dos archivos del usuario, `GHTIn.idf` y `BasementGHTIn.idf` (las entradas de Slab y Basement), por los de trabajo de EnergyPlus.
+- Una carpeta del usuario con el nombre de un CSV de resultados (`modelo[Sevilla.csv`) se borraba con todo su contenido si la simulación fallaba.
+- Con la API, el `.eso` de una simulación anterior se quedaba como si fuera nuevo si la nueva no tenía salidas.
+- Los objetos `Schedule:File` con rutas que tienen `ñ`, `à` o `è` no se encontraban, porque eppy lee esas letras como otras. Y con una coma, un punto y coma o un `!` en la ruta de la carpeta, `run_ep()` se paraba,
+  y `AddAccis()` podía escribir un IDF que no se puede leer: ahora lo primero funciona, y lo segundo es un error que pide cambiar el nombre de la carpeta.
+- Al reiniciar el kernel de un cuaderno, los procesos de la API se quedaban abiertos para siempre (233 MB cada uno). Ahora terminan con él.
+- `run_simulations()` con un IDF y varios EPW guardaba solo los resultados del último, sin decirlo. Ahora avisa antes de simular.
+
+**Sin medir**: las versiones 9.1 a 9.3, 9.5 y 22.1 a 24.2, que no están instaladas aquí (se les aplica la misma regla), y EnergyPlus instalado en una carpeta con acentos. **Sin corregir**: con la API y
+`processes=0`, un Ctrl+C puede perderse; las simulaciones siguen hasta el final y no se pierde ningún archivo (corregido el 1 de enero de 2027: sección 158).
+
+## 144. El último paso de tiempo del día en ESP CTE, las horas y los días de los programas del EMS, y sus comentarios
+
+**1. ESP CTE no tenía consigna de ventilación en el último paso de tiempo de cada día.** `SetVST` elige la de la norma 0 por la
+hora, con `CurrentTime < 7`, `< 15`, `< 23` y `< 24`. En el EMS, `CurrentTime` es la hora en que acaba el paso de tiempo: 24,0 en
+el último, en el que no se cumplía ninguna. `VST` es una variable de todas las zonas, así que la zona se quedaba con la de la
+zona cuyos programas se habían ejecutado antes: 20,9 °C en vez de 22,0 junto a una zona con ASHRAE 55 (Chicago, enero), con
+1, 2, 4, 6 y 60 pasos por hora. La última condición es ahora `else`. Electricidad de la climatización en un año en Sevilla del
+modelo de ejemplo en modo mixto (EnergyPlus 25.1):
+
+| | Antes | Ahora |
+| :--- | :--- | :--- |
+| ESP CTE en las dos zonas, ocupación de oficina | 10.483,878 kWh | igual |
+| ESP CTE y ASHRAE 55, ocupación de oficina | 8.931,197 | igual |
+| ESP CTE y ASHRAE 55, siempre ocupadas, `ventilation_control=0` | 11.065,913 | 11.066,079 |
+| ASHRAE 55 y ESP CTE, siempre ocupadas, `ventilation_control=0` | 11.309,554 | 11.263,439 |
+| ESP CTE y ASHRAE 55, siempre ocupadas, `ventilation_control=4` | 8.304,919 | 8.303,397 |
+| ASHRAE 55 y ESP CTE, siempre ocupadas, `ventilation_control=4` | 8.508,732 | 8.507,403 |
+
+**2. Las consignas de calefacción y refrigeración de ese paso de tiempo son correctas**, aunque sus líneas tienen la misma
+condición: `RunACCIS_<zona>` devuelve a la zona su ACST y su AHST del paso anterior, que son los de la noche. Con la consigna de
+ventilación no lo hace: la guarda, pero no la devuelve. Esas líneas no han cambiado (`notes/decisions.md`).
+
+**3. Los modelos de versiones anteriores.** accim reconoce el `SetVST` de otra versión comparándolo línea a línea, para volver a
+escribirlo cuando cambia el código de las normas. `without_the_last_timestep()` da las líneas de antes, y
+`vst_lines_of_earlier_versions()` tiene tres versiones: la de accim 1.0 y 1.1, la del desarrollo hasta el 29 de diciembre y la de
+hasta el 31. El aviso de las normas cuya consigna de ventilación cambia no nombra ESP CTE por esta línea.
+
+**4. Las demás condiciones sobre la hora y el día** no dejan fuera ni cuentan dos veces ningún paso de tiempo. Medido, con horario de
+verano: las de la hora (`CurrentTime`, `Hour` y `Minute`), con los doce números de pasos por hora de 1 a 60 en EnergyPlus 25.1, y con
+1, 4, 6 y 60 en 8.9, 9.0.1, 9.4, 9.6, 25.2, 26.1 y 26.2. Solo en 25.1: las de la temporada de refrigeración (`DayOfYear`), al cruzar el
+año, con la del hemisferio sur y en un año bisiesto. Las de `CurrentEnvironment` y `WarmupFlag` solo se han leído.
+`tests/core/test_hours_and_days.py` lo comprueba con EnergyPlus 25.1, y falla si un programa de accim tiene una condición sobre la
+hora que no está en su lista.
+
+**5. Los programas del EMS ya no tienen comentarios.** El formato `compressed` de eppy escribe el modelo en una línea, y el primer
+campo que empezaba por `!` comentaba el resto: EnergyPlus se paraba con los modelos en memoria con el ACCIS guardados así. Lo que
+decía `WarnMissingHook` (que el modelo necesita accim para simularse) está en un objeto `Output:PreprocessorMessage`, que
+EnergyPlus copia al principio del archivo `.err`. Y `zones_of_programs_of_file()` busca los programas de los hooks en el texto de
+un IDF sea cual sea su formato: antes no los encontraba en un archivo de una línea.
+
+**6. Las consignas basadas en el PMV sin temporada de refrigeración.** Con el mismo día en `cooling_season_start` y
+`cooling_season_end`, ninguna línea daba valor a `CoolingSeason` y EnergyPlus se paraba. El programa `set_cooling_season` empieza
+ahora por `set CoolingSeason = 0`, solo en esos modelos: los demás no cambian.
+
+**7. Lo que no ha cambiado.** Las consignas que dependen de la hora cambian un paso de tiempo antes de la hora (la de las 8 h, a las
+7:50 con 6 pasos por hora y a las 7:00 con uno), porque la condición es `CurrentTime < 8`. Con `<=`, la electricidad de un año en
+Sevilla con aire acondicionado bajaría un 0,16 % con ESP CTE (de 11.999,97 a 11.980,88 kWh; un 0,85 % con un paso por hora) y un
+0,36 % con AUS Williamson. Es una decisión del autor; la guía de uso lo dice.
+
+## 145. Los años de las tablas horarias, los pases que el `.eio` no enumera y las salidas con horario propio
+
+Son los tres casos que la sección 135 dejó con un aviso o con otra fecha.
+
+**1. Los años.** El CSV de EnergyPlus no los tiene, pero el `.eio` sí, desde EnergyPlus 9.0. Las tablas siguen empezando
+en 2023 (o en 2022, 2021 o 2024, si hay un 29 de febrero), y ahora los años de los demás periodos se cuentan desde ese
+según lo que dice el modelo:
+
+| Caso | Antes | Ahora |
+| :--- | :--- | :--- |
+| Dos periodos con fechas comunes (del 20 de diciembre de 2022 al 10 de enero de 2023, y del 25 de diciembre al 5 de enero), en las tablas de los ESO | El segundo, un año después | Cada uno con sus fechas; las tablas de los días y de los meses tienen una fila por periodo |
+| Julio de 2022 y después enero de 2022, en las tablas de los dos archivos | Enero, en 2024 | Enero, en 2023 |
+| Fechas en formato ISO 8601 (`OutputControl:Timestamp`, desde EnergyPlus 25.1) | La tabla horaria empezaba el 1 de enero y tenía los días de diseño, con un aviso; las demás tablas daban un error | Todas llevan los años del archivo |
+| Fechas del principio de cada intervalo (la otra opción de ese objeto), con salidas de cada paso | 73 horas en vez de 72: cada hora tenía un paso de la anterior | 72 horas |
+
+EnergyPlus no dice en el `.eio` si el año lo puso el modelo o lo eligió él. Si todos son de los que él elige (2007,
+2010, 2011, 2013, 2014, 2015 y 2017), un periodo que retrocede en el calendario se toma por el del año siguiente, como
+antes, salvo si en esos años repite fechas de otro anterior: entonces es del mismo año que ese.
+
+**2. Los pases que el `.eio` no enumera.** En la simulación de dimensionado de la climatización con días del archivo
+climático (`SizingPeriod:WeatherFileDays`), EnergyPlus no escribe de qué días son. Pero cada uno tiene su línea
+`Environment:WarmupDays`, así que ahora se sabe cuántos hay, y sus horas quedan fuera de las tablas (antes se quedaban,
+con un aviso: 415 de 848 tablas de una muestra).
+
+**3. Las salidas con horario propio.** Si el horario deja valores fuera, EnergyPlus escribe los demás en el CSV con
+fechas que no son las suyas. Ahora se leen del ESO de la simulación, si está junto al CSV con el `.eio` y con su nombre.
+Para no leer el ESO de otra simulación, accim escribe sus valores como lo haría EnergyPlus en el CSV, y solo los toma si
+coinciden todos. Si falta alguno de los dos archivos, se quedan como están, con el aviso. También se quedan así las
+salidas de cada paso de los sistemas (`Each Call`) y los archivos con las fechas de `OutputControl:Timestamp`.
+
+**4. La energía de los periodos con fechas comunes.** Las salidas en W se convierten en energía con las horas de cada
+mes o periodo, y estas se contaban en el CSV, que tiene cada fecha una sola vez: con periodos del 28 de diciembre al 3
+de enero y del 30 de diciembre al 1 de enero, el primero tenía 96 horas en vez de 168. Ahora son las del `.eio`.
+
+**5. La comprobación.** Las tablas horarias, diarias y mensuales de 12 muestras de simulaciones (EnergyPlus 8.9 a 26.2),
+con sus años, frente a los registros de los ESO leídos sin accim: de 4.652 tablas, antes no estaban bien 1.371 y ahora
+18. De esas 18, 16 son un error que ya se daba (un CSV solo con salidas mensuales, con pases que el `.eio` no enumera y
+un mes repetido), y 2 son de una simulación de EnergyPlus 8.9, cuyo `.eio` no tiene años. De las 380 salidas de 241
+simulaciones con horarios, 29 tenían valores de otras fechas, y ahora ninguna. Los avisos bajan de 36 archivos a 12,
+todos por salidas `Each Call` con horario.
+
+**Qué hay que repetir**: lo que se haya hecho con las tablas de los casos de arriba. Las demás no cambian: de 3.762
+archivos CSV que había en el disco, `read_energyplus_csv()` lee lo mismo que antes, salvo en 4 con salidas con horario.
+
+## 146. Para quien viene de la 1.1.0: qué cambia en los resultados sin tocar el script
+
+Medido con 41 scripts en las dos versiones
+(EnergyPlus 25.1; casi siempre el modelo de ejemplo de dos zonas, un año), de más a menos:
+
+1. **El aire acondicionado completo se dimensionaba con las ventanas abiertas**, si el modelo las abre en sus días de diseño, como hace el de ejemplo.
+   Con los VRF de accim la electricidad baja un 96–99 % (de 265.430 a 6.651 kWh en Sevilla), también con las consignas basadas en el PMV (93–95 %); con los
+   equipos compactos del modelo (`ex_ac`), un 15–50 %. Hay que volver a generar y simular todo lo que se hizo con `vrf_ac`, `ex_ac` o `add_vrf_system()`.
+2. **Los kWh/m2 de `Table` eran el doble de los reales** (versiones 0.5.0 a 1.1.0): hay que dividir por dos los ya publicados, o rehacer las tablas.
+3. **En modo mixto hay que dar `ventilation_control`**: donde el script no lo da (`modify_accis()` y los estudios paramétricos), las ventanas solo se
+   abren lo que cada zona necesita, con un 21 % menos de electricidad en Sevilla, un 26 % menos en Chicago y un 56 % menos en Aberdeen, y ningún mensaje lo dice.
+   Además, `set VentCtrl` ya no se puede cambiar a mano en un IDF de salida con el valor 4: las ventanas siguen igual.
+4. **Las normas locales tienen otras consignas** (3 a 6, 9, 10, 13 a 16, 18, 20 y 21, según sus artículos): de −30 % (CHN Yang, Chicago) a +45 % (CHN GBT50785
+   Cold, categoría I, Sevilla) en modo mixto, con el tamaño de los sistemas incluido.
+5. **Los VRF de accim son más pequeños** con las consignas que dependen de la temperatura exterior: de un 9 a un 24 % menos de electricidad, y un 39 %
+   menos en Sevilla con el modo 1 de EN 16798-1 y ASHRAE 55. **Los días de diseño del IDF tienen que ser los del sitio del EPW**: antes los sistemas eran tan
+   grandes que servían también con los de un sitio más fresco, y ahora no. Una oficina con los de Honolulu simulada en Ahmedabad pasa más de 0,5 K de la consigna
+   de refrigeración 544 de sus 22.100 horas ocupadas (17 con la 1.1.0, y 50 con días de diseño de Ahmedabad).
+
+No cambian los resultados de `ex_mm` con equipos compactos y el modo de confort 3, ni los de las consignas estáticas de EN 16798-1 y ASHRAE 55 en aire
+acondicionado completo con `vrf_mm`, ni los nombres de los ficheros.
+
+La guía de migración (sección 9.5) empieza ahora con una lista como esta. También se han corregido en ella dos cosas que estaban mal: decía que con las
+consignas basadas en el PMV la energía cambiaba "un 3 % como mucho" (con `add_vrf_system()` en el modelo de ejemplo es un 93 % menos, por las
+ventanas), y que los estudios con `AccimPredefModelsParamSim` tenían antes 0,25 K, 7 K y 6 m/s (tenían ya 0,1 K, 50 K y 50 m/s: solo cambia el control de
+ventilación, así que la llamada que daba para recuperar los resultados de antes daba otros).
+
+**Un script que contestaba a las preguntas por la entrada estándar** ya no simula: `run_ep()` toma la versión de EnergyPlus como respuesta a si
+seguir, y termina sin simular y sin error. Hay que darle los argumentos (`confirm=True`...).
+
+## 147. Los horarios con nombre repetido, las ventanas que no abren en proporción, el fin de año y tres cosas más
+
+**1. Un horario del modelo con el nombre de uno de accim.** accim añade horarios con nombres fijos (`On 24/7`,
+`Control type schedule: Always 4`, `TypOperativeTempControlSch`...) o con los de las zonas (`AHST_Sch_<zona>`). Antes de añadir uno, solo
+miraba los del mismo tipo: con un `Schedule:Constant` llamado `On 24/7`, `AddAccis(script_type='vrf_mm')` añadía otro con ese
+nombre, y EnergyPlus se paraba (*duplicate name*). Ahora mira los de todos los tipos, sin distinguir mayúsculas, como hace
+EnergyPlus, y usa el del modelo. Lo mismo en los puntos de consigna basados en el PMV, en `set_pmv_input_parameters()`, en las funciones que
+ponen la ocupación permanente y en los horarios que se leen de un archivo. Los resultados de un modelo cuyo `On 24/7` es constante o anual son
+los mismos que los del modelo sin él.
+
+**Si el horario del modelo tiene otros valores que los que accim necesita, ahora hay un aviso.** accim siempre ha usado el del modelo, sin
+decirlo. Medido con EnergyPlus 25.1 en el modelo de dos zonas, el 8 y el 9 de julio en Sevilla:
+
+| Horario del modelo, con el valor 0 | Temperatura operativa media de las dos zonas (°C) | Lo que dice EnergyPlus |
+| :--- | :--- | :--- |
+| Ninguno (los de accim) | 27,7 y 28,0 | - |
+| `TypOperativeTempControlSch` | 30,1 y 30,5 (los termostatos siguen la temperatura del aire) | nada |
+| `Control type schedule: Always 4` | 46,8 en la primera (sin refrigeración) | 5 errores severos, pero termina |
+| `On 24/7` | - | se para |
+
+Los horarios que escribe el EMS, y los que no usa ningún objeto de accim, no tienen aviso.
+
+**2. Las ventanas con las que la apertura automática no se asienta.** El control de ventilación 4, el que tiene el modo mixto por defecto,
+cuenta con que el área que abre una ventana (coeficiente de descarga × ancho × alto) es proporcional a su factor de apertura, como en los archivos de
+DesignBuilder. Si crecen a la vez el ancho y el alto, el área va con el cuadrado, y las ventanas abren de más y de menos por turnos. La guía decía que solo tardaban más
+en llegar a la apertura. Medido en un año en Sevilla, con dos modelos de dos zonas (uno con radiadores, A, y otro con equipos compactos, B):
+
+| Lo que crece del factor 0 al 1 | *e* | Veces que se abren, A y B | Horas a más de 0,5 K por debajo de la consigna de ventilación, A y B |
+| :--- | ---: | ---: | ---: |
+| El ancho de 0 a 1 | 1 | 642 y 781 | 2 y 2 |
+| También el alto, de 0,5 a 1 | 1,5 | 592 y 810 | 2 y 19 |
+| También el alto, de 0,3 a 1 | 1,7 | 573 y 1.392 | 2 y 140 |
+| También el alto, de 0,05 a 1 | 1,95 | 6.891 y 8.868 | 1.364 y 1.600 |
+| El ancho, de 0,01 a 1 (el 1 % abierto con el factor 0) | 1 | 2.794 y 3.208 | 14 y 11 |
+
+*e* es lo que crece el área, en %, por cada 1 % que crece el factor de apertura: el error de una apertura se multiplica en cada paso de tiempo por 1 − *e*. `AddAccis()`,
+`modify_accis()` y el modo mixto de los puntos de consigna basados en el PMV avisan ahora, una vez por llamada, de los objetos
+`AirflowNetwork:MultiZone:Component:DetailedOpening` con *e* mayor que 1,6, o con más del 0,3 % del área abierta con el factor 0, y dicen cómo corregirlos. No cambia
+ningún resultado. El programa podría corregir la curva: está probado, y propuesto en `TODO.md`.
+
+**3. `reduce_runtime()` y el fin de año.** Cambiaba los días y los meses del periodo de simulación y dejaba sus años. Medido con EnergyPlus 9.6 y
+25.1, que hacen lo mismo:
+
+| Periodo que se pide | Años del modelo | Antes | Ahora |
+| :--- | :--- | :--- | :--- |
+| 30 de diciembre a 2 de enero | 2002 y 2002 | EnergyPlus se para | 4 días (2002 y 2003) |
+| 30 de diciembre a 2 de enero | en blanco | 4 días | 4 días |
+| 1 a 7 de enero | 2002 y 2003 | 372 días | 7 días |
+| 1 a 7 de enero | 2002 y 2004 | 737 días | 7 días |
+| hasta el 29 de febrero, desde el 1 de febrero | en blanco | 1.124 días | `ValueError` |
+| hasta el 29 de febrero, desde el 1 de febrero | 2004 | 29 días | 29 días |
+
+El año final es ahora el primero en el que llega la fecha final, y un mensaje dice que ha cambiado. Una fecha que no existe es un `ValueError` antes de
+tocar el modelo. Con `Treat Weather as Actual`, el archivo climático tiene que tener los días de esos años.
+
+**4. `plot_parametric_radar()` sin `metrics`.** Con los grupos de un parámetro numérico (`group_by='custom_offset'`) se paraba con
+`cannot insert custom_offset, already exists`, porque las métricas por defecto incluían la variable de los grupos. Ahora la dejan fuera, y si se
+pide entre las `metrics`, un `ValueError` lo dice.
+
+**5. `vrf_mm` abre del todo las ventanas llamadas `..._Win`.** No cambia: ahora lo dice la guía. Los componentes de apertura del AirflowNetwork con
+ese final en el nombre, el de DesignBuilder, pueden abrirse enteros aunque en el modelo solo se abra una parte de la ventana, o nada. Los que tienen
+otro nombre, y todos con `ex_mm`, conservan la parte del modelo. Es una pregunta para el autor, en `TODO.md`.
+
+**6. El control de ventilación no se cambia a mano en una zona con la apertura automática.** Sus programas no leen `VentCtrl`: con otro valor escrito en
+`SetInputData_<zona>`, los resultados son los mismos hasta la última cifra, y EnergyPlus no dice nada. En una semana de abril en Sevilla, 32,5 kWh de frío con 4 y con un 0 escrito a mano, y
+109,9 de frío y 26,4 de calor con `modify_accis(ventilation_control=0)`. El código se queda como está, porque con `'rule'` el modelo no tiene los programas de los otros controles. La guía y la
+guía de migración dicen ahora que se cambia con `modify_accis()`, y una llamada posterior a esa función, con cualquier argumento, escribe los programas del valor que tenga la zona.
+
+**Además**, `set_pmv_input_parameters()` vuelve a admitir `verbose_mode`, el nombre de `verbose` en la versión 0.x: dejó de hacerlo el 29 de diciembre. Una prueba nueva recorre todos los nombres antiguos de la guía de migración.
+
+## 148. Python ya no se cierra al calcular la SET o el PMV después de simular con la API de EnergyPlus
+
+**Qué pasaba.** En Windows, con una versión de Python distinta de la 3.12, el primer cálculo de la SET o del PMV con pythermalcomfort después de cargar la API de EnergyPlus en el mismo proceso (`load_energyplus_api()` o `run_simulation()` en un script o en un cuaderno) cerraba Python sin ningún mensaje de error. Se conocía desde noviembre, pero no su causa: accim solo lo evitaba en sus propias consignas.
+
+**Por qué.** EnergyPlus 25.1 a 26.2 traen su propia biblioteca de Python (3.12). El código que compila numba, que usa pythermalcomfort, busca por su nombre las funciones de Python entre todas las bibliotecas del proceso, y tomaba las de esa otra versión.
+
+**Qué cambia.** `load_energyplus_api()` da a numba las funciones del Python en uso antes de cargar la biblioteca de EnergyPlus. Cuesta 0,15 s, una vez por proceso. Los resultados no cambian.
+
+## 149. Las figuras del módulo paramétrico y las comparaciones de `Table`: lo que encontró otra revisión
+
+Otra revisión independiente comparó las figuras y las tablas de hoy con las de la última versión subida, con resultados inventados: los números son los mismos, salvo lo que ya se decía que cambiaba. Encontró y corrigió esto:
+
+- `Table.wrangled_table()`: una columna que añade el usuario a la tabla y que solo tiene valor en algunas horas (por ejemplo, los grados por encima de 26 °C) se compara como las demás. El control de las horas de hoy contaba solo las que tenían valor y dejaba todas sus comparaciones vacías, con un aviso que no era cierto.
+- `Table.wrangled_table()`: las variables que el usuario añade a las filas pueden llamarse `row`, `month` o `category`.
+- `plot_categorical_boxplots()`: la leyenda tiene el color y el rayado de los grupos que son números (el modo de confort, la categoría); antes tenía solo sus nombres, y no se sabía qué caja era de cada uno.
+- `plot_categorical_boxplots()`: ya no se para con una categoría de pandas que no tiene filas, como las que quita `data_filter`.
+- `plot_categorical_boxplots()`: el nombre de la imagen no lleva los `:` ni las `/` de los nombres de los parámetros (en Windows, un archivo vacío o una carpeta más).
+- `plot_parametric_density_2d()`: un grupo sin valores ya no da un aviso de seaborn.
+- `run_robustness_analysis()`: un clima sin valores en ninguna solución ya no para la figura (le pasaba al código de hoy), y el CSV se escribe antes que ella: un error de la figura ya no hace perder las simulaciones.
+- `merge()`: une los resultados en kWh/m² cargados de un archivo con los normalizados en la sesión, y los que no tienen energía con cualquiera. El control de unidades de hoy los rechazaba diciendo que estaban en J.
+
+## 150. Con `'rule'` y los controles de ventilación 0 a 3, una mala medida ya no deja las ventanas cerradas durante meses
+
+**Qué pasaba.** Con `mixed_mode_control='rule'` y los controles 0 a 3, la regla decide con lo que midió en la última apertura: cuánto baja la temperatura operativa (el *efecto*), cuánto más caliente que el exterior queda el aire (el *exceso*) y cuánto se enfrían las superficies en los primeros diez minutos (la *caída*). Solo mide con las ventanas abiertas, así que una medida que las deja cerradas no se corregía nunca. En un año en Sevilla de la casa de ejemplo, una apertura de diez minutos el 13 de enero, en la que las superficies se enfriaron 4 K, las dejó cerradas hasta el 31 de diciembre. En el modelo de dos zonas con 20 cm de hormigón a la vista, ocupado día y noche, en Tampa, un efecto medido con solo 0,18 K entre las superficies y el exterior las cerró 158 horas en junio.
+
+**Qué hace ahora** (`accim/sim/ems/window_rule.py`):
+
+- Cuenta las horas con ocupantes y con las ventanas cerradas (`WinShut_<zona>`). A las 24, olvida lo que las mantiene cerradas: la caída y el exceso vuelven a 0, y el efecto a 1/4 si era menor.
+- No mide el efecto si las superficies no están al menos 1 K más calientes que el exterior.
+
+**Por qué 24 horas.** Lo que mide una apertura vale para las mismas horas del día siguiente. En el modelo de dos zonas siempre ocupado, con 3 o 12 horas las ventanas y la refrigeración se turnan más: 148 y 143 veces al año en Sevilla, frente a 47 con 24, y entre 1,2 y 3,1 veces lo de 24 en los cuatro climas probados. Solo se ahorra un 2,4 %, como mucho. Las horas sin ocupantes no cuentan: si contaran, una oficina olvidaría cada fin de semana lo que midió el viernes, y algunos lunes las zonas bajarían de su consigna de calefacción.
+
+**A quién le cambian los resultados.** A nadie que use una versión publicada: `'rule'` no está en ninguna. Con la versión de desarrollo, a los modelos con `'rule'` y los controles 0 a 3 cuyas ventanas pasaban más de 24 horas con ocupantes cerradas (un año, control 0, consumo eléctrico de la climatización):
+
+| Modelo | Antes | Ahora |
+| :--- | :--- | :--- |
+| La casa de ejemplo, Sevilla, categoría III | 7.036 kWh, 53 aperturas | 5.480 kWh, 2.714 |
+| La misma, categoría II (la de la guía) | 9.484 kWh, 237 | 8.342 kWh, 2.187 |
+| Dos zonas con cerramientos pesados, siempre ocupado, Tampa | 2.650 kWh, 1.960 | 2.132 kWh, 2.052 |
+| Dos zonas, siempre ocupado, Ahmedabad | 10.550 kWh, 1.629 | 10.116 kWh, 1.801 |
+
+Con el horario de una oficina, el modelo de dos zonas da lo mismo en Sevilla, Sídney y Ahmedabad con el control 0 y en Sevilla y Sídney con el 2, y como mucho un 0,9 % menos en los demás casos (un 1,9 % menos con las consignas estáticas de la categoría I en Golden, el mayor de otros 24 casos). En la casa, cuyas ventanas quitan poco calor, muchos de los cambios de la refrigeración a las ventanas fallan: 691 de 870 llevan una planta por encima de su consigna de refrigeración, 0,6 K como mucho y casi todos durante diez minutos.
+
+**En tiempo frío**, la primera apertura después de olvidar puede dejar la zona por debajo de su consigna de calefacción durante diez minutos, como la primera del año: en el modelo de dos zonas siempre ocupado en Londres, con la categoría III, 28 veces al año por más de 0,2 K, y 0,8 K como mucho (antes, 2 veces).
+
+**Con las consignas del PMV** (control 2; los programas tienen las mismas líneas) cambia poco: en Sevilla, con −0,5 y 0,5, 9.609 kWh en lugar de 9.673; con −0,7 y 0,7, lo mismo. En los otros ocho climas de la guía, entre un 2,8 % menos (Shimla, −0,7 y 0,7) y un 0,1 % más.
+
+**Los modelos que ya tienen la regla** conservan el programa anterior, y la comprobación 2 de `verify_accim_simulation()` avisa en los intervalos en los que las ventanas deberían abrirse. `modify_accis(building, mixed_mode_control='rule')` escribe los programas nuevos.
+
+## 151. Los argumentos que deben ser compatibles y el control de ventilación por defecto: lo que encontró otra revisión
+
+Otra revisión independiente comparó los argumentos de `AddAccis()`, de `modify_accis()` y de los estudios con los de la última versión subida. No encontró ningún defecto en el valor por defecto del control de la ventilación: los mismos valores dan los mismos programas por todos los caminos. Encontró y corrigió esto:
+
+- `set_parameters()`: avisa también de los valores que no son compatibles cuando es el estudio el que da el modo HVAC, el control de la ventilación o el modo del limitador con el que se usan, cuando son listas de opciones de límites de consignas distintas y cuando son los límites de un régimen del modelo personalizado. Antes esas simulaciones fallaban con su mensaje, pero sin el aviso previo que promete la guía.
+- `AddAccis()`: un modo HVAC que no existe (`hvac_mode=[3]`) es un error. Antes escribía los IDF y EnergyPlus los simulaba sin ningún mensaje con consignas fijas de 20 y 24 °C. El texto de un número (`['2']`) se toma como el número, también para el control de la ventilación por defecto.
+
+## 152. Los avisos de accim señalan la línea del usuario
+
+Python enseña cada aviso con una línea de código. De las 235 llamadas a `warnings.warn` del paquete, 113 no decían cuál, y
+salía la de accim que avisa. Las otras 122 daban un número de llamadas hacia atrás (`stacklevel`), casi siempre escrito a
+mano, que no contaba el decorador de los nombres antiguos de los argumentos ni las funciones de accim intermedias. De los
+141 lugares que avisan en los tests, 105 señalaban una línea de accim. Consecuencias:
+
+- El usuario no sabía qué línea suya corregir. `apply_apmv_setpoints()` por segunda vez en un modelo daba 140 avisos de
+  `accim/sim/pmv_index.py` y `accim/_deprecation.py`.
+- `AddAccis(hvac_zone_map=...)`, obsoleto y sin efecto, no decía nada: Python esconde los `DeprecationWarning` que no
+  señalan el script o el cuaderno del usuario.
+- En un cuaderno, cada aviso salía una sola vez en toda la sesión, aunque otra celda tuviera el mismo error.
+
+**Ahora**, `find_stack_level()` (`accim/_stack_level.py`, nuevo, que solo importa `sys`) cuenta las llamadas hasta la línea
+más cercana que no es de accim ni de un paquete al que accim llama y que a su vez llama a accim (besos, platypus, eppy,
+pandas...). Sustituye a `_level_out_of_accim()`, de `accim/sim/ems/own_names.py`.
+
+| Quién llama a accim | Qué línea sale |
+| :--- | :--- |
+| Un script o una celda | la suya |
+| Una función del usuario a la que llama accim (un hook, una clase que hereda de una de accim) | la de esa función |
+| Un hilo, otro proceso o un botón de la ventana | la de accim que avisa: no hay ninguna del usuario |
+
+Los avisos del *nombre* obsoleto de una función, un argumento o un atributo (9 llamadas) siguen como estaban: señalan la
+línea que tiene el nombre, también si es de accim, y entonces Python los esconde. Los de un *valor* obsoleto, como el
+nombre antiguo de un parámetro en un diccionario, señalan la línea del usuario, que es quien lo ha escrito.
+
+**Para quien mantiene accim.**
+
+- Un aviso nuevo lleva `stacklevel=find_stack_level()`. `tests/core/test_warning_places.py` recorre el código y nombra los
+  que no lo llevan; las excepciones, con su motivo, están en su lista `OTHER_LINES`.
+- Si accim empieza a usar otro paquete que llama a funciones de accim, su nombre va en `_CALL_BACK`
+  (`accim/_stack_level.py`).
+- `warn_without_setpoint_hook()`, `resolve_parameter_name()` y
+  `rename_legacy_parameter_columns()` ya no tienen el parámetro `stacklevel`.
+- `estimate_results_size(simulate=True)` da los avisos de sus hilos cuando estos terminan.
+- En las páginas de los cuadernos, el archivo temporal de la celda se escribe `<cell>`: `<cell>:3: UserWarning: ...`.
+
+**A quién le cambia algo**: `warnings.filterwarnings('ignore', module='accim')` ya no esconde los avisos. Se filtran por el
+principio de su texto (`message`) o con `warnings.catch_warnings()`. Y se ven más: en un script, uno por cada línea que
+llama a accim; en un cuaderno, uno cada vez que se ejecuta la celda.
+
+## 153. Las leyendas largas, los grupos con pocas simulaciones, las zonas con corchetes en el nombre y los resultados vacíos
+
+La entrada de `TODO.md` sobre las figuras del módulo paramétrico tenía tres puntos, y la revisión del apartado 149 dejó otro. Están
+hechos los cuatro. No se ha simulado nada: las comprobaciones son con resultados inventados que tienen los nombres y el número de
+simulaciones de las páginas `wf1`, `wf2` y `wf4`.
+
+**1. Las leyendas**, con nombres tan largos como los de los modelos de los ejemplos (74 caracteres):
+
+| Figura | Antes | Ahora |
+| :--- | :--- | :--- |
+| `plot_parametric_distributions()` | la leyenda, sobre las cajas, y los ejes, con el 3 % del ancho de la figura | a la derecha de los paneles (`legend_out=True` por defecto; con `False`, dentro, como antes) |
+| `plot_categorical_boxplots()`, y la anterior con `legend_out=True` | según los valores, un error: `left cannot be >= right` | se dibujan |
+| Esas dos, `plot_parametric_scatter()`, `plot_parametric_lines()` y `plot_parametric_ecdf()`, con un `figsize` estrecho | la leyenda, sobre los paneles | tiene el sitio que necesita; si es más de la mitad del ancho, va a la derecha de la figura y la imagen es más ancha de lo pedido |
+| `plot_parametric_density_2d(kind='kde')` con `hue` | una leyenda dentro de cada panel | una, a la derecha |
+| `plot_parametric_radar()` | la leyenda, sobre el nombre de la métrica de arriba | a la derecha |
+
+Las llamadas que ya dibujaban la leyenda fuera dan la misma imagen, píxel a píxel.
+
+**2. Los grupos con pocas simulaciones.** Una densidad necesita tres simulaciones o más que no estén en línea. Con dos, o con la misma
+calefacción en todas (0, por ejemplo), seaborn no dibuja nada: el grupo estaba en la leyenda y no en la figura, y si los grupos son números, en ninguna de las
+dos. Ahora sus simulaciones se dibujan como puntos, y un mensaje dice qué grupos son.
+
+**3. Las zonas con corchetes en el nombre**, como `OFFICE [A]`. accim tomaba la letra por la unidad. En el módulo paramétrico, la energía de esas zonas se quedaba en
+J después de `normalize_outputs()`, sin avisar; la temperatura de una zona `OFFICE [J]` se dividía entre 3,6e6, y `compute_hourly_indicators()` daba la energía 3,6 millones de
+veces mayor. `read_csv_outputs()` daba `OFFICE [A]` y `OFFICE [B]` como una sola zona. Ahora la unidad es la de los últimos corchetes, y la letra que va
+detrás del nombre de la zona en las tablas de resultados no lo es. `_unit_match()`, en `hourly.py`, es la única lectura de la unidad en el módulo.
+
+**La misma salida de varias zonas en una figura horaria**: `plot_hourly_period()` dibujaba solo la última zona de la lista, sin avisar, y los mapas de calor y la matriz de dispersión daban a todas el mismo nombre.
+Ahora el nombre lleva la zona (`BLOCK1:ZONE1: Zone Operative Temperature`).
+
+**`Table` tenía el mismo defecto de los corchetes**, corregido en el punto 163: con zonas `[J]` y `[W]` y sistemas VRF, sumaba la electricidad de una a la otra y la contaba dos veces.
+
+**4. Los resultados sin algún valor** (una simulación que falla, o una salida que solo tienen algunos modelos). `run_clustering()` por objetivos se paraba con un error de
+scikit-learn; ahora deja esas filas fuera y avisa de cuántas son. `get_best_compromise_solution()` daba como mejor solución la primera de la tabla si alguna de las del
+frente no tenía un objetivo; ahora elige entre las que los tienen todos, y avisa. Las optimizaciones de accim no marcan esas soluciones como óptimas, así que solo
+pasaba con frentes de versiones anteriores o marcados por el usuario. Y si fallaban todas las simulaciones de un archivo climático, `plot_best_compromise_solutions()` se paraba
+para todos; ahora dibuja los demás, y un mensaje dice cuál no tiene solución.
+
+**Qué hay que repetir**: lo que se calculó con zonas que tienen corchetes en el nombre, las figuras de `plot_hourly_period()` con varias zonas en una lista, y las páginas de `wf1` (las distribuciones y el radar) y de `wf2` (las distribuciones), cuyas figuras
+cambian.
+
+## 154. Archivos escritos por accim 1.1.0 y guía de migración
+
+- Los CSV concatenados por accim 1.1.0 (`concatenated_csv_name`) tienen la mitad de la superficie de las zonas. Al leerlos con
+  `source_concatenated_csv_filepath`, `Table` daba el doble de kWh/m2 sin avisar. Ahora compara la superficie de cada
+  simulación con su archivo eio o con las zonas del modelo de `idf_path`, la corrige y avisa
+  (`accim/data/postprocessing/zone_geometry.py`, `correct_concatenated_geometry`).
+- Las tablas guardadas con `Table.save()` o `save_session()` de accim 1.1.0 se pueden comparar de nuevo (`Table.__setstate__`), y
+  al abrirlas un aviso dice cuáles tienen kWh/m2 que pueden ser el doble de los reales. Sus valores no se tocan.
+- `show` pasa al final de los argumentos de `scatter_plot`, `scatter_plot_with_baseline` y `time_plot`.
+  `tests/core/test_argument_places.py` compara el lugar de los argumentos de las 258 funciones, clases y métodos públicos de
+  accim 1.1.0 con los de ahora: un argumento nuevo va detrás de los que había.
+- La sección 9.5 de la guía de migración tiene ahora todos los cambios posteriores a la 1.1.0; nueve estaban en la 9.3 y la 9.4.
+  También los resultados que la 1.1.0 daba mal sin avisar y que hay que rehacer: las tablas mensuales tras una segunda ejecución
+  en la misma sesión, los casos repetidos, los archivos con salidas de cada timestep, `normalize_outputs()` con temperaturas y
+  horas, los kWh/m2 de `Table` sin superficies o con bloques como `B1` y `AB1`, y las fechas de `time_plot()`.
+
+**A quién le cambia algo**: a quien abre con esta versión tablas, sesiones o CSV concatenados de la 1.1.0.
+
+## 155. Los estudios y las optimizaciones después de las correcciones del 31 de diciembre: lo que encontró otra revisión
+
+Otra revisión independiente probó lo que se corrigió la tarde del 31 en el módulo paramétrico, sobre todo lo que pasa cuando se juntan dos
+cosas: un estudio interrumpido que se reanuda con otro número de procesos, sesiones unidas que vienen de archivos, simulaciones que fallan en
+medio, dos edificios y dos climas, o la carpeta en otro ordenador.
+
+**1. Los kWh/m2 de varios edificios unidos con `merge()` (hay que recalcularlos).** `set_building_floor_area()` solo miraba los modelos de la
+sesión. Con dos sesiones de un edificio cada una, la superficie del primero dividía la energía de los dos, sin ningún mensaje: con uno
+de 100 m2 y otro de 400 m2, los kWh/m2 del segundo salían cuatro veces más altos. Pasaba lo mismo si solo una de las sesiones tenía su superficie
+antes de unirlas, y al cargar resultados de varios edificios en una sesión con el modelo de uno. Ahora busca los modelos de todos los IDF de los
+resultados, también en las copias que cada estudio deja junto a ellos. Si falta alguno, un aviso dice cuál, y sus filas no tienen superficie.
+`mode='custom'` admite ya las superficies de los edificios cuyo modelo no está. En las figuras horarias, una superficie dada como `{idf: m2}` ya solo vale
+para ese edificio, como en `normalize_outputs()`.
+
+**2. La carpeta de un estudio se puede mover o llevar a otro ordenador.** Los resultados guardan la ruta completa de cada simulación. Al moverlos,
+las tablas horarias se paraban y aconsejaban volver a simular, y las superficies no encontraban los modelos. Ahora se buscan junto al archivo que
+se carga, o junto al punto de control que se reanuda. También se pueden leer en Windows los `.pkl` escritos en Linux, y al revés. Los archivos
+climáticos tienen que darse con la misma ruta: con una ruta absoluta de otra carpeta, la reanudación simula todo otra vez.
+
+**3. `run_robustness_analysis()`** perdía todas las simulaciones si fallaba una, o si el problema tenía restricciones. Además, tomaba por un solo clima
+dos EPW con el mismo nombre en carpetas distintas (`hoy/Sevilla.epw` y `2050/Sevilla.epw`), y por una sola solución las que tenían la misma
+etiqueta. Y en una sesión con un solo modelo simulaba con él las soluciones de los demás edificios de una unión, sin decirlo: ahora es un error que lo
+explica. Corregido.
+
+**4. Las salidas que solo se muestran** (`add_outputs`, o `None` en `minimize_outputs`) hacían fallar todas las simulaciones si el modelo no las
+tenía. Ahora se añaden al modelo, como besos ya hacía con los objetivos y las restricciones.
+
+**5. Reanudar una optimización en la misma sesión** volvía a optimizar los casos terminados si el modelo no tenía alguna de las salidas del
+problema. Es de los cambios de la víspera, que no se han publicado. Corregido.
+
+**6. Unir tres optimizaciones, una de ellas con otras restricciones,** daba un frente que dependía del orden. Ahora cada una conserva el suyo, con un aviso.
+
+**7. `CMAES` con un solo parámetro** se paraba tras la primera generación. Corregido.
+
+**Qué está bien.** Reanudar un estudio paramétrico con otro número de procesos, dos veces, con fallos y con filas repetidas, y una optimización
+después de que muera uno de sus procesos, da las mismas tablas que hacerlos de una vez. Con la misma semilla, los 13 algoritmos que admiten dos
+objetivos dan la misma tabla con 1 y con 2 procesos.
+
+## 156. `verify_accim_simulation()`: los periodos que cruzan el fin de año, y lo que no veía
+
+**1. El fin de año.** La comprobación 4 (las consignas del EMS frente a las de `compute_setpoints()`) no se hacía si el periodo de simulación
+cruzaba el fin de año. Ahora se hace, también en los de varios años. EnergyPlus vuelve a leer el mismo archivo climático desde el 1 de enero, en años
+de 365 días, y las medias móviles siguen de un día al siguiente. Medido en siete periodos de 4 a 730 días: la mayor diferencia con las de
+EnergyPlus es 1,8e-14 °C. `compute_setpoints()` y `energyplus_running_means()` tienen un argumento nuevo, `number_of_days`.
+
+**2. Decía "mal" de simulaciones que estaban bien.** Con las salidas por defecto, la comprobación 2 (las ventanas) tomaba la temperatura exterior y el
+viento de la estación, y los programas leen los de la zona, a su altura. En el modelo de ejemplo, 9 m más alto y con el control de ventilación 2: 294
+avisos falsos en una semana de abril en Sevilla. Ahora los calcula como EnergyPlus, con la altura de cada zona que escribe en el archivo `.eio`. Los
+modelos de salida no cambian.
+
+**3. Decía "bien" de simulaciones que estaban mal.** Ninguna comprobación miraba si las consignas llegan a los termostatos. La nueva comprobación 7 lo
+hace. Medido quitando la línea que escribe la consigna de refrigeración de una zona, en diez días de julio en Golden: la zona llega a 47,1 °C en vez de
+20,9 °C en ese momento, y antes no lo decía ninguna. También comprueba las consignas del limitador de la deriva, y la 2, la consigna de ventilación y la
+temperatura exterior mínima.
+
+**4. Otras tres cosas que no decía.** Que la simulación no terminó (EnergyPlus se paró por un error): ahora avisa y dice hasta qué hora hay resultados. Que
+una zona estuvo fuera de su consigna con su sistema VRF apagado: con los VRF nunca disponibles, una zona llegó a estar 25 K por encima y la función no decía nada. Y
+los contadores de horas de cada zona (ocupadas, de confort y de disconfort), que la comprobación 6 ahora compara.
+
+**5. La prueba.** 64 modelos sorteados con EnergyPlus 25.1: ninguno tiene discrepancias, en 1.989.248 valores comparados. Y 21 modelos con un defecto cada uno: antes se
+detectaban 8; ahora, 18 (20 si se comprueban con el modelo de `AddAccis()`).
+
+**6. Lo que ninguna comprobación ve**: un horario de ocupación que no es el que se quería, o un termostato que siga otros horarios que los de su zona. Y, si
+se comprueba con el modelo cambiado en vez de con el de `AddAccis()`, una tolerancia distinta de la que se quería o un sensor que lea otra zona.
+
+## 157. Los estudios: otro modo HVAC, las combinaciones sin consignas y los nombres de las salidas
+
+Son las tres tareas que dejaron las revisiones del 31 de diciembre. Todas las decisiones son provisionales: están en `notes/decisions.md`.
+
+**1. Un estudio con `hvac_mode` sobre un IDF de salida de `AddAccis()`** da a las zonas la misma ventilación que `modify_accis(building, hvac_mode=...)`. Hasta ahora, el parámetro solo cambiaba su propio valor. Los IDF de salida en climatización completa tienen un `min_outdoor_temp_offset` de 7 K y un `max_wind_speed` de 6 m/s, que sus ventanas, siempre cerradas, no usan. Sus simulaciones en ventilación natural y en modo mixto los conservaban, y las de modo mixto tenían además el control 0, que abre las ventanas del todo. Un año en Sevilla del modelo de ejemplo de dos zonas (ASHRAE 55):
+
+| Desde | A `hvac_mode` | Antes | Ahora | Electricidad del sistema HVAC |
+|---|---|---|---|---|
+| Climatización completa | 1 | 7 K, 6 m/s, control 0 | 50 K, 50 m/s, control 0 | la misma; alguna ventana abierta 6.511 h en vez de 6.211 |
+| Climatización completa | 2 | 7 K, 6 m/s, control 0 | 50 K, 50 m/s, control 4 | 6.463 kWh en vez de 8.389 |
+| Ventilación natural | 2 | 50 K, 50 m/s, control 0 | 50 K, 50 m/s, control 4 | 6.463 kWh en vez de 7.707 |
+
+Se conserva lo que dio el usuario, en el modelo o en el estudio, sea cual sea el orden de los parámetros. Las simulaciones en climatización completa no cambian. Para tener los resultados de antes: `min_outdoor_temp_offset=[7]`, `max_wind_speed=[6]` y `ventilation_control=[0]` como parámetros.
+
+**2. Un estudio del modelo personalizado respeta las zonas que ya lo tienen.** Si otra zona del modelo tenía otro estándar, todas pasaban a los coeficientes de ASHRAE 55, y el mensaje decía que no estaban definidos.
+
+**3. Un estándar, una categoría y un modo de confort que no van juntos.** `sampling_full_set()` los deja fuera, pero un plan del usuario o una optimización los simulaban, y EnergyPlus se paraba en cada uno sin decir por qué. Ahora se avisa antes de la primera simulación: cuántas filas, qué combinaciones y qué tiene cada estándar. Esas filas fallan sin lanzar EnergyPlus, y las demás siguen. Si no se puede hacer ninguna, es un `ValueError`. De las 1.748 combinaciones que no están en la tabla (con las categorías 1, 2, 3, 80, 85 y 90), 29 pueden tener consignas y se simulan como antes, con un aviso: 27 del modo de confort 1, solo mientras la temperatura exterior media está fuera de los límites de aplicabilidad, y la categoría 85 de los estándares 9 y 10 en el modo 0.
+
+**4. Los nombres de las salidas, con cualquier combinación de mayúsculas.** Con `'electricity:hvac'` se simulaba todo el estudio y fallaba al final, porque besos busca el nombre exacto. Las columnas conservan el nombre que da el usuario.
+
+**5. `set_parameters()` avisa de tres casos más**: un `heating_setpoint_minimum` y un `cooling_setpoint_maximum` más cerca que el doble de la tolerancia, dos diferencias iguales del factor de apertura, y los valores que un modelo de accim 0.x o 1.0 no puede tener, como `ventilation_control` 4.
+
+**6. El formulario de `AddAccis()`** ya no se para con los modos HVAC 1 y 2 y solo controles del modo mixto. Sigue como la llamada, que no escribe los IDF de ventilación natural y avisa.
+
+## 158. Ctrl+C con el backend de la API, y los archivos que leen los objetos de los modelos
+
+Eran dos entradas de `TODO.md`. Las decisiones son mías y provisionales (`notes/decisions.md`, 1 de enero de 2027).
+
+**Ctrl+C.** Con `run_ep(backend='api', processes=0)`, interrumpir la simulación podía no servir de nada: EnergyPlus llama al código de Python en cada paso de tiempo, y si la interrupción llegaba entre dos de esas llamadas,
+se perdía. En un modelo sin programas EMS, que ya no tiene ninguna después del dimensionado, `run_ep()` esperaba a que acabara la simulación en curso. Ahora EnergyPlus se para en el siguiente paso de tiempo (o al acabar el dimensionado, si está en él) y `run_ep()` da el `KeyboardInterrupt`. Con varios procesos, el valor por
+defecto, la interrupción esperaba a que acabaran las simulaciones en curso: 16 a 20 s en las pruebas, y ahora 3,2 s como mucho. También en un cuaderno de Jupyter. Los archivos de una simulación anterior se quedan como estaban.
+
+- `accim/sim/energyplus_api/runner.py`: `_ctrl_c_stops()` atiende la señal solo mientras corre EnergyPlus, y solo si el programa no tiene su propia función para ella. Un segundo Ctrl+C hace lo de siempre en Python.
+- `accim/sim/energyplus_api/controller.py`: `interrupt()`, y `stop_simulation()` en cuanto una llamada encuentra un error.
+
+**Los archivos con rutas relativas.** `run_ep()` simula copias de los modelos en otra carpeta, y solo buscaba junto al modelo los archivos de los `Schedule:File`. Un modelo con una tabla (`Table:Lookup`, `Table:IndependentVariable`), una ventana
+(`Construction:WindowDataFile`), un archivo de sombras (`Schedule:File:Shading`), una máquina ASHRAE 205, una FMU o un complemento de Python con ruta relativa se paraba, y EnergyPlus solo sí lo simula. Ahora se simula, y el CSV es el mismo,
+byte a byte, que el de EnergyPlus solo (salvo la máquina ASHRAE 205 con el backend de la API, que se diferencia en 2e-12 como mucho, en términos relativos, igual que antes).
+
+- `accim/sim/schedule_files.py`: la tabla `FILE_FIELDS` (14 tipos de objetos), que ahora usa también la reanudación de los estudios; `missing_files_message()` dice qué archivo falta, qué objeto lo lee y dónde se ha buscado, en el error de `run_ep()` y en
+  un aviso al crear un estudio.
+- Los estudios tenían el mismo problema si se llamaban desde otra carpeta que la del modelo, y también `print_available_outputs_mod()`. `estimate_results_size(simulate=True)` no podía simular los IDF con acentos en su ruta que tienen estos objetos, y
+  daba una estimación.
+- En una carpeta con una coma o un acento en la ruta, los archivos de la carpeta actual conservan su ruta relativa en un estudio, con la que EnergyPlus los encuentra.
+
+## 159. La guía y los programas del EMS, comparados paso a paso
+
+Se ha escrito un modelo de lo que la guía dice que decide cada zona (consignas, ventanas y climatización) antes de leer los programas, y se ha comparado con EnergyPlus 25.1 en 87 casos: 578.064 pasos de tiempo de una zona. Los programas hacen lo que
+dice su código; lo que no coincidía era la guía. Solo cambian los resultados de los modelos en modo mixto con `heating_setpoint_minimum` o `cooling_setpoint_maximum` (el primer punto).
+
+- **Consigna de ventilación con mínimo o máximo de consignas (provisional, a decidir por el autor)**: en modo mixto, donde la temperatura de confort no está entre las dos consignas del termostato, las ventanas se abren por encima del punto medio de ambas, como con las consignas estáticas. Antes, con la EN 16798-1, categoría II, y su máximo de 26 °C, la temperatura de confort superaba la consigna de refrigeración en 2.928 horas del año en Sevilla y las ventanas casi no se abrían (18 horas como mucho); y con un mínimo por encima de la temperatura de confort se abrían por debajo de la consigna de calefacción, turnándose con ella. En un año en Sevilla, con esa norma y `'rule'`, la electricidad de la climatización pasa de 11.075 a 9.944 kWh con el control de ventilación 0 y de 10.397 a 8.830 con el 4; con AUS Williamson, un mínimo de 20 °C y `'default'`, de 21.622 a 17.074 con el 0 y de 11.542 a 10.143 con el 4. Estos dos argumentos son nuevos en la 1.2.0, así que no cambia ningún resultado publicado. El programa nuevo se llama `ApplyLimitsVST_<zona>`.
+- **Aviso nuevo**: con el archivo climático (`epw`), las medias exteriores que calcula el EMS solo empiezan con sus valores en el primer `RunPeriod`. Si el modelo tiene más, los otros empiezan con PMOT (en Sevilla, 25,2 °C en vez de 19,5 el 28 de septiembre, con AUS DeDear). Conviene un modelo por periodo.
+- **Tabla completa de consignas**: en la nota, AUS DeDear (14) tiene α = 0,6, y no los pesos de la EN 15251 (en el HTML y en su imagen). La hoja de cálculo de la que salen no está en el repositorio: hay que cambiarla también.
+- **Guía, primeros días de la simulación**: las medias exteriores son 0 °C en los días de calentamiento, así que un periodo que empieza en verano arranca con el edificio frío (un 25 % menos de refrigeración el primer día en Sídney y un 13 % en Sevilla). Conviene empezar una semana antes de los días que importan.
+- **Guía, `setpoint_accuracy`**: una consigna de refrigeración que no necesita redondeo baja un paso entero (con 10, un límite de 26 °C y 0,1 de tolerancia dan 25,8 °C).
+- **Guía, control de ventilación 4 con `'default'`**: con las ventanas abiertas y la zona en su consigna de ventilación o por debajo, el termostato tiene las consignas de ese paso, y no las del último con las ventanas cerradas.
+- **Guía, `mixed_mode_control='rule'` y apertura automática**: qué se compara en el primer paso de cada apertura, cuándo se mide el efecto de las ventanas, cómo se cuentan las 24 horas y cómo se guardan los caudales.
+- **Guía, normas mexicanas (17 a 20)**: su verano va del 2 de mayo al 22 de octubre, y no depende de `cooling_season_start`.
+
+## 160. Las guías, el registro de cambios y las notas, contrastados con el código
+
+Unos treinta agentes habían cambiado los textos en tres días, cada uno en su parte, y nadie los había leído juntos. Casi todo lo que estaba mal había sido cierto hasta un cambio posterior de esos mismos días.
+
+- **Guía de migración**: los cambios de la 1.2.0 que estaban en los apartados de la 1.0 y la 1.1 (algoritmos de las optimizaciones, `merge()`, `random.seed()`, modelos con objetos `HVACTemplate`) están ahora en el 9.5, que es el que lee quien actualiza.
+- **Guía de uso**: qué significan las fechas que cita; que hay dos archivos climáticos de Sevilla con el mismo nombre y otros resultados (18,4 y 20,2 °C de media), y cuál se usa en cada sitio; que la diferencia mínima de temperatura exterior y la velocidad máxima del viento pueden ser 0; que una tolerancia negativa no se rechaza, aunque no debería darse; qué campos abren las ventanas del todo; y lo que tardan ahora los hooks.
+- **Ejemplos de los docstrings** de tres módulos del módulo paramétrico: no funcionaban, y la referencia de la API los muestra.
+- **En el código**, una línea: `modify_accis()` avisa también de la consigna de ventilación de las zonas con apertura automática cuando vuelve a escribir el código EMS de un modelo de accim 1.0 o 1.1.
+- **Notebook `using_addAccis`**: dice que el control de ventilación 4 no se puede cambiar a mano en el IDF; hay que hacerlo con `modify_accis()`.
+
+## 161. Lo que tarda el código del 31 de diciembre, y las copias del modelo en los estudios
+
+El 31 de diciembre cambiaron 103 módulos y nadie había medido si algo iba más lento o gastaba más memoria. Se ha medido contra
+la última versión publicada en GitHub y contra accim 1.1.0. Esto ha cambiado:
+
+- **`wrangled_table()` con muchas categorías.** Desde ese día comprueba que las celdas que compara sumen las mismas
+  simulaciones, y lo hacía con una tabla de pandas por categoría. Con 500 categorías, `'pivot'` pasó de 0,6 a 3,3 s y
+  `'unstack'` de 0,6 a 1,7 s. Ahora tarda 0,7 y 1,0 s, con las mismas tablas y los mismos avisos.
+- **El final de los estudios guardados en muchos lotes** (`batch_size`). Desde ese día, al juntar los resultados se volvían
+  a leer las firmas de todas las simulaciones del estudio con cada lote. Reanudar 2.048 filas ya hechas, en lotes de 16,
+  pasó de 2,3 a 7,3 s. Ahora vuelve a tardar 2,3 s, con las mismas tablas. Sin `batch_size`, que es lo normal, no se notaba.
+- **Las copias del modelo en los estudios y las optimizaciones.** No es de ese día: la versión publicada ya lo tenía, porque la
+  causa está en besos y en eppy. besos copia el modelo entero antes de cada simulación, y Python pregunta a cada objeto
+  si tiene un método propio para copiarse (`__deepcopy__`). eppy tomaba ese nombre por el de un campo y lo buscaba entre
+  todos los del objeto, 10.001 en un `Schedule:Compact`. Copiar el modelo de ejemplo con el ACCIS llevaba 4,3 s y ahora
+  0,3 s. `merge()` de dos estudios, que copia las dos sesiones con sus modelos, pasa de 4,4 a 0,3 s.
+
+| Además de EnergyPlus, con el modelo de ejemplo | Antes | Ahora |
+| :--- | ---: | ---: |
+| Cada fila de un estudio paramétrico | 6,0 a 8,2 s | 3,4 a 3,5 s |
+| Cada evaluación de una optimización | 6,3 s | 1,6 s |
+
+**A quién le cambia algo**: a nadie en los resultados. El IDF de cada copia es el mismo, byte a byte. El proceso de un
+estudio ocupa de 60 a 100 MB más (un 10 %), porque las copias anteriores tardan algo más en liberarse, y no crece con las filas.
+
+**Para quien mantiene accim**: la clase `EpBunch` de eppy recibe `__deepcopy__ = None` en `accim/_besos_compat.py`
+(`_patch_copies_of_models()`), con los demás parches de besos. Es una decisión provisional (`notes/decisions.md`): para
+deshacerla basta con quitar esa función, su llamada y su test.
+
+## 162. La media móvil exterior de EnergyPlus 9.5 y anteriores, y las consignas que una zona no sigue
+
+**La media móvil de la EN 16798-1 está mal en EnergyPlus hasta la versión 9.5.** La norma da un peso de 0,2 a la temperatura media del día anterior y de 0,8 a la media móvil de ese día; EnergyPlus los tenía al revés, así que su media es casi la temperatura del día anterior. Lo corrigieron en la 9.6. Es un error de EnergyPlus, no de accim, y ha estado en todas las versiones de accim.
+
+- **A quién afecta**: a los modelos de EnergyPlus 9.1 a 9.5 (DesignBuilder 7 exporta modelos de la 9.4) con INT EN16798 (1), con JPN Rijal y JPN Aqilah2025 (3 y 23) si no se da `epw`, y con el modelo personalizado con `custom_outdoor_metric='rmot'`. Las medias de las demás normas están bien en todas las versiones.
+- **Cuánto**: en un año del modelo de ejemplo (categoría II), la temperatura de confort se aparta 0,4 K de media de la de la norma en Sevilla y en Londres, y 1,7 K como máximo. La electricidad cambia mucho menos, porque los días más cálidos y los más fríos se compensan: 8.688 kWh en lugar de 8.706 con aire acondicionado en Sevilla y 5.762 en lugar de 5.734 en modo mixto; 5.700 en lugar de 5.705 y 2.913 en lugar de 2.962 en Londres.
+- **Qué hace accim**: lo avisa en `AddAccis()`, en `modify_accis()` y en los estudios, y la comprobación 4 de `verify_accim_simulation()` dice que las diferencias son de EnergyPlus. Los resultados no cambian.
+- **Cómo tener las consignas de la norma**: actualizar el modelo a EnergyPlus 9.6 o posterior (`accim.utils.update_idf_version()`), que es lo recomendado, o usar el modelo personalizado con los coeficientes de la EN 16798-1, `custom_outdoor_metric='rmot_alpha'` y `epw`. El ejemplo está en la página de solución de problemas.
+
+**Las zonas con termostatos de confort térmico (Fanger)** siguen consignas del PMV. `modify_accis()` y los estudios les daban una norma, una categoría, un límite o el limitador de la deriva sin decir nada, aunque eso solo cambia las salidas de accim y no la calefacción ni la refrigeración. Ahora hay un aviso con los nombres de las zonas y de sus termostatos.
+
+## 163. `Table` y las tablas horarias, contrastadas con los archivos ESO de EnergyPlus
+
+(Comprobado con el paquete publicado: todos estos errores están también en accim 1.1.0, salvo los de tres clases de ficheros, que 1.1.0 no lee bien por otras causas: los que tienen las fechas del comienzo, con los que se para si son ISO 8601 y da la hora -1 con el formato habitual; aquellos cuyas salidas tienen un horario propio; y los de `source_frequency='timestep'`.)
+
+- **Las medias de los totales de energía de `Table` eran la mitad.** `Total Energy Demand` y `Total Energy Consumption`, en su columna `(mean)` de bloque y de edificio, promediaban las columnas de refrigeración y calefacción en vez de las zonas. Las sumas no cambian.
+- **Los totales solo suman lo que les corresponde**: la carga total de las baterías y la electricidad de las unidades exteriores de accim. Con `output_type='detailed'` y `standard_outputs=False`, la demanda salía doble.
+- **El consumo de las unidades VRF con nombres que no son los de accim** estaba en J aunque dijera kWh, en los valores de bloque y de edificio.
+- **La energía que no se divide por ninguna superficie dice `(kWh)`** en el nombre de su columna, y no `(kWh/m2)`. Quien busque esas columnas por su nombre completo tiene que cambiarlo.
+- **Zonas con multiplicador**: la energía de los equipos terminales, radiadores, calefactores y bombas de calor es la de una zona, como ya lo era la de las baterías.
+- **Una zona con dos baterías de un mismo tipo tiene una sola columna**, con la suma. Antes tenía dos con el mismo nombre, y `wrangled_table()` se paraba.
+- **Modelos con SpaceLists**: los valores del edificio son los de las zonas ocupadas, como los de los bloques, salvo la energía, que es la de todos los sistemas.
+- **Ficheros con las fechas del comienzo de cada intervalo** (`OutputControl:Timestamp`): los valores de los meses y de los periodos se leen en su último día, que es donde EnergyPlus los escribe, y las horas de las tablas son las mismas que con los demás ficheros (la primera de cada día salía como -1). Sin el fichero `.eio` al lado, los días de diseño se sumaban al periodo de simulación, y también en los ficheros del punto siguiente.
+- **Ficheros ESO cuyas salidas tienen todas un horario propio** (`Schedule Name`) que deja fuera días enteros: `read_eso_using_readvarseso()` y `get_hourly_df(file_source='eso')` solo daban las filas posteriores al último hueco, sin avisar (30 de las 80 horas de un ejemplo de diez días con un fin de semana). Con el CSV que ReadVarsESO escribe de un fichero así, `Table` sumaba los días de diseño.
+- **Zonas con corchetes en el nombre, como `Office [A]`, en `Table`**: tomaba la letra por la unidad de la columna. Con zonas `[J]` y `[W]` y sistemas VRF, sumaba la electricidad de una a la otra y dividía entre 1.000 las temperaturas de `[W]`, sin avisar. El consumo del edificio salía doble (5,92 kWh/m2 en vez de 2,96 en el modelo de ejemplo con sus zonas llamadas así; también en accim 1.1.0). Con cualquier letra, las salidas de las consignas basadas en el PMV y las opcionales, que 1.1.0 no tiene, se quedaban sin valores de bloque ni de edificio. La unidad es ahora la de los últimos corchetes. Las simulaciones no cambian: basta con repetir las tablas de esos modelos.
+- **Zonas cuyo nombre está dentro del de las salidas** (`N`, o `NE`, que está en `Zone`; con `block_zone_hierarchy`): se encontraban ahí. `Table` se paraba con un `KeyError` (`N` y `S`, `NE` y `SE`, `NO` y `SO`), no daba las medias de temperatura (`NE` y `NW`) o daba un consumo 3.600 veces mayor (`J` y `W`). Con bloques y zonas de una letra (`A:B` y `B:N`), la superficie de una zona podía ir a otra. Todo ello también en accim 1.1.0. Ahora la zona se busca donde el nombre de la columna la tiene: la clave de las salidas de EnergyPlus y el final de las del EMS.
+- **Ficheros con salidas de cada paso de los sistemas** (frecuencia `Detailed`): la energía de las tablas hechas con `source_frequency='timestep'` salía demasiado baja, porque esos pasos se contaban como pasos de tiempo.
+
+## 164. La disponibilidad de las unidades interiores VRF y de las cargas ideales del modelo
+
+`existing_hvac_availability_schedule` pone un horario de disponibilidad (`'On 24/7'`, por ejemplo) a los sistemas de climatización que ya tiene el modelo (`ex_ac` y `ex_mm`). **No llegaba a cuatro objetos**, porque EnergyPlus da otro nombre a ese campo en ellos: las unidades interiores de los sistemas VRF del modelo, sus baterías de calefacción, y la calefacción y la refrigeración de las cargas ideales (`ZoneHVAC:IdealLoadsAirSystem`; las de los modelos de DesignBuilder tienen un horario para cada una). Se quedaban con su propio horario, así que se apagaban a las horas en que vale 0, aunque se hubiera pedido `'On 24/7'`. Pasaba también en accim 1.0.0 y 1.1.0.
+
+- **Ahora** se les pone el horario como a los demás, y el aviso de los sistemas que pueden no estar disponibles los cuenta. Si las cargas ideales no tienen horario propio para la calefacción o para la refrigeración, esos campos siguen vacíos.
+- **Cuánto cambia**: en dos semanas de julio del ejemplo de VRF de EnergyPlus (Chicago), con sus unidades encendidas de 8 a 18 h, 867 kWh en lugar de 577, y 39 horas de zona más de 0,5 K por encima de la consigna en lugar de 94.
+- **A quién afecta**: a quien haya usado ese argumento en modelos con VRF propio o con cargas ideales cuyos horarios no valgan siempre 1. Hay que repetir esas simulaciones.
+
+## 165. Revisión independiente: las figuras, los archivos de accim 1.1.0 y la interrupción de la API
+
+Tres bloques de cambios que solo habían leído sus autores, leídos otra vez y probados con resultados inventados, con archivos escritos por la versión publicada y con simulaciones de uno o dos días. Las decisiones son provisionales: están en `notes/decisions.md`.
+
+- **`correct_concatenated_geometry()`** (`accim/data/postprocessing/zone_geometry.py`): argumento nuevo `idf_path`. Si el CSV concatenado tiene simulaciones de varios modelos, lo que dice el modelo de `idf_path` de las de otro nombre solo cuenta si coincide con lo encontrado para alguna otra. Un segundo edificio con los mismos nombres de zonas y la mitad de superficie tenía sus superficies dobladas (19,17 Wh/m2 en lugar de 38,33).
+- **`Table(source_concatenated_csv_filepath=...)`**: un archivo guardado con `;` y comas decimales da un error que lo dice, en lugar de uno de pandas (`KeyError: 'count'`, por ejemplo).
+- **`load_session()`**: el aviso de las tablas de accim 1.1.0 ve también las que están en listas, tuplas y diccionarios.
+- **`plot_parametric_distributions()`, `plot_parametric_radar()`, `plot_hourly_scatter()` y `plot_hourly_lines()`**: sus leyendas tienen también los grupos cuyos nombres empiezan por `_`. Con `legend_out=False` y varios paneles, los siguientes ya no tapan parte de la leyenda.
+- **`accim/sim/schedule_files.py`**: las rutas con tildes que accim da a los modelos se guardan con las letras que abre EnergyPlus: las de la página de códigos de Windows, o UTF-8 en Linux y macOS (`_text_in_a_model()`). En una carpeta `Škoda ž`, EnergyPlus por sí solo y los estudios llamados desde otra carpeta no encontraban los archivos (`run_ep()`, que los copia, sí), y en `5 €` no se podía guardar el modelo.
+- **Plugins de Python en una carpeta con tildes** (`_encoding_of_the_plugins()`): en Windows, EnergyPlus 9.4 y 9.6 toman esas carpetas en UTF-8, y 25.1, 25.2 y 26.2 en la página de códigos. Antes no se le daban, y paraba con `No module named '...'`.
+
+## 166. Un usuario nuevo, solo con la guía
+
+Un agente hizo siete casos completos con EnergyPlus 25.1 escribiendo cada script solo con lo que dicen la guía y los docstrings, y apuntó dónde se quedaba sin respuesta.
+
+- **Una consigna del aPMV que ningún PMV alcanza (`apply_apmv_setpoints()`)**: el aPMV no llega nunca a 1/λ. Quien daba 100 como consigna de refrigeración, para dejar una zona sin refrigerar, obtenía con el λ de 0,4 de las zonas que faltan en el diccionario una consigna de PMV de -2,56: la zona se quedaba a 19 °C en junio, en Sevilla. Ahora hay un aviso, que dice qué dar (consignas de -100 y 100 con coeficientes de 0). Los resultados no cambian.
+- **Modelo de confort propio (99)**: aviso si el desplazamiento de la consigna de calefacción es positivo o el de refrigeración negativo, o si son iguales. Con el signo cambiado, EnergyPlus se paraba con un error del termostato que no nombra el argumento.
+- **`vrf_availability_schedule`**: si el modelo no tiene ese horario, `AddAccis()` se para y lo dice. Antes lo escribía en los IDF, y EnergyPlus se paraba con ellos.
+- **`set_pmv_input_parameters()`**: un texto que no es un número (`'0,1'`) o una lista es un error; antes se escribía en el horario.
+- **Temporada de refrigeración de las consignas del PMV**: se comprueba como en `AddAccis()`. Y los enteros de numpy (`np.arange(...)`) valen como día del año en todas las funciones, que los rechazaban.
+- **`run_ep()`** avisa si no hay nada que simular, y por qué.
+- **Mensajes** que no nombraban el argumento: once, entre ellos los de `min_outdoor_temp_offset='7 K'`, un EPW que no existe o que no lo es, y `processes='2'`.
+- **Guía**: cómo simular unos días, cómo comparar con las consignas que tenía el modelo, qué es cada columna de energía, cómo llevar la tabla a una hoja de cálculo con otros nombres, un ejemplo de las consignas del SET, y cómo cargar otro día los resultados de un estudio.
+- **`Table` con modelos que tienen circuitos de aire**: se paraba en la carpeta de sus resultados por los ficheros `...Ssz.csv` y `...Spsz.csv` (el dimensionado de los sistemas), que ahora no lee, y que `remove_files()` borra. Y la media de `Total Energy Demand` seguía saliendo a la mitad en esos modelos, porque la batería de frío y la de calor de cada climatizadora tienen nombres distintos y contaban por separado.
+
+## 167. Un aviso si los días de diseño del modelo son más suaves que el fichero climático
+
+EnergyPlus dimensiona los sistemas HVAC con los días de diseño del IDF (`SizingPeriod:DesignDay`), sea cual sea el fichero climático. accim simula un IDF con muchos ficheros: si uno es mucho más cálido que los días de diseño, los sistemas pueden quedarse pequeños, y hasta ahora solo lo decía la guía. La decisión es provisional: está en `notes/decisions.md`.
+
+**1. Un aviso antes de simular**, `DesignDaysWarning` (`accim/sim/design_days.py`), una vez por llamada, en `run_ep()`, `run_parametric_simulation()`, `run_optimisation()` y `run_robustness_analysis()`, y en `AddAccis()` si recibe el fichero climático (`epw`). Dice qué IDF, con qué ficheros, sus temperaturas, qué puede pasar y qué hacer. No se repite en la misma sesión para el mismo modelo y fichero.
+
+**2. Compara temperaturas, no distancias.** Avisa si el día de diseño más cálido está más de 3 K por debajo de la temperatura que el fichero supera en el 0,4 % de sus horas, o si el más frío está más de 6 K por encima de la que no alcanza ese mismo 0,4 %. El frío no cuenta en los sistemas VRF, cuya calefacción tiene la capacidad de su refrigeración. No avisa de los IDF sin días de diseño, sin sistemas autodimensionados o solo con ventilación natural.
+
+**3. Por qué importa.** Las cuatro semanas más cálidas de Sevilla, con el modelo de ejemplo (días de diseño de Madrid, 38,2 °C) → con las temperaturas del fichero en los días de diseño; horas a más de 0,5 K por encima de la consigna, de 480 ocupadas:
+
+| El 0,4 % de las horas supera | VRF, EN 16798-1, modo de confort 1 | Equipos compactos, consignas fijas |
+|---|---|---|
+| 39,0 °C (actual) | 0 → 0 h; 965 → 968 kWh | 20 → 16 h; 1.106 → 1.107 kWh |
+| 41,3 °C (2050) | 42 → 0 h; 1.286 → 1.850 kWh | 66 → 40 h; 1.314 → 1.322 kWh |
+| 43,3 °C (2080) | 74 → 0 h; 1.539 → 2.207 kWh | 107 → 48 h; 1.469 → 1.487 kWh |
+
+Los modos de confort 1 y 2 son los más sensibles: fuera de los límites de aplicabilidad tienen consignas fijas, y la media de un día de diseño suave está dentro, así que el sistema se dimensiona con una consigna más alta.
+
+**4. Qué hacer.** Para otro sitio, los objetos `SizingPeriod:DesignDay` y `Site:Location` de su fichero `.ddy`, con un IDF por sitio. Para el mismo sitio en el futuro, la temperatura que da el aviso (campo *Maximum Dry-Bulb Temperature*), o ignorar el aviso si el estudio es de los sistemas dimensionados para el clima de hoy: `warnings.filterwarnings('ignore', category=DesignDaysWarning)`.
+
+Ningún resultado cambia. La oficina de la sección 4.2 de la guía (544 horas) es con el modo de confort 2, y ahora la guía lo dice.
+
+## 168. Fallos puestos a propósito en el código: cuáles detectan los tests de GitHub, y los modelos de EnergyPlus 9.1 a 9.3
+
+GitHub ejecuta los tests sin EnergyPlus y, por tanto, sin su archivo IDD. Los que leen un modelo (445) se saltan allí, y los 981 que necesitan EnergyPlus quedan fuera. Para saber qué dejan pasar los demás, se probaron 413 fallos pequeños en los 36 módulos que deciden los resultados: un signo, `<` en vez de `<=`, una unidad, un valor por defecto, una variable por otra.
+
+**Un defecto real, corregido: los modelos de EnergyPlus 9.1, 9.2 y 9.3.** `add_accis_to_idf()`, `AddAccis()`, las consignas basadas en el PMV y los estudios paramétricos se paraban con `KeyError: 'OUTPUTCONTROL:FILES'` con cualquiera de ellos, aunque están en los requisitos. Ese objeto, con el que accim pide el archivo CSV, existe desde la 9.4. Ahora se omite en las versiones que no lo tienen, y el texto que imprime accim lo dice. Se vio con el archivo IDD de la 9.2: no se ha hecho ninguna simulación con esas versiones, que no están en este ordenador.
+
+- `accim/sim/outputs.py` (`add_output_control_files()`), `accim/sim/pmv_index.py` (`_add_outputs()`) y `accim/parametric_and_optimisation/idf_outputs.py` (`_ensure_output_control_files_for_building()`).
+
+**Lo que detectan los tests de GitHub**: 208 de los 413 fallos. Otros 102 están en líneas que allí no ejecuta ningún test, 33 pasan todos los tests que ejecutan sus líneas, y 70 pasan los 40 primeros como máximo (no se probaron los demás). Los peores casos son los módulos de `accim/sim/hvac` (ninguno detectado de 60), `design_days.py` (ninguno de 9), `verification.py` (3 de 13) y `pmv_index.py` (7 de 20).
+
+**Los tests nuevos**: 161 casos sin EnergyPlus, en 15 archivos. Leen los modelos con el archivo IDD de la 9.2 que trae eppy (`tests/core/_eppy_idd.py`) y ejecutan el EMS completo con el intérprete de Erl de accim (`tests/core/_accis_run.py`). Así comprueban lo que reciben los termostatos y las ventanas, con valores calculados a mano a partir de las normas. Todavía no se han ejecutado en GitHub ni con Python 3.9. Con los de `accim/sim/hvac` se detectan 59 de sus 60 fallos. Los de los demás módulos no se han probado con los fallos.
+
+## 169. Los estudios: cómo se interrumpen, qué archivos son de resultados y qué se avisa antes de simular
+
+Son cosas pequeñas que dejaron las revisiones. Todas las decisiones son provisionales: están en `notes/decisions.md`.
+
+**1. Interrumpir un estudio lo termina en segundos.** Con el botón de un notebook o con `Ctrl+C`, EnergyPlus se cierra y las simulaciones que esperaban no empiezan. Hasta ahora, en Windows, un estudio con un solo proceso esperaba a que acabara la simulación en curso, y uno con varios procesos, a que acabaran todas las de su lote, cuyos resultados se perdían.
+
+| Estudio (un año, modelo de ejemplo, EnergyPlus 25.1) | Antes | Ahora |
+|---|---|---|
+| Paramétrico, 1 proceso | 46,8 s | 0,5 s |
+| Paramétrico, 2 procesos | todas las simulaciones del lote | 2,5 s |
+| Optimización, 2 procesos | no medido | 2,7 s |
+
+Los resultados del lote en curso se pierden, como antes: `batch_size` con `checkpoint_every_batch=True` conserva los de los lotes terminados. `stop_at_first_failure=True` con varios procesos también termina las demás: hasta ahora seguían todas en segundo plano después del error.
+
+**2. Un archivo que no es un checkpoint ya no se pierde.** Si la ruta de `resume_from_checkpoint` era la de una tabla de resultados o la del checkpoint de una optimización, el estudio paramétrico empezaba de cero y escribía encima. Ahora es un `ValueError` antes de la primera simulación.
+
+**3. Un estudio sigue en otra carpeta o en otro ordenador.** `resume_from_checkpoint` reconoce un archivo climático por su nombre y su contenido, no por su ruta, también en las optimizaciones. Los resultados llevan las rutas de la llamada. Los checkpoints que ya existen siguen valiendo.
+
+**4. Los archivos de la carpeta de un estudio.** `load_outputs_parametric()`, `load_outputs_optimisation()` y las comparaciones dicen qué es un archivo que no es de resultados (un checkpoint, su `.meta.json`, un resumen o una sesión) y qué usar en su lugar. Las comparaciones por carpeta los dejan fuera: se paraban en cualquier carpeta con un checkpoint.
+
+**5. Los resultados de un archivo CSV, que no dice cuáles de sus columnas son parámetros.**
+
+- `parameters_names` basta. Antes se ignoraba sin `outputs_names`.
+- Sin nombres, las tablas horarias de un estudio paramétrico tienen los parámetros de accim, y un aviso dice qué columnas dejan fuera.
+- Sin nombres, las tablas mensuales de una optimización sumaban los parámetros y los objetivos anuales como si fueran valores horarios: una `category` de 80 era 3.840 en dos días. Ahora los conservan.
+- Las figuras y los análisis que necesitan los nombres los piden con un `ValueError`.
+- Las fechas de una tabla horaria cargada con `hourly_csv_path` son fechas, y no textos con los que las tablas de días y meses se paraban.
+
+**6. Consignas que se cruzan en el termostato.** Las dos consignas estáticas de JPN Aqilah 2025 y de INT Sun2026 SET tienen que estar separadas más del doble de la tolerancia. Con 24 y 24,2 °C y 0,1 K, EnergyPlus se paraba. Ahora es un `ValueError` de `AddAccis()`, de `modify_accis()` y del formulario, con las dos temperaturas que tendría el termostato, y un aviso de `set_parameters()`. Lo mismo ocurre con `heating_setpoint_minimum` y `cooling_setpoint_maximum` cuando sus decimales se cruzan (20 y 20,2 °C).
+
+**7. Más avisos antes de simular un estudio**: las ventanas desproporcionadas en las zonas que reciben la apertura automática, un `custom_slope` solo con los límites del modelo ya cruzados, y el estándar 11 en modo de confort 0 con un modelo de accim 0.x, que no tiene consignas.
+
+**8. `AddAccis()` avisa de un valor de una lista que nada de la llamada tiene**, como la categoría 0 de `category=[0, 1]` con EN 16798. No avisa de los que solo tienen algunos de los estándares de la llamada, porque es lo habitual: pasa en 18 de las 35 llamadas de la guía, el README y los notebooks. Los IDF de salida no cambian.
+
+**9. Los parámetros que escriben varios valores.** `sampling_full_set()` solo ponía el primero en el plan, sin decirlo, y `sampling_sobol()` y las tablas horarias se paraban. Además, accim ya no usa lo que besos 2 va a quitar (`Problem.inputs` y `Parameter.name`).
+
+Comprobado con EnergyPlus 25.1 y con pruebas que fallan sin los cambios. No comprobado: Linux, y Python 3.9 (solo su gramática).
+
+## 170. El módulo paramétrico después de juntar el trabajo de cinco agentes: lo que se cruza (2027-01-01)
+
+Cada cambio del día en los estudios se había probado por separado. Esta revisión ha probado lo que pasa cuando se encuentran dos de ellos. No cambia ningún resultado que estuviera bien.
+
+- `accim/parametric_and_optimisation/utils.py` (`first_column_with()`), `plotting.py` y `analysis.py`: los estudios admiten desde hoy los nombres de las salidas en mayúsculas o minúsculas, y las columnas de los resultados conservan el nombre que escribe el usuario, pero cinco sitios seguían buscando «Heating:Electricity» tal cual. Con `'heating:electricity'`, `plot_pareto_front()` no dibujaba nada, `plot_pairwise_scatter_matrix()` salía sin colores y `run_robustness_analysis()` daba su tabla sin la energía total ni la figura, sin decir nada.
+- `accim/parametric_and_optimisation/checkpoints.py`: si se movía la carpeta de un estudio cuyos modelos leen archivos (el CSV de un `Schedule:File`, por ejemplo), al reanudarlo se volvía a simular todo. Ahora esos archivos se comparan por su nombre y su contenido, no por la carpeta en la que están. Se perdía tiempo; los resultados eran los mismos.
+- `accim/parametric_and_optimisation/analysis.py`: si hay simulaciones fallidas, el error de `run_sensitivity_analysis()` dice ahora cuál es el de la primera y qué hacer si sus valores no casan entre sí (un plan con otros rangos), porque al reanudar el estudio volverían a fallar.
+
+## 171. Dos correcciones en las tablas de `Table`
+
+- **La media de `Total Energy Demand` del edificio seguía siendo la mitad con las baterías cuyo nombre no tiene el de una zona** (`SPLIT GN1 COOLING COIL` y `SPLIT GN1 HEATING COIL`, o las de las zonas con acentos): cada batería contaba como una zona. Ahora las dos de un equipo cuentan como una.
+- **`format_table(type_of_table='custom')` toma cada columna una sola vez**: si su nombre tenía varios de los textos de `custom_cols`, o era una de las que la tabla tiene siempre (`Hour`, con el texto `'hour'`), salía dos veces y `wrangled_table()` se paraba con un error de pandas.
+
+## 172. Límites de las consignas, limitador de la deriva y comprobación 2, en otra revisión independiente
+
+Con EnergyPlus 25.1. Solo cambian los resultados de modelos con `heating_setpoint_minimum` o `drift_mode` en modo mixto o en ventilación natural. Las decisiones son provisionales (`notes/decisions.md`, 1 de enero de 2027).
+
+- **Ventanas en las horas sin refrigeración**: en el modo de confort 1 de la EN 16798-1 y la ASHRAE 55, de 7 a 15 h fuera de los límites, la consigna de refrigeración es 50 °C. Con un mínimo de 22,4 °C o más, `ApplyLimitsVST_<zona>` ponía la consigna de ventilación a mitad de camino: 36,55 °C con un mínimo de 23 °C, con las ventanas cerradas y la zona a 35,3 °C. Ahora son 2,5 °C por encima de la consigna de calefacción. En enero y febrero en Sevilla (control 4), las horas por encima de 27 °C pasan de 69,7 y 66,0 a 5,2 y 0,0, y el consumo de 237 a 198 kWh.
+- **Limitador de la deriva con `'window'`**: las consignas del termostato podían cruzarse, y EnergyPlus se paraba (el 27 de septiembre, en un año en Sevilla en modo mixto con los valores por defecto). Ahora las dos toman el punto medio de lo que queda.
+- **Ventanas con el limitador de la deriva**: siguen a las consignas que aplica, como con el mínimo y el máximo. Con `'window'` se abrían por debajo de la consigna de calefacción en 13.536 de los 18.720 pasos de tiempo ocupados de un año: 5.931 kWh, y ahora 5.695. Con `'rate'` no cambia nada en los dos casos simulados.
+- **Aviso de los límites de las consignas**: mira además el primero de los días de diseño repetidos, los días de diseño que el propio modelo simula, los días de calentamiento (EnergyPlus da una media exterior de 0 °C, también en julio) y los periodos que pasan de fin de año. En todos ellos EnergyPlus se paraba sin que `AddAccis()` avisara.
+- **`verify_accim_simulation()`**: la comprobación 2 conoce ya `ApplyLimitsVST_<zona>`. Sin él, no decía nada.
