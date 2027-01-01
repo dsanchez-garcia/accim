@@ -19,7 +19,15 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Union
 
 from accim._deprecation import warn_deprecated
-from accim.sim.arguments import DEPRECATED_ARGUMENT_NAMES, LEGACY_ARGUMENT_NAMES, to_day_of_year
+from accim._stack_level import find_stack_level
+from accim.sim.arguments import (
+    DEPRECATED_ARGUMENT_NAMES,
+    LEGACY_ARGUMENT_NAMES,
+    NUMBER_ARGUMENTS,
+    as_numbers,
+    check_setpoint_accuracy,
+    to_day_of_year,
+)
 
 __all__ = [
     'INPUT_PROGRAM_PREFIX',
@@ -32,6 +40,7 @@ __all__ = [
     'input_programs',
     'input_values',
     'read_inputs',
+    'remove_inputs',
     'resolve_zone_arguments',
     'set_inputs',
     'zone_comfort_standards',
@@ -59,8 +68,11 @@ class InputVariable:
     :ivar outdoor_metric_only: True for the inputs of the outdoor metric of the custom model, which only the models
         with the EMS code of the custom model have (:mod:`accim.sim.ems.outdoor_metric`).
     :ivar optional: True for the inputs that SetInputData_<zone> only has if they are given (the minimum of the heating
-        setpoint and the maximum cooling setpoint, :mod:`accim.sim.ems.setpoint_limits`, and the limiter of the drift
-        of the setpoints, :mod:`accim.sim.ems.drift_limiter`); their default is None.
+        setpoint and the maximum cooling setpoint, :mod:`accim.sim.ems.setpoint_limits`, the limiter of the drift of
+        the setpoints, :mod:`accim.sim.ems.drift_limiter`, and, in mixed mode, what decides when the windows
+        take over from the HVAC system, :mod:`accim.sim.ems.mixed_mode_control`, and the HVAC system off while the
+        windows are open,
+        :mod:`accim.sim.ems.hvac_off`); their default is None.
     :ivar static_only: True for the inputs of the static setpoints of the comfort standards whose standard does not
         give them (JPN Aqilah 2025, :mod:`accim.sim.ems.static_setpoints`; also those of INT Sun2026 SET in the
         timesteps without the setpoints of its hook), which only the zones of these comfort standards have.
@@ -119,6 +131,12 @@ INPUT_VARIABLES = (
     InputVariable('MaxTempDiffVOF', 'opening_factor_max_temp_diff', 6, mixed_mode_only=True),
     InputVariable('MinTempDiffVOF', 'opening_factor_min_temp_diff', 1, mixed_mode_only=True),
     InputVariable('MultiplierVOF', 'min_opening_factor', 0.25, mixed_mode_only=True),
+    # What decides when the windows take over from the HVAC system in mixed mode (accim.sim.ems.mixed_mode_control):
+    # only the zones with 'rule' (1) have it
+    InputVariable('MixedModeCtrl', 'mixed_mode_control', None, optional=True),
+    # Neither heating nor cooling while the windows are open in mixed mode (accim.sim.ems.hvac_off): 1 in the zones
+    # with hvac_off_with_windows_open=True, the only ones that have it
+    InputVariable('HVACoffVent', 'hvac_off_with_windows_open', None, optional=True),
 )
 
 #: The arguments that can be given for each zone (``zone_arguments`` of AddAccis and modify_accis). The tolerance of
@@ -133,20 +151,25 @@ def input_values(arguments: Mapping) -> Dict[str, Any]:
 
     The arguments that are None or missing are left out. The tolerance of the cooling setpoint is the negative of
     ``setpoint_tolerance``, and the dates of the cooling season can be 'dd/mm' dates. With a comfort standard defined by
-    its data (:mod:`accim.sim.standards`), or with IND IMAC R 7DRM (9), the inputs of the outdoor metric are those of
-    the comfort standard (:func:`accim.sim.ems.standard_lines.own_metric_inputs`). The inputs of the limiter of the
+    its data (:mod:`accim.sim.standards`), or with a built-in one whose outdoor metric the EMS calculates (IND IMAC R
+    7DRM, 9, for instance), the inputs of the outdoor metric are those of the comfort standard
+    (:func:`accim.sim.ems.standard_lines.own_metric_inputs`). The inputs of the limiter of the
     drift of the setpoints are only those of a ``drift_mode`` given, with the defaults of the arguments not given
-    (:func:`accim.sim.ems.drift_limiter.drift_inputs`).
+    (:func:`accim.sim.ems.drift_limiter.drift_inputs`). A zone with ``mixed_mode_control='default'`` does not have its
+    input (:func:`accim.sim.ems.mixed_mode_control.control_inputs`), and that of ``hvac_off_with_windows_open`` is 1 if
+    it is True, and is left out if it is False (:mod:`accim.sim.ems.hvac_off`).
 
     :param arguments: The arguments, ``{'comfort_standard': 1, 'setpoint_tolerance': 0.1...}``.
     :return: The values, ``{'ComfStand': 1, 'ACSTtol': -0.1, 'AHSTtol': 0.1...}``.
     """
     from accim.sim.ems.drift_limiter import INPUTS as DRIFT_INPUTS, drift_inputs
+    from accim.sim.ems.hvac_off import INPUT as HVAC_OFF_INPUT, check_hvac_off
+    from accim.sim.ems.mixed_mode_control import INPUT as CONTROL_INPUT, control_inputs
 
     values = {}
     for item in INPUT_VARIABLES:
         value = arguments.get(item.argument)
-        if value is None or item.variable in DRIFT_INPUTS:
+        if value is None or item.variable in (*DRIFT_INPUTS, CONTROL_INPUT):
             continue
         if item.variable == 'ACSTtol':
             value = -value
@@ -155,10 +178,16 @@ def input_values(arguments: Mapping) -> Dict[str, Any]:
         elif item.variable == 'CustAST_metric':
             from accim.sim.ems.outdoor_metric import metric_code
             value = metric_code(value)
+        elif item.variable == HVAC_OFF_INPUT:
+            if not check_hvac_off(value):
+                continue
+            value = 1
         values[item.variable] = value
     values.update(drift_inputs(arguments))
+    values.update(control_inputs(arguments))
     # The zones of a comfort standard with its own outdoor metric have it: those defined by their data
-    # (accim.sim.standards), and IND IMAC R 7DRM (9), whose 7-day running mean the EMS calculates
+    # (accim.sim.standards), and the built-in ones whose outdoor metric the EMS calculates (IND IMAC R 7DRM, 9, for
+    # instance: accim.sim.ems.standard_lines.BUILT_IN_METRICS)
     from accim.sim.ems.standard_lines import own_metric_inputs
 
     own = own_metric_inputs(arguments.get('comfort_standard'))
@@ -240,11 +269,29 @@ def set_inputs(program, values: Mapping[str, Any]) -> List[str]:
     return [name for key, (name, _) in wanted.items() if key not in found]
 
 
+def remove_inputs(program, names: Iterable[str]) -> None:
+    """Remove the lines ``set <variable> = ...`` of some variables of a program (the optional inputs of a zone that no
+    longer has them); the program does not change if it has none.
+
+    :param program: A program SetInputData_<zone>.
+    :param names: The EMS variables (the names are case-insensitive, as in the EMS).
+    """
+    from accim.sim.ems.programs import set_program_lines
+
+    removed = {str(name).upper() for name in names}
+    lines = [str(line).strip() for line in program.fieldvalues[2:]]
+    kept = [line for line in lines
+            if not (_SET_LINE.match(line) and _SET_LINE.match(line).group(1).upper() in removed)]
+    if kept != lines:
+        set_program_lines(program, kept)
+
+
 def check_zone_arguments(zone_arguments: Optional[Mapping]) -> Dict[Any, Dict[str, Any]]:
     """Check the argument ``zone_arguments``: ``{zone: {argument: value}}``, with one value of each argument.
 
     :return: The arguments of each zone, as dictionaries (empty if ``zone_arguments`` is None).
-    :raises ValueError: If it is not a dictionary of dictionaries, or an argument cannot be given for a zone.
+    :raises ValueError: If it is not a dictionary of dictionaries, an argument cannot be given for a zone, or one of
+        those that are one number is something else (:func:`accim.sim.arguments.as_numbers`).
     """
     if zone_arguments is None:
         return {}
@@ -268,8 +315,9 @@ def check_zone_arguments(zone_arguments: Optional[Mapping]) -> Dict[Any, Dict[st
                                      f'two names of the same argument.')
                 renamed[new] = value
             for name in legacy:
+                # In the line of the user, who wrote the dictionary (one level more, since warn_deprecated warns)
                 warn_deprecated(f'The argument {name!r} of zone_arguments', repr(DEPRECATED_ARGUMENT_NAMES[name]),
-                                stacklevel=4, version='1.2.0')
+                                stacklevel=find_stack_level() + 1, version='1.2.0')
             arguments = renamed
         for name, value in arguments.items():
             if name not in ZONE_ARGUMENTS:
@@ -280,9 +328,10 @@ def check_zone_arguments(zone_arguments: Optional[Mapping]) -> Dict[Any, Dict[st
             if value is None or isinstance(value, (list, tuple, set, Mapping)):
                 raise ValueError(f'The argument {name!r} of the zone {zone!r} in zone_arguments must be one value '
                                  f'(a number, or a date for the cooling season), not {value!r}.')
-            if name == 'setpoint_accuracy' and isinstance(value, (int, float)) and value < 0:
-                raise ValueError(f'The value for setpoint_accuracy cannot be less than 0 (zone {zone!r}).')
-        checked[zone] = dict(arguments)
+        given = as_numbers({name: value for name, value in arguments.items() if name in NUMBER_ARGUMENTS}, str(zone))
+        if 'setpoint_accuracy' in given:
+            check_setpoint_accuracy(given['setpoint_accuracy'], str(zone))
+        checked[zone] = {**arguments, **given}
     return checked
 
 

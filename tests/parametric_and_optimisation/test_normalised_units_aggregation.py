@@ -115,12 +115,12 @@ def _parametric_session():
     return sim
 
 
-def _energyplus_timestamps(hours):
-    """'Date/Time' labels of an EnergyPlus hourly CSV (the last hour of each day is 24:00)."""
+def _energyplus_timestamps(hours, year=2023):
+    """'Date/Time' labels of an EnergyPlus hourly CSV from 1 January (the last hour of each day is 24:00)."""
     labels = []
     for index in range(hours):
         (day_index, hour) = divmod(index, 24)
-        date = datetime.date(2023, 1, 1) + datetime.timedelta(days=day_index)
+        date = datetime.date(year, 1, 1) + datetime.timedelta(days=day_index)
         labels.append(f' {date.month:02d}/{date.day:02d}  {hour + 1:02d}:00:00')
     return labels
 
@@ -406,9 +406,10 @@ def test_an_explicit_start_date_keeps_its_year():
     assert hourly['datetime'].iloc[-1] == pd.Timestamp('2024-12-31 00:00')
 
 
-def _write_full_year_csv(sim_dir, hours):
+def _write_full_year_csv(sim_dir, hours, year):
     sim_dir.mkdir(parents=True)
-    csv_table = pd.DataFrame({'Date/Time': _energyplus_timestamps(hours), HEATING: np.full(hours, J_PER_KWH)})
+    # (a leap year has the rows of 29 February)
+    csv_table = pd.DataFrame({'Date/Time': _energyplus_timestamps(hours, year), HEATING: np.full(hours, J_PER_KWH)})
     csv_table.to_csv(sim_dir / 'eplusout.csv', index=False)
     return str(sim_dir / 'eplusout.csv')
 
@@ -416,7 +417,7 @@ def _write_full_year_csv(sim_dir, hours):
 @pytest.mark.parametrize(('hours', 'year'), [(8760, 2023), (8784, 2024)])
 @pytest.mark.parametrize('source', ['parametric', 'optimisation'])
 def test_the_start_date_read_from_the_csv_files_gets_its_year_from_the_length_of_the_series(tmp_path, source, hours, year):
-    csv_path = _write_full_year_csv(tmp_path / 'sim', hours)
+    csv_path = _write_full_year_csv(tmp_path / 'sim', hours, year)
     if source == 'parametric':
         sim = ParametricSimulation(buildings=None, epws=['Seville.epw'], parameters_type=None, bypass_add_accis=True)
         sim.outputs_param_simulation = pd.DataFrame([

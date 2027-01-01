@@ -41,12 +41,14 @@ def copy_input_model(model, folder):
     return path
 
 
-def _arguments(kwargs, legacy, names=None):
-    """The arguments of a call: with --legacy, with the names of accim 0.x and without those it does not have."""
-    names = configs.LEGACY_NAMES if names is None else names
+def _arguments(kwargs, legacy, apmv_call=False):
+    """The arguments of a call (``apmv_call``: of the setpoints of the aPMV): with --legacy, with the names of accim 0.x
+    and without those it does not have."""
     if not legacy:
         return dict(kwargs)
-    return {names.get(k, k): v for k, v in kwargs.items() if k not in configs.NEW_ARGUMENTS}
+    names, new = ((configs.LEGACY_APMV_NAMES, configs.NEW_APMV_ARGUMENTS) if apmv_call
+                  else (configs.LEGACY_NAMES, configs.NEW_ARGUMENTS))
+    return {names.get(k, k): v for k, v in kwargs.items() if k not in new}
 
 
 def _add_accis(kwargs, legacy):
@@ -91,7 +93,7 @@ def _run_single(name, work, legacy):
     outputs = {}
     for call, kwargs in cfg['calls']:
         apmv_call = call in ('apmv_vrf', 'apmv')
-        kwargs = _arguments(kwargs, legacy, configs.LEGACY_APMV_NAMES if apmv_call else None)
+        kwargs = _arguments(kwargs, legacy, apmv_call)
         if call in ('add', 'class_add', 'modify', 'gen_outputs_df'):
             if legacy:
                 from accim.sim import accis_single_idf, accis_single_idf_funcs as funcs
@@ -113,7 +115,7 @@ def _run_single(name, work, legacy):
             else:
                 from accim.sim import apmv
             if call == 'apmv_vrf':
-                apmv.add_vrf_system(building, **_arguments({'verbose': False}, legacy, configs.LEGACY_APMV_NAMES))
+                apmv.add_vrf_system(building, **_arguments({'verbose': False}, legacy, apmv_call))
                 continue
             for key, value in list(kwargs.items()):
                 if isinstance(value, dict) and '*first*' in value:
@@ -278,7 +280,7 @@ def cmd_run_one(args):
 
 def names_to_write(only, legacy):
     """The configurations that ``write`` runs: those given (``--only``), or all of them; with ``--legacy``, without
-    those that accim 0.x cannot run (``configs.NOT_IN_LEGACY``: comfort standard 24)."""
+    those that accim 0.x cannot run (``configs.NOT_IN_LEGACY``: comfort standard 24 and ventilation control 4)."""
     names = list(only or configs.NAMES)
     if legacy:
         names = [name for name in names if name not in configs.NOT_IN_LEGACY]

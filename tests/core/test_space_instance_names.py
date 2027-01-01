@@ -59,8 +59,11 @@ class _FakeIDF:
                'ZONECONTROL:THERMOSTAT', 'ZONECONTROL:THERMOSTAT:THERMALCOMFORT',
                'THERMOSTATSETPOINT:THERMALCOMFORT:FANGER:DUALSETPOINT', 'ENERGYMANAGEMENTSYSTEM:SENSOR',
                'ENERGYMANAGEMENTSYSTEM:ACTUATOR', 'ENERGYMANAGEMENTSYSTEM:GLOBALVARIABLE',
+               'ENERGYMANAGEMENTSYSTEM:INTERNALVARIABLE',
                'ENERGYMANAGEMENTSYSTEM:PROGRAM', 'ENERGYMANAGEMENTSYSTEM:PROGRAMCALLINGMANAGER',
                'ENERGYMANAGEMENTSYSTEM:OUTPUTVARIABLE', 'OUTPUT:VARIABLE', 'OUTPUT:METER', 'OUTPUTCONTROL:FILES']
+
+    idd_version = (26, 2, 0)
 
     def __init__(self, objects, classes=CLASSES):
         self.idfobjects = _ObjectClasses({c: [] for c in classes})
@@ -68,7 +71,7 @@ class _FakeIDF:
             self.idfobjects[obj.key].append(obj)
 
     def newidfobject(self, key, **fields):
-        obj = _Obj(key=key.upper(), **fields)
+        obj = _Obj(key=key.upper(), fieldvalues=[key.upper(), *fields.values()], **fields)
         self.idfobjects[key].append(obj)
         return obj
 
@@ -92,7 +95,7 @@ def _list(key, name, members):
 
 def _people(name, target):
     return _Obj(key='PEOPLE', Name=name, Zone_or_ZoneList_or_Space_or_SpaceList_Name=target,
-                Number_of_People_Schedule_Name='Occupancy')
+                Number_of_People_Schedule_Name='Occupancy', Thermal_Comfort_Model_1_Type='')
 
 
 def _people_instance(name, target):
@@ -317,6 +320,7 @@ def test_set_pmv_input_parameters_reaches_people_of_a_zone_of_one_space():
     assert zone1.Air_Velocity_Schedule_Name == 'Sch_Vel_People_Block1_Zone1'
     assert not hasattr(zone2, 'Air_Velocity_Schedule_Name')
     assert zone2.Work_Efficiency_Schedule_Name == 'Sch_Eff_People_Block1_Zone2'
+    assert [people.Thermal_Comfort_Model_1_Type for people in (zone1, zone2)] == ['Fanger', 'Fanger']
 
 
 def _accim_model_of_two_spaces_in_zone_1():
@@ -350,9 +354,16 @@ def test_addaccis_occupancy_sensors_of_a_zone_with_several_instances():
 def test_apmv_ems_of_a_zone_with_several_instances():
     idf = _model(*TWO_SPACES_IN_ZONE_1, _people('People Block1:Zone1', 'Block1:Zone1'),
                  _people('People Block1:Zone2', 'Block1:Zone2'))
+    # The setpoints give the Fanger model to the People objects without it (since 2026-12-25), in their fields of the
+    # thermal comfort models, which the objects of this model need for that
+    for people, model in zip(idf.idfobjects['PEOPLE'], ('', 'Fanger')):
+        people.fieldnames = ['Name', 'Thermal_Comfort_Model_1_Type', 'Thermal_Comfort_Model_2_Type']
+        people.Thermal_Comfort_Model_1_Type, people.Thermal_Comfort_Model_2_Type = 'AdaptiveASH55', model
 
     apply_apmv_setpoints(idf, verbose=False)
 
+    assert [(people.Thermal_Comfort_Model_1_Type, people.Thermal_Comfort_Model_2_Type)
+            for people in idf.idfobjects['PEOPLE']] == [('AdaptiveASH55', 'Fanger')] * 2
     sensors = {s.Name: (s.OutputVariable_or_OutputMeter_Index_Key_Name, s.OutputVariable_or_OutputMeter_Name)
                for s in idf.idfobjects['EnergyManagementSystem:Sensor']}
     assert sensors == {
@@ -363,6 +374,8 @@ def test_apmv_ems_of_a_zone_with_several_instances():
         'People_Occupant_Count_Block1_Zone1': ('Block1:Zone1', 'Zone People Occupant Count'),
         'PMV_Space_2_People_Block1_Zone2': ('People Block1:Zone2', 'Zone Thermal Comfort Fanger Model PMV'),
         'People_Occupant_Count_Space_2_People_Block1_Zone2': ('People Block1:Zone2', 'People Occupant Count'),
+        # The setpoints also apply on the design days (since 2026-12-26)
+        'DesignDay': ('ACCIS Design Days', 'Schedule Value'),
     }
     global_variables = {gv.Erl_Variable_1_Name for gv in idf.idfobjects['EnergyManagementSystem:GlobalVariable']}
     assert 'PMV_Block1_Zone1' in global_variables

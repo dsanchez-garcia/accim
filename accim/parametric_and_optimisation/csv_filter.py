@@ -10,6 +10,9 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from accim._stack_level import find_stack_level
+from accim.data.postprocessing import simulation_csv
+
 
 class CsvFilterMixin:
     """The filter of the CSV files of the simulations (a base of ``SimulationBase``)."""
@@ -242,6 +245,17 @@ class CsvFilterMixin:
                 skip_blank_lines=False,
                 encoding=encoding,
             )
+            # EnergyPlus 9.6 or later writes the values of the first output in the next column in the rows where it is
+            # the only one with a value (see simulation_csv.read_energyplus_csv)
+            late = simulation_csv.late_values(source_path, header, encoding)
+            if late is not None:
+                read_kwargs.update(header=0, names=list(late.names), usecols=sorted({*usecols, 0, 1, 2}))
+
+            def rows_of(chunk):
+                if late is not None:
+                    chunk = late.put_back(chunk, empty='')[[header[i] for i in usecols]]
+                return chunk.itertuples(index=False, name=None)
+
             n_rows = 0
             with open(tmp_path, 'w', encoding=encoding, newline='') as fh:
                 writer = _csv.writer(fh, lineterminator=line_terminator)
@@ -249,12 +263,12 @@ class CsvFilterMixin:
                 if chunksize is None:
                     chunks = [pd.read_csv(source_path, **read_kwargs)]
                     for chunk in chunks:
-                        writer.writerows(chunk.itertuples(index=False, name=None))
+                        writer.writerows(rows_of(chunk))
                         n_rows += len(chunk)
                 else:
                     with pd.read_csv(source_path, chunksize=chunksize, **read_kwargs) as reader:
                         for chunk in reader:
-                            writer.writerows(chunk.itertuples(index=False, name=None))
+                            writer.writerows(rows_of(chunk))
                             n_rows += len(chunk)
             if overwrite:
                 os.replace(tmp_path, destination_path)
@@ -487,6 +501,7 @@ class CsvFilterMixin:
                 'filter_simulation_output_csvs: some patterns had no matches '
                 f'(pattern: number of files): {unmatched_counts}.',
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
         if verbose:
             written = report[report['status'] == 'written']

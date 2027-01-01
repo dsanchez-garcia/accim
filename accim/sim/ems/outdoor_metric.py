@@ -46,16 +46,18 @@ its own (:func:`set_outdoor_metric_code`, which :func:`accim.sim.ems.programs.se
 the programs of the custom model use ``Tout_metric`` instead of PMOT. Otherwise, the custom model uses PMOT and the
 model is as with accim 1.1.0 (the output IDFs of the comfort standards and of ``'pmot'`` do not change).
 
-JPN Aqilah 2025 (comfort standard 23) reads the RMOT of EnergyPlus, whose first value in a run period is lower than the
-running mean of EN 16798-1 (equation 19.82 of the Engineering Reference is not divided by 1 − α⁷); with the weather file
-of the simulation (argument ``epw`` of AddAccis or modify_accis), its zones get these EMS objects too, with the metric
-'rmot_alpha' (α = 0.8) that begins with the values of the weather file, and its code reads ``Tout_metric`` (finding B4-1
-of the review of 1.2.0, :data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`).
+JPN Rijal and JPN Aqilah 2025 (comfort standards 3 and 23) read the RMOT of EnergyPlus, whose first value in a run
+period is lower than the running mean of EN 16798-1 (equation 19.82 of the Engineering Reference is not divided by 1 −
+α⁷); with the weather file of the simulation (argument ``epw`` of AddAccis or modify_accis), their zones get these EMS
+objects too, with the metric 'rmot_alpha' (α = 0.8) that begins with the values of the weather file, and their code
+reads ``Tout_metric`` (finding B4-1 of the review of 1.2.0,
+:data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`).
 
-IND IMAC R 7DRM (comfort standard 9) reads the arithmetic mean of the daily means of the 7 previous days (Rawal et al.,
-2022, model A), which EnergyPlus does not calculate: its zones always get these EMS objects, with the metric 'ndrm' and
-7 days, and its code reads ``Tout_metric`` (:data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`, the decisions of
-2026-11-12); without the weather file, its mean begins with PMOT, as those of the custom model, with the same warning.
+The papers of other built-in comfort standards have an outdoor mean that EnergyPlus does not calculate, such as the
+arithmetic mean of the daily means of the 7 previous days of IND IMAC R 7DRM (9; Rawal et al., 2022, model A) or the
+weighted mean of those 7 days of CHN Yang (6): their zones always get these EMS objects, with the metric, the alpha and
+the days of :data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`, and their code reads ``Tout_metric``; without the
+weather file, their means begin with PMOT, as those of the custom model, with the same warning.
 
 The equations (section 11.4 of ``notes/PROPUESTAS_MEJORAS_post_1.1.0_v03.md``): EN 16798-1:2019, Annex B, formula
 (B.1), Θrm = (1 − α)·{Θed−1 + α·Θed−2 + α²·Θed−3 + ...}, in its recursive form Θrm = (1 − α)·Θed−1 + α·Θrm−1, with α
@@ -74,6 +76,9 @@ import re
 import warnings
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
+from accim._stack_level import find_stack_level
+from accim.sim.ems.design_day_mean import (FIRST_TIMESTEP, INIT_LINE, SIZING_DONE, VARIABLE as DESIGN_DAY_MEAN,
+                                           add_design_day_mean)
 from accim.sim.ems.erl import format_number
 
 __all__ = [
@@ -106,6 +111,7 @@ __all__ = [
     'ring_days',
     'set_outdoor_metric_code',
     'set_weather_file_lines',
+    'standards_of_earlier_versions',
     'uses_outdoor_metric',
     'weather_file_zones',
     'zone_program_lines',
@@ -156,9 +162,9 @@ _ATG_WEIGHTS = (1, 0.8, 0.4, 0.2)
 _ATG_DIVISOR = 2.4
 #: The first of the global variables of the programs, which identifies their EnergyManagementSystem:GlobalVariable
 _FIRST_GLOBAL_VARIABLE = 'Tout_metric'
-#: The EMS variable that InitOutdoorMetric sets to 1 at the beginning of each environment: the zone sizing
-#: calculations run before it, so the variables of the programs have no value in them
-_STARTED_VARIABLE = 'OutdoorStarted'
+#: A variable of the programs of the development of accim 1.2.0 until 2026-12-29 (the mean of the design day was
+#: theirs), which the model does not declare any more: those programs are written again
+_FORMER_VARIABLE = 'OutdoorStarted'
 #: The EMS output variable of the metric of the zone that runs last (as the comfort temperature of the whole model)
 _OUTPUT = 'Tout_metric'
 #: The metrics whose programs begin with the values of the weather file, or with PMOT without it: rmot_alpha,
@@ -212,10 +218,10 @@ def check_outdoor_metric_arguments(metric: Any, alpha: Any, days: Any, where: st
     if code == OUTDOOR_METRICS['rmot_alpha'] and not ALPHA_RANGE[0] <= alpha <= ALPHA_RANGE[1]:
         warnings.warn(f'custom_alpha {alpha}{suffix} is outside {ALPHA_RANGE[0]} to {ALPHA_RANGE[1]}, the ratio '
                       f'between the weights of consecutive days of ASHRAE 55-2020 (5.4.2.1); EN 16798-1 recommends '
-                      f'0.8.')
+                      f'0.8.', stacklevel=find_stack_level())
     if code == OUTDOOR_METRICS['ndrm'] and not DAYS_RANGE[0] <= days <= DAYS_RANGE[1]:
         warnings.warn(f'custom_days {days}{suffix} is outside the {DAYS_RANGE[0]} to {DAYS_RANGE[1]} days of ASHRAE '
-                      f'55-2020 (5.4.2.1).')
+                      f'55-2020 (5.4.2.1).', stacklevel=find_stack_level())
     return code
 
 
@@ -255,7 +261,7 @@ def building_program_lines(ring: int, initial: Optional[Mapping[str, Any]] = Non
               # The days of the simulation, not those of the warm-up
               'if WarmupFlag == 0',
               # The first timestep of a day: the daily values of the previous day, if it was simulated
-              'if (Hour == 0) && (TimeStepNum == 1)',
+              f'if {FIRST_TIMESTEP}',
               'if OutdoorHours == 24']
     lines += [f'set Tday_{k} = Tday_{k - 1}' for k in range(ring, 1, -1)]
     lines += ['set Tday_1 = OutdoorSum/24']
@@ -339,10 +345,11 @@ def zone_program_lines(zone: str, ring: int, initial_running_mean: Optional[floa
               'else', 'set Tout_metric = PMOT', 'endif',
               # In the zone sizing calculations, EnergyPlus runs the programs before InitOutdoorMetric, and the daily
               # means have no value (finding RES-14 of the review of 2026-12-22: the systems were sized without
-              # setpoints): PMOT, the mean of the design day, with which all the daily means of a design day would be.
-              # The condition is not true without the value, and the lines of ELSE run
-              f'if {_STARTED_VARIABLE} == 1', f'set {_STARTED_VARIABLE} = 1',
-              'elseif (CustAST_metric > 1) && (CustAST_metric <> 6)', 'set Tout_metric = PMOT', 'endif',
+              # setpoints): the mean of the design day, which all the daily means of a design day would be, as RMOT and
+              # PMOT are then (accim.sim.ems.design_day_mean)
+              f'if {SIZING_DONE} == 1', f'set {SIZING_DONE} = 1',
+              'elseif (CustAST_metric > 1) && (CustAST_metric <> 6)', f'set Tout_metric = {DESIGN_DAY_MEAN}',
+              'endif',
               f'set {OUTPUT_PREFIX}{zone} = Tout_metric']
     # The outdoor metric of the regimes with their own (accim.sim.ems.custom_regimes)
     for number, spec in sorted((regime_metrics or {}).items()):
@@ -351,8 +358,8 @@ def zone_program_lines(zone: str, ring: int, initial_running_mean: Optional[floa
                   if code in _NEEDS_INITIAL_VALUES]
     if calculated:
         # As that of the zone, in the zone sizing calculations
-        lines += [f'if {_STARTED_VARIABLE} == 1', f'set {_STARTED_VARIABLE} = 1', 'else']
-        lines += [f'set {regime_metric_variable(number, zone)} = PMOT' for number in calculated]
+        lines += [f'if {SIZING_DONE} == 1', f'set {SIZING_DONE} = 1', 'else']
+        lines += [f'set {regime_metric_variable(number, zone)} = {DESIGN_DAY_MEAN}' for number in calculated]
         lines.append('endif')
     return lines
 
@@ -446,14 +453,16 @@ def _regime_metric_lines(number: int, zone: str, spec: tuple, ring: int, monthly
 def init_program_lines(zones: Sequence[str], ring: int = _MIN_RING_DAYS,
                        regime_metrics: Optional[Mapping[str, Mapping[int, tuple]]] = None) -> List[str]:
     """The lines of the program InitOutdoorMetric, at the beginning of each environment: the daily values and the
-    running means are 0 (the value of PMOT before EnergyPlus calculates it) until SetOutdoorMetric begins them.
+    running means are 0 (the value of PMOT before EnergyPlus calculates it) until SetOutdoorMetric begins them, and
+    EnergyPlus has sized the systems (as InitASTvariables tells the other programs).
 
     :param zones: The names of the zones in the EMS objects.
     :param ring: The number of daily means kept (:func:`ring_days`).
     :param regime_metrics: The outdoor metrics of the regimes of each zone with their own (see
         :func:`zone_program_lines`), ``{zone: {regime: (code, alpha, days)}}``; None for none.
     """
-    lines = ([f'set {_STARTED_VARIABLE} = 1', 'set OutdoorInit = -1', 'set OutdoorDayClosed = 0', 'set OutdoorSum = 0', 'set OutdoorHours = 0']
+    lines = ([INIT_LINE, 'set OutdoorInit = -1', 'set OutdoorDayClosed = 0', 'set OutdoorSum = 0',
+              'set OutdoorHours = 0']
              + [f'set Tday_{k} = 0' for k in range(1, ring + 1)]
              + [f'set Tmid_{k} = 0' for k in range(1, len(_ATG_WEIGHTS))])
     for zone in zones:
@@ -467,7 +476,7 @@ def global_variables(ring: int, zones: Sequence[str],
                      regime_metrics: Optional[Mapping[str, Mapping[int, tuple]]] = None) -> List[str]:
     """The EMS global variables of the programs (the inputs of the zones included, and the outdoor metrics of the
     regimes with their own, ``{zone: {regime: (code, alpha, days)}}``)."""
-    names = [_FIRST_GLOBAL_VARIABLE, *INPUTS, _STARTED_VARIABLE, 'OutdoorInit', 'OutdoorDayClosed', 'OutdoorSum', 'OutdoorHours',
+    names = [_FIRST_GLOBAL_VARIABLE, *INPUTS, 'OutdoorInit', 'OutdoorDayClosed', 'OutdoorSum', 'OutdoorHours',
              'OutdoorMax', 'OutdoorMin', 'OutdoorMonthlyMean']
     names += [f'Tday_{k}' for k in range(1, ring + 1)] + [f'Tmid_{k}' for k in range(1, len(_ATG_WEIGHTS))]
     for zone in zones:
@@ -615,19 +624,40 @@ def begins_with_weather_file(idf) -> bool:
     return program is not None and any(line.startswith('if DayOfYear ==') for line in _program_lines(program))
 
 
+def standards_of_earlier_versions(idf) -> set:
+    """The built-in comfort standards of :data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS` and
+    :data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS` whose EMS code, in a model, is that of accim 1.0 or 1.1,
+    which reads the running mean of ASHRAE 55 of EnergyPlus (PMOT) instead of the mean outdoor temperature of their
+    comfort models. :func:`accim.sim.accis.modify_accis` keeps the code of the comfort standards that a model has, so
+    their zones need neither the EMS code of the outdoor metric nor its inputs, which nothing would read. The code of
+    this version always has a line with that mean in the subprograms of each of them. Empty in the models without
+    subprograms (:func:`accim.sim.ems.programs.set_comfort_standard_code` removes them before it writes them)."""
+    from accim.sim.ems.setast import subprogram_comfort_standard
+    from accim.sim.ems.standard_lines import BUILT_IN_METRICS, WEATHER_FILE_METRICS
+
+    reads: Dict[int, bool] = {}
+    for program in idf.idfobjects['EnergyManagementSystem:Program']:
+        number = subprogram_comfort_standard(program.Name)
+        if number in BUILT_IN_METRICS or number in WEATHER_FILE_METRICS:
+            reads[number] = reads.get(number, False) or any(
+                _FIRST_GLOBAL_VARIABLE in line or 'RMOT' in line for line in _program_lines(program))
+    return {number for number, found in reads.items() if not found}
+
+
 def uses_outdoor_metric(idf) -> bool:
     """True if a zone of the model has an outdoor metric other than 'pmot' (``CustAST_metric`` is not 0 in its program
     SetInputData_<zone>), so that its custom model needs the EMS code of :func:`set_outdoor_metric_code`. The zones of
-    the comfort standards of :data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS` (JPN Aqilah 2025) do not count:
+    the comfort standards of :data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS` (JPN Rijal and JPN Aqilah 2025)
+    do not count:
     their inputs are those of their outdoor metric with the weather file (:func:`outdoor_metric_needed`). The zones of
     the comfort standards of the registry with regimes count, whatever their outdoor metric: their code reads
     Tout_metric (:func:`accim.sim.ems.standard_lines.uses_regimes`); and so do those of the built-in comfort standards
-    whose outdoor metric the EMS calculates (IND IMAC R 7DRM, 9:
-    :data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`), whatever their inputs."""
+    whose outdoor metric the EMS calculates (:data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`), whatever their
+    inputs, unless their code is that of an earlier version (:func:`standards_of_earlier_versions`)."""
     from accim.sim.ems.inputs import input_programs, read_inputs
     from accim.sim.ems.standard_lines import BUILT_IN_METRICS, WEATHER_FILE_METRICS, regime_standards
 
-    always = regime_standards() | set(BUILT_IN_METRICS)
+    always = regime_standards() | (set(BUILT_IN_METRICS) - standards_of_earlier_versions(idf))
     for program in input_programs(idf).values():
         inputs = read_inputs(program)
         comfort_standard = _number_or_none(inputs.get('ComfStand'))
@@ -658,22 +688,25 @@ def _number_or_none(value: Any) -> Optional[int]:
 
 def weather_file_zones(idf) -> List[str]:
     """The zones of a model whose comfort standard is one of
-    :data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS` (JPN Aqilah 2025), whose outdoor metric is another one
-    with the values of the weather file of the simulation."""
+    :data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS` (JPN Rijal and JPN Aqilah 2025), whose outdoor metric is
+    another one with the values of the weather file of the simulation (not those whose code is that of an earlier
+    version of accim, :func:`standards_of_earlier_versions`)."""
     from accim.sim.ems.inputs import input_programs, read_inputs
     from accim.sim.ems.standard_lines import WEATHER_FILE_METRICS
 
+    standards = set(WEATHER_FILE_METRICS) - standards_of_earlier_versions(idf)
     return [zone for zone, program in input_programs(idf).items()
-            if _number_or_none(read_inputs(program).get('ComfStand')) in WEATHER_FILE_METRICS]
+            if _number_or_none(read_inputs(program).get('ComfStand')) in standards]
 
 
 def outdoor_metric_needed(idf, comfort_standards: Optional[Iterable[int]] = None, epw: Union[str, Any, None] = None
                           ) -> bool:
     """True if a model needs the EMS code of the outdoor metric (:func:`set_outdoor_metric_code`): if it has the EMS
     code of the custom model, or of a comfort standard of the registry whose outdoor metric the EMS calculates, and a
-    zone has an outdoor metric other than 'pmot' (:func:`uses_outdoor_metric`); or if it has the EMS code of JPN Aqilah
-    2025 (:data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`) and a zone of it, and the weather file of the
-    simulation is given (``epw``) or the programs of the outdoor metric of the model already begin with its values.
+    zone has an outdoor metric other than 'pmot' (:func:`uses_outdoor_metric`); or if it has the EMS code of JPN Rijal
+    or JPN Aqilah 2025 (:data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`) and a zone of them, and the weather
+    file of the simulation is given (``epw``) or the programs of the outdoor metric of the model already begin with its
+    values.
 
     :param comfort_standards: The comfort standards whose EMS code the model has, or None for all of them.
     :param epw: The weather file given to the function that writes the code, or None.
@@ -681,17 +714,77 @@ def outdoor_metric_needed(idf, comfort_standards: Optional[Iterable[int]] = None
     from accim.sim.ems.standard_lines import WEATHER_FILE_METRICS
 
     standards = None if comfort_standards is None else {int(n) for n in comfort_standards}
-    if (standards is None or bool(standards & metric_comfort_standards())) and uses_outdoor_metric(idf):
+    with_metric = metric_comfort_standards() - standards_of_earlier_versions(idf)
+    if (standards is None or bool(standards & with_metric)) and uses_outdoor_metric(idf):
         return True
     if standards is not None and not standards & set(WEATHER_FILE_METRICS):
         return False
     return bool(weather_file_zones(idf)) and (epw is not None or begins_with_weather_file(idf))
 
 
+def initial_running_means(idf) -> Dict[str, Tuple[Any, str]]:
+    """The alpha of each zone of a model (its input ``CustAST_alpha``) and the value of the weather file with which its
+    running mean begins (in its program SetOutdoorMetric_<zone>); none in the models whose programs of the outdoor
+    metric do not begin with the values of a weather file. See :func:`set_initial_running_means`."""
+    from accim.sim.ems.inputs import input_programs, read_inputs
+
+    if not begins_with_weather_file(idf):
+        return {}
+    found = {}
+    for zone, inputs in input_programs(idf).items():
+        program = idf.getobject('EnergyManagementSystem:Program', f'{ZONE_PROGRAM_PREFIX}{zone}')
+        lines = [] if program is None else _program_lines(program)
+        index = _initial_running_mean_line(lines, zone)
+        if index is not None:
+            found[zone] = read_inputs(inputs).get('CustAST_alpha'), lines[index]
+    return found
+
+
+def _initial_running_mean_line(lines: Sequence[str], zone: str) -> Optional[int]:
+    """The line of SetOutdoorMetric_<zone> that gives its running mean the value of the weather file, or None."""
+    for index, line in enumerate(lines[1:], start=1):
+        if lines[index - 1] == 'if OutdoorInit == 1' and line.startswith(f'set RMOTa_{zone} = '):
+            return index
+    return None
+
+
+def set_initial_running_means(idf, before: Mapping[str, Tuple[Any, str]]) -> None:
+    """Give the running mean of EN 16798-1 of the zones whose alpha has changed, in a model whose programs begin with
+    the values of a weather file and that keeps them, the value for its new alpha: until 2026-12-29 it began with that
+    of the previous one (the 0.8 of a zone that then got BRA Rupp NV, 15, with its 0.6, for instance), a difference
+    that disappears in some days.
+
+    The value is calculated from the daily means of the days before the run period that the program SetOutdoorMetric
+    keeps (30 of them at least), without the weather file: their weighted mean, which is less than 0.01 K from that of
+    the whole file up to α = 0.8, whose weights add up to 0.001 beyond the 30 days.
+
+    :param before: What :func:`initial_running_means` gave before the changes. The zones whose program begins with
+        another value since then (written again with a weather file) keep it.
+    """
+    from accim.sim.ems.programs import set_program_lines
+
+    changed = [(zone, alpha) for zone, (alpha, line) in initial_running_means(idf).items()
+               if zone in before and before[zone][1] == line and before[zone][0] != alpha]
+    if not changed:
+        return
+    means: Dict[int, float] = {}
+    for line in _program_lines(idf.getobject('EnergyManagementSystem:Program', PROGRAM)):
+        match = _DAILY_MEAN_LINE.match(line)
+        if match and int(match.group(1)) not in means:
+            means[int(match.group(1))] = float(line[match.end():])
+    for zone, alpha in changed:
+        weights = {day: float(alpha) ** (day - 1) for day in means}
+        value = sum(weights[day] * mean for day, mean in means.items()) / sum(weights.values())
+        program = idf.getobject('EnergyManagementSystem:Program', f'{ZONE_PROGRAM_PREFIX}{zone}')
+        lines = _program_lines(program)
+        lines[_initial_running_mean_line(lines, zone)] = f'set RMOTa_{zone} = {_number(value)}'
+        set_program_lines(program, lines)
+
+
 def set_weather_file_lines(idf, enabled: bool) -> None:
     """Write the code of the comfort standards of :data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS` in the
-    programs of a model with the outdoor metric of the weather file, Tout_metric (``enabled``), or with that of their
-    definition, RMOT (:func:`accim.sim.ems.standard_lines.weather_file_lines`)."""
+    programs of a model with the outdoor metric of the weather file, Tout_metric (``enabled``), or with RMOT
+    (:func:`accim.sim.ems.standard_lines.weather_file_lines`)."""
     from accim.sim.ems.programs import set_program_lines
     from accim.sim.ems.standard_lines import weather_file_lines
 
@@ -702,46 +795,40 @@ def set_weather_file_lines(idf, enabled: bool) -> None:
             set_program_lines(program, new)
 
 
-def _set_weather_file_inputs(idf, zone_programs: Mapping[str, Any], rewritten: bool) -> None:
+def _set_weather_file_inputs(zone_programs: Mapping[str, Any]) -> None:
     """Give the inputs of the outdoor metric of the weather file (``CustAST_metric``, ``CustAST_alpha`` and
     ``CustAST_days``) to the zones of the comfort standards of
-    :data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`, warning if the alpha of a zone changes and the programs
-    of the model, which begin with the values of a weather file, are not written again (``rewritten``): the running
-    mean of the zone begins with the value of the weather file for its previous alpha."""
+    :data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`."""
     from accim.sim.ems.inputs import read_inputs, set_inputs
     from accim.sim.ems.programs import set_program_lines
-    from accim.sim.ems.standard_lines import standard_inputs, weather_file_definition
+    from accim.sim.ems.standard_lines import weather_file_inputs
 
-    changed = []
-    for zone, program in zone_programs.items():
-        current = read_inputs(program)
-        definition = weather_file_definition(current.get('ComfStand'))
-        if definition is None:
+    for program in zone_programs.values():
+        values = weather_file_inputs(read_inputs(program).get('ComfStand'))
+        if values is None:
             continue
-        values = standard_inputs(definition)
-        if not rewritten and current.get('CustAST_alpha', values['CustAST_alpha']) != values['CustAST_alpha']:
-            changed.append(zone)
         missing = set_inputs(program, values)
         if missing:
             set_program_lines(program, _program_lines(program) + [f'set {name} = {values[name]}' for name in missing])
-    if changed:
-        warnings.warn(f'The running mean of the zones {changed} of JPN Aqilah 2025 begins with the value of the '
-                      f'weather file for the alpha of their previous outdoor metric: give the weather file of the '
-                      f'simulation (epw) to begin it with the alpha 0.8 of JPN Aqilah 2025.')
 
 
-def _set_built_in_metric_inputs(zone_programs: Mapping[str, Any]) -> None:
+def _set_built_in_metric_inputs(zone_programs: Mapping[str, Any], earlier: Iterable[int] = ()) -> None:
     """Give the inputs of their outdoor metric (``CustAST_metric``, ``CustAST_alpha`` and ``CustAST_days``) to the
-    zones of the built-in comfort standards whose outdoor metric the EMS calculates (IND IMAC R 7DRM, 9: the arithmetic
-    mean of the 7 previous days, :data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`), whatever the inputs that they
-    had (those of the outdoor metric of the custom model, or of another comfort standard)."""
+    zones of the built-in comfort standards whose outdoor metric the EMS calculates
+    (:data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`; IND IMAC R 7DRM, 9, for instance: the arithmetic mean of the
+    7 previous days), whatever the inputs that they had (those of the outdoor metric of the custom model, or of another
+    comfort standard).
+
+    :param earlier: The comfort standards of the model whose code is that of an earlier version of accim
+        (:func:`standards_of_earlier_versions`), whose zones keep their inputs.
+    """
     from accim.sim.ems.inputs import read_inputs, set_inputs
     from accim.sim.ems.programs import set_program_lines
     from accim.sim.ems.standard_lines import built_in_metric, own_metric_inputs
 
     for program in zone_programs.values():
         comfort_standard = read_inputs(program).get('ComfStand')
-        if built_in_metric(comfort_standard) is None:
+        if built_in_metric(comfort_standard) is None or _number_or_none(comfort_standard) in earlier:
             continue
         values = own_metric_inputs(comfort_standard)
         missing = set_inputs(program, values)
@@ -749,10 +836,38 @@ def _set_built_in_metric_inputs(zone_programs: Mapping[str, Any]) -> None:
             set_program_lines(program, _program_lines(program) + [f'set {name} = {values[name]}' for name in missing])
 
 
+def _of_built_in_standards(values: Mapping[str, Mapping[str, Any]], earlier: Iterable[int] = ()) -> str:
+    """The end of the warning of the outdoor metrics that begin with PMOT: the built-in comfort standards of the zones
+    of the model whose outdoor metric the EMS calculates, which are not the custom model that the name of the argument
+    says.
+
+    :param values: The inputs of each zone.
+    :param earlier: The comfort standards whose code is that of an earlier version of accim, which reads PMOT
+        (:func:`standards_of_earlier_versions`).
+    """
+    from accim.sim.ems.standard_lines import built_in_metric
+    from accim.sim.standards import COMFORT_STANDARDS
+
+    numbers = sorted({int(own['ComfStand']) for own in values.values()
+                      if built_in_metric(own.get('ComfStand')) is not None} - set(earlier))
+    if not numbers:
+        return 'also the outdoor metric of the comfort standard of a zone'
+    texts = [f'{COMFORT_STANDARDS[number].label} ({number}): {_metric_words(*built_in_metric(number))}'
+             for number in numbers]
+    return f"the outdoor metric of the comfort standard of a zone: {'; '.join(texts)}"
+
+
+def _metric_words(name: str, alpha: float, days: int) -> str:
+    """An outdoor metric in the messages: its name, and its alpha or its days if it uses them."""
+    if name == 'rmot_alpha':
+        return f"'{name}' with alpha {alpha}"
+    return f"'{name}' with {days} days" if name == 'ndrm' else f"'{name}'"
+
+
 def metric_comfort_standards() -> set:
     """The comfort standards that use the EMS code of the outdoor metric: the custom model (99), the registered
     comfort standards whose outdoor metric EnergyPlus does not calculate (:mod:`accim.sim.standards`), and the built-in
-    ones whose outdoor metric the EMS calculates (IND IMAC R 7DRM, 9)."""
+    ones whose outdoor metric the EMS calculates (:data:`accim.sim.ems.standard_lines.BUILT_IN_METRICS`)."""
     from accim.sim.ems.setast import CUSTOM_COMFORT_STANDARD
     from accim.sim.ems.standard_lines import outdoor_metric_standards
 
@@ -796,7 +911,8 @@ def _set_custom_model_lines(idf, enabled: bool) -> None:
     the comfort temperature (SetComfTemp), the subprograms of its setpoints (SetAST_CS99_<chunk>), the hour counters
     (CountHours_<zone>, where it gets a branch of its own), the ventilation setpoint (SetVST, in mixed mode) and the
     conditions of its regimes (SelectCustomRegime_<zone>, :mod:`accim.sim.ems.custom_regimes`). The programs whose
-    lines are not those of accim (of the comfort standards of the model) do not change."""
+    lines are not those of accim (of the comfort standards of the model) do not change. Those of an earlier version keep
+    what they do for the other comfort standards: they only get the branch of the custom model."""
     from accim.sim.ems import program_lines as pl
     from accim.sim.ems.custom_regimes import PROGRAM_PREFIX as REGIME_PROGRAM_PREFIX
     from accim.sim.ems.programs import set_program_lines
@@ -821,9 +937,13 @@ def _set_custom_model_lines(idf, enabled: bool) -> None:
         elif name.upper().startswith(_COUNT_HOURS_PREFIX.upper()):
             zone = name[len(_COUNT_HOURS_PREFIX):]
             lines = _program_lines(program)
-            # Those of the built-in comfort standards, or with the branches of the registered ones (accim.sim.standards)
-            for base_lines, variant_lines in ((pl.COUNT_HOURS, pl.COUNT_HOURS_OUTDOOR_METRIC),
-                                              (pl.count_hours_lines(False), pl.count_hours_lines(True))):
+            # Those of the built-in comfort standards, or with the branches of the registered ones
+            # (accim.sim.standards), and those of accim 1.0 and 1.1
+            for base_lines, variant_lines in (
+                    (pl.COUNT_HOURS, pl.COUNT_HOURS_OUTDOOR_METRIC),
+                    (pl.count_hours_lines(False), pl.count_hours_lines(True)),
+                    [(pl.COUNT_HOURS_CONDITION_OF_EARLIER_VERSIONS, *own[1:])
+                     for own in (pl.COUNT_HOURS, pl.COUNT_HOURS_OUTDOOR_METRIC)]):
                 base, variant = (pl.format_lines(base_lines, zone=zone), pl.format_lines(variant_lines, zone=zone))
                 source, target = (base, variant) if enabled else (variant, base)
                 if lines == source:
@@ -843,9 +963,16 @@ def _set_custom_model_lines(idf, enabled: bool) -> None:
                     replace(program, pl.for_comfort_standards(target, standards))
         elif name.upper() == 'SETVST':
             lines = _program_lines(program)
+            # The condition of the automatic opening of the windows stays (accim.sim.ems.auto_opening)
+            automatic = pl.VST_AT_THE_CENTRE_AUTOMATIC in lines
             present = pl.registered_standards_in(lines)
-            if lines == list(pl.set_vst_lines(not enabled, present)):
-                replace(program, pl.set_vst_lines(enabled, present))
+            # As this version writes them, or an earlier one
+            sources, targets = (
+                [list(pl.set_vst_lines(metric, present)), *pl.vst_lines_of_earlier_versions(metric, present)]
+                for metric in (not enabled, enabled))
+            own = pl.with_automatic_opening(lines, False)
+            if own in sources:
+                replace(program, pl.with_automatic_opening(targets[sources.index(own)], automatic))
 
 
 def _remove_outdoor_metric_code(idf, zone_programs: Mapping[str, Any]) -> None:
@@ -877,16 +1004,21 @@ def _remove_outdoor_metric_code(idf, zone_programs: Mapping[str, Any]) -> None:
                 set_program_lines(run_program, [line for line in lines if line != run_line])
 
 
+def _run_period_dates(idf) -> List[str]:
+    """The first days (dd/mm) of the RunPeriod objects of a model, without those repeated."""
+    return list(dict.fromkeys(f'{int(run_period.Begin_Day_of_Month):02d}/{int(run_period.Begin_Month):02d}'
+                              for run_period in idf.idfobjects['RunPeriod']))
+
+
 def _run_period_start(idf) -> int:
     """The first day (of the year) of the first RunPeriod of a model."""
     from accim.sim.arguments import to_day_of_year
 
-    run_periods = idf.idfobjects['RunPeriod']
-    if not run_periods:
+    dates = _run_period_dates(idf)
+    if not dates:
         raise ValueError('The model has no RunPeriod: the outdoor metric of the custom model cannot begin with the '
                          'values of the weather file.')
-    return to_day_of_year(f'{int(run_periods[0].Begin_Day_of_Month):02d}/{int(run_periods[0].Begin_Month):02d}',
-                          'the first day of the RunPeriod')
+    return to_day_of_year(dates[0], 'the first day of the RunPeriod')
 
 
 def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = None, rewrite: bool = False) -> None:
@@ -908,28 +1040,31 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
 
     The daily means kept are those of :func:`ring_days` for the ``CustAST_days`` of the zones. With a weather file,
     the programs begin with its values on the first day of the first RunPeriod of the model (:func:`initial_values`);
-    without it, with the running mean of ASHRAE 55 of EnergyPlus (PMOT, decision D3), with a warning if a zone has a
-    metric that EnergyPlus does not calculate. If a zone has 'te_ref_nl', with a weather file the model also gets the
-    Schedule:File object :data:`MID_RANGE_SCHEDULE` (its CSV file in the folder of the model) and the sensor
-    :data:`MID_RANGE_SENSOR`, with which T0 is the mean of the maximum and minimum of the day itself; without it, T0 is
-    that of the previous day, with a warning (task H2 of the review of accim 1.2.0). The programs read the sensor if
-    and only if they begin with the values of a weather file and a zone had 'te_ref_nl' when they were written: if a
-    zone gets 'te_ref_nl' without the weather file in a model whose programs begin with the values of one and do not
-    read it, they are written again, beginning with PMOT. Without a weather file and ``rewrite``, a model that
-    already has the programs keeps them (and the values of the weather file with which they begin) if they keep enough
-    daily means (and the monthly means, if a zone needs them).
+    without it, and in the run periods that begin on other days, with the running mean of ASHRAE 55 of EnergyPlus (PMOT,
+    decision D3), with a warning in both cases if a zone has a metric that EnergyPlus does not calculate.
+
+    If a zone has 'te_ref_nl', with a weather file the model also gets the Schedule:File object
+    :data:`MID_RANGE_SCHEDULE` (its CSV file in the folder of the model) and the sensor :data:`MID_RANGE_SENSOR`, with
+    which T0 is the mean of the maximum and minimum of the day itself; without it, T0 is that of the previous day, with
+    a warning (task H2 of the review of accim 1.2.0). The programs read the sensor if and only if they begin with the
+    values of a weather file and a zone had 'te_ref_nl' when they were written: if a zone gets 'te_ref_nl' without the
+    weather file in a model whose programs begin with the values of one and do not read it, they are written again,
+    beginning with PMOT. Without a weather file and ``rewrite``, a model that already has the programs keeps them (and
+    the values of the weather file with which they begin) if they keep enough daily means (and the monthly means, if a
+    zone needs them).
 
     Without ``enabled``, all of them are removed, and the programs of the custom model use PMOT: the model is as
     before accim 1.2.0. :func:`accim.sim.ems.programs.set_comfort_standard_code` calls this function with
     ``enabled`` if the model has the code of the custom model and a zone has a metric other than 'pmot', or the code
-    of JPN Aqilah 2025, a zone of it and the values of a weather file (:func:`outdoor_metric_needed`).
+    of JPN Rijal or JPN Aqilah 2025, a zone of them and the values of a weather file (:func:`outdoor_metric_needed`).
 
-    JPN Aqilah 2025 (comfort standard 23, :data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`): when the
-    programs begin with the values of a weather file (``epw``, or those of the programs of the model), its zones get
-    the inputs of the running mean of EN 16798-1 with α = 0.8 ('rmot_alpha'), and its code (its branches of
-    SetComfTemp, CountHours_<zone> and SetVST, and its subprograms) reads Tout_metric instead of RMOT (finding B4-1 of
-    the review of 1.2.0, :func:`accim.sim.ems.standard_lines.weather_file_lines`); otherwise its code reads RMOT, and
-    the inputs of the outdoor metric of its zones are not used.
+    JPN Rijal and JPN Aqilah 2025 (comfort standards 3 and 23,
+    :data:`accim.sim.ems.standard_lines.WEATHER_FILE_METRICS`): when the programs begin with the values of a weather
+    file (``epw``, or those of the programs of the model), their zones get the inputs of the running mean of EN 16798-1
+    with α = 0.8 ('rmot_alpha'), and their code (their branches of SetComfTemp, CountHours_<zone> and SetVST, and their
+    subprograms) reads Tout_metric instead of RMOT (finding B4-1 of the review of 1.2.0,
+    :func:`accim.sim.ems.standard_lines.weather_file_lines`); otherwise their code reads RMOT, and the inputs of the
+    outdoor metric of their zones are not used.
 
     :param idf: The model (eppy), with the ACCIS of accim 1.0.0 or later (programs SetInputData_<zone>).
     :param enabled: True to add or update them, False to remove them.
@@ -946,7 +1081,7 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
 
     zone_programs = input_programs(idf)
     zones = list(zone_programs)
-    # The code of JPN Aqilah 2025 with RMOT, as accim writes the chains of the programs, until the end
+    # The code of JPN Rijal and JPN Aqilah 2025 with RMOT, as accim writes the chains of the programs, until the end
     set_weather_file_lines(idf, False)
     if not enabled:
         _remove_outdoor_metric_code(idf, zone_programs)
@@ -954,20 +1089,23 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
         return
 
     # 1. The inputs of the zones
+    began = initial_running_means(idf)
     defaults = {item.variable: item.default for item in INPUT_VARIABLES if item.variable in INPUTS}
     for zone, program in zone_programs.items():
         inputs = read_inputs(program)
         missing = [name for name in INPUTS if name not in inputs]
         if missing:
             set_program_lines(program, _program_lines(program) + [f'set {name} = {defaults[name]}' for name in missing])
-    # The zones of IND IMAC R 7DRM (9) have the inputs of its outdoor metric, the arithmetic mean of the 7 previous days
-    _set_built_in_metric_inputs(zone_programs)
-    # The zones of JPN Aqilah 2025 have the inputs of its outdoor metric with the values of the weather file; without
-    # them, its code reads RMOT, and their inputs are not used
+    # The zones of the built-in comfort standards whose outdoor metric the EMS calculates have its inputs (IND IMAC R
+    # 7DRM, 9, for instance: the arithmetic mean of the 7 previous days)
+    earlier = standards_of_earlier_versions(idf)
+    _set_built_in_metric_inputs(zone_programs, earlier)
+    # The zones of JPN Rijal and JPN Aqilah 2025 have the inputs of their outdoor metric with the values of the weather
+    # file; without them, their code reads RMOT, and their inputs are not used
     weather_zones = set(weather_file_zones(idf))
     with_weather_file = epw is not None or begins_with_weather_file(idf)
     if with_weather_file and weather_zones:
-        _set_weather_file_inputs(idf, zone_programs, rewritten=epw is not None or rewrite)
+        _set_weather_file_inputs(zone_programs)
     values: Dict[str, Dict[str, Any]] = {zone: read_inputs(program) for zone, program in zone_programs.items()}
     # The outdoor metrics of the regimes of the custom model with their own (task H5 of the review of accim 1.2.0)
     regime_metrics = {zone: specs for zone, specs in zone_regime_metrics(idf).items() if zone in zone_programs}
@@ -985,6 +1123,7 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
     # The lines of the programs depend on the outdoor metrics of the regimes, so they stay if they calculate them
     keep = (epw is None and not rewrite and _regime_lines_match(idf, zones, regime_metrics)
             and existing is not None and _ring_of(existing) >= ring
+            and not any(_FORMER_VARIABLE in line for line in _program_lines(existing))
             and (not monthly or _has_monthly_means(existing))
             and not (te_ref and begins_with_weather_file(idf) and not reads_mid_range(idf))
             and all(idf.getobject('EnergyManagementSystem:Program', f'{ZONE_PROGRAM_PREFIX}{zone}') is not None
@@ -992,12 +1131,14 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
             and idf.getobject('EnergyManagementSystem:Program', INIT_PROGRAM) is not None)
     if keep:
         ring = _ring_of(existing)
+        # The zones whose alpha is another one now (that of their comfort standard) begin with their running mean
+        set_initial_running_means(idf, began)
     else:
         if regime_metrics and epw is None and begins_with_weather_file(idf):
             warnings.warn('The programs of the outdoor metric of the custom model are written again with the outdoor '
                           'metrics of its regimes, beginning with the running mean of ASHRAE 55 of EnergyPlus (PMOT), '
                           'without the weather file of the simulation (argument epw): give it to begin with its '
-                          'values.')
+                          'values.', stacklevel=find_stack_level())
         if monthly and epw is None:
             raise ValueError("custom_outdoor_metric 'monthly_mean' needs the weather file of the simulation (argument "
                              "epw), whose monthly means the EMS programs keep (also the outdoor metric of a regime of "
@@ -1009,28 +1150,37 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
             alphas.update({f'{zone}#{number}': alpha for zone, specs in regime_metrics.items()
                            for number, alpha in _own_running_means(specs)})
             initial = initial_values(epw, _run_period_start(idf), ring, alphas)
+            # The values are those of one day of the year: the other run periods begin as without the weather file
+            first, *others = _run_period_dates(idf)
+            if others and metrics & _NEEDS_INITIAL_VALUES:
+                names = sorted(metric_name(code) for code in metrics & _NEEDS_INITIAL_VALUES)
+                warnings.warn(f'The outdoor metric {names} begins with the values of the weather file (argument epw) '
+                              f'only on the first day of the first RunPeriod of the model ({first}, dd/mm). In the '
+                              f'run periods that begin on {others}, it begins with the running mean of ASHRAE 55 that '
+                              f'EnergyPlus calculates (PMOT, the mean of 30 days), which can be some degrees away '
+                              f'from it for a week or more: use one model for each run period '
+                              f'({_of_built_in_standards(values, earlier)}).', stacklevel=find_stack_level())
         # T0 of 'te_ref_nl', from the weather file
         mid_range = epw is not None and te_ref
         if mid_range:
             _set_mid_range_schedule(idf, epw)
         else:
             _remove_mid_range_schedule(idf)
-        # Written without a weather file, the programs begin with PMOT, and the code of the zones of JPN Aqilah 2025
-        # reads RMOT again: their outdoor metric is not used, so it is not one of those that begin with PMOT (finding
-        # A25 of the self-audit of 2026-11-11; accim.sim.accis.modify_accis gives the warning of RMOT)
+        # Written without a weather file, the programs begin with PMOT, and the code of the zones of JPN Rijal and JPN
+        # Aqilah 2025 reads RMOT again: their outdoor metric is not used, so it is not one of those that begin with PMOT
+        # (finding A25 of the self-audit of 2026-11-11; accim.sim.accis.modify_accis gives the warning of RMOT)
         started: set = set()
         if epw is None:
             started = {metric_code(values[zone]['CustAST_metric']) for zone in zones if zone not in weather_zones}
             started |= {code for specs in regime_metrics.values() for code, _, _ in specs.values()}
         if started & _NEEDS_INITIAL_VALUES:
             names = sorted(metric_name(code) for code in started & _NEEDS_INITIAL_VALUES)
-            # The outdoor metric of the custom model, of a comfort standard defined by its data or of IND IMAC R 7DRM
-            # (9, 'ndrm' with 7 days)
-            warnings.warn(f'custom_outdoor_metric {names} begins with the running mean of ASHRAE 55 that EnergyPlus '
-                          f'calculates (PMOT), without a weather file (argument epw): give the weather file of the '
-                          f'simulation to begin with its values (also the outdoor metric of the comfort standard of a '
-                          f'zone: IND IMAC R 7DRM, 9, reads the mean of the 7 previous days, which then begins with '
-                          f'PMOT, the mean of 30 days).')
+            # The outdoor metric of the custom model, of a comfort standard defined by its data or of a built-in one of
+            # accim.sim.ems.standard_lines.BUILT_IN_METRICS
+            warnings.warn(f'The outdoor metric {names} begins with the running mean of ASHRAE 55 that EnergyPlus '
+                          f'calculates (PMOT, the mean of 30 days), without a weather file (argument epw): give the '
+                          f'weather file of the simulation to begin with its values '
+                          f'({_of_built_in_standards(values, earlier)}).', stacklevel=find_stack_level())
 
         def write(name: str, lines: List[str]) -> None:
             program = idf.getobject('EnergyManagementSystem:Program', name)
@@ -1054,7 +1204,7 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
     if te_ref and not reads_mid_range(idf):
         warnings.warn("The outdoor metric 'te_ref_nl' takes as T0 the mean of the maximum and minimum of the previous "
                       "day without the weather file of the simulation (argument epw): give it to take that of the day "
-                      "itself, as van der Linden et al. (2006) define it.")
+                      "itself, as van der Linden et al. (2006) define it.", stacklevel=find_stack_level())
 
     # 3. RunACCIS_<zone> runs SetOutdoorMetric_<zone> after the inputs of the zone
     for zone in zones:
@@ -1067,7 +1217,8 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
             index = next((n + 1 for n, line in enumerate(lines) if line.lower().startswith('run setinputdata_')), 0)
             set_program_lines(run_program, lines[:index] + [run_line] + lines[index:])
 
-    # 4. The program calling managers: SetOutdoorMetric before the programs of the zones
+    # 4. The program calling managers: SetOutdoorMetric before the programs of the zones, and SetDesignDayMean, which a
+    # model of accim 1.0 or 1.1 does not have, before all of them
     managers = idf.idfobjects['EnergyManagementSystem:ProgramCallingManager']
     names = {m.Name.upper() for m in managers}
     if PROGRAM.upper() not in names:
@@ -1082,6 +1233,7 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
     if INIT_PROGRAM.upper() not in names:
         idf.newidfobject('EnergyManagementSystem:ProgramCallingManager', Name=INIT_PROGRAM,
                          EnergyPlus_Model_Calling_Point='BeginNewEnvironment', Program_Name_1=INIT_PROGRAM)
+    add_design_day_mean(idf)
 
     # 5. The global variables, in one object
     _remove(idf, [g for g in idf.idfobjects['EnergyManagementSystem:GlobalVariable']
@@ -1108,7 +1260,7 @@ def set_outdoor_metric_code(idf, enabled: bool, epw: Union[str, Any, None] = Non
                 idf.newidfobject('Output:Variable', Key_Value='*', Variable_Name=name,
                                  Reporting_Frequency=frequency, Schedule_Name='')
 
-    # 7. The programs of the custom model with Tout_metric, and those of JPN Aqilah 2025 if they begin with the values
-    # of a weather file
+    # 7. The programs of the custom model with Tout_metric, and those of JPN Rijal and JPN Aqilah 2025 if they begin
+    # with the values of a weather file
     _set_custom_model_lines(idf, True)
     set_weather_file_lines(idf, begins_with_weather_file(idf))

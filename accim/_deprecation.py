@@ -8,6 +8,11 @@ The old names of functions, classes and arguments keep working, with a ``Depreca
 that gives the new name and the version of accim since which the old name is deprecated
 (``version``, 1.0.0 by default; 1.2.0 for the names of the minimum and maximum of the setpoints,
 ``heating_setpoint_floor`` and ``cooling_setpoint_ceiling`` during the development of 1.2.0).
+
+These warnings show the line that has the old name, also when it is of accim: their ``stacklevel`` is a fixed number.
+The other warnings show the line of the user (:mod:`accim._stack_level`). By default, Python only shows the
+``DeprecationWarning`` of the lines of the script or of the notebook that runs, so nobody sees that of an old name that
+only accim uses, which the user cannot change.
 """
 
 import functools

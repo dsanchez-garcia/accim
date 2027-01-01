@@ -1,7 +1,9 @@
 """Utilities to normalize and apply simulation output cleanup policies.
 
 This module centralizes extension-policy validation used by parametric and
-optimisation workflows to prune temporary simulation files safely.
+optimisation workflows to prune temporary simulation files safely. It also
+finds the folders of the simulations of some results that are now in another
+place (``find_moved_simulations``).
 
 Usage
 -----
@@ -15,10 +17,44 @@ stats = prune_simulation_output_files('path/to/sim', extensions, policy)
 """
 
 import os
+import re
 import shutil
-from typing import Literal, Optional, Sequence, Union
+from typing import Any, Iterable, Literal, Optional, Sequence, Union
 
 SimFilePolicy = Literal['keep', 'delete']
+
+#: The columns of the results with the folder of each simulation, or with a file of it
+SIMULATION_PATH_COLUMNS = ('output_dir', 'simulation_directory', 'simulation_output_csv_path')
+#: A path of a simulation: the folder of the results, the names that besos gives to that of the simulation inside it
+#: (which are not repeated in another one), and the rest. With the separators of any operating system
+_PATH_OF_A_SIMULATION = re.compile(r'(.*[\\/])?(BESOS_Output[^\\/]*[\\/]+[^\\/]+)(.*)', flags=re.DOTALL)
+#: The path of another file: its folder and its name
+_PATH_OF_A_FILE = re.compile(r'(.*[\\/])?([^\\/]+)()', flags=re.DOTALL)
+
+
+def epw_label(epw: str) -> str:
+    """The name of a weather file in the results: its path without the extension .epw.
+
+    Parameters
+    ----------
+    epw : str
+        Name or path of the weather file.
+
+    Returns
+    -------
+    str
+        The same text without '.epw' at its end.
+
+    Usage
+    -----
+    Names the weather file of each simulation. Until 2026-12-31, the name ended at the first '.epw' of the path, so all
+    the files of a folder such as 'my.epws' had the same one.
+
+    Examples
+    --------
+    epw_label('Seville.epw')  # 'Seville'
+    """
+    return epw[:-len('.epw')] if epw.endswith('.epw') else epw
 
 
 def _normalise_extension_token(token: str, argument_name: str) -> str:
@@ -48,6 +84,10 @@ def _normalise_extension_token(token: str, argument_name: str) -> str:
     value = str(token).strip().lower()
     if len(value) == 0:
         raise ValueError(f"Argument '{argument_name}' contains an empty extension value.")
+    if value in ('*', '.*', '*.*'):
+        # No file has it: 'keep' would delete them all
+        raise ValueError(f"Argument '{argument_name}' needs extensions, such as 'csv'. Got: {token!r}, which is every "
+                         "file: leave it out to keep them all, or do not keep the folders of the simulations.")
 
     if value.startswith('*.'):
         value = value[1:]
@@ -287,18 +327,13 @@ def prune_simulation_output_files(
     if not os.path.isdir(dir_path):
         return result
 
-    extensions_set = set(extensions)
     result['processed'] = True
 
     for root, _, files in os.walk(dir_path):
         for filename in files:
             result['scanned_files'] += 1
-            file_extension = os.path.splitext(filename)[1].lower()
-            should_remove = (
-                file_extension not in extensions_set if policy == 'keep'
-                else file_extension in extensions_set
-            )
-            if not should_remove:
+            # (the extensions can have several parts, such as '.tar.gz')
+            if filename.lower().endswith(extensions) == (policy == 'keep'):
                 continue
 
             file_path = os.path.join(root, filename)
@@ -319,6 +354,84 @@ def prune_simulation_output_files(
                 continue
 
     return result
+
+
+def paths_beside(paths: Iterable, folder: Union[str, os.PathLike]) -> list:
+    """The paths that some results say, with those of now if their folder was moved or comes from another computer.
+
+    The results have the whole path of the folder of each simulation and of the backups of the IDFs. Where there is
+    nothing there, the same simulation or backup is looked for, by its name, in the folder where the results are now.
+
+    Parameters
+    ----------
+    paths : Iterable
+        Folders of simulations, files of them or backups of IDFs. The other values, such as the missing ones, stay.
+    folder : str or os.PathLike
+        The folder of the results now.
+
+    Returns
+    -------
+    list
+        The same values, but the path in ``folder`` of those that are there and not in their path.
+
+    Usage
+    -----
+    Called when results or checkpoints are read (``find_moved_simulations``).
+
+    Examples
+    --------
+    paths_beside(['D:/study/BESOS_Output/X1'], 'E:/copy')  # ['E:/copy/BESOS_Output/X1'], if it is only there
+    """
+    (found, folders) = ([], {})
+    for path in paths:
+        text = os.fspath(path) if isinstance(path, (str, os.PathLike)) else ''
+        match = _PATH_OF_A_SIMULATION.fullmatch(text) or _PATH_OF_A_FILE.fullmatch(text)
+        if match is not None:
+            (old_folder, name, rest) = match.groups('')
+            # (once for each folder: that of a server that is not available takes long to answer)
+            if old_folder not in folders:
+                folders[old_folder] = os.path.isdir(old_folder or os.curdir)
+            if not (folders[old_folder] and os.path.exists(old_folder + name)):
+                (here, *inside) = (os.path.join(folder, *re.split(r'[\\/]+', name)), *re.split(r'[\\/]+', rest)[1:])
+                if os.path.exists(here):
+                    path = type(path)(os.path.join(here, *inside))
+        found.append(path)
+    return found
+
+
+def find_moved_simulations(table: Any, folder: Union[str, os.PathLike]) -> int:
+    """Write in a table of results where the folders of its simulations are now (``paths_beside``).
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        Results of simulations, with a row for each one. It is changed.
+    folder : str or os.PathLike
+        The folder of the file of the results, or of the checkpoint.
+
+    Returns
+    -------
+    int
+        How many simulations were not in the path that the table said.
+
+    Usage
+    -----
+    Called when results or checkpoints are read.
+
+    Examples
+    --------
+    find_moved_simulations(results, 'E:/copy')
+    """
+    moved_simulations = 0
+    for column in SIMULATION_PATH_COLUMNS:
+        if column in table.columns:
+            paths = table[column].dropna().unique()
+            moved = {old: new for (old, new) in zip(paths, paths_beside(paths, folder)) if new != old}
+            if moved:
+                new_paths = table[column].map(moved)
+                table[column] = new_paths.where(new_paths.notna(), table[column])
+                moved_simulations = max(moved_simulations, len(moved))
+    return moved_simulations
 
 
 def paths_in(*folders: Union[str, os.PathLike]) -> set:

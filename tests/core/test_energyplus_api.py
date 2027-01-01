@@ -5,11 +5,14 @@ The unit tests use a fake API that records what the controller does at each call
 (EnergyPlus 25.1). The last tests run models with both backends (EnergyPlus 25.1) and check that the results are the
 same.
 """
+import ctypes
 import math
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -353,6 +356,17 @@ def test_the_api_backend_needs_energyplus_24_2(version):
         load_energyplus_api(version)
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='only in Windows are the functions looked for in every library')
+def test_the_functions_of_this_python_for_numba():
+    from accim.sim.energyplus_api.runtime import _python_symbols
+
+    symbols = _python_symbols()
+    assert len(symbols) > 1000
+    for name in ('PyList_New', 'PyErr_Occurred', '_Py_Dealloc'):
+        assert symbols[name] == ctypes.cast(getattr(ctypes.pythonapi, name), ctypes.c_void_p).value
+    assert symbols['_Py_NoneStruct'] == id(None)
+
+
 def test_run_simulations_without_jobs():
     assert run_simulations([]) == []
 
@@ -420,6 +434,27 @@ def test_run_simulations_rejects_a_negative_number_of_processes():
         run_simulations([('model.idf', None)], processes=-1)
 
 
+def test_run_simulations_warns_of_the_simulations_with_the_same_output_files(run_folder, monkeypatch):
+    # The names of the output files are those of the IDF by default, so those of an IDF with two EPWs were lost without
+    # a message
+    from accim.sim.energyplus_api import runner
+
+    monkeypatch.setattr(runner, '_run_job', lambda job: runner.SimulationResult(job[0], job[1], *runner._output_files(
+        job)[::-1], 0))
+    other = {'output_directory': run_folder / 'other'}
+    jobs = [('other.idf', 'a.epw'), (run_folder / 'other.idf', 'b.epw'), ('other.idf', 'b.epw', {'output_prefix': 'x'}),
+            ('other.idf', 'b.epw', other)]
+    with pytest.warns(RuntimeWarning) as caught:
+        assert len(run_simulations(jobs, processes=0)) == 4
+    [warning] = caught
+    assert str(warning.message).startswith('The output files of these simulations have the same names, so only those '
+                                           'of the last one that ends will stay: other.idf with a.epw, other.idf with '
+                                           'b.epw. Rename')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        run_simulations(jobs[1:], processes=0)
+
+
 def test_run_ep_runs_in_the_current_process_with_0_processes(run_folder, monkeypatch):
     import accim.sim.energyplus_api as energyplus_api
 
@@ -445,6 +480,53 @@ results = run_simulations([(sys.argv[1], sys.argv[2], {'output_directory': sys.a
                           processes=0)
 assert results[0].success, results[0].error
 """
+
+
+#: numba in a process that has loaded the API of EnergyPlus: with what it compiled before and after it
+_NUMBA_AFTER_THE_API = """
+import faulthandler, sys
+faulthandler.enable()
+from accim.sim.energyplus_api import load_energyplus_api
+if sys.argv[1] == 'numba before':
+    import numba
+    assert numba.njit(lambda x: x + 1)(1.0) == 2.0
+load_energyplus_api('25.1')
+load_energyplus_api('25.1')
+import numba
+
+@numba.njit
+def divide(a, b):
+    if b < 0:
+        raise ValueError('negative')
+    return [str(a // b)]
+
+assert divide(7, 2) == ['3']
+for values, error in (((1, 0), ZeroDivisionError), ((1, -1), ValueError)):
+    try:
+        divide(*values)
+    except error:
+        continue
+    raise AssertionError(f'{error} was not raised')
+try:
+    import pythermalcomfort
+except ImportError:
+    print('without pythermalcomfort')
+else:
+    from accim.sim.comfort_hooks import standard_effective_temperature
+    print(round(standard_effective_temperature(25.0, 25.0, 0.1, 50.0, 1.1, 0.5, 'sitting'), 3))
+"""
+
+
+@pytest.mark.skipif(not _energyplus_with_api('25.1'), reason='needs EnergyPlus 25.1 with its Python API')
+@pytest.mark.parametrize('order', ['numba before', 'numba after'])
+def test_numba_works_after_loading_the_api(order):
+    # EnergyPlus brings its own Python (3.12), and what numba compiled called the functions of that one: an access
+    # violation in the first function that it compiled after loading the API, with any other version of Python
+    pytest.importorskip('numba')
+    process = subprocess.run([sys.executable, '-c', _NUMBA_AFTER_THE_API, order], capture_output=True, text=True,
+                             timeout=600, env={**os.environ, 'PYTHONPATH': str(REPO)})
+    assert process.returncode == 0, process.stderr
+    assert process.stdout.strip() in ('24.173', 'without pythermalcomfort')
 
 
 @pytest.mark.skipif(not (_energyplus_with_api('25.1') and SAMPLE_IDF.exists() and SAMPLE_EPW.exists()),

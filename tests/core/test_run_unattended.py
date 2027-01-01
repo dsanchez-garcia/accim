@@ -202,6 +202,44 @@ def test_the_simulations_end_with_the_python_process(tmp_path, processes):
     assert _has_ended(tmp_path)
 
 
+#: The process of a simulation of the backend of the API, which writes a file as the program of _GRANDCHILD
+_API = """
+import multiprocessing
+import time
+from concurrent.futures import ProcessPoolExecutor
+
+from accim.sim.energyplus_api.runner import _start_process
+
+
+def simulate():
+    for n in range(600):
+        with open('beat', 'a') as file:
+            file.write('x')
+        time.sleep(0.1)
+
+
+if __name__ == '__main__':
+    with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context('spawn'),
+                             initializer=_start_process, initargs=('.',)) as executor:
+        executor.submit(simulate).result()
+"""
+
+
+def test_the_processes_of_the_api_end_with_the_python_process(tmp_path):
+    # As when the kernel of a notebook is restarted. They ended their simulations, whose files took the place of those
+    # of a new call, and then they waited for ever
+    (tmp_path / 'script.py').write_text(_API)
+    process = subprocess.Popen([sys.executable, 'script.py'], cwd=tmp_path, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               env=dict(os.environ, PYTHONPATH=str(REPO)))
+    try:
+        _wait_for_beats(tmp_path)
+    finally:
+        process.kill()
+        process.wait()
+    assert _has_ended(tmp_path)
+
+
 def test_a_simulation_that_fails_has_no_csv_files_of_before(tmp_path):
     names = csv_output_names('model[x[Seville')
     others = ['model[x[Seville 2050.csv', 'model[x[Seville.eio', 'mine.csv']
@@ -212,6 +250,13 @@ def test_a_simulation_that_fails_has_no_csv_files_of_before(tmp_path):
     with pytest.raises(RuntimeError):
         run_all([fails], 1, 1)
     assert sorted(path.name for path in tmp_path.iterdir()) == sorted(others)
+
+    # A folder with one of those names is of the user: it was deleted, with its files
+    (tmp_path / names[0]).mkdir()
+    (tmp_path / names[0] / 'mine.txt').write_text('mine')
+    with pytest.raises(RuntimeError):
+        run_all([fails], 1, 1)
+    assert (tmp_path / names[0] / 'mine.txt').read_text() == 'mine'
 
 
 def test_the_names_of_the_csv_files():
@@ -253,7 +298,7 @@ def test_the_energyplus_of_the_environment_variable_runs(tmp_path, monkeypatch):
             Path(path).write_text('')
 
     monkeypatch.setattr(run, 'IDF', FakeIDF)
-    monkeypatch.setattr('accim.sim.schedule_files.absolute_schedule_files', lambda model: {})
+    monkeypatch.setattr('accim.sim.schedule_files.absolute_schedule_files', lambda model, **kwargs: {})
     ran = []
     monkeypatch.setattr(run, 'run_all', lambda simulations, total, processes: ran.extend(simulations))
     run.run_ep(confirm=True)
@@ -263,8 +308,9 @@ def test_the_energyplus_of_the_environment_variable_runs(tmp_path, monkeypatch):
     assert simulation.name == 'model[x[Seville' and simulation.err_file == str(folder / 'model[x[Seville.err')
 
 
-def _day_model(path, fatal=False):
-    """The sample model for 1 July with an hourly output; with ``fatal``, EnergyPlus stops with a fatal error."""
+def _day_model(path, fatal=False, outputs=True):
+    """The sample model for 1 July with an hourly output, or without any; with ``fatal``, EnergyPlus stops with a fatal
+    error."""
     from accim.sim.accis import load_idf, units_from_table
 
     path.parent.mkdir(exist_ok=True)
@@ -272,8 +318,12 @@ def _day_model(path, fatal=False):
     model = load_idf(path)
     period = model.idfobjects['RunPeriod'][0]
     period.Begin_Month, period.Begin_Day_of_Month, period.End_Month, period.End_Day_of_Month = 7, 1, 7, 1
-    model.newidfobject('Output:Variable', Key_Value='*', Variable_Name='Zone Operative Temperature',
-                       Reporting_Frequency='Hourly')
+    if outputs:
+        model.newidfobject('Output:Variable', Key_Value='*', Variable_Name='Zone Operative Temperature',
+                           Reporting_Frequency='Hourly')
+    else:
+        for name in ('Output:Variable', 'Output:Meter'):
+            model.idfobjects[name].clear()
     if fatal:
         model.idfobjects['BuildingSurface:Detailed'][0].Construction_Name = 'No such construction'
     with units_from_table():
@@ -359,17 +409,70 @@ def test_a_folder_of_temporary_files_with_an_accent(tmp_path, backend):
     assert not list(temporary.glob('accim_*')) and not [path for path in folder.iterdir() if path.is_dir()]
 
 
+#: A script that gets a Ctrl+C while EnergyPlus runs
+_INTERRUPTED = """
+import signal
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from accim.run import run_ep
+
+sent = []
+
+
+def interrupt():
+    while not list(Path(tempfile.gettempdir()).glob('accim_api_*/output/*.eso')):
+        time.sleep(0.05)
+    sent.append(time.monotonic())
+    signal.raise_signal(signal.SIGINT)
+
+
+if __name__ == '__main__':
+    threading.Thread(target=interrupt, daemon=True).start()
+    try:
+        run_ep(confirm=True, processes=PROCESSES, backend='api')
+    except KeyboardInterrupt:
+        print('INTERRUPTED', time.monotonic() - sent[0])
+"""
+
+
+@needs_energyplus
+@needs_api
+@pytest.mark.parametrize('processes', [0, 1])
+def test_an_interruption_ends_the_simulation_of_the_api_in_course(tmp_path, processes):
+    # With processes=0, it was lost. With processes, run_ep waited for the end of the simulation, that of a whole year
+    # here: this signal, as that of a notebook, only reaches the first process
+    folder, temporary = tmp_path / 'run', tmp_path / 'temporary'
+    for path in (folder, temporary):
+        path.mkdir()
+    for name in 'ab':
+        shutil.copy(SAMPLE_IDF, folder / f'{name}[x.idf')
+        (folder / f'{name}[x[Seville.csv').write_text('of before')
+    shutil.copy(EPW, folder / 'Seville.epw')
+    before = set(os.listdir(folder))
+    code, log = _run_script(folder, _INTERRUPTED.replace('PROCESSES', str(processes)), TEMP=str(temporary),
+                            TMP=str(temporary), TMPDIR=str(temporary))
+    assert code == 0 and 'INTERRUPTED' in log, log[-3000:]
+    assert float(log.split('INTERRUPTED')[1].split()[0]) < 20
+    # No file of a simulation that did not end
+    assert set(os.listdir(folder)) == before | {'script.py', 'script.log'} and not os.listdir(temporary)
+    assert (folder / 'a[x[Seville.csv').read_text() == (folder / 'b[x[Seville.csv').read_text() == 'of before'
+
+
 @needs_energyplus
 @needs_api
 def test_the_backend_of_the_api_warns_without_a_csv_file(tmp_path):
     folder = tmp_path / 'run'
-    _day_model(folder / 'model[x.idf')
+    _day_model(folder / 'model[x.idf', outputs=False)
     shutil.copy(EPW, folder / 'Türkiye.epw')
     code, log = _run_script(folder, "from accim.run import run_ep\n"
                                     "[result] = run_ep(confirm=True, processes=0, backend='api')\n"
                                     "print('RESULT', result.success, result.wrote_csv)\n")
     assert code == 0, log[-3000:]
     assert 'RESULT True False' in log and log.count('MissingCsvWarning: 1 of 1 simulations') == 1
+    assert (folder / 'model[x[Türkiye.eio').is_file()
 
 
 @needs_energyplus

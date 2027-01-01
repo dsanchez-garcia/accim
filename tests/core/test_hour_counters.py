@@ -15,14 +15,29 @@ Found on 2026-11-01 (and as in accim 0.x):
 - in mixed mode with HVACmode 0, ApplyAST_<zone> did not set the ventilation hours, which the building average of
   add_building_averages reads, so EnergyPlus stopped ("used in expression has not been initialized"); likewise the occupied
   comfortable hours with EnergyPlus 26.2.
+
+And, since 2026-12-29, for what EnergyPlus does with their outputs over an hour, a day or a run period: it adds up the
+hours, and gives the mean of the occupants of the zone, which it added up too.
 """
+import shutil
+import subprocess
+import warnings
+from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
+from accim.energyplus import find_energyplus
 from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
 from accim.sim.ems.inputs import input_lines, input_values
+from accim.sim.ems.objects import ZONE_OUTPUT_VARIABLES
 from accim.sim.ems.programs import accis_programs
+
+REPO = Path(__file__).resolve().parents[2]
+SAMPLE_IDF = (REPO / 'accim' / 'sample_files' / 'sample IDFs' / 'input_IDFs'
+              / 'TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf')
+EPW = REPO / 'Seville_Present.epw'
 
 TIMESTEP = 0.25
 # INT EN16798-1, category II, adaptive, with a tolerance of 0.1: with a running mean outdoor temperature of 20 °C,
@@ -126,3 +141,59 @@ def test_the_ventilation_hours_are_set_in_every_mode(hvac_mode):
     assert erl.get('VentHours_Zone1') is not None
     if hvac_mode == 0:
         assert erl.get('VentHours_Zone1') == 0
+
+
+# The outputs of the counters and of the occupants ---------------------------------------------------------------------
+
+def test_only_the_hours_are_summed():
+    # EnergyPlus adds up the timesteps of an hour, a day... of the Summed outputs: the occupants of a zone were one
+    summed = {name for name, (_, _, kind) in ZONE_OUTPUT_VARIABLES.items() if kind == 'Summed'}
+    assert summed == {name for name, (_, units, _) in ZONE_OUTPUT_VARIABLES.items() if units == 'H'}
+    assert len(summed) == 9 and 'People Occupant Count' not in summed
+
+
+@pytest.mark.skipif(find_energyplus('25.1', required=False) is None or not (SAMPLE_IDF.exists() and EPW.exists()),
+                    reason='needs EnergyPlus 25.1 and the sample files of the repository')
+def test_energyplus_averages_the_occupants_and_adds_up_the_hours(tmp_path):
+    """A Tuesday and a Wednesday of May of the sample model, occupied 12 h a day, with 6 timesteps an hour. The
+    occupants of a zone were 24.110 each hour, 216.99 each day and 433.99 in both, instead of 4.018, 1.507 and 1.507
+    people."""
+    from accim.sim.accis import add_accis_to_idf, load_idf
+
+    shutil.copy(SAMPLE_IDF, tmp_path / 'model.idf')
+    idf = load_idf(tmp_path / 'model.idf')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        add_accis_to_idf(idf, script_type='vrf_ac', supply_air_temp_input_method='temperature difference',
+                         output_type='standard', output_frequencies=['hourly'], keep_existing_outputs=False,
+                         setpoint_type='temperature', verbose=False)
+    [period] = idf.idfobjects['RunPeriod']
+    period.Begin_Month = period.End_Month = 5
+    period.Begin_Day_of_Month, period.End_Day_of_Month = 6, 7
+    idf.idfobjects['SimulationControl'][0].Run_Simulation_for_Sizing_Periods = 'No'
+    idf.removeallidfobjects('Output:Variable')
+    zones = {'Block1_Zone1': 'BLOCK1:ZONE1', 'Block1_Zone2': 'BLOCK1:ZONE2'}
+    frequencies = {'Timestep': '(TimeStep)', 'Hourly': '(Hourly)', 'Daily': '(Daily)', 'RunPeriod': '(RunPeriod)'}
+    for frequency in frequencies:
+        for variable in ['People Occupant Count', 'Zone People Occupant Count'] + [
+                f'{name}_{zone}' for name in ('People Occupant Count', 'Occupied Hours') for zone in zones]:
+            idf.newidfobject('Output:Variable', Key_Value='*', Variable_Name=variable, Reporting_Frequency=frequency)
+    idf.saveas(str(tmp_path / 'run.idf'))
+    result = subprocess.run([str(find_energyplus('25.1') / 'energyplus.exe'), '-d', str(tmp_path / 'out'), '-r', '-w',
+                             str(EPW), str(tmp_path / 'run.idf')], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout[-3000:]
+
+    table = pd.read_csv(tmp_path / 'out' / 'eplusout.csv')
+    rows = {'Timestep': 288, 'Hourly': 48, 'Daily': 2, 'RunPeriod': 1}
+    for frequency, column in frequencies.items():
+        for zone, key in zones.items():
+            occupants = table[f'EMS:People Occupant Count_{zone} []{column}'].dropna()
+            assert len(occupants) == rows[frequency] and occupants.max() > 0
+            assert occupants.tolist() == table[f'{key}:Zone People Occupant Count []{column}'].dropna().tolist()
+            assert occupants.tolist() == table[f'PEOPLE {key}:People Occupant Count []{column}'].dropna().tolist()
+            # The hours are added up: 24 in both days
+            assert table[f'EMS:Occupied Hours_{zone} [H]{column}'].sum() == pytest.approx(24)
+    zone2 = {column: table[f'EMS:People Occupant Count_Block1_Zone2 []{column}'].max()
+             for column in frequencies.values()}
+    assert zone2 == pytest.approx({'(TimeStep)': 4.0184, '(Hourly)': 4.0184, '(Daily)': 1.5069, '(RunPeriod)': 1.5069},
+                                  abs=1e-3)

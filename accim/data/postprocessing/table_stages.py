@@ -10,14 +10,16 @@ outputs. Each stage takes the table and returns it; :mod:`accim.data.postprocess
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 import pandas as pd
 
 from accim.data.postprocessing import indoor_adaptation, optional_output_columns, pmv_index_columns, simulation_csv
+from accim.sim.hvac.thermostats import is_idle_thermostat
 
 
-# The outputs that Table averages over time, and over the occupant instances of a zone; it adds up the others
+# The outputs that Table averages over time, and over the occupant instances of a zone, by their names; the others, by
+# their units (simulation_csv.is_averaged)
 _AVERAGED_OUTPUTS = [
     'Environment:Site Outdoor Air Drybulb Temperature',
     'Environment:Site Wind Speed',
@@ -29,6 +31,13 @@ _AVERAGED_OUTPUTS = [
     'EMS:Adaptive Heating Setpoint Temperature_No Tolerance',
     'EMS:Ventilation Setpoint Temperature',
     'EMS:Minimum Outdoor Temperature for ventilation',
+    # The other outputs of the EMS of accim without units (those of pmv_index_columns and optional_output_columns are
+    # added below): nothing in the CSV file says that they are not amounts
+    'EMS:People Occupant Count_',
+    'EMS:Multiplier for Ventilation Opening Factor',
+    'EMS:Automatic Opening Factor_',
+    'EMS:Window Decision_',
+    'EMS:z_test_',
     # 'Zone Thermostat Operative Temperature',
     # 'Zone Operative Temperature',
     'Zone Operative Temperature',
@@ -52,30 +61,70 @@ def _averaged_outputs() -> list:
             + list(optional_output_columns.averaged_outputs()))
 
 
-def _longest_name_in(text: str, names) -> Union[str, None]:
+#: The pattern of a whole word: without a letter or a digit beside it
+_WORD = r'(?<![^\W_])%s(?![^\W_])'
+
+
+def _places_of_zones(column: str) -> List[Tuple[str, str, int]]:
+    """Where the name of a column may have that of its zone, in the order in which to look for it. The name of its
+    output is not one of those places: it may have the same word, or the same letters (a zone can be called 'Air', or
+    'NE', which is in 'Zone').
+
+    - 'EMS:Comfort Temperature_North': the end, after a '_' (the name of a People object may follow).
+    - 'InteriorLights:Electricity:Zone:North' (a meter): the end, after a ':'.
+    - 'North VRF Coil:Cooling Coil Total Cooling Rate': the key, before the last ':'.
+    - The other names, those that the model gives to its own outputs of the EMS and to its meters: any whole word.
+
+    :return: For each place, the name of the column until its end; the pattern of what is there, with '%s' for the name
+        of the zone; and the characters that this must have ('NO' is a word of 'Hours_No Applicability').
     """
-    The longest of the names that the text contains, ignoring the case, or None. The columns of a zone contain the
-    name of the zone, and so the names that are part of it ('Block1:Zone1' in 'Block1:Zone10'): the longest is the
-    zone of the column.
+    name = simulation_csv.split_units(column)[0]
+    key = name.rpartition(':')[0]
+    if key.upper() in ('ENVIRONMENT', 'WHOLE BUILDING'):
+        return []
+    if name.upper().startswith('EMS:'):
+        return [(name, '(?<=_)%s(?=_|$)', 1), (name, _WORD, 3)]
+    return [(name, '(?<=:)%s$', 1), (key, '%s', 1)] if key else [(name, _WORD, 3)]
+
+
+def _pattern_of_name(name: str) -> str:
+    """The pattern of the name of a zone. That of one or two letters is a whole word ('NE' is not in 'STONE ROOM')."""
+    return _WORD % name if len(name) <= 2 and name.isalpha() else re.escape(name)
+
+
+def _longest_name_in(column: str, names) -> Union[str, None]:
     """
-    text = text.upper()
-    found = [name for name in names if name and name.upper() in text]
-    return max(found, key=len) if found else None
+    The zone of a column: the longest of the names of the zones that it has in its place (:func:`_places_of_zones`),
+    ignoring the case, or None. The longest, because a column of 'Block1:Zone10' also has the name of 'Block1:Zone1'.
+    """
+    for text, place, characters in _places_of_zones(column):
+        found = [name for name in names if name and len(name) >= characters and name.upper() in text.upper()
+                 and re.search(place % _pattern_of_name(name), text, re.IGNORECASE)]
+        if found:
+            return max(found, key=len)
+    return None
 
 
 def _replace_names(columns, replacements: dict, names=()) -> list:
     """
-    Replace names in the columns in one pass, ignoring the case: at each position, the longest of the keys of
-    replacements and of the other names that is there is taken, and only the keys are replaced, so a name is not
-    replaced within a longer one ('Zone 1' within 'Zone 10'), nor twice.
+    Replace the names of the zones in the columns, where they are (:func:`_places_of_zones`), in one pass, ignoring the
+    case: at each position, the longest of the keys of replacements and of the other names that is there is taken, and
+    only the keys are replaced, so a name is not replaced within a longer one ('Zone 1' within 'Zone 10'), nor twice.
     """
     targets = {name.upper(): value for name, value in replacements.items() if name}
     alternatives = sorted(set(targets) | {name.upper() for name in names if name}, key=len, reverse=True)
-    if not targets:
-        return list(columns)
-    pattern = re.compile('|'.join(re.escape(a) for a in alternatives), re.IGNORECASE)
-    return [pattern.sub(lambda match: targets.get(match.group(0).upper(), match.group(0)), column)
-            for column in columns]
+
+    def replaced(column):
+        for text, place, characters in _places_of_zones(column):
+            patterns = [_pattern_of_name(name) for name in alternatives if len(name) >= characters]
+            if patterns:
+                new, times = re.subn(place % f"(?:{'|'.join(patterns)})", lambda match: targets.get(
+                    match.group(0).upper(), match.group(0)), text, flags=re.IGNORECASE)
+                if times:
+                    return new + column[len(text):]
+        return column
+
+    return [replaced(column) for column in columns] if targets else list(columns)
 
 
 def _occupied_zones(building, columns: list, spacelists: bool):
@@ -175,7 +224,7 @@ def _occupied_zones(building, columns: list, spacelists: bool):
                 renamed[column] = new_keys[key] + column[len(key):]
             continue
         # EMS outputs ('EMS:<Output>_<suffix> [unit](frequency)') and schedules ('<name>_<suffix>:Schedule Value')
-        head = column.split(' [')[0]
+        head = simulation_csv.split_units(column)[0]
         prefix = next((p for p in metabolic_columns if head.startswith(p)), None)
         if prefix is not None and head[len(prefix):] in people_suffixes:
             suffix = people_suffixes[head[len(prefix):]]
@@ -193,7 +242,7 @@ def _occupied_zones(building, columns: list, spacelists: bool):
 def _rename_and_merge_columns(df, renamed: dict):
     """
     Rename the columns of df, and merge those that get the same name: their mean for the outputs that Table
-    averages, and their sum for the others.
+    averages over time (:func:`simulation_csv.is_averaged`) but the number of occupants, and their sum for the others.
     """
     import pandas as pd
 
@@ -201,7 +250,7 @@ def _rename_and_merge_columns(df, renamed: dict):
     for name in df.columns[df.columns.duplicated()].unique():
         position = list(df.columns).index(name)
         same = df.loc[:, df.columns == name].apply(pd.to_numeric, errors='coerce')
-        if any(output.upper() in name.upper() for output in _averaged_outputs()):
+        if simulation_csv.is_averaged(name, _averaged_outputs()) and 'OCCUPANT COUNT' not in name.upper():
             merged = same.mean(axis=1)
         else:
             merged = same.sum(axis=1, min_count=1)
@@ -337,12 +386,21 @@ STANDARD_OUTPUTS = [
     'Zone Thermal Comfort Fanger Model PMV',
     'Zone Thermal Comfort Fanger Model PPD',
 ]
-#: The totals of each zone: the part of the names of the columns that are added up, and the name of the total.
+#: The totals of each zone: the part of the names of the units whose energy is added up (see :func:`_parts_of_total`),
+#: and the name of the total.
 ZONE_TOTALS = {
     'VRF INDOOR UNIT': 'Total Energy Demand (Wh)',
     'VRF OUTDOOR UNIT': 'Total Energy Consumption (Wh)',
 }
-#: The outputs with block and building values: the part of the names of their columns, and the name of the value.
+# The outputs that each total adds up, in capitals and up to the word of their rate (W) or of their energy (J): the
+# loads of the coils, and the electricity of the outdoor units ('Electric' before EnergyPlus 9.4)
+_TOTAL_PARTS = {
+    'Total Energy Demand (Wh)': r':(?:COOLING COIL TOTAL COOLING|HEATING COIL HEATING)',
+    'Total Energy Consumption (Wh)': r':VRF HEAT PUMP (?:COOLING|HEATING|DEFROST|CRANKCASE HEATER|BASIN HEATER|'
+                                     r'EVAPORATIVE CONDENSER PUMP) ELECTRIC(?:ITY)?',
+}
+#: The outputs with block and building values: the part of the names of their columns, and the name of the value (the
+#: totals of energy only add up some of those columns: see :func:`_parts_of_total`).
 LEVEL_OUTPUTS = {
     'Zone Operative Temperature': 'Zone Operative Temperature (°C)',
     'Comfortable Hours_No Applicability': 'Comfortable Hours_No Applicability (h)',
@@ -377,8 +435,13 @@ GEOMETRY_OUTPUTS = {
     'Zone Floor Area': 'Zone Floor Area (m2)',
 }
 # The parts of the names of the outputs of the HVAC systems of the zones, in capitals, whose energy is that of all the
-# zones that a zone with a multiplier stands for (see _of_one_zone)
-_HVAC_SYSTEM_OUTPUTS = ('COIL', 'VRF INDOOR UNIT', 'VRF OUTDOOR UNIT', 'IDEAL LOADS', ':FAN ')
+# zones that a zone with a multiplier stands for (see _of_one_zone): the outputs of the example files of EnergyPlus 25.1
+# that are 3 times higher with a multiplier of 3
+_HVAC_SYSTEM_OUTPUTS = ('COIL', 'VRF INDOOR UNIT', 'VRF OUTDOOR UNIT', 'IDEAL LOADS', ':FAN ', ':BASEBOARD ',
+                        ':ZONE AIR TERMINAL ', ':ZONE MECHANICAL VENTILATION ', ':ZONE PACKAGED TERMINAL ',
+                        ':ZONE SYSTEM PREDICTED ', ':ZONE UNIT HEATER ', ':ZONE UNIT VENTILATOR ',
+                        ':ZONE VRF AIR TERMINAL ', ':ZONE WATER TO AIR HEAT PUMP ', ':ZONE WINDOW AIR CONDITIONER ',
+                        ':VRF HEAT PUMP ')
 _WHOLE_BUILDING = 'WHOLE BUILDING:FACILITY TOTAL HVAC ELECTRICITY DEMAND RATE'
 _FREQUENCY_TOKENS = {'timestep': 'Timestep', 'hourly': 'Hourly', 'daily': 'Daily', 'monthly': 'Monthly',
                      'runperiod': 'RunPeriod'}
@@ -432,6 +495,19 @@ def zones_of_ems_suffixes(building) -> Dict[str, str]:
         return {target.ems_suffix: target.zone_name for target in resolve_targets(building)}
 
 
+def floor_areas_of_ems_suffixes(building) -> Dict[str, float]:
+    """The floor areas (m2) of the occupied zones of a model, by the suffixes of their EMS objects in capitals: those of
+    their Zone objects or, without them, the sums of their floors; 0 if the model has neither.
+
+    :param building: The model, read with eppy (:func:`accim.sim.accis.load_idf`).
+    """
+    from accim.sim.hvac.comfort_averages import _floor_areas
+
+    areas, _ = _floor_areas(building)
+    return {suffix.upper(): areas.get(zone.strip().upper(), 0.0)
+            for suffix, zone in zones_of_ems_suffixes(building).items()}
+
+
 def constant_columns(columns) -> list:
     """The columns of the floor area and the air volume of the zones, which have one value in a simulation."""
     return [column for column in columns if any(output in column for output in GEOMETRY_OUTPUTS)]
@@ -461,8 +537,9 @@ def rows_not_fully_aggregated(df, frequency: str, source_frequency: str, rows_pe
         unit = 24 * rows_per_hour if hourly_source else 1
         return df[~count.isin([days * unit for days in (28, 29, 30, 31)])]
     if frequency == 'runperiod':
-        whole = {'hourly': 8760, 'timestep': 8760 * rows_per_hour, 'daily': 365, 'monthly': 12, 'runperiod': 1}
-        return df[count != whole[source_frequency]]
+        unit = 24 * rows_per_hour if hourly_source else 1
+        whole = {'monthly': [12], 'runperiod': [1]}.get(source_frequency, [365 * unit, 366 * unit])
+        return df[~count.isin(whole)]
     return None
 
 
@@ -498,11 +575,12 @@ class TableZones:
 
     def in_block(self, column: str, block: str) -> bool:
         """Whether a column is of a block: that of its zone, or, for the columns of no zone, the longest of the
-        names of the blocks that it contains as whole names (not 'B1' in 'AB1_...')."""
+        names of the blocks that it contains as whole names (not 'B1' in ``AB1_...``)."""
         zone = self.zone_of(column)
         if zone is None:
+            text = simulation_csv.split_units(column)[0].upper()
             whole = [name for name in self.blocks
-                     if re.search(rf'(?<![A-Z0-9]){re.escape(name.upper())}(?![A-Z0-9])', column.upper())]
+                     if re.search(rf'(?<![A-Z0-9]){re.escape(name.upper())}(?![A-Z0-9])', text)]
             return bool(whole) and max(whole, key=len).upper() == block.upper()
         return ':' in zone and zone.split(':')[0].upper() == block.upper()
 
@@ -515,6 +593,12 @@ class TableZones:
         """Whether a column is of a zone left out of the block and building values."""
         zone = self.zone_of(column)
         return zone is not None and zone.upper() in self.excluded
+
+    def in_levels(self, column: str) -> bool:
+        """Whether a column that is not of energy counts in the block and building values: those of the occupied
+        zones but the excluded ones, and those of no zone."""
+        zone = self.zone_of(column)
+        return zone is None or (zone in self.occupied and not self.is_excluded(column))
 
     def exclude(self, zones) -> None:
         """Leave zones out of the block and building values.
@@ -659,17 +743,13 @@ def find_zones(df, building, block_zone_hierarchy: Optional[dict] = None):
             in_capitals.add(name.upper())
 
     hvac = list(dict.fromkeys(thermostat.Zone_or_ZoneList_Name
-                              for thermostat in building.idfobjects['ZoneControl:Thermostat']))
+                              for thermostat in building.idfobjects['ZoneControl:Thermostat']
+                              if not is_idle_thermostat(thermostat)))
     blocks = list(dict.fromkeys(zone.split(':')[0] for zone in occupied))
 
-    # The columns that still have the name of a zone with '_' ('BLOCK1_ZONE1') get it with ':'
-    with_colon = {}
-    for zone in occupied:
-        underscored = zone.replace(':', '_')
-        for column in df.columns:
-            if underscored.lower() in column.lower():
-                with_colon[column] = column.replace(underscored, zone)
-    df = df.rename(columns=with_colon)
+    # The columns that still have the name of a zone with '_' ('BLOCK1_ZONE1') get it with ':', as they are, in capitals
+    df.columns = _replace_names(
+        df.columns, {zone.replace(':', '_'): zone for zone in occupied if zone == zone.upper()}, occupied)
     return df, TableZones(occupied, hvac, blocks, names_in_columns, column_names, multipliers=multipliers)
 
 
@@ -691,24 +771,64 @@ def _mean_of(df, columns: list, multiplier=lambda column: 1):
     return _sum_of(df, columns, multiplier) / (df[columns].notna() * times).sum(axis=1)
 
 
+def _mean_energy_of(df, columns: list, zones: TableZones):
+    """The mean over the zones of the energy of each one, which is the sum of its columns (those of its cooling and of
+    its heating, or of its several coils). Each unit of no zone, such as an outdoor unit of several zones, counts as a
+    zone: as many as have the same output, since the cooling coil and the heating coil of an air loop, which are one
+    unit, have different names."""
+    of_zones, of_units = {}, {}
+    for column in columns:
+        zone = zones.zone_of(column)
+        if zone is None:
+            of_units.setdefault(column.rpartition(':')[2], []).append(column)
+        else:
+            of_zones.setdefault(zone, []).append(column)
+    # How many of them have a value in each row: the simulations of a table can be of several models
+    count = sum(df[found].notna().any(axis=1) * zones.multiplier(found[0]) for found in of_zones.values())
+    if of_units:
+        count = count + pd.concat([df[found].notna().sum(axis=1) for found in of_units.values()], axis=1).max(axis=1)
+    return _sum_of(df, columns, zones.multiplier) / count
+
+
+def _parts_of_total(columns, total: str) -> list:
+    """The columns that a total of energy adds up (:data:`_TOTAL_PARTS`): the loads of the coils, or the electricity of
+    the outdoor units. The other outputs of those units are not part of it: the sensible and latent loads, which are
+    parts of the total one, the rates that the EMS reads, the COP... If the file has both the rate (W) and the energy
+    (J) of an output, only one of them is."""
+    parts = {}
+    for column in columns:
+        found = re.search(f'{_TOTAL_PARTS[total]}(?= (?:RATE|POWER|ENERGY) )', column)
+        if found:
+            parts.setdefault(column[:found.end()], column)
+    return list(parts.values())
+
+
+def _in_watt_hours(df, columns: list):
+    """The table with the energy of some columns in Wh, if it is in J; their names do not change."""
+    in_joules = {column: df[column] / 3600 for column in columns if simulation_csv.column_units(column) == 'J'}
+    return df.assign(**in_joules) if in_joules else df
+
+
 def _of_one_zone(df, zones: TableZones):
     """Give the energy of the HVAC systems of the zones that the model counts several times as that of one zone.
 
-    EnergyPlus gives the systems of a zone the loads of all the zones that it stands for, so the energy of its coils
-    and VRF units is that of all of them (as in the meters), whereas the other outputs of the zone (temperatures,
-    hours, air volumes, floor area...) are those of one zone.
+    EnergyPlus gives the systems of a zone the loads of all the zones that it stands for, so the energy of its coils,
+    VRF units and other equipment is that of all of them (as in the meters), whereas the other outputs of the zone
+    (temperatures, hours, air volumes, floor area...) are those of one zone.
     """
     of_all = {column: df[column] / zones.multiplier(column) for column in df.columns
-              if ('[W]' in column or '[J]' in column) and any(name in column for name in _HVAC_SYSTEM_OUTPUTS)
-              and zones.multiplier(column) != 1}
+              if simulation_csv.column_units(column) in ('W', 'J')
+              and any(name in column for name in _HVAC_SYSTEM_OUTPUTS) and zones.multiplier(column) != 1}
     return df.assign(**of_all) if of_all else df
 
 
 def add_energy_totals(df, zones: TableZones):
-    """Turn the energy of the VRF outdoor units from J into Wh, and add the totals of each zone with a thermostat:
-    its demand (the coils of its indoor unit) and its consumption (its outdoor unit). The total of a zone has no
-    value in the simulations that do not report any of its outputs. The energy of a zone that the model counts
-    several times is given as that of one zone (:func:`_of_one_zone`).
+    """Turn the energy of the VRF outdoor units of accim, and that of those of the zones whose names are others, from J
+    into Wh (that of the units of several zones stays in J), and add the totals of each zone with a thermostat:
+    its demand (the coils of its indoor unit) and its consumption (the electricity of its outdoor unit;
+    :func:`_parts_of_total`). The total of a zone has no value in the simulations that do not report any of its
+    outputs. The energy of a zone that the model counts several times is given as that of one zone
+    (:func:`_of_one_zone`).
 
     The columns in J of the outdoor units are named '[W]' from here on, as the rates that the reader turned into
     the energy of each row, until :func:`label_energy` names them all.
@@ -718,21 +838,25 @@ def add_energy_totals(df, zones: TableZones):
     df = _of_one_zone(df, zones)
     in_watt_hours = {}
     for column in df.columns:
-        if 'VRF OUTDOOR UNIT' in column and '[J]' in column:
+        name, units = simulation_csv.split_units(column)
+        if '[J]' in units and ('VRF OUTDOOR UNIT' in name
+                               or (':VRF HEAT PUMP ' in name and zones.zone_of(column) is not None)):
             df[column] = df[column] / 3600
-            in_watt_hours[column] = column.replace('[J]', '[W]')
+            in_watt_hours[column] = name + units.replace('[J]', '[W]')
     df = df.rename(columns=in_watt_hours)
 
     totals, zone_total_columns = {}, {}
     for output, name in ZONE_TOTALS.items():
-        if not any(output.lower() in column.lower() for column in df.columns):
+        parts = _parts_of_total([column for column in df.columns if output in column], name)
+        if not parts:
             continue
+        energy = _in_watt_hours(df, parts)
         for zone in zones.hvac:
             # The columns of the zone have the name that it has in Table
             zone_name = zones.names_in_columns.get(zone.upper(), zone)
             column = f'{zone}_{name} (summed)_pymod'
-            totals[column] = _sum_of(df, [c for c in df.columns
-                                          if (zones.zone_of(c) or '').upper() == zone_name.upper() and output in c])
+            totals[column] = _sum_of(energy, [part for part in parts
+                                              if (zones.zone_of(part) or '').upper() == zone_name.upper()])
             zone_total_columns[column] = zone_name
     if totals:
         df = pd.concat([df, pd.DataFrame(totals, index=df.index)], axis=1)
@@ -740,10 +864,12 @@ def add_energy_totals(df, zones: TableZones):
 
 
 def add_level_values(df, zones: TableZones, level, level_agg_func, normalised_energy_units: bool):
-    """Add the block and building values of the outputs of the zones: their sums and their means over the zones
-    of each block and of the building, but the excluded ones (``<block>_Total_<output> (summed)``,
+    """Add the block and building values of the outputs of the zones: their sums and their means over the occupied
+    zones of each block and of the building, but the excluded ones (``<block>_Total_<output> (summed)``,
     ``Building_Total_<output> (mean)``...), and, to divide the energy by them, the sums of the floor areas and of
-    the air volumes. They have no value in the simulations that do not report the output in any of those zones.
+    the air volumes. They have no value in the simulations that do not report the output in any of those zones. The
+    energy of a zone is the sum of its columns, also in the means (:func:`_mean_energy_of`), and that of the zones
+    without occupants counts too: the building has the energy of all its systems.
 
     Each zone counts as many times as the model says (:func:`zone_multipliers`): a zone x that stands for m zones adds
     m · x to the sums, and has the weight m in the means.
@@ -753,11 +879,17 @@ def add_level_values(df, zones: TableZones, level, level_agg_func, normalised_en
     sums = any('sum' in item for item in level_agg_func)
     means = any('mean' in item for item in level_agg_func)
     source_columns = [column for column in df.columns if '_pymod' not in column.lower()]
+    counted = [column for column in source_columns if zones.in_levels(column)]
+    counted_energy = [column for column in source_columns if not zones.is_excluded(column)]
+
+    def of_output(output, columns):
+        found = [column for column in columns if _of_output(column, output)]
+        total = LEVEL_OUTPUTS.get(output)
+        return _parts_of_total(found, total) if total in _TOTAL_PARTS else found
 
     def columns_of(output, block=None):
-        return [column for column in source_columns
-                if (block is None or zones.in_block(column, block)) and _of_output(column, output)
-                and not zones.is_excluded(column)]
+        columns = counted_energy if '(Wh)' in LEVEL_OUTPUTS.get(output, '') else counted
+        return of_output(output, [column for column in columns if block is None or zones.in_block(column, block)])
 
     new = {}
     if normalised_energy_units:
@@ -766,14 +898,19 @@ def add_level_values(df, zones: TableZones, level, level_agg_func, normalised_en
                 new[f'{block}_Total_{name} (summed)_pymod'] = _sum_of(df, columns_of(output, block), zones.multiplier)
             if building:
                 new[f'Building_Total_{name} (summed)_pymod'] = _sum_of(df, columns_of(output), zones.multiplier)
-    present = [output for output in LEVEL_OUTPUTS if any(_of_output(column, output) for column in df.columns)]
+    present = {output: found for output in LEVEL_OUTPUTS if (found := of_output(output, source_columns))}
+    # The energy of the outdoor units of several zones, which are not those of accim, is in J
+    values = _in_watt_hours(df, [column for output, found in present.items() if '(Wh)' in LEVEL_OUTPUTS[output]
+                                 for column in found])
     for group, block in [(block, block) for block in blocks] + ([('Building', None)] if building else []):
         for output in present:
-            columns = columns_of(output, block)
+            columns, name = columns_of(output, block), LEVEL_OUTPUTS[output]
             if sums:
-                new[f'{group}_Total_{LEVEL_OUTPUTS[output]} (summed)_pymod'] = _sum_of(df, columns, zones.multiplier)
+                new[f'{group}_Total_{name} (summed)_pymod'] = _sum_of(values, columns, zones.multiplier)
             if means:
-                new[f'{group}_Total_{LEVEL_OUTPUTS[output]} (mean)_pymod'] = _mean_of(df, columns, zones.multiplier)
+                new[f'{group}_Total_{name} (mean)_pymod'] = (
+                    _mean_energy_of(values, columns, zones) if '(Wh)' in name
+                    else _mean_of(values, columns, zones.multiplier))
     if new:
         df = pd.concat([df, pd.DataFrame(new, index=df.index)], axis=1)
 
@@ -797,6 +934,13 @@ def energy_units(normalised_energy_units: bool, energy_units_in_kwh: bool) -> st
     return f"({'k' if energy_units_in_kwh else ''}Wh{'/m2' if normalised_energy_units else ''})"
 
 
+def _units_of_energy(column: str, units: str):
+    """Where the name of a column of Table has some units of energy ('(Wh)'), ignoring the case, as a match of ``re``,
+    or None: at its end, or before its frequency or how it was added up ('(HOURLY)', ' (summed)'), since a zone may have
+    the same text in its name."""
+    return re.search(rf'{re.escape(units)}(?=(?: ?\([^()]*\))?(?:_pymod)?$)', column, re.IGNORECASE)
+
+
 def label_energy(df, zones: TableZones, zone_total_columns: dict, normalised_energy_units: bool,
                  energy_units_in_kwh: bool, verbose: bool = True):
     """Name the columns of energy with their units, after dividing them by the floor area (with
@@ -804,14 +948,17 @@ def label_energy(df, zones: TableZones, zone_total_columns: dict, normalised_ene
 
     The energy of each zone is divided by the floor area of the zone, and the block and building totals, and the
     electricity of the whole building, by the floor area of the occupied zones of the block or of the building but
-    the excluded ones. The columns whose zone or floor area is not found are not divided, and are listed.
+    the excluded ones. The columns whose zone or floor area is not found are not divided: their units are not per m2
+    ('(kWh)'), and they are listed.
 
     :return: The table, with its columns without the mark of the columns that Table adds.
     """
     power = [name.upper() for name in pmv_index_columns.power_outputs()]
-    df = df.rename(columns={column: column.replace('[W]', '(Wh)') for column in df.columns
-                            if '[W]' in column and not any(name in column.upper() for name in power)})
+    df = df.rename(columns={name + units: name + units.replace('[W]', '(Wh)')
+                            for name, units in map(simulation_csv.split_units, df.columns)
+                            if '[W]' in units and not any(output in name.upper() for output in power)})
     units = energy_units(normalised_energy_units, energy_units_in_kwh)
+    not_normalised = []
 
     if normalised_energy_units:
         # The floor area of each zone is the EMS output named after it
@@ -820,7 +967,7 @@ def label_energy(df, zones: TableZones, zone_total_columns: dict, normalised_ene
             if 'ZONE FLOOR AREA' in column.upper() and '_pymod' not in column.lower() \
                     and zones.zone_of(column) is not None:
                 zone_floor_areas.setdefault(zones.zone_of(column).upper(), column)
-        not_normalised, without_floor_area = [], []
+        without_floor_area = []
 
         def per_area(column, area):
             area = area.where(area > 0)
@@ -837,7 +984,7 @@ def label_energy(df, zones: TableZones, zone_total_columns: dict, normalised_ene
             areas = [column for column in zone_floor_areas.values() if not zones.is_excluded(column)]
             building_area = _sum_of(df, areas, zones.multiplier)
         for column in list(df.columns):
-            if '(WH)' not in column.upper():
+            if not _units_of_energy(column, '(Wh)'):
                 continue
             if _WHOLE_BUILDING in column.upper():
                 df[column] = per_area(column, building_area)
@@ -854,7 +1001,7 @@ def label_energy(df, zones: TableZones, zone_total_columns: dict, normalised_ene
                 df[column] = per_area(column, building_area if group == 'Building' else total_area(group))
         if not_normalised and verbose:
             print('The following energy columns have not been divided by a floor area, because their zone or its '
-                  'floor area has not been found, so they are not per m2 although their units say so:')
+                  f'floor area has not been found, so their units are {energy_units(False, energy_units_in_kwh)}:')
             print(*not_normalised, sep='\n')
         if without_floor_area and verbose:
             print('The following block and building totals of energy have no value (NaN) in the simulations '
@@ -863,12 +1010,15 @@ def label_energy(df, zones: TableZones, zone_total_columns: dict, normalised_ene
                   'them. Put them there, or make the table with normalised_energy_units=False to have their energy:')
             print(*dict.fromkeys(without_floor_area), sep='\n')
 
-    if energy_units_in_kwh:
-        for column in df.columns:
-            if '(WH)' in column.upper():
+    as_they_are = dict.fromkeys(not_normalised, energy_units(False, energy_units_in_kwh))
+    renamed = {}
+    for column in df.columns:
+        found = _units_of_energy(column, '(Wh)')
+        if found:
+            if energy_units_in_kwh:
                 df[column] = df[column] / 1000
-    df = df.rename(columns={column: column.replace('(Wh)', units) for column in df.columns
-                            if '(WH)' in column.upper()})
+            renamed[column] = column[:found.start()] + as_they_are.get(column, units) + column[found.end():]
+    df = df.rename(columns=renamed)
     return df.set_axis([column[:-6] if column.endswith('_pymod') else column for column in df.columns], axis=1)
 
 
@@ -937,8 +1087,17 @@ def order_and_name_columns(df, source_frequency: str, split_epw_names: bool):
 def rename_outputs(df, zones: TableZones, source_frequency: str, units: str):
     """Give the outputs of EnergyPlus and of the ACCIS the names of Table: '<zone>_<output> (units)' for those of
     the occupied zones ('BLOCK1:ZONE1_Cooling Energy Demand (kWh/m2)'), and the name of the output for the others
-    ('Site Outdoor Air Drybulb Temperature (°C)')."""
+    ('Site Outdoor Air Drybulb Temperature (°C)'). The energy of the coils of a zone that get the same name is added up.
+
+    :param units: The units of the energy of the table (:func:`energy_units`); the columns that are not divided by a
+        floor area have them without '/m2' (:func:`label_energy`).
+    """
     token = _FREQUENCY_TOKENS[source_frequency]
+
+    def units_of(column):
+        found = [text for text in (units, units.replace('/m2', '')) if _units_of_energy(column, text)]
+        return f' {found[0]}' if found else ''
+
     of_zones = {
         'EMS:Comfortable Hours_No Applicability': 'Comfortable Hours_No Applicability (h)',
         'EMS:Comfortable Hours_Applicability': 'Comfortable Hours_Applicability (h)',
@@ -1000,7 +1159,7 @@ def rename_outputs(df, zones: TableZones, source_frequency: str, units: str):
     for column in df.columns:
         if '(summed)' in column or '(mean)' in column:
             continue
-        with_units = f' {units}' if units.upper() in column.upper() else ''
+        with_units = units_of(column)
         for part, name in of_zones.items():
             if part.upper() in column.upper():
                 zone = zones.zone_of(column)
@@ -1009,7 +1168,7 @@ def rename_outputs(df, zones: TableZones, source_frequency: str, units: str):
     for column in df.columns:
         if '(SUMMED)' in column or '(mean)' in column:
             continue
-        with_units = f' {units}' if units.upper() in column.upper() else ''
+        with_units = units_of(column)
         for part, name in of_the_model.items():
             if part.upper() in column.upper():
                 renamed[column] = f'{name}{with_units}'
@@ -1027,6 +1186,17 @@ def rename_outputs(df, zones: TableZones, source_frequency: str, units: str):
                   optional_output_columns.zone_columns(df.columns, zones.zone_of, zones.occupied)):
         renamed.update({column: f'{zone}_{name}' for column, (zone, name, _) in found.items()})
     renamed.update(optional_output_columns.other_columns(df.columns))
+
+    # The energy of a zone is that of all its coils or units (the heating coil of a heat pump and the supplementary
+    # one, for instance), in one column
+    same_name = {}
+    for column, name in renamed.items():
+        if units_of(name):
+            same_name.setdefault(name, []).append(column)
+    several = [columns for columns in same_name.values() if len(columns) > 1]
+    if several:
+        df = df.assign(**{columns[0]: _sum_of(df, columns) for columns in several})
+        df = df.drop(columns=[column for columns in several for column in columns[1:]])
     return df.rename(columns=renamed)
 
 

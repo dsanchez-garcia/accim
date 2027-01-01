@@ -23,8 +23,9 @@ The conditions (:data:`accim.sim.arguments.REGIME_CONDITIONS` and :data:`accim.s
   of SetAST_Master (:data:`accim.sim.ems.setast.COOLING_SEASON_LINES`, with the inputs CoolSeasonStart and
   CoolSeasonEnd of the zone), which calculates it again later in the timestep with the same value.
 - 'hvac_off' and 'hvac_on', in mixed mode only ('vrf_mm' and 'ex_mm'): NoH_NoC_reqs is 1 or 0, calculated with the
-  lines with which the program ApplyAST_<zone> calculates it (:data:`accim.sim.ems.program_lines.HVAC_OFF_FROM_COILS`
-  and :data:`accim.sim.ems.program_lines.HVAC_OFF_FROM_LOAD`): from the sensors of the coils of the VRF system of the
+  lines with which the program ApplyAST_<zone> calculates it (:data:`accim.sim.ems.program_lines.HVAC_OFF_FROM_COILS`,
+  :data:`accim.sim.ems.program_lines.HVAC_OFF_FROM_LOAD` and, in the zones that nothing cools,
+  :data:`accim.sim.ems.program_lines.HEATING_OFF_FROM_LOAD`): from the sensors of the coils of the VRF system of the
   zone, or of the load to the setpoints of its thermostat, which the EMS reads at the beginning of the timestep, so
   they are those of the previous timestep.
 - ``('metric_below', x)``, ``('metric_above', x)`` and ``('metric_between', (x1, x2))``: the outdoor metric of the
@@ -257,15 +258,16 @@ def regime_program_lines(zone: str, regimes: Sequence[CustomRegime], metric: str
 
 def hvac_off_lines(idf, zone: str) -> Optional[List[str]]:
     """The lines with which the program ApplyAST_<zone> of mixed mode of a zone sets NoH_NoC_reqs (those of
-    :data:`accim.sim.ems.program_lines.HVAC_OFF_FROM_COILS` or
-    :data:`accim.sim.ems.program_lines.HVAC_OFF_FROM_LOAD`), or None if the zone is not in mixed mode."""
+    :data:`accim.sim.ems.program_lines.HVAC_OFF_FROM_COILS`,
+    :data:`accim.sim.ems.program_lines.HVAC_OFF_FROM_LOAD` or
+    :data:`accim.sim.ems.program_lines.HEATING_OFF_FROM_LOAD`), or None if the zone is not in mixed mode."""
     from accim.sim.ems import program_lines as pl
 
     program = idf.getobject('EnergyManagementSystem:Program', f'ApplyAST_{zone}')
     if program is None:
         return None
     lines = [line.lower() for line in _program_lines(program)]
-    for candidate in (pl.HVAC_OFF_FROM_COILS, pl.HVAC_OFF_FROM_LOAD):
+    for candidate in (pl.HVAC_OFF_FROM_COILS, pl.HVAC_OFF_FROM_LOAD, pl.HEATING_OFF_FROM_LOAD):
         expected = pl.format_lines(candidate, zone=zone)
         if lines[:len(expected)] == [line.lower() for line in expected]:
             return expected
@@ -311,7 +313,8 @@ def parse_regime_program(lines: Sequence[str], zone: str) -> Tuple[CustomRegime,
     if lines and assignment(lines[0]) == (output, '0'):
         index = 1
     for block in (COOLING_SEASON_LINES, pl.format_lines(pl.HVAC_OFF_FROM_COILS, zone=zone),
-                  pl.format_lines(pl.HVAC_OFF_FROM_LOAD, zone=zone)):
+                  pl.format_lines(pl.HVAC_OFF_FROM_LOAD, zone=zone),
+                  pl.format_lines(pl.HEATING_OFF_FROM_LOAD, zone=zone)):
         if lowered[index:index + len(block)] == [line.lower() for line in block]:
             index += len(block)
     from accim.sim.ems import program_lines as pl

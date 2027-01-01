@@ -3,10 +3,19 @@
 # Distributed under the GNU General Public License v3 or later.
 
 """Schedules of the HVAC systems: those that accim adds to the thermostats and the availability of the VRF systems
-and of the existing HVAC systems, and the values of the schedules of a model."""
+and of the existing HVAC systems, and the values of the schedules of a model.
 
-from typing import Dict, Iterable, Optional, Set
+The schedules of all the types (:data:`SCHEDULE_TYPES`) share their names in EnergyPlus, which stops with two of the
+same name ("duplicate name") and does not tell capitals apart. So accim looks for a name in all of them before it adds a
+schedule (:func:`find_schedule`, since 2026-12-31; before, only in those of the type that it adds), and uses the one
+that the model has: as it is, with a warning if its values are not those that accim needs (:func:`give_schedule`), or
+with an EMS actuator of its type if the EMS sets it."""
 
+import warnings
+from typing import Any, Dict, Iterable, Optional, Set, Tuple
+
+from accim._stack_level import find_stack_level
+from accim.sim.hvac.thermostats import objects
 from accim.sim.model import AccimModel
 
 __all__ = [
@@ -14,9 +23,12 @@ __all__ = [
     'DESIGN_DAY_SCHEDULE',
     'DUAL_SETPOINT_CONTROL_SCHEDULE',
     'RADIATIVE_FRACTION_SCHEDULE',
+    'SCHEDULE_TYPES',
     'add_compact_schedule',
     'add_design_day_schedule',
     'add_radiative_fraction_schedule',
+    'find_schedule',
+    'give_schedule',
     'has_schedule',
     'is_always_on',
     'schedule_values',
@@ -35,19 +47,67 @@ RADIATIVE_FRACTION_SCHEDULE = 'TypOperativeTempControlSch'
 #: DesignDay).
 DESIGN_DAY_SCHEDULE = 'ACCIS Design Days'
 
-#: The schedules that other objects refer to (one namespace in EnergyPlus).
-_SCHEDULE_TYPES = ('Schedule:Year', 'Schedule:Compact', 'Schedule:Constant', 'Schedule:File')
+#: The types of the schedules that other objects refer to, which share their names in EnergyPlus (those of the reference
+#: ScheduleNames of its IDD, from 9.4 to 26.2; Schedule:Year:Rules is of 26.2)
+SCHEDULE_TYPES = ('Schedule:Year', 'Schedule:Compact', 'Schedule:Constant', 'Schedule:File', 'Schedule:Year:Rules',
+                  'ExternalInterface:Schedule', 'ExternalInterface:FunctionalMockupUnitImport:To:Schedule',
+                  'ExternalInterface:FunctionalMockupUnitExport:To:Schedule')
 _DESIGN_DAYS = {'SUMMERDESIGNDAY', 'WINTERDESIGNDAY'}
 
 
-def add_compact_schedule(model: AccimModel, name: str, *fields: str, type_limits: str = 'Any Number') -> None:
-    """Add a Schedule:Compact object with its fields, unless the model has one with that name."""
-    if model.idf.getobject('Schedule:Compact', name) is not None:
-        model.log(f'{name} Schedule already was in the model')
-        return
-    numbered = {f'Field_{n}': value for n, value in enumerate(fields, start=1)}
-    model.idf.newidfobject('Schedule:Compact', Name=name, Schedule_Type_Limits_Name=type_limits, **numbered)
-    model.log(f'{name} Schedule has been added')
+def find_schedule(idf, name: str) -> Tuple[Optional[str], Any]:
+    """The type and the object of the schedule of a model with a name, of any type (:data:`SCHEDULE_TYPES`) and in any
+    case, as EnergyPlus looks for it; (None, None) if the model has none.
+
+    The type is that of the EMS actuators that set the value of the schedule."""
+    key = str(name).strip().upper()
+    for object_type in SCHEDULE_TYPES:
+        for schedule in objects(idf, object_type):
+            # (the field is 'Schedule Name' in ExternalInterface:FunctionalMockupUnitExport:To:Schedule)
+            own = getattr(schedule, 'Name', None) or getattr(schedule, 'Schedule_Name', '')
+            if str(own).strip().upper() == key:
+                return object_type, schedule
+    return None, None
+
+
+def give_schedule(idf, name: str, *fields: str, type_limits: str = 'Any Number', any_values: bool = False) -> bool:
+    """Give a model a Schedule:Compact object with its fields, unless it has a schedule with that name, of any type and
+    in any case (:func:`find_schedule`): that one stays, and what accim adds uses it as it is. If its values on the days
+    of the run periods are not those of the fields, or accim cannot read them (:func:`schedule_values`), a warning says
+    it.
+
+    :param any_values: True for no warning: the EMS sets the values of the schedule, or no object of accim uses it.
+    :return: True if the model did not have it.
+    """
+    object_type, _ = find_schedule(idf, name)
+    if object_type is None:
+        idf.newidfobject('Schedule:Compact', Name=name, Schedule_Type_Limits_Name=type_limits,
+                         **{f'Field_{n}': value for n, value in enumerate(fields, start=1)})
+        return True
+    needed = _compact_values(fields)
+    values = needed if any_values else schedule_values(idf, name)
+    if values != needed:
+        found = ('has values that accim cannot read' if values is None else
+                 f'takes the values {_listed_values(values)} on the days of the run periods')
+        warnings.warn(f'The schedule {name!r} of the model ({object_type}) {found}, and accim needs one with that name '
+                      f'that is always {_listed_values(needed)}. EnergyPlus stops with two schedules of the same name, '
+                      f'so accim uses that of the model, and the HVAC systems, thermostats, windows or occupants that '
+                      f'follow it do not work as accim says. Rename it, in the model and in all its objects that use '
+                      f'it, for accim to add its own.', UserWarning, stacklevel=find_stack_level())
+    return False
+
+
+def _listed_values(values: Set[float]) -> str:
+    numbers = [f'{value:g}' for value in sorted(values)]
+    return ', '.join(numbers[:4]) + (f'... {numbers[-1]}' if len(numbers) > 4 else '')
+
+
+def add_compact_schedule(model: AccimModel, name: str, *fields: str, type_limits: str = 'Any Number',
+                         any_values: bool = False) -> None:
+    """Add a Schedule:Compact object with its fields, unless the model has a schedule with that name, of any type
+    (:func:`give_schedule`)."""
+    added = give_schedule(model.idf, name, *fields, type_limits=type_limits, any_values=any_values)
+    model.log(f'{name} Schedule has been added' if added else f'{name} Schedule already was in the model')
 
 
 def add_radiative_fraction_schedule(model: AccimModel) -> None:
@@ -65,12 +125,12 @@ def add_design_day_schedule(model: AccimModel) -> None:
 
 
 def _schedules(idf, types: Iterable[str]) -> Dict[str, object]:
-    return {obj.Name.upper(): obj for object_type in types for obj in idf.idfobjects[object_type]}
+    return {str(obj.Name).strip().upper(): obj for object_type in types for obj in objects(idf, object_type)}
 
 
 def has_schedule(idf, name: str) -> bool:
     """Whether the model has a schedule with a name, of any type (in any case)."""
-    return name.strip().upper() in _schedules(idf, _SCHEDULE_TYPES)
+    return find_schedule(idf, name)[1] is not None
 
 
 def _number(value) -> Optional[float]:
@@ -146,14 +206,14 @@ def schedule_values(idf, name: str) -> Optional[Set[float]]:
 
     :param idf: The eppy or besos IDF object.
     :param name: The name of a Schedule:Constant, Schedule:Compact or Schedule:Year object (in any case).
-    :return: The set of values, or None if accim cannot read them: a Schedule:File, a schedule that is not in the
-        model, or one with values that are not numbers.
+    :return: The set of values, or None if accim cannot read them: a schedule of another type (a Schedule:File, for
+        instance), one that is not in the model, or one with values that are not numbers.
     """
-    schedule = _schedules(idf, _SCHEDULE_TYPES).get(str(name).strip().upper())
+    object_type, schedule = find_schedule(idf, name)
     if schedule is None:
         return None
     # The values of the fields are [type, name, type limits, ...]
-    kind, values = schedule.key.upper(), schedule.fieldvalues
+    kind, values = object_type.upper(), schedule.fieldvalues
     if kind == 'SCHEDULE:CONSTANT':
         value = _number(values[3]) if len(values) > 3 else 0.0
         return None if value is None else {value}

@@ -66,6 +66,7 @@ def _timestep(erl, programs, day, pmv, occupants=2.0, zones=ZONES, **sensors):
     """Run the programs of a timestep: ``pmv`` and ``occupants`` are those of every zone, or dicts by zone."""
     erl.set('DayOfYear', day)
     erl.set('ZoneTimeStep', TIMESTEP)
+    erl.set('DesignDay', 0)
     for zone in zones:
         erl.set(f'PMV_{zone}', pmv[zone] if isinstance(pmv, dict) else pmv)
         erl.set(f'People_Occupant_Count_{zone}', occupants[zone] if isinstance(occupants, dict) else occupants)
@@ -190,7 +191,8 @@ def test_the_metabolic_correction(tmp_path):
     apmv.apply_epmv_setpoints(building, expectancy_factor=0.7, metabolic_correction=True, verbose=False)
 
     programs = _programs(building)
-    managers = [m.Program_Name_1 for m in building.idfobjects['EnergyManagementSystem:ProgramCallingManager']]
+    # (the last one closes the windows of the model on the design days)
+    managers = [m.Program_Name_1 for m in building.idfobjects['EnergyManagementSystem:ProgramCallingManager']][:-1]
     for people_name, base in schedules.items():
         names = metabolic_correction_names(people_name)
         # The People object reads a copy of its activity level schedule, which the EMS sets

@@ -19,11 +19,11 @@ import sys
 import threading
 import time
 import warnings
-from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 __all__ = ['SESSION_FORMS', 'TaskProcesses', 'TaskStopped', 'apmv_target_keys', 'apply_apmv',
            'apply_hook_setpoints', 'load_comfort_standards', 'make_figure', 'make_table', 'occupied_zones',
-           'open_session', 'open_table', 'parametric_study', 'rename_epws', 'results_size',
+           'occupied_zones_text', 'open_session', 'open_table', 'parametric_study', 'rename_epws', 'results_size',
            'run_simulations', 'save_session', 'save_table', 'setpoint_ems_code', 'stop_thread', 'table_format']
 
 #: The beginning of the names of the programs that the tasks launch: EnergyPlus and its programs, and the Python
@@ -285,6 +285,13 @@ def occupied_zones(idf: str, energyplus_version: str = 'auto') -> List[str]:
 
     building = load_idf(idf, energyplus_version)
     return list(dict.fromkeys(target.zone_name for target in resolve_targets(building)))
+
+
+def occupied_zones_text(idf: str, zones: Sequence[str]) -> str:
+    """What the window says of the occupied zones of an IDF, those that :func:`occupied_zones` gives."""
+    if not zones:
+        return f'{idf} has no occupied zones (those of People objects), so accim cannot add setpoints to it.'
+    return f'The occupied zones of {idf} are: {", ".join(zones)}'
 
 
 def setpoint_ems_code(calls) -> str:
@@ -589,6 +596,12 @@ def parametric_study(arguments: Mapping[str, Any]):
         from accim.parametric_and_optimisation import set_setpoints
 
         set_setpoints.check_parameters(simulation.buildings, arguments['accis_params_dict'])
+    # ... and so are hvac_off_with_windows_open and mixed_mode_control for a model whose zones have thermal comfort
+    # thermostats, which set_parameters refuses (2026-12-26)
+    from accim.sim.ems.thermal_comfort_zones import check_parameters as check_options_of_fanger_zones
+
+    models = getattr(simulation, 'buildings', None)
+    check_options_of_fanger_zones(models if isinstance(models, (list, tuple)) else [], arguments['accis_params_dict'])
     simulation.discover_available_outputs(reduce_sim_time=True, prefer='testsimeplus')
     selection = simulation.select_outputs(meters=list(arguments['meters']), match='case_insensitive',
                                           on_missing='raise', suggest=True)

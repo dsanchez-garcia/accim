@@ -14,8 +14,10 @@ sim.set_building_floor_area(mode='all')
 sim.normalize_outputs()
 """
 
+import copy
 import os
 import glob
+import ntpath
 import shutil
 import re
 import warnings
@@ -24,9 +26,54 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
-from typing import Any, Dict, Literal, Optional, Union
+from typing import Any, Dict, Literal, Optional, Sequence, Union
+from accim._stack_level import find_stack_level
 from accim.parametric_and_optimisation import params_dicts, sampling_plans
-from accim.parametric_and_optimisation.utils import apply_data_filter, resolve_subplot_orders
+from accim.parametric_and_optimisation._pareto import valid_rows
+from accim.parametric_and_optimisation.hourly import _AVERAGED_WORDS, _HOURS_WORDS, _unit_match
+from accim.parametric_and_optimisation.hourly_plotting import GROUP_MARKERS, _group_colours
+from accim.parametric_and_optimisation.patches import _error_text
+from accim.parametric_and_optimisation.utils import (
+    apply_data_filter, first_column_with, names_in_the_results, only_loaded_results, resolve_subplot_orders,
+)
+from accim.sim.design_days import warn_mild_design_days
+
+#: The words of the energy columns in the names of the outputs without a unit, and among them those of energy proper
+_ENERGY_COLUMN_WORDS = re.compile(r'heating|cooling|energy|electricity|gas|facility')
+_ENERGY_WORDS = re.compile(r'energy|electricity|gas(?![a-z])|consumption')
+#: Those of what is not energy, although its name has a word of energy proper: a rate (in W), a ratio, a cost, or the
+#: mass or the volume of something ('Environmental Impact Electricity CO2 Emissions Mass', 'Cooling Tower Make Up Water
+#: Volume')
+_NOT_ENERGY_WORDS = re.compile(
+    r'(?<![a-z])(?:(?:flow)?rate|ratio|share|fraction|percentage|cost|price)(?![a-z])|efficiency|'
+    r'(?<![a-z0-9])emissions(?![a-z])|(?<![a-z])(?:mass|volume)(?=$|_|\s*\()')
+#: A unit that is not J, written in the name without square brackets
+_OTHER_UNITS = re.compile(r'[kmgt]wh|(?<![a-z])(?:wh|[kmgt]j|btu)(?![a-z])|%')
+#: The resources of the meters of EnergyPlus (9.1 to 26.2), in lower case. Those of energy are in J; the others are the
+#: water (m3) and what is emitted or used to give the energy (kg, m3 or L)
+_ENERGY_RESOURCES = frozenset((
+    'electricity', 'electricityproduced', 'electricitypurchased', 'electricitysurplussold', 'electricitynet',
+    'naturalgas', 'gas', 'gasoline', 'diesel', 'coal', 'propane', 'fueloilno1', 'fueloilno2', 'fueloil#1', 'fueloil#2',
+    'otherfuel1', 'otherfuel2', 'districtcooling', 'districtheating', 'districtheatingwater', 'districtheatingsteam',
+    'steam', 'energytransfer', 'solarair', 'solarwater', 'plantloopheatingdemand', 'plantloopcoolingdemand', 'source'))
+_OTHER_RESOURCES = frozenset((
+    'water', 'mainswater', 'onsitewater', 'rainwater', 'wellwater', 'condensate', 'waterenvironmentalfactors',
+    'carbon equivalent', 'co2', 'co', 'ch4', 'nox', 'n2o', 'so2', 'pm', 'pm10', 'pm2.5', 'nh3', 'nmvoc', 'hg', 'pb',
+    'nuclear high', 'nuclear low'))
+#: What follows the resource in the name of the meter of a place ('Water:Facility', 'Heating:Electricity:Zone:Office')
+_METER_PLACES = frozenset(('facility', 'building', 'hvac', 'plant', 'zone', 'spacetype', 'system'))
+
+
+def _meter_resource(name: str) -> Optional[str]:
+    """Resource of a meter of EnergyPlus, in lower case; None if ``name`` is not that of a meter.
+
+    It is what the name has before the place, or at the end without a place: 'water' for 'Water:Facility' and
+    'Cooling:Water'. What follows a '_' or a bracket is not of the name of the meter ('Water:Facility_time series').
+    """
+    parts = [re.split(r'_|\s*[(\[]', part)[0].strip().lower() for part in name.split(':')]
+    place = next((i for (i, part) in enumerate(parts) if i > 0 and part in _METER_PLACES), len(parts))
+    known = len(parts) > 1 and parts[place - 1] in _ENERGY_RESOURCES | _OTHER_RESOURCES
+    return parts[place - 1] if known else None
 
 
 def _floor_areas_of_rows(idf_labels: Optional[pd.Series], area_attr: Any, table_name: str):
@@ -49,16 +96,24 @@ def _floor_areas_of_rows(idf_labels: Optional[pd.Series], area_attr: Any, table_
     Raises
     ------
     ValueError
-        If an IDF of the table has no floor area, or if the table has no 'idf' column and
-        the IDFs have different floor areas.
+        If an IDF of the table has no floor area, or one that is not greater than 0, or if the
+        table has no 'idf' column and the IDFs have different floor areas.
     """
+    def check(area, whose):
+        # (the area is 0 in the modes that find no floor: 'air-conditioned' without HVAC systems, for instance)
+        if not float(area) > 0:
+            raise ValueError(f'The floor area of {whose} is {float(area):g} m2, so the energy of {table_name} cannot '
+                             'be divided by it. Choose another mode of set_building_floor_area(), or give the area '
+                             "with mode='custom'.")
+        return float(area)
+
     if not isinstance(area_attr, dict):
-        return float(area_attr)
+        return check(area_attr, 'the building')
     available = sorted(str(key) for key in area_attr)
     if idf_labels is None:
         distinct_areas = set(area_attr.values())
         if len(distinct_areas) == 1:
-            return float(distinct_areas.pop())
+            return check(distinct_areas.pop(), 'each IDF')
         raise ValueError(
             f"{table_name} has no 'idf' column, so the floor areas of the {len(area_attr)} IDFs of "
             f"building_floor_area {available} cannot be applied to its rows. Build the table with its "
@@ -85,6 +140,8 @@ def _floor_areas_of_rows(idf_labels: Optional[pd.Series], area_attr: Any, table_
             "of these results loaded in the session (or available in idf_backup_path), or give the "
             "area of each IDF: set_building_floor_area(mode='custom', custom_area={idf: area in m2})."
         )
+    for label in pd.unique(idf_labels):
+        check(lookup[label], f'the IDF {label!r}')
     return areas.astype(float)
 
 
@@ -1058,13 +1115,83 @@ class AnalysisMixin:
             print(f'  [info] {len(loaded)} representative IDF(s) loaded from backup paths.')
         return loaded
 
-    def _set_and_return_building_floor_area(self, areas: Dict[str, float]):
+    def _idfs_of_the_results(self) -> list:
+        """The IDFs of the rows of the tables of results, by their names in the floor areas.
+
+        Returns
+        -------
+        list
+            The names, without folders nor '.idf'; none if the tables have no column 'idf'.
+
+        Usage
+        -----
+        Used internally by `set_building_floor_area` and `merge`.
+
+        Examples
+        --------
+        self._idfs_of_the_results()
+        """
+
+        names = {}
+        for attr in self._normalizable_output_df_mapping().values():
+            table = getattr(self, attr, None)
+            if isinstance(table, pd.DataFrame) and 'idf' in table.columns:
+                names.update(dict.fromkeys(map(self._normalise_floor_area_idf_name, table['idf'].dropna().unique())))
+        return list(names)
+
+    def _floor_area_models(self, given: bool) -> tuple:
+        """The models whose floor areas are calculated: those of the session and, if its results are of several IDFs,
+        those of the others in the results, such as the ones of another session joined with `merge`.
+
+        Parameters
+        ----------
+        given : bool
+            Whether the areas are given (mode='custom'), so that no model is needed.
+
+        Returns
+        -------
+        tuple
+            Their names, the models (None for those that are not needed), and the names of the IDFs of the results whose
+            models are not in the session nor in idf_backup_path.
+
+        Usage
+        -----
+        Used internally by `set_building_floor_area`.
+
+        Examples
+        --------
+        (names, models, not_found) = self._floor_area_models(given=False)
+        """
+
+        results = self._idfs_of_the_results()
+        try:
+            models = list(self._get_floor_area_buildings())
+        except AttributeError:
+            if not (given and results):
+                raise
+            models = []
+        names = [self._get_floor_area_idf_name(idf, idx) for idx, idf in enumerate(models)]
+        not_found = []
+        # (the results of one IDF are those of the model of the session, whatever its name is)
+        for name in results if len(results) > 1 or not names else []:
+            if name in names:
+                continue
+            try:
+                models.extend([None] if given else self._load_floor_area_buildings_from_backup_paths([name]))
+                names.append(name)
+            except (AttributeError, ValueError):
+                not_found.append(name)
+        return names, models, not_found
+
+    def _set_and_return_building_floor_area(self, areas: Dict[str, float], not_found: Sequence[str] = ()):
         """Store calculated floor area(s), print diagnostics, and return the stored value.
 
         Parameters
         ----------
         areas : Any
             Dictionary mapping IDF names to computed floor areas.
+        not_found : Any
+            Names of the IDFs of the results without a model: the area of a single IDF is not that of their rows.
 
         Returns
         -------
@@ -1080,7 +1207,20 @@ class AnalysisMixin:
         self._set_and_return_building_floor_area(areas=...)
         """
 
-        if len(areas) == 1:
+        without_area = [idf_name for (idf_name, area) in areas.items() if not area > 0]
+        if without_area:
+            warnings.warn(
+                f'The floor area of the IDF(s) {without_area} is 0: the mode of set_building_floor_area() found no '
+                'floor of their zones (BuildingSurface:Detailed objects with the Surface Type Floor), so their energy '
+                "cannot be divided by it. Choose another mode, or give the area with mode='custom'.", UserWarning,
+                stacklevel=find_stack_level())
+        if not_found:
+            warnings.warn(
+                f'The results have rows of the IDF(s) {list(not_found)}, whose models are neither in the session nor '
+                'in idf_backup_path: they have no floor area, so their energy cannot be divided by it. Give the area '
+                "of each IDF: set_building_floor_area(mode='custom', custom_area={idf: area in m2}).", UserWarning,
+                stacklevel=find_stack_level())
+        if len(areas) == 1 and not not_found:
             self.building_floor_area = list(areas.values())[0]
             print(f'  [info] Building floor area: {self.building_floor_area:.2f} m² (single IDF)')
             return self.building_floor_area
@@ -1519,7 +1659,12 @@ class AnalysisMixin:
             representative_map: Optional[Dict[str, str]]=None,
     ) -> Union[float, Dict[str, float]]:
         """Calculates or sets the floor area to be used for normalizing energy results (kWh/m2).
-        
+
+        If the results are of several IDFs and the session has the models of some of them only, as after joining
+        sessions with ``merge``, those of the others are read from ``idf_backup_path``. The ones that are not there have
+        no floor area, with a warning (until 2027-01-01, the area of the only model of the session was that of all the
+        rows).
+
         :param mode: 'all' to use all Floor surfaces in the IDF.
                      'occupied' to use Floor surfaces in zones that have a People object.
                      'air-conditioned' to use Floor surfaces in zones served or controlled by HVAC objects.
@@ -1582,8 +1727,7 @@ class AnalysisMixin:
                 return self.building_floor_area
 
         if normalised_representative_mode == 'all':
-            buildings = self._get_floor_area_buildings()
-            idf_names = [self._get_floor_area_idf_name(idf, idx) for idx, idf in enumerate(buildings)]
+            (idf_names, buildings, not_found) = self._floor_area_models(given=normalised_mode == 'custom')
 
             print(
                 f"  [info] Floor area calculation: total IDFs={len(idf_names)}, "
@@ -1602,8 +1746,8 @@ class AnalysisMixin:
                     custom_area=custom_area,
                 )
 
-            print(f"  [info] Floor area mapping coverage: {len(areas)}/{len(idf_names)} IDFs.")
-            return self._set_and_return_building_floor_area(areas)
+            print(f"  [info] Floor area mapping coverage: {len(areas)}/{len(idf_names) + len(not_found)} IDFs.")
+            return self._set_and_return_building_floor_area(areas, not_found)
 
         representative_plan = self._resolve_floor_area_representative_plan(
             representative_mode=normalised_representative_mode,
@@ -1721,22 +1865,54 @@ class AnalysisMixin:
         )
 
     @staticmethod
-    def _is_energy_column(column: Any, energy_keywords: list) -> bool:
-        """Whether normalize_outputs() converts ``column`` from J to kWh/m2.
+    def _is_energy_column(column: Any) -> bool:
+        """Whether ``column`` is energy in J, which normalize_outputs() converts to kWh/m2 and the figures to kWh.
 
         A column with a unit in square brackets (an EnergyPlus output such as
         'Heating:Electricity [J](Hourly)') is energy only when its unit is J, never [C], [W],
-        [%], etc. A column without unit (a meter or an objective such as 'Heating:Electricity',
-        in J) is energy when its name contains one of ``energy_keywords``. Columns already in
-        kWh/m2 are never converted again.
+        [%], etc.; that unit is the last pair of brackets, since the key of the output can have others
+        ('OFFICE [A]:Zone Air System Sensible Heating Energy [J](Hourly)', which until 2026-12-31 was
+        not energy). A meter without unit is energy when its resource is: 'Heating:Electricity' and
+        'Diesel:Facility' are in J, and 'Water:Facility' (m3) and 'CO2:Facility' (kg), which until
+        2026-12-31 were taken for energy, are not. Any other column without unit (an objective, for
+        instance) is energy when its name has the word heating, cooling, energy, electricity, gas or
+        facility, with capitals or without them ('HVAC energy', which until 2026-12-29 was not
+        converted), unless its words say that it is another magnitude or another unit: a rate
+        ('Cooling Coil Total Cooling Rate', in W), a ratio, a cost, a column in kWh, and, if the
+        name has none of the words of energy proper (energy, electricity, gas, consumption), a
+        temperature, a setpoint, a humidity, a number of hours... ('Zone Thermostat Cooling
+        Setpoint Temperature', 'Hours outside the heating season'). The words in capitals of a name
+        that is not all in capitals are those of its zone ('People Occupant Count_HEATING ROOM')
+        and do not count. Columns already in kWh/m2 are never converted again.
         """
         name = str(column)
-        if name.endswith('_kWh/m2'):
-            return False
-        unit = re.search(r'\[([^\]]*)\]', name)
+        unit = _unit_match(name)
         if unit is not None:
             return unit.group(1) == 'J'
-        return any(keyword in name for keyword in energy_keywords)
+        text = name.lower()
+        magnitude = text if name.isupper() else re.sub(r'[A-Z]{2,}(?![a-z])', ' ', name).lower()
+        if _OTHER_UNITS.search(text) or _NOT_ENERGY_WORDS.search(magnitude):
+            return False
+        resource = _meter_resource(name)
+        if resource is not None:
+            return resource in _ENERGY_RESOURCES
+        if not _ENERGY_COLUMN_WORDS.search(magnitude):
+            return False
+        return bool(_ENERGY_WORDS.search(magnitude)) or not (_HOURS_WORDS.search(text) or _AVERAGED_WORDS.search(text))
+
+    @staticmethod
+    def _normalised_name(column: Any) -> str:
+        """The name of an energy column once normalize_outputs() has converted it to kWh/m2."""
+        name = str(column)
+        unit = _unit_match(name)
+        if unit is None or unit.group(1) != 'J':
+            return name + '_kWh/m2'
+        return f'{name[:unit.start()]}[kWh/m2]{name[unit.end():]}'
+
+    def _column_of_output(self, name: str, columns) -> Optional[str]:
+        """The column of a table of results that has an output of the problem: that with its name, or with the one that
+        normalize_outputs() gave it; None without them."""
+        return next((column for column in (name, self._normalised_name(name)) if column in columns), None)
 
     def _floor_area_divisors(self, idf_labels: Optional[pd.Series], area_attr: Any, table_name: str):
         """Divisor(s) that convert the energy of each row from J to kWh/m2.
@@ -1751,12 +1927,10 @@ class AnalysisMixin:
 
         The ValueError of ``_floor_areas_of_rows`` is raised here, before anything is converted.
         """
-        energy_keywords = ['Heating', 'Cooling', 'Energy', 'Electricity', 'Gas', 'Facility']
         parameters = params_dicts.study_parameter_names(self, df)
         energy_cols = [
             col for col in df.columns
-            if col not in parameters and self._is_energy_column(col, energy_keywords)
-            and pd.api.types.is_numeric_dtype(df[col])
+            if col not in parameters and self._is_energy_column(col) and pd.api.types.is_numeric_dtype(df[col])
         ]
         if not energy_cols:
             return None
@@ -1765,11 +1939,10 @@ class AnalysisMixin:
 
     def _warn_energy_columns_not_converted(self, df: pd.DataFrame, table_name: str) -> None:
         """Tell the energy columns of ``df`` that ``_energy_normalisation_plan`` leaves out, and why."""
-        energy_keywords = ['Heating', 'Cooling', 'Energy', 'Electricity', 'Gas', 'Facility']
         parameters = params_dicts.study_parameter_names(self, df)
         reasons = []
         for col in dict.fromkeys(df.columns):
-            if col in parameters or not self._is_energy_column(col, energy_keywords):
+            if col in parameters or not self._is_energy_column(col):
                 continue
             if list(df.columns).count(col) > 1:
                 reasons.append(f"'{col}' (several columns have this name)")
@@ -1780,6 +1953,7 @@ class AnalysisMixin:
                 f'normalize_outputs does not convert these energy columns of {table_name}, which stay in their units '
                 f"(J) beside those in kWh/m2: {', '.join(reasons)}.",
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
 
     @staticmethod
@@ -1797,16 +1971,7 @@ class AnalysisMixin:
                     return val / div
                 df[col] = [safe_divide(val, div) for val, div in zip(df[col], divisors)]
 
-        new_columns = {}
-        for col in energy_cols:
-            new_col = col
-            if '[J]' in new_col:
-                new_col = new_col.replace('[J]', '[kWh/m2]')
-            elif ' [J]' in new_col:
-                new_col = new_col.replace(' [J]', ' [kWh/m2]')
-            else:
-                new_col = new_col + '_kWh/m2'
-            new_columns[col] = new_col
+        new_columns = {col: AnalysisMixin._normalised_name(col) for col in energy_cols}
         # In place, as the division above (the caller keeps the table)
         df.columns = [new_columns.get(col, col) for col in df.columns]
 
@@ -1819,14 +1984,21 @@ class AnalysisMixin:
 
         Energy columns are those in J (EnergyPlus outputs such as
         'Heating:Electricity [J](Hourly)') and those without unit whose name refers
-        to energy (meters and objectives such as 'Heating:Electricity'); the parameters of
-        the study, whatever their name, and the columns with another unit ([C], [W], [%], ...)
-        are left as they are. With one floor area
+        to energy, with capitals or without them (meters and objectives such as
+        'Heating:Electricity' or 'HVAC energy'); the parameters of
+        the study, whatever their name, the meters of water and of emissions
+        ('Water:Facility' in m3, 'CO2:Facility' in kg) and the columns with another unit
+        ([C], [W], [%], ..., or kWh in the name) are left as they are. With one floor area
         per IDF, each row is divided by the area of the IDF in its 'idf' column.
         The groups that ``split_by`` stored for these dataframes
         (``outputs_*_hourly_by_category`` and ``outputs_*_aggregated_by_category``)
         are normalized with them.
-        
+
+        The converted columns are renamed with their unit ('Heating:Electricity_kWh/m2',
+        'Heating:Electricity [kWh/m2](Hourly)'), which tells the figures that they are in
+        kWh/m2 when the table is saved and loaded in another session. A total in kWh/m2 added
+        to the table needs the unit in its name too ('Total energy [kWh/m2]').
+
         :param df_types: A list of strings specifying which dataframes to normalize.
             Options include: 'parametric', 'parametric_hourly', 'parametric_daily',
             'parametric_monthly', 'parametric_runperiod',
@@ -1849,7 +2021,7 @@ class AnalysisMixin:
             sim.normalize_outputs(df_types=['parametric', 'optimisation'])
         """
         area_attr = getattr(self, 'building_floor_area', None)
-        if not area_attr:
+        if area_attr is None or area_attr == {}:
             raise ValueError('building_floor_area is not set. Please call set_building_floor_area() first.')
             
         df_mapping = self._normalizable_output_df_mapping()
@@ -1947,7 +2119,9 @@ class AnalysisMixin:
         :param scaled: Morris only. Scale elementary effects by X/Y standard deviation.
         :param num_levels: Morris only. Number of grid levels used by sampling_morris. By default (None), that of
             the plan; 4 if the results do not say it.
-        :return: a dictionary mapping each output name to its SALib analysis results.
+        :return: a dictionary mapping each output name (that of the problem, also if ``normalize_outputs`` converted
+            its column to kWh/m2) to its SALib analysis results. An output that is empty in some simulations, such as
+            one that only some of the IDFs have, is left out, with a warning.
 
         Usage::
 
@@ -1985,22 +2159,40 @@ class AnalysisMixin:
                 'so its indices mix the effect of the parameters with the differences between those cases. To analyse '
                 'each case, use run_sensitivity_analysis_by_epw, with data_filter to choose the IDF.',
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
         problem = self._get_salib_problem()
         # ... and the results must be those of all the rows of that plan
         sampling_plans.check_rows_of_results(df, problem['num_vars'])
         output_names = self.problem.names('outputs')
+        # normalize_outputs renames the outputs in J that it converts
+        columns = {output_name: self._column_of_output(output_name, df.columns) for output_name in output_names}
+        if not any(columns.values()):
+            raise ValueError(f'The results have none of the outputs of the problem ({list(output_names)}), so there is '
+                             f'nothing to analyse. Their columns are {list(df.columns)}.')
         results = {}
         for output_name in output_names:
-            if output_name not in df.columns:
+            if columns[output_name] is None:
                 print(f'Warning: Output {output_name} not found in results DataFrame. Skipping.')
                 continue
-            Y = df[output_name].values.astype(float)
-            if 'simulation_error' in df.columns and np.isnan(Y).any():
+            Y = df[columns[output_name]].values.astype(float)
+            empty = np.isnan(Y)
+            failed = empty & (df['simulation_error'].notna().to_numpy() if 'simulation_error' in df.columns else False)
+            if failed.any():
                 raise ValueError(
-                    f'{int(np.isnan(Y).sum())} of the {len(Y)} simulations failed (see the column simulation_error '
-                    'of the results), and the sensitivity analysis needs the results of the whole plan. Call '
-                    'run_parametric_simulation again with resume_from_checkpoint=True to simulate them.')
+                    f'{int(failed.sum())} of the {len(Y)} simulations failed (see the column simulation_error of the '
+                    f'results), and the sensitivity analysis needs the results of the whole plan. The error of the '
+                    f"first one: {df.loc[failed, 'simulation_error'].iloc[0]}. Call run_parametric_simulation again "
+                    f'with resume_from_checkpoint=True to simulate them or, if it is their values that do not agree, '
+                    f'draw a plan with other ranges of the parameters: they would fail again.')
+            if empty.any():
+                # SALib gives zeros for it (Sobol), as if none of the parameters changed it
+                warnings.warn(
+                    f"The sensitivity analysis leaves out the output '{output_name}', which is empty in "
+                    f'{int(empty.sum())} of the {len(Y)} simulations. If only some of the IDFs have it, analyse each '
+                    "of them: run_sensitivity_analysis_by_epw(data_filter={'include': {'idf': ...}}).", UserWarning,
+                    stacklevel=find_stack_level())
+                continue
             if method == 'sobol':
                 try:
                     res = sobol.analyze(
@@ -2035,6 +2227,9 @@ class AnalysisMixin:
             else:
                 raise ValueError(f'Unknown sensitivity analysis method: {method}')
             results[output_name] = res
+        if not results:
+            raise ValueError(f'The outputs of the problem ({list(output_names)}) have empty values in the results, so '
+                             f'there is nothing to analyse.')
         self.sensitivity_results = results
         return results
 
@@ -2062,9 +2257,11 @@ class AnalysisMixin:
         """
 
         text = str(name).strip().lower()
+        unit = _unit_match(text)
+        if unit is not None:
+            text = text[:unit.start()] + text[unit.end():]
         text = re.sub(r'kwh/m(?:2|\u00b2)', '', text)
         text = re.sub(r'_kwh[/_]?m2$', '', text)
-        text = re.sub(r'\[[^]]*]', '', text)
         text = re.sub(r'[^a-z0-9]+', '', text)
         return text
 
@@ -2122,12 +2319,7 @@ class AnalysisMixin:
                 chosen = _pick_column(lower_lookup.get(requested.lower(), []))
 
             if chosen is None:
-                variants = [
-                    f'{requested}_kWh/m2',
-                    f'{requested} [kWh/m2]',
-                    requested.replace('[J]', '[kWh/m2]'),
-                    requested.replace(' [J]', ' [kWh/m2]'),
-                ]
+                variants = [f'{requested}_kWh/m2', f'{requested} [kWh/m2]', self._normalised_name(requested)]
                 for variant in variants:
                     if variant in available_cols:
                         chosen = variant
@@ -2181,6 +2373,10 @@ class AnalysisMixin:
         by IDF) form a separate front, so the method is applied to each front, as in
         ``plot_best_compromise_solutions``, and the result has one row per front.
 
+        The solutions without a value in some objective are left out, with a warning. ``run_optimisation`` does not mark
+        them as Pareto-optimal, but results of other origin can. Until 2026-12-31, the first solution of their front was
+        the best one, whatever it was, with an empty score.
+
         :param method: The MCDM method to use. 'knee_point' (closest distance to Utopia point) or 'topsis'.
         :param weights: A list of weights for each objective, used only in 'topsis'.
             If None, equal weights are applied. Must match the number of objectives.
@@ -2210,9 +2406,22 @@ class AnalysisMixin:
             raise ValueError('No Pareto optimal solutions found in outputs_optimisation.')
         if method not in ('knee_point', 'topsis'):
             raise ValueError(f'Unknown MCDM method: {method}')
-        output_names = self.problem.names('outputs')
+        output_names = names_in_the_results(self, 'outputs', 'optimisation', 'get_best_compromise_solution')
         resolved_output_names = self._resolve_output_columns(output_names, list(pareto_df.columns))
-        minimize_outputs = getattr(self.problem, 'minimize_outputs', None)
+        valid = valid_rows(pareto_df[resolved_output_names])
+        if not valid.all():
+            empty = [name for name in resolved_output_names if not valid_rows(pareto_df[name]).all()]
+            if not valid.any():
+                raise ValueError(f'None of the {len(valid)} Pareto-optimal solutions has a value of all the objectives:'
+                                 f' {empty} is empty in some or in all of them.')
+            warnings.warn(f'The choice of the best compromise leaves out {int((~valid).sum())} of the {len(valid)} '
+                          f'Pareto-optimal solutions, without a value of {empty}.', UserWarning,
+                          stacklevel=find_stack_level())
+            pareto_df = pareto_df[valid]
+        attrs = getattr(self.outputs_optimisation, 'attrs', None) or {}
+        # As their names: of the problem or, in a session that only loaded results, what these say
+        minimize_outputs = attrs.get('minimize_outputs') if only_loaded_results(self) and 'outputs_names' in attrs \
+            else getattr(self.problem, 'minimize_outputs', None)
         if minimize_outputs is None:
             minimize_flags = [True] * len(resolved_output_names)
         else:
@@ -2225,7 +2434,6 @@ class AnalysisMixin:
                     raise ValueError(f'Length of weights ({len(weights)}) must match number of outputs ({len(resolved_output_names)}).')
                 weights = np.array(weights) / np.sum(weights)
 
-        attrs = getattr(self.outputs_optimisation, 'attrs', None) or {}
         if separate_by_epw is None:
             separate_by_epw = attrs.get('pareto_separate_by_epw', True)
         if separate_by_idf is None:
@@ -2406,7 +2614,7 @@ class AnalysisMixin:
                 method='morris',
                 out_dir='results_sa',
                 subplot_order_mode='alphabetical',
-                data_filter={'building_type': ['residential']},
+                data_filter={'include': {'building_type': ['residential']}},
             )
         """
         if getattr(self, 'last_run_type', None) != 'parametric':
@@ -2553,7 +2761,10 @@ class AnalysisMixin:
         -------
         pd.DataFrame
             The clustered rows of the results (the Pareto-optimal ones with ``pareto_only``) with their
-            cluster in the column 'Cluster_ID'. The stored results are not changed.
+            cluster in the column 'Cluster_ID'. Those of the simulations that failed, and those without a value in
+            some of the parameters or the objectives that make the clusters, are left out, with a warning that says
+            how many (until 2026-12-31, the first ones without a message, and the others were an error of
+            scikit-learn: 'Input X contains NaN'). The stored results are not changed.
 
         Usage
         -----
@@ -2573,46 +2784,80 @@ class AnalysisMixin:
         from sklearn.cluster import KMeans
         from sklearn.preprocessing import StandardScaler
         import matplotlib.pyplot as plt
+        # The results of the last run: with pareto_only=False, those of a parametric run too
+        table = 'outputs_param_simulation' if self.last_run_type == 'parametric' else 'outputs_optimisation'
+        df = getattr(self, table, None)
+        if df is None or df.empty:
+            raise ValueError(f'There are no results to cluster in {table}.')
         os.makedirs(out_dir, exist_ok=True)
-        df = self.outputs_optimisation.copy()
+        df = df.copy()
+        n_failed = 0
         if 'simulation_error' in df.columns:
-            # The simulations that failed have no objectives
-            df = df[df['simulation_error'].isna()].copy()
+            # The simulations that failed have no objectives (and are never Pareto-optimal)
+            failed = df['simulation_error'].notna()
+            n_failed = 0 if pareto_only else int(failed.sum())
+            df = df[~failed].copy()
         if pareto_only:
             df = df[df['pareto-optimal']].copy()
             if df.empty:
                 raise ValueError('No Pareto-optimal solutions found to cluster.')
         if cluster_by == 'parameters':
-            features = self.problem.names('inputs')
+            features = names_in_the_results(self, 'inputs', self.last_run_type, 'run_clustering')
         elif cluster_by == 'objectives':
-            features = self.problem.names('outputs')
+            # (normalize_outputs renames those in J that it converts)
+            features = [self._column_of_output(name, df.columns) or name for name in names_in_the_results(
+                self, 'outputs', self.last_run_type, 'run_clustering')]
         else:
             raise ValueError("cluster_by must be 'parameters' or 'objectives'.")
         missing_cols = [f for f in features if f not in df.columns]
         if missing_cols:
             raise KeyError(f'Missing features in DataFrame for clustering: {missing_cols}')
+        # KMeans needs all the values: an output can be empty in some rows, such as one that only some of the IDFs have
+        empty = df[features].isna() | df[features].isin([np.inf, -np.inf])
+        n_empty = int(empty.any(axis=1).sum())
+        if n_failed or n_empty:
+            n_rows = n_failed + len(df)
+            df = df[~empty.any(axis=1)].copy()
+            why = ' and '.join(
+                [f'{n_failed} whose simulation failed (see the column simulation_error)'] * bool(n_failed)
+                + [f'{n_empty} without a value of {[name for name in features if empty[name].any()]}'] * bool(n_empty))
+            if df.empty:
+                raise ValueError(f'There is nothing to cluster in the {n_rows} rows of the results: {why}.')
+            warnings.warn(f'run_clustering leaves out {n_rows - len(df)} of the {n_rows} rows of the results: {why}.',
+                          UserWarning, stacklevel=find_stack_level())
         epw_labels = df['epw'].unique()
         df['Cluster_ID'] = -1
         for epw_label in epw_labels:
-            df_epw = df[df['epw'] == epw_label].copy()
-            X = df_epw[features].values
+            of_epw = df['epw'] == epw_label
+            X = df.loc[of_epw, features].values
             if len(X) < n_clusters:
                 print(f'[!] Warning: Not enough points in {epw_label} to form {n_clusters} clusters.')
-                df.loc[df['epw'] == epw_label, 'Cluster_ID'] = 0
+                df.loc[of_epw, 'Cluster_ID'] = 0
                 continue
             scaler = StandardScaler()
             X_scaled = scaler.fit_transform(X)
             kmeans = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
-            df_epw['Cluster_ID'] = kmeans.fit_predict(X_scaled)
-            df.update(df_epw['Cluster_ID'])
+            # By its rows, since the results of two sessions put together can have repeated labels in their index
+            df.loc[of_epw, 'Cluster_ID'] = kmeans.fit_predict(X_scaled)
         df['Cluster_ID'] = df['Cluster_ID'].astype(int)
         csv_path = os.path.join(out_dir, 'results_clustering.csv')
         df.to_csv(csv_path, index=False)
         print(f'  Clustering complete. Results saved: {csv_path}')
         return df
 
+    @staticmethod
+    def _solutions_to_simulate(solutions: pd.DataFrame) -> pd.DataFrame:
+        """The different solutions of a table, whose labels in the index name them: numbered if some are repeated, as
+        in the results of two sessions put together, since two solutions would have the same name."""
+        solutions = solutions.drop_duplicates()
+        return solutions if solutions.index.is_unique else solutions.reset_index(drop=True)
+
     def run_robustness_analysis(self, optimal_solutions_df: pd.DataFrame, epws_robustness: list, out_dir: str='.', normalize_per_m2: bool=False):
         """Evaluate selected solutions across alternative EPW files to assess robustness.
+
+        Before the first simulation, a warning names the models whose design days are much milder than some of their
+        weather files (:class:`accim.sim.design_days.DesignDaysWarning`, since 2027-01-01): EnergyPlus sizes the HVAC
+        systems of a model with its design days, whatever the weather file is.
 
         Parameters
         ----------
@@ -2629,7 +2874,11 @@ class AnalysisMixin:
         Returns
         -------
         pd.DataFrame
-            Dataframe containing robustness results across EPWs.
+            Dataframe containing robustness results across EPWs, with a row for each solution and EPW. The column
+            'Robustness_EPW' has the name of the weather file, or its path if a file of another folder has the same
+            name; 'Solution_ID' is ``Sol_`` and the label of the solution in the index of ``optimal_solutions_df`` (its
+            number, if that index has repeated labels). A simulation that fails does not stop the others: its outputs
+            are empty (NaN), and the column 'simulation_error', which the results only have then, says why.
 
         Usage
         -----
@@ -2642,12 +2891,16 @@ class AnalysisMixin:
 
         if getattr(self, 'last_run_type', None) not in ['parametric', 'optimisation']:
             raise ValueError('Robustness analysis requires either a parametric or optimisation simulation to be run first.')
+        if only_loaded_results(self):
+            raise ValueError('The robustness analysis simulates the solutions, and this session only has loaded '
+                             'results: give it the outputs, the parameters and the problem of their study first '
+                             '(set_output_readers(), set_parameters() and set_problem()).')
         import os
         import glob
         import pandas as pd
         import matplotlib.pyplot as plt
         import seaborn as sns
-        from accim.parametric_and_optimisation.file_cleanup import created_since, paths_in, remove_paths
+        from accim.parametric_and_optimisation.file_cleanup import created_since, epw_label, paths_in, remove_paths
         unit_str = 'kWh/m2' if normalize_per_m2 else 'kWh'
         if normalize_per_m2:
             area_attr = getattr(self, 'building_floor_area', None)
@@ -2657,45 +2910,70 @@ class AnalysisMixin:
                 normalize_per_m2 = False
         os.makedirs(out_dir, exist_ok=True)
         input_names = list(self.problem.names('inputs'))
-        buildings = list(getattr(self, 'buildings', None) or [])
+        buildings = list(getattr(self, 'buildings', None) or [getattr(self, 'building', None)])
+        by_name = {self._get_floor_area_idf_name(b, i): b for (i, b) in enumerate(buildings)}
+        if 'idf' in optimal_solutions_df.columns:
+            names = optimal_solutions_df['idf'] if len(buildings) > 1 else optimal_solutions_df['idf'].dropna()
+            labels = names.map(self._normalise_floor_area_idf_name)
+            unknown = sorted(set(names[~labels.isin(list(by_name))].astype(str)))
+            # The results of one IDF are those of the only model of the session, whatever its name is, but they may be
+            # of several IDFs since a merge
+            if unknown and (len(buildings) > 1 or len({*labels, *self._idfs_of_the_results()}) > 1):
+                raise ValueError(f"The column 'idf' of optimal_solutions_df names IDFs that are not loaded: {unknown}. "
+                                 f'The loaded ones are {list(by_name)}: analyse the solutions of each IDF in a session '
+                                 "with its model, or leave the column 'idf' out to simulate them with the first one.")
         if 'idf' in optimal_solutions_df.columns and len(buildings) > 1:
             # Each solution is simulated with its own model
-            df_params = optimal_solutions_df[input_names + ['idf']].copy().drop_duplicates()
-            by_name = {self._get_floor_area_idf_name(b, i): b for (i, b) in enumerate(buildings)}
+            df_params = self._solutions_to_simulate(optimal_solutions_df[input_names + ['idf']])
             labels = df_params['idf'].map(self._normalise_floor_area_idf_name)
-            unknown = sorted(set(df_params.loc[~labels.isin(list(by_name)), 'idf'].astype(str)))
-            if unknown:
-                raise ValueError(f"The column 'idf' of optimal_solutions_df names IDFs that are not loaded: {unknown}. "
-                                 f'The loaded ones are {list(by_name)}.')
-            cases = [(name, {'building': by_name[name]}, df_params.loc[labels == name, input_names])
+            # Copies of the models: the evaluators add to them the outputs that they lack (see run_optimisation)
+            cases = [(name, {'building': copy.deepcopy(by_name[name])}, df_params.loc[labels == name, input_names])
                      for name in dict.fromkeys(labels)]
         else:
-            df_params = optimal_solutions_df[input_names].copy().drop_duplicates()
-            cases = [(None, {}, df_params)]
+            df_params = self._solutions_to_simulate(optimal_solutions_df[input_names])
+            cases = [(None, {'building': copy.deepcopy(getattr(self, 'building', None))}, df_params)]
+        warn_mild_design_days((name or self._get_idf_identifier(building, 0), building, epws_robustness)
+                              for (name, building) in [(name, model['building']) for (name, model, _) in cases])
         print(f'Starting Robustness Analysis: {len(df_params)} solutions across {len(epws_robustness)} alternative EPWs.')
         results_list = []
+        first_error = None
+        file_names = {epw: ntpath.basename(epw) for epw in epws_robustness}
         # The simulation folders of other runs in out_dir are not deleted
         simulation_folders = os.path.join(glob.escape(out_dir), 'BESOS_Output*')
         existing_paths = paths_in(*glob.glob(simulation_folders))
         for epw in epws_robustness:
-            epw_tag = epw.replace('\\', '/').split('/')[-1].replace('.epw', '')
+            # The path of the files of two folders with the same name: with it, they would be one climate
+            of_other_folders = list(file_names.values()).count(file_names[epw]) > 1
+            epw_tag = epw_label(epw if of_other_folders else file_names[epw])
             print(f'  Evaluating robustness against EPW: {epw_tag}...')
             from accim.sim.accis import units_from_table
 
             for (idf_name, model, solutions) in cases:
                 evaluator = self.set_evaluator(epw=epw, out_dir=out_dir, **model)
-                # BESOS writes each model with eppy before simulating it: as the idf_writer of the simulation says
-                with units_from_table(self.idf_writer):
-                    outputs = evaluator.df_apply(solutions, keep_input=True, keep_dirs=False)
-                if idf_name is not None:
-                    outputs['idf'] = idf_name
-                outputs['Robustness_EPW'] = epw_tag
-                outputs['Solution_ID'] = 'Sol_' + outputs.index.astype(str)
-                results_list.append(outputs)
+                for (k, label) in enumerate(solutions.index):
+                    solution = solutions.iloc[[k]]
+                    try:
+                        # BESOS writes each model with eppy before simulating it: as the idf_writer of the simulation
+                        # says
+                        with units_from_table(self.idf_writer):
+                            outputs = evaluator.df_apply(solution, keep_input=True, keep_dirs=False)
+                        # BESOS gives numbers, not names, to the columns of the constraints
+                        numbers = [column for column in outputs.columns if isinstance(column, int)]
+                        if numbers:
+                            outputs = outputs.rename(columns=dict(zip(numbers, self.problem.names('constraints'))))
+                    except Exception as error:  # noqa: BLE001 (the others go on, as those of a parametric study)
+                        first_error = first_error or error
+                        outputs = solution.assign(**dict.fromkeys(self.problem.names('outputs'), np.nan),
+                                                  simulation_error=_error_text(error))
+                    if idf_name is not None:
+                        outputs['idf'] = idf_name
+                    outputs['Robustness_EPW'] = epw_tag
+                    outputs['Solution_ID'] = f'Sol_{label}'
+                    results_list.append(outputs)
             remove_paths(created_since(existing_paths, *glob.glob(simulation_folders)))
-        robustness_df = pd.concat(results_list, ignore_index=True)
-        heating_col = next((c for c in robustness_df.columns if 'Heating:Electricity' in c), None)
-        cooling_col = next((c for c in robustness_df.columns if 'Cooling:Electricity' in c), None)
+        robustness_df = self._report_failed_simulations(pd.concat(results_list, ignore_index=True), first_error)
+        heating_col = first_column_with(robustness_df.columns, 'Heating:Electricity')
+        cooling_col = first_column_with(robustness_df.columns, 'Cooling:Electricity')
         if heating_col and cooling_col:
             if normalize_per_m2:
                 if 'idf' in robustness_df.columns:
@@ -2707,10 +2985,26 @@ class AnalysisMixin:
             else:
                 divisors = 3600000.0
                 
-            robustness_df[f'Total_Energy_{unit_str.replace("/", "_")}'] = (robustness_df[heating_col] + robustness_df[cooling_col]) / divisors
+            energy = f'Total_Energy_{unit_str.replace("/", "_")}'
+            robustness_df[energy] = (robustness_df[heating_col] + robustness_df[cooling_col]) / divisors
+        # Before the figure, with which an error would lose all the simulations
+        csv_path = os.path.join(out_dir, 'results_robustness.csv')
+        robustness_df.to_csv(csv_path, index=False)
+        print(f'  Robustness data saved: {csv_path}')
+        if heating_col and cooling_col and robustness_df[energy].notna().any():
             plt.figure(figsize=(10, 6))
-            sns.boxplot(x='Solution_ID', y=f'Total_Energy_{unit_str.replace("/", "_")}', data=robustness_df, color='lightblue')
-            sns.stripplot(x='Solution_ID', y=f'Total_Energy_{unit_str.replace("/", "_")}', data=robustness_df, hue='Robustness_EPW', jitter=True, marker='o', alpha=0.8)
+            sns.boxplot(x='Solution_ID', y=energy, data=robustness_df, color='lightblue')
+            # Each climate has a colour, a marker and a place across the boxes: the colours alone are not enough for
+            # every reader
+            places = {solution: k for (k, solution) in enumerate(dict.fromkeys(robustness_df['Solution_ID']))}
+            climates = list(dict.fromkeys(robustness_df['Robustness_EPW']))
+            for (k, (climate, colour)) in enumerate(zip(climates, _group_colours(len(climates)))):
+                # (matplotlib stops with the points of a climate without any value)
+                of_climate = robustness_df[robustness_df['Robustness_EPW'] == climate].dropna(subset=[energy])
+                across = 0.3 * (k / (len(climates) - 1) - 0.5) if len(climates) > 1 else 0
+                plt.scatter([places[solution] + across for solution in of_climate['Solution_ID']], of_climate[energy],
+                            color=colour, s=36, marker=GROUP_MARKERS[k % len(GROUP_MARKERS)], edgecolors='0.2',
+                            linewidths=0.5, alpha=0.9, zorder=3, label=climate)
             plt.title('Robustness Analysis: Optimal Solutions under Weather Variations')
             plt.ylabel(f'Total HVAC Energy ({unit_str})')
             plt.xlabel('Candidate Solutions')
@@ -2720,7 +3014,4 @@ class AnalysisMixin:
             plt.savefig(fname_plot, dpi=300, bbox_inches='tight')
             plt.close()
             print(f'  Robustness plot saved: {fname_plot}')
-        csv_path = os.path.join(out_dir, 'results_robustness.csv')
-        robustness_df.to_csv(csv_path, index=False)
-        print(f'  Robustness data saved: {csv_path}')
         return robustness_df

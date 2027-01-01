@@ -138,6 +138,7 @@ class PreflightMixin:
         :meth:`run_parametric_simulation`.
         
         The report focuses on:
+
         - plan shape/validation (missing columns, nulls, unknown IDF/EPW labels),
         - estimated number of simulation tasks,
         - duplicate task signatures,
@@ -398,6 +399,7 @@ class PreflightMixin:
         :meth:`run_optimisation`.
         
         The report focuses on:
+
         - simulation budget estimation,
         - basic input validation (EPWs/processes),
         - conservative recommendations for CPU/RAM usage,
@@ -554,7 +556,7 @@ class PreflightMixin:
 
         return report
 
-    def estimate_optimisation_sims(self, evaluations: int, population_size: int, epws: list) -> int:
+    def estimate_optimisation_sims(self, evaluations: int, population_size: int, epws: list = None) -> int:
         """Estimates the maximum number of EnergyPlus simulations that will be run by
         :meth:`run_optimisation` **before** launching it.
         
@@ -570,7 +572,7 @@ class PreflightMixin:
         
             offspring    = population_size rounded up to an even number
             sims_per_epw = population_size + offspring × ⌈(evaluations − population_size) / offspring⌉
-            total_sims   = sims_per_epw × len(epws)
+            total_sims   = sims_per_epw × len(epws) × number of models
         
         For example, with ``population_size=3`` and ``evaluations=6``, NSGA-II runs
         3 + 4 = 7 simulations per EPW.
@@ -582,7 +584,8 @@ class PreflightMixin:
         
         :param evaluations: same value you will pass to :meth:`run_optimisation`
         :param population_size: same value you will pass to :meth:`run_optimisation`
-        :param epws: same list you will pass to :meth:`run_optimisation`
+        :param epws: same list you will pass to :meth:`run_optimisation`; those of the study by default. If the
+            study has none, it takes these.
         :return: estimated total number of EnergyPlus simulations
         
         Usage
@@ -594,9 +597,18 @@ class PreflightMixin:
         result = self.estimate_optimisation_sims(evaluations=..., population_size=..., epws=...)
         """
         from accim.parametric_and_optimisation.optimisation_progress import estimate_case_simulations
+        epws = list(epws if epws is not None else self.epws or [])
         (sims_per_epw, generations, offspring) = estimate_case_simulations(evaluations, population_size)
-        total = sims_per_epw * len(epws)
-        print(f"Estimated simulations\n  evaluations    : {evaluations}\n  population_size: {population_size}\n  EPWs           : {len(epws)} ({', '.join(epws)})\n  sims per EPW   : {sims_per_epw}  ({generations} generation(s): {population_size} initial + {generations - 1} x {offspring} offspring)\n  TOTAL          : {total}")
-        self.epws = epws
-        self.last_run_type = 'optimisation'
+        models = max(1, len(self.buildings or []))
+        total = sims_per_epw * len(epws) * models
+        print('Estimated simulations\n'
+              f'  evaluations    : {evaluations}\n'
+              f'  population_size: {population_size}\n'
+              + (f'  IDFs           : {models}\n' if models > 1 else '')
+              + f"  EPWs           : {len(epws)} ({', '.join(epws)})\n"
+              f'  sims per EPW   : {sims_per_epw}  ({generations} generation(s): {population_size} initial + '
+              f'{generations - 1} x {offspring} offspring)\n'
+              f'  TOTAL          : {total}')
+        if not self.epws:
+            self.epws = epws
         return total

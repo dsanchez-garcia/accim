@@ -484,11 +484,13 @@ def test_modify_accis_adds_and_removes_the_outdoor_metric(tmp_path):
                              setpoint_type='temperature', verbose=False)
         return idf
 
+    # Without the automatic opening of the windows, the default of mixed mode, which has its own lines in SetVST
     reference = model()
-    modify_accis(reference, comfort_standard=99, comfort_mode=3)
+    modify_accis(reference, comfort_standard=99, comfort_mode=3, ventilation_control=0)
     idf = model()
     with pytest.warns(UserWarning, match='custom_days 40 is outside'):
         modify_accis(idf, comfort_standard=99, comfort_mode=3, custom_outdoor_metric='ndrm', custom_days=40,
+                     ventilation_control=0,
                      zone_arguments={'Block1:Zone2': {'custom_outdoor_metric': 'rmot_7day'}})
     programs = _programs(idf)
     # The models of add_accis_to_idf have the code of all the comfort standards (with those defined by their data that
@@ -506,6 +508,49 @@ def test_modify_accis_adds_and_removes_the_outdoor_metric(tmp_path):
     modify_accis(idf, comfort_standard=99, comfort_mode=3, custom_outdoor_metric='te_ref_nl')
     modify_accis(idf, category=1)
     assert 'set CustAST_metric = 7' in _programs(idf)['SetInputData_Block1_Zone1']
+
+
+@needs_idd
+def test_only_the_first_run_period_begins_with_the_weather_file(tmp_path, epw):
+    # The programs have the running means of one day of the year: in a model of AUS DeDear (14) in Seville with a run
+    # period in each season, the last one, from 28 September, began with PMOT, 25.2 °C instead of 19.5, and nothing said
+    # it until 2027-01-01
+    from accim.sim.accis import add_accis_to_idf, load_idf, modify_accis
+
+    shutil.copy(SAMPLE_IDF, tmp_path / 'model.idf')
+    idf = load_idf(tmp_path / 'model.idf')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        add_accis_to_idf(idf, script_type='vrf_ac', supply_air_temp_input_method='temperature difference',
+                         output_type='standard', output_frequencies=['hourly'], keep_existing_outputs=False,
+                         setpoint_type='temperature', verbose=False)
+
+    def said(*days, **arguments):
+        for run_period in list(idf.idfobjects['RunPeriod']):
+            idf.removeidfobject(run_period)
+        for number, (day, month) in enumerate(days):
+            idf.newidfobject('RunPeriod', Name=f'Run period {number}', Begin_Month=month, Begin_Day_of_Month=day,
+                             End_Month=month, End_Day_of_Month=day + 1)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            modify_accis(idf, epw=epw, **arguments)
+        return [str(warning.message) for warning in caught if 'first RunPeriod' in str(warning.message)]
+
+    # With one run period, or with others that begin on the same day, the values are those of that day
+    assert said((8, 7), comfort_standard=14, category=80, comfort_mode=3) == [] == said((8, 7), (8, 7))
+    programs = _programs(idf)
+    [message] = said((8, 7), (28, 9), (10, 1), (28, 9))
+    assert "['rmot_alpha'] begins with the values of the weather file" in message and 'AUS DeDear' in message
+    assert "(08/07, dd/mm)" in message and "begin on ['28/09', '10/01']" in message
+    # ... and the programs are the same
+    assert _programs(idf) == programs
+    # In another model, those of the comfort standards that read RMOT without the weather file, and the custom model;
+    # the means of EnergyPlus and the monthly one do not have a beginning
+    assert len(said((8, 7), (28, 9), comfort_standard=23, comfort_mode=3)) == 1
+    custom = dict(comfort_standard=99, category=1, comfort_mode=3)
+    assert len(said((8, 7), (28, 9), **custom, custom_outdoor_metric='ndrm', custom_days=7)) == 1
+    assert said((8, 7), (28, 9), **custom, custom_outdoor_metric='monthly_mean') == []
+    assert said((8, 7), (28, 9), comfort_standard=1, category=2, comfort_mode=3) == []
 
 
 def _mid_range_objects(idf):

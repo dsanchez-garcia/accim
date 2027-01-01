@@ -5,6 +5,7 @@ EnergyPlus cannot run an autosized VRF system without sizing it: with the zone s
 enabled the sizing calculations, but in accim 0.x add_accis_to_idf (which accim.parametric_and_optimisation uses)
 and add_vrf_system did not. EnergyPlus also needs sizing periods, so accim warns when a model has none.
 """
+import collections
 import shutil
 import warnings
 from pathlib import Path
@@ -88,8 +89,9 @@ def test_add_accis_to_idf_only_changes_the_sizing_of_the_vrf_systems(monkeypatch
     monkeypatch.setattr(accis, 'add_outputs', lambda *args, **kwargs: None)
     monkeypatch.setattr(accis, 'enable_sizing_calculations', calls.append)
 
-    accis.add_accis_to_idf(SimpleNamespace(idd_version=(25, 1, 0)), script_type=script_type,
-                           supply_air_temp_input_method='temperature difference', output_type='standard',
-                           output_frequencies=['hourly'], setpoint_type='temp', verbose=False)
+    # (a model without objects: add_accis_to_idf looks at its EMS programs and its thermostats before AccimModel)
+    accis.add_accis_to_idf(SimpleNamespace(idd_version=(25, 1, 0), idfobjects=collections.defaultdict(list)),
+                           script_type=script_type, supply_air_temp_input_method='temperature difference',
+                           output_type='standard', output_frequencies=['hourly'], setpoint_type='temp', verbose=False)
 
     assert bool(calls) == enabled

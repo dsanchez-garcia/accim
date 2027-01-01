@@ -20,14 +20,21 @@ problem = _patched_to_platypus(evaluator)
 """
 
 import contextlib
+import glob
 import os
 import json
 import functools
 import importlib.metadata
 import multiprocessing
+import random
 import shutil
+import subprocess
+import tempfile
 import warnings
+from accim import _interruption
+from accim._stack_level import find_stack_level
 from accim.parametric_and_optimisation.file_cleanup import prune_simulation_output_files
+from accim.parametric_and_optimisation.optimisation_progress import current_evaluation
 
 #: The versions of besos with which the patches of accim were tested. They replace functions of besos in the whole
 #: process, those of this module and those of accim/_besos_compat.py, so another version may need others.
@@ -67,7 +74,7 @@ def check_besos_version() -> None:
             f"were only tested with {', '.join(TESTED_BESOS_VERSIONS)}: they may not apply to this version, and the "
             f"results may be wrong. Install the tested one: pip install besos=={TESTED_BESOS_VERSIONS[-1]}",
             UserWarning,
-            stacklevel=2,
+            stacklevel=find_stack_level(),
         )
 
 
@@ -131,7 +138,9 @@ def _without_setpoint_hooks():
     """A context in which BESOS simulates the models with the setpoints of a hook as the others, with the EMS of
     EnergyPlus and without the hook (``_ensure_run_energyplus_runs_setpoint_hooks`` does nothing in it): for the
     simulations whose results are not read, such as the test simulation of ``get_available_outputs``, which only needs
-    the files of the available outputs (RDD and MDD), the same with and without the hook.
+    the files of the available outputs (RDD and MDD), the same with and without the hook. Nor are the values of the
+    model that have to agree with each other looked at (``param_accis.check_setpoint_pairs``): the parameters of the
+    study, which can change them, come later.
 
     Usage
     -----
@@ -293,6 +302,143 @@ def _run_energyplus_with_kept_hook(building_path, out_dir=None, epw=None, err_di
                        f'{result.error}')
 
 
+class _InterruptibleSubprocess:
+    """The module ``subprocess`` for ``besos.eplus_funcs``, whose ``run`` ends EnergyPlus when the user interrupts the
+    study (``accim._interruption.run``, since 2027-01-01).
+
+    On Windows, BESOS runs it in a shell, which only hides the window that it would open in a process without a console
+    (the kernel of some notebooks): here it has none, since the end of the shell would leave EnergyPlus running, and the
+    window is hidden as the shell hides it.
+
+    Usage
+    -----
+    Put in the place of the module by ``_ensure_run_energyplus_runs_setpoint_hooks``.
+
+    Examples
+    --------
+    besos.eplus_funcs.subprocess = _InterruptibleSubprocess()
+    """
+
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+    @staticmethod
+    def run(command, shell=False, **options):
+        """Run a program as ``subprocess.run``."""
+        if shell and os.name == 'nt':
+            options['startupinfo'] = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW,
+                                                            wShowWindow=subprocess.SW_HIDE)
+        return _interruption.run(command, **options)
+
+
+class EnergyPlusFailed(subprocess.CalledProcessError):
+    """A simulation of the parametric module that EnergyPlus ended with an error: its message has the first severe
+    error of the .err file, which is lost with the folder of the simulation (until 2026-12-31, it had the command
+    only)."""
+
+    def __init__(self, returncode, cmd, error_file=None, errors=''):
+        super().__init__(returncode, cmd)
+        # (those with which pickle makes it again in the process of the user)
+        self.args = (returncode, cmd, error_file, errors)
+        self.error_file = error_file
+        self.errors = errors
+
+    def __str__(self) -> str:
+        return (f'EnergyPlus ended with exit code {self.returncode}. '
+                + (f'The first errors of its .err file: {self.errors}' if self.errors else
+                   f'It wrote no severe error in {self.error_file}. Its command: {self.cmd}'))
+
+
+def _first_severe_errors(path, most: int = 700) -> str:
+    """The .err file of a simulation from its first severe error on, ``most`` characters of it, or '' without one."""
+    from accim.run._simulations import _SEVERE
+
+    try:
+        with open(path, encoding='utf-8', errors='replace') as file:
+            text = file.read()
+    except OSError:
+        return ''
+    first = _SEVERE.search(text)
+    if first is None:
+        return ''
+    found = ' '.join(text[first.start():].split())
+    return found if len(found) <= most else f'{found[:most]}...'
+
+
+def _keep_errors(out_dir, err_dir) -> None:
+    """Copy the folder of a simulation that failed to ``err_dir``, in the place of that of the last one that failed, as
+    BESOS does. The processes of a study share that folder: the error of one that copies or removes it at the same time
+    does not take the place of the error of the simulation."""
+    if err_dir is None or not out_dir or not os.path.isdir(out_dir) \
+            or os.path.abspath(os.fspath(err_dir)) == os.path.abspath(os.fspath(out_dir)):
+        return
+    with contextlib.suppress(OSError):
+        if os.path.exists(err_dir):
+            shutil.rmtree(err_dir)
+        shutil.copytree(out_dir, err_dir)
+
+
+def _in_its_own_folder(run_energyplus):
+    """``run_energyplus`` of BESOS with the HVACTemplate objects of the model expanded first, in a folder of this
+    simulation, and with the errors of EnergyPlus in that of a simulation that fails.
+
+    With ``expand_objects``, EnergyPlus runs ExpandObjects in the working folder of the process, in files with fixed
+    names (``in.idf``, ``expanded.idf``). All the processes of a study have the same one, so two simulations at once
+    could take the model of each other, without any error, or fail (measured with EnergyPlus 25.1 on 2026-12-31: 1 of 30
+    rows of a parametric run with 2 processes and 3 of 40 of an optimisation had the results of another one); and the
+    ``in.idf`` that the user had there was deleted.
+
+    Parameters
+    ----------
+    run_energyplus : callable
+        ``besos.eplus_funcs.run_energyplus``.
+
+    Returns
+    -------
+    callable
+        The function that replaces it, with the same arguments.
+
+    Usage
+    -----
+    Used by the patch of ``_ensure_run_energyplus_runs_setpoint_hooks``.
+
+    Examples
+    --------
+    run = _in_its_own_folder(besos.eplus_funcs.run_energyplus)
+    """
+    @functools.wraps(run_energyplus)
+    def run(building_path, *args, **kwargs):
+        from besos import config as besos_config
+
+        arguments = {'out_dir': besos_config.out_dir, 'err_dir': besos_config.err_dir,
+                     **dict(zip(_RUN_ENERGYPLUS_ARGUMENTS, args)), **kwargs}
+        out_dir = arguments['out_dir']
+        err_dir, arguments['err_dir'] = arguments['err_dir'], None
+        try:
+            if not arguments.get('expand_objects') or not os.fspath(building_path).lower().endswith('.idf'):
+                return run_energyplus(building_path, **arguments)
+            from besos.eplus_funcs import get_ep_path, get_idf_version_pth
+
+            from accim.energyplus import expand_objects
+
+            version = arguments.get('version') or get_idf_version_pth(building_path)
+            with tempfile.TemporaryDirectory(prefix='accim_templates_') as folder:
+                expanded = expand_objects(building_path, os.path.join(folder, 'in.idf'),
+                                          energyplus_dir=get_ep_path(version, arguments.get('ep_path'))[1])
+                if out_dir:
+                    # Where EnergyPlus leaves the model that it expands
+                    os.makedirs(out_dir, exist_ok=True)
+                    shutil.copyfile(expanded, os.path.join(out_dir, 'eplusout.expidf'))
+                arguments.update(expand_objects=False, version=version)
+                return run_energyplus(expanded, **arguments)
+        except subprocess.CalledProcessError as error:
+            _keep_errors(out_dir, err_dir)
+            # (EnergyPlus writes in the working folder without one of its own)
+            error_file = os.path.join(out_dir or '', 'eplusout.err')
+            raise EnergyPlusFailed(error.returncode, error.cmd, error_file, _first_severe_errors(error_file)) from error
+    return run
+
+
 def _ensure_run_energyplus_runs_setpoint_hooks():
     """Patch BESOS so that it simulates the models whose setpoints are those of a hook with the hook.
 
@@ -306,7 +452,9 @@ def _ensure_run_energyplus_runs_setpoint_hooks():
     the PMV, as the modifiers of the parameters of the study have changed them), and an error is raised for the models
     that keep none (those prepared for a hook without them), which until now were simulated without their setpoints.
     The other models are simulated by BESOS as before; those with the fallback of the EMS, after the check of their
-    setpoints of the SET that the hook would have made (``_check_feedback_setpoints``).
+    setpoints of the SET that the hook would have made (``_check_feedback_setpoints``); and those with HVACTemplate
+    objects, once they are expanded in a folder of the simulation (``_in_its_own_folder``). An interruption of the user
+    ends EnergyPlus in all of them (``_InterruptibleSubprocess``).
 
     Parameters
     ----------
@@ -333,7 +481,8 @@ def _ensure_run_energyplus_runs_setpoint_hooks():
     if getattr(eplus_funcs, '_accim_setpoint_hooks_patched', False):
         return
 
-    original_run_energyplus = _from_besos(eplus_funcs, 'run_energyplus')
+    original_run_energyplus = _in_its_own_folder(_from_besos(eplus_funcs, 'run_energyplus'))
+    _from_besos(eplus_funcs, 'subprocess')
     # Those that the patch reads when it simulates a model with a hook: now, and not in the middle of a run
     from besos import config
     for name in ('out_dir', 'files', 'err_dir'):
@@ -356,6 +505,7 @@ def _ensure_run_energyplus_runs_setpoint_hooks():
         arguments.update(kwargs)
         return _run_energyplus_with_kept_hook(building_path, **arguments)
 
+    eplus_funcs.subprocess = _InterruptibleSubprocess()
     eplus_funcs.run_energyplus = _patched_run_energyplus
     eplus_funcs._accim_setpoint_hooks_patched = True
 
@@ -394,19 +544,17 @@ def _ensure_run_energyplus_copies_in_idf():
 
     original_run_energyplus = _from_besos(eplus_funcs, 'run_energyplus')
 
-    def _patched_run_energyplus(building_path, weather_path=None, out_dir=None, **kwargs):
+    @functools.wraps(original_run_energyplus)
+    def _patched_run_energyplus(building_path, *args, **kwargs):
         """Copy executed IDF into ``out_dir`` before delegating to BESOS.
 
         Parameters
         ----------
         building_path : Union[str, os.PathLike]
             Input IDF path BESOS passes to ``run_energyplus``.
-        weather_path : Optional[Union[str, os.PathLike]]
-            Optional EPW path.
-        out_dir : Optional[Union[str, os.PathLike]]
-            Output directory where ``in.idf`` should be copied.
-        **kwargs : dict
-            Additional keyword arguments forwarded to the original BESOS call.
+        *args, **kwargs
+            The other arguments of ``run_energyplus``, in its order (``_RUN_ENERGYPLUS_ARGUMENTS``) or by name:
+            ``out_dir`` is where ``in.idf`` is copied.
 
         Returns
         -------
@@ -420,8 +568,9 @@ def _ensure_run_energyplus_copies_in_idf():
 
         Examples
         --------
-        result = _patched_run_energyplus('in.idf', weather_path='site.epw', out_dir='sim')
+        result = _patched_run_energyplus('in.idf', 'sim', epw='site.epw')
         """
+        out_dir = {**dict(zip(_RUN_ENERGYPLUS_ARGUMENTS, args)), **kwargs}.get('out_dir')
         if out_dir:
             os.makedirs(out_dir, exist_ok=True)
             src = os.fspath(building_path)
@@ -436,14 +585,58 @@ def _ensure_run_energyplus_copies_in_idf():
                     f"The model '{src}' could not be copied to '{dst}' ({type(error).__name__}: {error}): the folder of "
                     'the simulation will not have its in.idf.',
                     UserWarning,
+                    stacklevel=find_stack_level(),
                 )
 
-        if weather_path is not None:
-            return original_run_energyplus(building_path, weather_path, out_dir=out_dir, **kwargs)
-        return original_run_energyplus(building_path, out_dir=out_dir, **kwargs)
+        return original_run_energyplus(building_path, *args, **kwargs)
 
     eplus_funcs.run_energyplus = _patched_run_energyplus
     eplus_funcs._accim_copy_in_idf_patched = True
+
+
+def _ensure_folder_names_leave_the_seed():
+    """Patch BESOS so that the names of the folders of its simulations are not drawn from the random numbers of the
+    algorithm.
+
+    BESOS draws them with ``random``, as platypus the candidates of an optimisation. So the same seed gave some
+    candidates when the simulations kept their folders and ran in the same process, and others with
+    ``keep_sim_files='none'`` or with several processes (until 2026-12-31).
+
+    Parameters
+    ----------
+    None
+
+    Returns
+    -------
+    None
+        The patch is applied in-place to ``besos.eppy_funcs.generate_dir``.
+
+    Usage
+    -----
+    It must be applied in each process before BESOS simulates a model of an optimisation (``_patched_eval_func``).
+
+    Examples
+    --------
+    _ensure_folder_names_leave_the_seed()
+    """
+    import besos.eppy_funcs as eppy_funcs
+
+    if getattr(eppy_funcs, '_accim_folder_names_patched', False):
+        return
+
+    original_generate_dir = _from_besos(eppy_funcs, 'generate_dir')
+
+    @functools.wraps(original_generate_dir)
+    def _patched_generate_dir(*args, **kwargs):
+        state = random.getstate()
+        random.seed()
+        try:
+            return original_generate_dir(*args, **kwargs)
+        finally:
+            random.setstate(state)
+
+    eppy_funcs.generate_dir = _patched_generate_dir
+    eppy_funcs._accim_folder_names_patched = True
 
 
 def _ensure_run_building_writes_all_digits():
@@ -458,6 +651,13 @@ def _ensure_run_building_writes_all_digits():
     author on 2026-12-09), the same files in a fraction of the time, unless the ``idf_writer`` of the simulation is
     'eppy' (that of the context of ``units_from_table`` in which BESOS is called,
     ``accim.sim.accis.active_idf_writer``).
+
+    And it looks first at the values of the model that have to agree with each other
+    (``param_accis.check_setpoint_pairs``: the minimum heating setpoint and the maximum cooling setpoint, the static
+    setpoints, the HVAC mode and the ventilation control...), which the parameters of a study write one after the other:
+    here the model has all of them, in the parametric simulations and in the optimisations, so a pair that does not
+    agree is a ``ValueError`` with both values, and EnergyPlus does not run (since 2026-12-29). Not in the test
+    simulations that only find the outputs of a model (``_without_setpoint_hooks``).
 
     Parameters
     ----------
@@ -486,8 +686,11 @@ def _ensure_run_building_writes_all_digits():
 
     @functools.wraps(original_run_building)
     def _patched_run_building(*args, **kwargs):
+        from accim.parametric_and_optimisation.funcs_for_besos.param_accis import check_setpoint_pairs
         from accim.sim import accis
 
+        if not _SETPOINT_HOOKS_BYPASSED:
+            check_setpoint_pairs(args[0] if args else kwargs.get('building'))
         with accis.numbers_with_all_digits(), accis.units_from_table(accis.active_idf_writer()):
             return original_run_building(*args, **kwargs)
 
@@ -644,6 +847,103 @@ def without_failed_solutions(solutions, output_names):
     return solutions[~failed].copy() if failed.any() else solutions
 
 
+def remove_dominated_folders(problem, records) -> None:
+    """Delete the folders of the evaluations of an optimisation that others dominate, with
+    ``keep_sim_files='non-dominated'``.
+
+    Parameters
+    ----------
+    problem : besos.problem.Problem
+        Problem of the optimisation.
+    records : list
+        Evaluations, each one a dict with its 'results' (objectives and constraints) and its 'sim_dir', which is None
+        once its folder is deleted.
+
+    Returns
+    -------
+    None
+
+    Usage
+    -----
+    Called while the optimisation runs, by ``_patched_eval_func`` with one process and by ``FoldersOfDominated`` with
+    several, so that the folders do not fill the disk.
+
+    Examples
+    --------
+    remove_dominated_folders(evaluator.problem, evaluator._optimisation_eval_records)
+    """
+    import numpy as np
+    from accim.parametric_and_optimisation._pareto import non_dominated_mask, valid_rows
+    n_outputs = len(problem.names('outputs'))
+    n_constraints = len(problem.names('constraints'))
+    objectives = [rec['results'][:n_outputs] for rec in records]
+    constraints = ([rec['results'][n_outputs:n_outputs + n_constraints] for rec in records]
+                   if n_constraints else None)
+    try:
+        # With the constraints, as the Pareto status of the results: an evaluation that does not meet
+        # them must not remove the folder of one that does
+        is_pareto = non_dominated_mask(problem, objectives, constraints)
+        # The folders of the evaluations without finite values are kept, to see what happened
+        removable = valid_rows(objectives, constraints) & ~is_pareto
+    except (TypeError, ValueError):
+        return
+    for i in np.flatnonzero(removable):
+        sim_dir = records[i].get('sim_dir')
+        if sim_dir is not None and os.path.exists(sim_dir):
+            try:
+                shutil.rmtree(sim_dir)
+            except OSError:
+                # Best-effort clean-up (a file open in another program, for instance): what is left of the
+                # folder stays on the disk
+                pass
+            records[i]['sim_dir'] = None
+
+
+class FoldersOfDominated:
+    """What deletes the folders of the dominated evaluations of an optimisation with several processes while it runs.
+
+    Each evaluation gets to its process with a copy of the evaluator, which does not have the others, so it is the main
+    process that compares them, at the end of a generation, with what the processes have written of each one (until
+    2026-12-31, all the folders were there until the end of the optimisation).
+
+    Parameters
+    ----------
+    problem : besos.problem.Problem
+        Problem of the optimisation.
+    log_base : str
+        Beginning of the paths of the files in which the processes write their evaluations.
+    batch_size : int
+        How many new evaluations there have to be to compare them again (``keep_sim_files_batch_size``).
+
+    Examples
+    --------
+    evaluator.after_generation = FoldersOfDominated(problem, evaluator._optimisation_log_base, 50)
+    """
+
+    def __init__(self, problem, log_base, batch_size):
+        self.problem = problem
+        self.log_base = log_base
+        self.batch_size = max(1, int(batch_size))
+        self.compared = 0
+        self.records = []
+        self.read = {}  # Up to where each file has been read: with hourly outputs, they have hundreds of MB
+
+    def __call__(self) -> None:
+        for path in glob.glob(f'{glob.escape(self.log_base)}_*.jsonl'):
+            with open(path, 'rb') as file:
+                file.seek(self.read.get(path, 0))
+                for line in file:
+                    if not line.endswith(b'\n'):
+                        break  # A process is writing it
+                    self.read[path] = self.read.get(path, 0) + len(line)
+                    if line.strip():
+                        record = json.loads(line)
+                        self.records.append({name: record.get(name) for name in ('results', 'sim_dir')})
+        if len(self.records) - self.compared >= self.batch_size:
+            self.compared = len(self.records)
+            remove_dominated_folders(self.problem, self.records)
+
+
 def _patched_eval_func(evaluator, all_outputs):
     """Evaluate one candidate while storing ACCIM optimisation metadata.
 
@@ -678,6 +978,7 @@ def _patched_eval_func(evaluator, all_outputs):
     # It also makes BESOS simulate the models with the setpoints of a hook with it (since accim 1.2.0)
     _ensure_run_energyplus_copies_in_idf()
     _ensure_run_building_writes_all_digits()
+    _ensure_folder_names_leave_the_seed()
     if getattr(evaluator, 'out_dir', None) is not None:
         if not hasattr(evaluator, '_out_dir_patched'):
             evaluator.out_dir = f'{evaluator.out_dir}_{os.getpid()}'
@@ -836,6 +1137,7 @@ def _patched_eval_func(evaluator, all_outputs):
             'sim_dir': _json_safe(eval_record['sim_dir']),
             'add_outputs_values': _json_safe(list(eval_record.get('add_outputs_values', ()))),
             'error': eval_record['error'],
+            'evaluation': current_evaluation(),
         }
         log_path = f'{log_base}_{os.getpid()}.jsonl'
         with open(log_path, 'a', encoding='utf-8') as logfile:
@@ -846,32 +1148,7 @@ def _patched_eval_func(evaluator, all_outputs):
     if keep_dirs and keep_sim_files == 'non-dominated' and store_records_in_memory:
         records = evaluator._optimisation_eval_records
         if len(records) > 0 and len(records) % getattr(evaluator, '_keep_sim_files_batch_size', 50) == 0:
-            import shutil
-            import numpy as np
-            from accim.parametric_and_optimisation._pareto import non_dominated_mask, valid_rows
-            n_outputs = len(evaluator.problem.names('outputs'))
-            n_constraints = len(evaluator.problem.names('constraints'))
-            objectives = [rec['results'][:n_outputs] for rec in records]
-            constraints = ([rec['results'][n_outputs:n_outputs + n_constraints] for rec in records]
-                           if n_constraints else None)
-            try:
-                # With the constraints, as the Pareto status of the results: an evaluation that does not meet
-                # them must not remove the folder of one that does
-                is_pareto = non_dominated_mask(evaluator.problem, objectives, constraints)
-                # The folders of the evaluations without finite values are kept, to see what happened
-                removable = valid_rows(objectives, constraints) & ~is_pareto
-            except (TypeError, ValueError):
-                removable = []
-            for i in np.flatnonzero(removable):
-                sim_dir = records[i].get('sim_dir')
-                if sim_dir is not None and os.path.exists(sim_dir):
-                    try:
-                        shutil.rmtree(sim_dir)
-                    except OSError:
-                        # Best-effort clean-up (a file open in another program, for instance): what is left of the
-                        # folder stays on the disk
-                        pass
-                    records[i]['sim_dir'] = None
+            remove_dominated_folders(evaluator.problem, records)
     if error is not None:
         results = _results_of_a_failure(evaluator.problem)
     return evaluator.package_for_platypus(results)
@@ -898,6 +1175,9 @@ def _patched_to_platypus(self):
     --------
     problem = _patched_to_platypus(evaluator)
     """
+    from accim.parametric_and_optimisation.optimisation_algorithms import algorithm_types
+
     problem = self.problem.to_platypus()
+    problem.types[:] = algorithm_types(getattr(self, '_accim_algorithm', ''), problem.types)
     problem.function = functools.partial(_patched_eval_func, self)
     return problem

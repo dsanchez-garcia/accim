@@ -1,17 +1,76 @@
 # Golden master of the output IDFs
 
-`tests/core/test_golden_master.py` checks that the output IDFs of accim do not change by accident: it runs 33
+`tests/core/test_golden_master.py` checks that the output IDFs of accim do not change by accident: it runs 41
 configurations and compares their outputs, object by object and in their order, with the outputs stored in
 `golden/`, those of accim 1.1.0. 29 of them are the configurations with which accim 1.0.0 was checked against accim
 0.8.2 (the migration guide, section 9.3, lists the differences); `b21` and `b22` came later, with the arguments of the
 existing HVAC systems (`existing_hvac_*`), and `b23` and `b24` on 2026-12-10, when `AddAccis` got comfort standard 24
 (INT Sun2026 SET): their golden files are the output IDFs of that day, with the objects of its hook and of the
 feedback of the EMS (`tests/core/test_sun2026_add_accis.py` checks such output IDFs against the models of the two
-steps, object by object and in EnergyPlus), and the other 31 golden files did not change. Since accim 1.1.0,
-`AddAccis` reads the models with eppy instead of besos,
-and eppy writes some numbers of the input models in another way (`2.0` as `2`, `0.00000001` as `1e-08`), with the
-same values: the golden files of the 19 `AddAccis` configurations whose numbers changed were written again then,
-after checking that only these numbers changed and that EnergyPlus gives the same results (`b02`, `b11` and `b17`).
+steps, object by object and in EnergyPlus), and the other 31 golden files did not change; `b25` and `b26` came on
+2026-12-23 with the changeover from the cooling to the windows of mixed mode, and went with it on 2026-12-28 (it was
+never in a published version of accim); and on 2026-12-23 the golden files of the five configurations with the detailed outputs in mixed mode (`b02`,
+`b10`, `b13`, `b22` and `s02`) were written again, with what the EMS reads of the HVAC system of each zone
+(`accim.sim.outputs.HVAC_READING_OUTPUTS`, for check 2 of the verification: the program `ReadHVACSensors`, its
+calling manager, its global variables and their outputs): they differ from those of before in the lines of those
+objects only, all of them added; `b27` and `b28` came on 2026-12-24 with the HVAC system off while the windows are open
+in mixed mode (`hvac_off_with_windows_open`, `accim.sim.ems.hvac_off`), which the other 35 configurations do not have:
+their golden files did not change; and `s10` and `s11` came that day too, with the mixed mode of the setpoints based on
+the PMV (`mixed_mode=True`, `accim.sim.pmv_mixed_mode`), an option that the other 37 configurations do not have: their
+golden files did not change either (those of the setpoints based on the PMV without it, `b04`, `b05`, `b18`, `s06`,
+`s07` and `s08`, among them). On 2026-12-26, the golden files of the four configurations with the setpoints of
+`accim.sim.apmv` (`s07`, `s08`, `s10` and `s11`) were written again: one line of the program of each zone, which now
+gives it its setpoints on the design days without occupants too; and `s11` lost the program
+`CloseWindowsOnDesignDays`, since the mixed mode closes on those days the natural ventilation objects that it opens (the
+design loads and two weeks of hourly results are the same with that program and without it). On 2026-12-27, with
+`mixed_mode_control` (`accim.sim.ems.mixed_mode_control`), `b27` got its mode `'rule'` in one zone, and `b29` came with
+that mode and an existing HVAC system; and the golden files of the other 20 configurations in mixed mode were written again for two fixes, after checking that only their lines
+changed: the ventilation setpoint of comfort standards 4, 5 and 6 out of their limits (`SetVST`) and the difference
+between the temperatures of the opening factor (`SetMyVOF_<window>`). `b30` and `b31` came on 2026-12-28 with the
+automatic opening of the windows (`ventilation_control=4`, `accim.sim.ems.auto_opening`), which the other
+configurations do not have: their golden files did not change, but `b27` and `b29`, those of the rule, whose programs got
+the lines that start their state in the timesteps before the first environment. That day too, with the decisions of the
+author about mixed mode and the static setpoints (`notes/decisions.md`), the golden files of 29 configurations were
+written again, after checking, line by line, that only this changed: two lines more in the program `SetVST` of the 24
+with mixed mode or natural ventilation (the ventilation setpoint of the static setpoints); the static setpoints of BRA
+Rupp NV and AC (`SetAST_CS15_0` and `SetAST_CS16_0`) in the nine that have their code (`b01`, `b03`, `s01` to `s06` and
+`s09`); what the rule compares while the windows are open (`ApplyWindowRule_<zone>` in `b27`, `b29` and `b31`); and the
+programs of the mixed mode of the setpoints based on the PMV in `s10`, one of whose zones has the rule instead of a
+changeover from the cooling to the windows, and in `s11`. `s12` came on 2026-12-29 with the automatic opening of the
+windows in that mixed mode (`ventilation_control=4`), which `s10` and `s11` do not have: their golden files did not
+change. They did when that opening became the default of that mixed mode, also that day: `s10` and `s11` give
+`ventilation_control=2`, which they had by default, and the models say the one of each zone since then, so these files
+got a line in the inputs of each zone (`set ventilation_control_<zone> = 2`) and its EMS global variable, and nothing
+else. That day, some comfort standards got the outdoor mean, the limits and the hours of their papers
+(`notes/comfort-standards-check-2026-12-22.md`), and IND Dhaka its comfort mode 0: the golden files of 27
+configurations were written again, after checking, program by program, that only this changed. The output IDFs of comfort
+standards 4, 5, 6, 13, 14, 15, 16 and 21 (in `b01`, `b02`, `b03` and `b09`) have the EMS code of their outdoor metric
+(`SetOutdoorMetric`, `InitOutdoorMetric` and `SetOutdoorMetric_<zone>`, their calling managers, variables and outputs,
+and the inputs `CustAST_metric`, `CustAST_alpha` and `CustAST_days`), which `SetComfTemp`, `CountHours_<zone>`, `SetVST`
+and their subprograms `SetAST_CS<n>_<chunk>` read, and those of 3 (also in `b15`) read RMOT; their limits, the hours of
+the static heating setpoint of 13 and 14, and the setpoints of category 85 of 7 and 8 (also in `b12`) changed; the models
+with the code of all the comfort standards (`s01` to `s06` and `s09`) have all of it but the objects of the metric; the
+program `SetVST` of every model in mixed mode loses the condition of comfort standards 4 to 6, whose two branches were
+the same (four lines, and the only ones that change in 13 of the 27); and `b01` and `b03` have three output IDFs
+more, those of that comfort mode. `SetOutdoorMetric` also calculates the mean of the design day for the zone sizing
+calculations, in every model that has it. In `b08`, whose electric radiators cannot cool its zones, `ApplyAST_<zone>` and
+`SetWindowOperation_<window>` are those of such zones (`accim.sim.hvac.existing.zones_without_cooling`). On 2026-12-31,
+the golden files of the 24 configurations that have the program `SetVST` were written again, after checking that only
+one line changed in each of the 222 output IDFs with it: the last branch of the hours of comfort standard 0 is `else` (it
+was `elseif (CurrentTime < 24)`, without a value for the last timestep of the day). The comments that the programs lost
+that day do not show here, since the canonical text has none. On the same day, the rule of the windows with ventilation controls 0 to 3 got what it forgets after 24 hours with
+occupants and with them closed, and the least difference of temperatures with which it measures their effect
+(`FORGETS_AFTER` and `LEAST_DIFFERENCE` of `accim.sim.ems.window_rule`): the golden files of the four configurations
+with it (`b27`, `b29`, `b31` and `s10`) were written again, after checking that only this changed: in each zone with
+it, one line of its program, twelve lines more, one more in `InitWindowRule` (or `init_mixed_mode`) and the EMS global
+variable `WinShut_<zone>`. On 2027-01-01, the zones with a minimum or a maximum of their setpoints got in mixed mode the
+program `ApplyLimitsVST_<zone>`, which keeps their ventilation setpoint between both setpoints
+(`accim.sim.ems.setpoint_limits`): the golden file of `b24`, the only configuration with one, was written again, after
+checking that its six output IDFs only got that program and the line that runs it, in each zone. Since accim 1.1.0,
+`AddAccis` reads the models with eppy instead of besos, and eppy writes
+some numbers of the input models in another way (`2.0` as `2`, `0.00000001` as `1e-08`), with the same values: the
+golden files of the 19 `AddAccis` configurations whose numbers changed were written again then, after checking that
+only these numbers changed and that EnergyPlus gives the same results (`b02`, `b11` and `b17`).
 In accim 1.2.0, the models of the in-memory functions with the EMS code of all the comfort standards (`s01` to `s06`
 and `s09`) got that of the new comfort standard JPN Aqilah 2025 (23, at the end of the chains): their golden files
 were written again after checking that only its code was added (the output IDFs of `AddAccis`, which only have the
@@ -38,7 +97,7 @@ not change); the other 21 did not change (mixed mode, and the models without win
 
 | File | What it holds |
 | --- | --- |
-| `configs.py` | The configurations: 24 of `AddAccis` (`b01` to `b24`: all the script types, every comfort standard, category and comfort mode, PMV control, the existing HVAC systems (with the thermostats of the model in `b21`, and always available, with wider outdoor temperature limits and with backup ideal loads air systems in `b22`), comfort standard 24 (INT Sun2026 SET: next to INT EN16798 with its defaults in `b23`, and with its arguments in mixed mode in `b24`), OpenStudio models, EnergyPlus 25.1 and 26.2, `People:Instance`, `output_take_dataframe`, tolerance ranges...) and 9 of the in-memory functions (`s01` to `s09`: `add_accis_to_idf`, `modify_accis`, `gen_outputs_df` and the aPMV setpoints). With accim 0.8.2, `b10` gives no output IDF (its HVAC system has two kinds of heating coils). |
+| `configs.py` | The configurations: 29 of `AddAccis` (`b01` to `b31`, without `b25` and `b26`: all the script types, every comfort standard, category and comfort mode, PMV control, the existing HVAC systems (with the thermostats of the model in `b21`, and always available, with wider outdoor temperature limits and with backup ideal loads air systems in `b22`), comfort standard 24 (INT Sun2026 SET: next to INT EN16798 with its defaults in `b23`, and with its arguments in mixed mode in `b24`), the HVAC system off while the windows are open (with the VRF systems of accim in `b27`, in one of its two zones, with the rule of mixed mode in the other, and with an existing HVAC system in `b28`), that rule with an existing HVAC system (`b29`), the automatic opening of the windows (with the VRF systems of accim in `b30`, in one of its two zones with the rule, and with the rule and an existing HVAC system in `b31`), OpenStudio models, EnergyPlus 25.1 and 26.2, `People:Instance`, `output_take_dataframe`, tolerance ranges...) and 12 of the in-memory functions (`s01` to `s12`: `add_accis_to_idf`, `modify_accis`, `gen_outputs_df` and the aPMV setpoints, in mixed mode in `s10`, with the windows of an AirflowNetwork and `mixed_mode_control='rule'` in one of its zones, in `s11`, with the natural ventilation objects of a model without one, and in `s12`, with the automatic opening of the windows). With accim 0.8.2, `b10` gives no output IDF (its HVAC system has two kinds of heating coils). |
 | `runner.py` | Runs a configuration and writes the canonical text of its outputs; also a command-line tool (below). |
 | `inputs/` | The input models, compressed (`.idf.xz`): sample IDFs of `accim/sample_files/sample IDFs/input_IDFs`, updated to EnergyPlus 25.1 or 26.2 with `accim.utils.update_idf_version` (see `configs.INPUT_MODELS`); `vrf2zones262inst` has a `People:Definition` and a `People:Instance` object instead of each `People` object. |
 | `golden/` | The canonical outputs of accim 1.1.0, one `.txt.xz` file for each configuration (about 0.4 MB in all). |
@@ -79,7 +138,8 @@ the diff of the biggest outputs takes seconds) and the path of its whole output.
 `runner.py write` uses the accim that Python imports first, so `PYTHONPATH` chooses the version, for instance a
 git worktree of another commit. With `--legacy`, it calls the functions of accim 0.x (`addAccis`,
 `accis_single_idf_funcs`, `apmv_setpoints`) with the names of their arguments, and skips `b23` and `b24`, whose comfort
-standard 24 accim 0.x does not have (`compare` then gives them as missing); `compare --ignore-order` compares
+standard 24 accim 0.x does not have, and `b30`, `b31` and `s12`, whose ventilation control 4 it does not have either
+(`compare` then gives them as missing); `compare --ignore-order` compares
 the objects of each IDF in any order, as accim 0.x did not always write them in the same order. With accim 0.8.2
 (the last commit of `master` before 1.0.0):
 

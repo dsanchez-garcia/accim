@@ -107,7 +107,13 @@ def test_set_and_read_the_inputs_of_a_program():
     # The names of accim 0.x are not accepted, with a hint
     ({'Zone1': {'ComfStand': 2}}, "Its name is 'comfort_standard'"),
     ({'Zone1': {'comfort_standard': [1, 2]}}, 'must be one value'),
-    ({'Zone1': {'setpoint_accuracy': -1}}, 'setpoint_accuracy cannot be less than 0'),
+    ({'Zone1': {'setpoint_accuracy': -1}},
+     r"setpoint_accuracy must be a number greater than 0 \(zone 'Zone1'\), not -1"),
+    ({'Zone1': {'setpoint_accuracy': 0}}, 'setpoint_accuracy must be a number greater than 0'),
+    # Until 2026-12-29 they were written as they were, and EnergyPlus stopped
+    ({'Zone1': {'custom_slope': 'steep'}}, r"custom_slope must be a number \(zone 'Zone1'\), not 'steep'"),
+    ({'Zone1': {'category_cooling_offset': '1,5'}}, 'category_cooling_offset must be a number'),
+    ({'Zone1': {'max_wind_speed': True}}, 'max_wind_speed must be a number'),
 ])
 def test_wrong_zone_arguments(zone_arguments, message):
     with pytest.raises(ValueError, match=message):
@@ -166,6 +172,11 @@ def test_the_arguments_of_a_zone_in_an_output_idf():
      'category 85 is not a category of comfort_standard 24 (valid: [80, 90])'),
     ({'hvac_mode': 2}, False, 'hvac_mode 2 is not valid with this script type'),
     ({'hvac_mode': 1, 'ventilation_control': 2}, True, 'ventilation_control 2 is not valid with hvac_mode 1'),
+    # The automatic opening of the windows (2026-12-28) is of mixed mode
+    ({'ventilation_control': 4}, True, None),
+    ({'ventilation_control': 4, 'mixed_mode_control': 'rule'}, True, None),
+    ({'hvac_mode': 1, 'ventilation_control': 4}, True, 'ventilation_control 4 is not valid with hvac_mode 1'),
+    ({'ventilation_control': 5}, True, 'ventilation_control 5 is not valid with hvac_mode 2'),
 ])
 def test_the_arguments_of_a_zone_must_give_setpoints(overrides, mixed_mode, error):
     args = GenerationArguments(comfort_standard=[1], category=[3], comfort_mode=[3], hvac_mode=[2], ventilation_control=[0])
@@ -321,11 +332,12 @@ def test_add_accis_to_idf_adds_the_programs_of_each_zone(building, script_type):
         assert all(line.startswith(f'run SetWindowOperation_{zone}_') for line in windows)
     assert 'SetInputData' not in programs and 'SetVOFinputData' not in programs
     assert list(programs['SetAST'].obj[2:]) == ['run SetAST_Master']
-    # Only SetGeoVar<zone>, RunACCIS_<zone> and InitASTvariables have calling managers; in full air-conditioning, also
-    # CloseWindowsOnDesignDays, which closes the windows of the sample model on the design days (since 2026-11-19)
+    # Only SetDesignDayMean (the first one, since 2026-12-29), SetGeoVar<zone>, RunACCIS_<zone> and InitASTvariables
+    # have calling managers; in full air-conditioning, also CloseWindowsOnDesignDays, which closes the windows of the
+    # sample model on the design days (since 2026-11-19)
     managers = [m.Name for m in building.idfobjects['EnergyManagementSystem:ProgramCallingManager']]
     design_days = [] if mixed_mode else ['CloseWindowsOnDesignDays']
-    assert managers == ['SetGeoVarBlock1_Zone2', 'SetGeoVarBlock1_Zone1', 'RunACCIS_Block1_Zone2',
+    assert managers == ['SetDesignDayMean', 'SetGeoVarBlock1_Zone2', 'SetGeoVarBlock1_Zone1', 'RunACCIS_Block1_Zone2',
                         'RunACCIS_Block1_Zone1', 'InitASTvariables'] + design_days
     outputs = {o.Name for o in building.idfobjects['EnergyManagementSystem:OutputVariable']}
     assert {'Adaptive Cooling Setpoint Temperature', 'Adaptive Cooling Setpoint Temperature_Block1_Zone1',
@@ -376,12 +388,76 @@ def test_add_accis_gives_the_same_arguments_to_a_zone_in_all_the_output_idfs(tmp
     (dict(zone_arguments={'Block1:Zone2': {'comfort_standard': 2}}), 'category 3 is not a category of comfort_standard 2'),
     (dict(zone_arguments={'Kitchen': {'category': 2}}), r"zones \['Kitchen'\] of zone_arguments are not occupied zones"),
     (dict(zone_arguments={'Block1:Zone2': {'category': 2}}, setpoint_type='pmv'), "zone_arguments needs setpoint_type"),
+    # The opening factor of the windows of a zone: with the values of the call, and with its own, given together or by
+    # two of the names of the zone
+    (dict(zone_arguments={'Block1:Zone2': {'opening_factor_min_temp_diff': 6, 'comfort_standard': 1, 'category': 3}}),
+     r"opening_factor_max_temp_diff \(6\) must be above opening_factor_min_temp_diff \(6\) \(zone 'Block1:Zone2'\)"),
+    (dict(zone_arguments={'Block1:Zone2': {'opening_factor_max_temp_diff': 3},
+                          'Block1_Zone2': {'opening_factor_min_temp_diff': 5}}),
+     r"\(3\) must be above opening_factor_min_temp_diff \(5\) \(zone 'Block1_Zone2'\)"),
 ])
 def test_add_accis_checks_the_arguments_of_the_zones(tmp_path, monkeypatch, kwargs, message):
     with pytest.raises(ValueError, match=message):
         _add_accis(tmp_path, monkeypatch, **kwargs)
 
     assert not list(tmp_path.glob('TestModel[[]*.idf'))
+
+
+@needs_energyplus
+def test_the_arguments_of_a_zone_given_by_two_of_its_names_are_checked_together(tmp_path, monkeypatch):
+    # The largest difference of the zone is not above the smallest one of the call, 1, but above its own
+    job = _add_accis(tmp_path, monkeypatch, comfort_standard=[1], category=[3], zone_arguments={
+        'Block1:Zone2': {'opening_factor_max_temp_diff': 0.5}, 'BLOCK1_ZONE2': {'opening_factor_min_temp_diff': '0.1'}})
+
+    [name] = job.output_idfs
+    inputs = _inputs(job.output_idfs[name])
+    assert [[inputs[zone][v] for v in ('MaxTempDiffVOF', 'MinTempDiffVOF')]
+            for zone in ('Block1_Zone1', 'Block1_Zone2')] == [[6, 1], [0.5, 0.1]]
+
+
+@needs_energyplus
+def test_the_opening_factor_of_a_zone_is_checked_with_the_answers_of_the_prompts(tmp_path, monkeypatch):
+    # They replace the values of the call, which are not used (and neither are checked)
+    from accim.sim import prompts
+
+    answers = dict(
+        comfort_standard=[1], category=[3], comfort_mode=[3], setpoint_accuracy=10000, category_cooling_offset=0,
+        category_heating_offset=0, custom_cooling_upper_limit=0, custom_cooling_lower_limit=0,
+        custom_heating_upper_limit=0, custom_heating_lower_limit=0, custom_slope=0, custom_intercept=0,
+        custom_cooling_offset=0, custom_heating_offset=0, cooling_season_start=121, cooling_season_end=274,
+        hvac_mode=[2], ventilation_control=[2], opening_factor_max_temp_diff=9, opening_factor_min_temp_diff=2,
+        min_opening_factor=0.3, ventilation_setpoint_offset=[0], min_outdoor_temp_offset=[50], max_wind_speed=[50],
+        setpoint_tolerance_start=0.1, setpoint_tolerance_end=0.1, setpoint_tolerance_step=0.1)
+    monkeypatch.setattr(prompts, 'ask_generation_arguments', lambda script_type, given: dict(answers))
+    given = dict(comfort_standard=None, setpoint_accuracy=None, opening_factor_max_temp_diff=1)
+
+    def add(smallest):
+        return _add_accis(tmp_path, monkeypatch, **given,
+                          zone_arguments={'Block1:Zone2': {'opening_factor_min_temp_diff': smallest}})
+
+    with pytest.raises(ValueError, match=r"\(9\) must be above opening_factor_min_temp_diff \(9\) \(zone 'Block1_"):
+        add(9)
+    job = add(8)
+    [name] = job.output_idfs
+    assert [[inputs[v] for v in ('MaxTempDiffVOF', 'MinTempDiffVOF', 'SetpointAcc')]
+            for _, inputs in sorted(_inputs(job.output_idfs[name]).items())] == [[9, 2, 10000], [9, 8, 10000]]
+
+
+@needs_energyplus
+@pytest.mark.parametrize('given, message', [
+    (dict(vrf_eer=[3]), r'vrf_eer must be a number, not \[3\]'),
+    (dict(vrf_cop=None), 'vrf_cop must be a number, not None'),
+])
+def test_the_efficiencies_of_the_vrf_systems_are_checked_before_anything_changes(building, given, message):
+    from accim.sim.accis import add_accis_to_idf
+    from accim.sim.apmv import add_vrf_system
+
+    before = {key: len(building.idfobjects[key]) for key in building.idfobjects}
+    with pytest.raises(ValueError, match=message):
+        add_accis_to_idf(building, script_type='vrf_mm', **ADD_ACCIS_ARGS, **given)
+    with pytest.raises(ValueError, match=message):
+        add_vrf_system(building, verbose=False, **given)
+    assert {key: len(building.idfobjects[key]) for key in building.idfobjects} == before
 
 
 @needs_energyplus

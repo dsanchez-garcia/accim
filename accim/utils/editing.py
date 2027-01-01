@@ -5,10 +5,12 @@
 """Functions that edit EnergyPlus models (IDF objects of eppy or besos, or IDF files)."""
 
 import warnings
-from typing import Any, Dict, List, Literal
+from datetime import date
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from unidecode import unidecode
 
+from accim._stack_level import find_stack_level
 from accim.utils.people import get_people_objects
 
 __all__ = [
@@ -78,23 +80,17 @@ def modify_timesteps_path(idfpath: str, timesteps: int, idf_writer: str = 'eppy_
 def set_occupancy_to_always(idf_object: IDF) -> IDF:
     """
     Sets the occupancy to always occupied for all zones with people object
-    (People objects, and the People:Instance objects of EnergyPlus 26.2).
+    (People objects, and the People:Instance objects of EnergyPlus 26.2), with the schedule 'On 24/7', which is added
+    if the model has none of that name (:func:`accim.sim.hvac.schedules.give_schedule`: with a warning if that of the
+    model is not always 1).
 
     :param idf_object: the IDF class from besos or eppy
     :type idf_object: IDF
     """
-    if 'On 24/7' in [i.Name for i in idf_object.idfobjects['Schedule:Compact']]:
-        print('On 24/7 Schedule:Compact object was already in the model.')
-    else:
-        idf_object.newidfobject(
-            key='Schedule:Compact',
-            Name='On 24/7',
-            Schedule_Type_Limits_Name='Any Number',
-            Field_1='Through: 12/31',
-            Field_2='For: AllDays',
-            Field_3='Until: 24:00',
-            Field_4='1'
-        )
+    from accim.sim.hvac.schedules import give_schedule
+
+    if not give_schedule(idf_object, 'On 24/7', 'Through: 12/31', 'For: AllDays', 'Until: 24:00', '1'):
+        print('On 24/7 schedule was already in the model.')
 
     obj_ppl = get_people_objects(idf_object)
     for ppl in obj_ppl:
@@ -121,6 +117,34 @@ def set_occupancy_to_always_path(idfpath: str, idf_writer: str = 'eppy_units_tab
         building.save()
 
 
+def _year(run_period, field: str) -> Optional[int]:
+    """The year in a field of a RunPeriod object, or None if it is blank."""
+    text = str(getattr(run_period, field, '')).strip()
+    return int(float(text)) if text else None
+
+
+def _end_year(run_period, begin: Tuple[int, int], end: Tuple[int, int]) -> Optional[int]:
+    """The year in which a RunPeriod object ends if it goes from a date to another one, (month, day): the first time
+    that the second one comes, in its Begin Year or in the next one. None if it has no Begin Year.
+
+    :raises ValueError: If one of them is not a date of its year.
+    """
+    given = _year(run_period, 'Begin_Year')
+    # Without it, EnergyPlus takes a year that is not a leap year, unless the period begins on 29 February
+    begin_year = given or (2004 if begin == (2, 29) else 2001)
+    end_year = begin_year + (end < begin)
+    for side, year, (month, day) in (('begin', begin_year, begin), ('end', end_year, end)):
+        try:
+            date(year, month, day)
+        except ValueError:
+            why = 'there is no such day'
+            if (month, day) == (2, 29):
+                why = 'it needs a leap year, and the RunPeriod object of the model has '
+                why += 'no Begin Year' if given is None else f'the Begin Year {given}'
+            raise ValueError(f'The run period cannot {side} on {day}/{month} (day/month): {why}.') from None
+    return None if given is None else end_year
+
+
 def reduce_runtime(
         idf_object: IDF,
         minimal_shadowing: bool = True,
@@ -135,6 +159,13 @@ def reduce_runtime(
     """
     Modifies the idf to reduce the simulation runtime.
 
+    The run period (the first RunPeriod object) ends the first time that its end date comes, so it takes a year at most:
+    from 30 December to 2 January, 4 days. It begins in the Begin Year of the object, and its End Year, if it has one,
+    becomes that one or the next. Until 2026-12-31 the End Year stayed as it was: EnergyPlus stopped with that period if
+    the two years were the same, and simulated all the years between them if they were not. Without a Begin Year,
+    EnergyPlus chooses the years. If it treats the weather as actual, the weather file must have the days of those
+    years.
+
     :param idf_object:
     :param minimal_shadowing: True or False. If True, applies minimal shadowing setting.
     :param shading_calculation_update_frequency: An integer. Sets the intervals for the shading calculation update
@@ -146,12 +177,17 @@ def reduce_runtime(
     :param runperiod_begin_month: the month to start the simulation
     :param runperiod_end_day_of_month: the day of the month to end the simulation
     :param runperiod_end_month: the month to end the simulation
+    :raises ValueError: Before anything changes, if an argument is out of its range, or if the run period would begin or
+        end on a day that does not exist (such as 29 February, if its year is not a leap year).
     """
     if shading_calculation_update_frequency < 1 or shading_calculation_update_frequency > 365:
         raise ValueError('shading_calculation_update_frequency cannot be smaller than 1 or larger than 365')
     if timesteps not in TIMESTEPS_PER_HOUR or timesteps < 2:
         raise ValueError(f'timesteps cannot be {timesteps}: it must be 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 or 60 '
                          f'(EnergyPlus needs a number of timesteps per hour that divides 60)')
+    runperiod_obj = [i for i in idf_object.idfobjects['Runperiod']][0]
+    end_year = _end_year(runperiod_obj, (int(runperiod_begin_month), int(runperiod_begin_day_of_month)),
+                         (int(runperiod_end_month), int(runperiod_end_day_of_month)))
 
     if minimal_shadowing:
         obj_building = [i for i in idf_object.idfobjects['Building']][0]
@@ -161,11 +197,16 @@ def reduce_runtime(
             obj_building.Solar_Distribution = 'MinimalShadowing'
             print('Solar distribution has been set to MinimalShadowing.')
 
-    runperiod_obj = [i for i in idf_object.idfobjects['Runperiod']][0]
     runperiod_obj.Begin_Month = runperiod_begin_month
     runperiod_obj.Begin_Day_of_Month = runperiod_begin_day_of_month
     runperiod_obj.End_Month = runperiod_end_month
     runperiod_obj.End_Day_of_Month = runperiod_end_day_of_month
+    end_year_prev = _year(runperiod_obj, 'End_Year')
+    # (if it is blank, EnergyPlus takes the same one; and it does not take one without the Begin Year)
+    if end_year_prev not in (None, end_year):
+        runperiod_obj.End_Year = '' if end_year is None else end_year
+        print(f'End Year of the run period was previously set to {end_year_prev}, and it has been modified to '
+              f'{end_year or "blank"}.')
 
     try:
         obj_shadowcalc = [i for i in idf_object.idfobjects['ShadowCalculation']][0]
@@ -193,8 +234,8 @@ def amend_idf_version_from_dsb(file_path: str):
     Replaces the string 'Version, 9.4.0.002' with 'Version, 9.4'.
     The rest of the file (its encoding and line endings) does not change.
 
-    :param idf_path: the path to the idf
-    :type idf_path: str
+    :param file_path: the path to the idf
+    :type file_path: str
     """
     pattern = b'Version, 9.4.0.002'
     subst = b'Version, 9.4'
@@ -263,6 +304,7 @@ def get_available_fields(
         idf_instance (IDF): The eppy IDF class instance (e.g., from besos.get_building()).
         object_name (str): The type of the object (e.g., 'Zone', 'Material').
         source (str, optional): The source of the field definitions.
+
             - 'idd': (Default) Extracts the full schema from the EnergyPlus dictionary.
             - 'idf': Extracts fields from the first existing instance in the model.
         separator (str, optional): Character to replace spaces with. Default is '_'.
@@ -288,7 +330,7 @@ def get_available_fields(
             # Extract only the items that are fields
             raw_fields = [item['field'][0] for item in raw_info if 'field' in item]
         else:
-            warnings.warn(f"Object type '{object_name}' not found in the loaded IDD.")
+            warnings.warn(f"Object type '{object_name}' not found in the loaded IDD.", stacklevel=find_stack_level())
             return []
 
     # --- CASE 2: Extract from IDF (Existing Instance) ---
@@ -297,14 +339,15 @@ def get_available_fields(
         try:
             objects = idf_instance.idfobjects[obj_upper]
         except KeyError:
-            warnings.warn(f"Object type '{object_name}' not found in the loaded IDD.")
+            warnings.warn(f"Object type '{object_name}' not found in the loaded IDD.", stacklevel=find_stack_level())
             return []
 
         if len(objects) > 0:
             # Take the first object to extract its fields
             raw_fields = objects[0].fieldnames
         else:
-            warnings.warn(f"No instances of '{object_name}' found in the current IDF model.")
+            warnings.warn(f"No instances of '{object_name}' found in the current IDF model.",
+                          stacklevel=find_stack_level())
             return []
 
     else:
@@ -333,94 +376,158 @@ def convert_standard_to_comfort_thermostats(
         comfort_control_type_schedule_name: str
 ) -> List[str]:
     """
-    Maps and substitutes standard DualSetpoint thermostats with Thermal Comfort Fanger thermostats.
+    Replaces the dual setpoint thermostats of a model with thermal comfort (Fanger) thermostats, which control the PMV
+    of the occupants of each zone between two schedules.
+
+    Each ZoneControl:Thermostat object whose first control is a ThermostatSetpoint:DualSetpoint object is replaced
+    with a ZoneControl:Thermostat:ThermalComfort object of the same zone or ZoneList, with the average PMV of its
+    occupants and a ThermostatSetpoint:ThermalComfort:Fanger:DualSetpoint object of its own. The operative temperature
+    and humidity controls of the old thermostat go with it, and its dual setpoint object too if no other thermostat
+    uses it; the setpoint temperatures of the model are not used any more. The People objects of those zones get the
+    Fanger model (:func:`accim.sim.people.add_thermal_comfort_model`), with which EnergyPlus calculates the PMV from
+    their activity level, work efficiency, clothing insulation and air velocity schedules.
+
+    These thermostats stay as they are, with a warning: those whose first control is another object (a single heating
+    or cooling setpoint, or a dual setpoint that is their second control or a later one), those of zones without
+    occupants, which EnergyPlus cannot control with the PMV, and those of zones that already have a thermal comfort
+    thermostat. The setpoints based on the PMV of :mod:`accim.sim.apmv` replace the thermostats by themselves: they do
+    not need this function.
+
+    In a model of EnergyPlus 22.2 or later with several zones that have several groups of occupants each, the
+    thermostats of those zones follow the PMV of one group, with a warning: EnergyPlus calculates their average wrongly
+    (:mod:`accim.sim.hvac.comfort_averages`).
+
+    Since 2026-12-26 (accim 1.2.0): until then it stopped with a TypeError in any model with one of those thermostats.
 
     Args:
-        idf (IDF): The BESOS IDF model object.
+        idf (IDF): The IDF model object (eppy or besos).
         pmv_heating_schedule_name (str): Name of the Schedule defining the PMV lower limit for heating.
         pmv_cooling_schedule_name (str): Name of the Schedule defining the PMV upper limit for cooling.
-        comfort_control_type_schedule_name (str): Name of the Schedule that defines the control type.
+        comfort_control_type_schedule_name (str): Name of the Schedule that defines the control type (4 for the
+            Fanger dual setpoint, 0 for no thermal comfort control). A warning names those of the three schedules
+            that the model does not have yet, which EnergyPlus needs.
 
     Returns:
-        List[str]: A list of Zone names that were successfully converted.
+        List[str]: The names of the zones whose thermostats were replaced (those of a ZoneList, one by one).
+
+    Raises:
+        ValueError: Before changing the model, if a zone of the model has ``hvac_off_with_windows_open``, or
+            ``mixed_mode_control='rule'``, of the ACCIS, which act through its setpoint temperatures: a thermal comfort
+            thermostat does not follow them (:mod:`accim.sim.ems.thermal_comfort_zones`; since 2026-12-26); if a
+            DemandManager:Thermostats object names one of the thermostats, with which EnergyPlus would stop; if the
+            occupants of a zone have the dynamic clothing model of ASHRAE 55, with which it would stop too; or if a
+            People object has no empty field for the Fanger model.
     """
+    from accim.sim.ems.thermal_comfort_zones import (
+        check_dynamic_clothing,
+        check_thermostats,
+        zones_with_dynamic_clothing,
+    )
+    from accim.sim.hvac.comfort_averages import follow_one_group
+    from accim.sim.hvac.thermostats import (
+        COMFORT_THERMOSTAT, FANGER_DUAL_SETPOINT, THERMOSTAT, give_idle_thermostats, is_idle_thermostat, objects,
+        zone_lists, zones_of,
+    )
+    from accim.sim.people import add_thermal_comfort_model
+    from accim.sim.pmv_index import _check_replaced_thermostats, _remove_thermostat
+    from accim.sim.targets import resolve_targets
 
-    converted_zones = []
+    check_thermostats(idf, 'convert_standard_to_comfort_thermostats()')
+    check_dynamic_clothing('convert_standard_to_comfort_thermostats()', zones_with_dynamic_clothing(idf))
 
-    thermostats_to_remove = []
-    setpoints_to_remove = []
+    dual_setpoint = 'ThermostatSetpoint:DualSetpoint'
 
-    # 1. FIND STANDARD THERMOSTATS
-    standard_thermostats = idf.idfobjects['ZONECONTROL:THERMOSTAT']
+    def key(name) -> str:
+        return str(name).strip().upper()
 
-    for thermostat in standard_thermostats:
+    lists = zone_lists(idf)
+    occupied = {key(target.zone_name) for target in resolve_targets(idf)}
+    with_comfort = {key(zone) for thermostat in objects(idf, COMFORT_THERMOSTAT)
+                    for zone in zones_of(thermostat, lists)}
+    chosen, without_occupants, already, other_controls = [], [], [], []
+    for thermostat in objects(idf, THERMOSTAT):
+        if is_idle_thermostat(thermostat):
+            continue
+        if key(thermostat.Control_1_Object_Type) != dual_setpoint.upper():
+            other_controls.append(str(thermostat.Name))
+            continue
+        zones = zones_of(thermostat, lists)
+        if any(key(zone) in with_comfort for zone in zones):
+            already.append(str(thermostat.Name))
+        elif any(key(zone) not in occupied for zone in zones):
+            without_occupants.append(str(thermostat.Name))
+        else:
+            chosen.append(thermostat)
+    if other_controls:
+        warnings.warn(f'The thermostats {other_controls} have not been replaced: their first control is not a '
+                      f'{dual_setpoint} object.', UserWarning, stacklevel=find_stack_level())
+    if already:
+        warnings.warn(f'The thermostats {already} have not been replaced: their zones already have a thermal comfort '
+                      f'thermostat, and EnergyPlus stops with two in a zone.', UserWarning,
+                      stacklevel=find_stack_level())
+    if without_occupants:
+        warnings.warn(f'The thermostats {without_occupants} have not been replaced: they have zones without '
+                      f'occupants (People objects), whose PMV EnergyPlus cannot calculate.', UserWarning,
+                      stacklevel=find_stack_level())
+    if not chosen:
+        return []
 
-        ctrl_obj_type = str(thermostat.Control_1_Object_Type).upper()
+    # Before anything changes in the model, what cannot be done
+    _check_replaced_thermostats(idf, chosen, 'convert_standard_to_comfort_thermostats() replaces')
+    converted_zones = [zone for thermostat in chosen for zone in zones_of(thermostat, lists)]
+    # Not the occupants of the other zones, whose People objects may lack the schedules of the model
+    add_thermal_comfort_model(idf, 'Fanger', zones=converted_zones)
 
-        if ctrl_obj_type == 'THERMOSTATSETPOINT:DUALSETPOINT':
+    schedules = {key(schedule.Name) for object_type in idf.idfobjects if object_type.upper().startswith('SCHEDULE:')
+                 for schedule in idf.idfobjects[object_type] if 'Name' in schedule.fieldnames}
+    missing = [name for name in dict.fromkeys((pmv_heating_schedule_name, pmv_cooling_schedule_name,
+                                               comfort_control_type_schedule_name)) if key(name) not in schedules]
+    if missing:
+        warnings.warn(f'The model has not the schedules {missing} of the thermal comfort thermostats: add them '
+                      f'before simulating it, or EnergyPlus stops.', UserWarning, stacklevel=find_stack_level())
 
-            setpoint_name = thermostat.Control_1_Name
+    def free_name(object_type: str, name: str) -> str:
+        used = {key(obj.Name) for obj in objects(idf, object_type)}
+        found, number = name, 1
+        while key(found) in used:
+            number += 1
+            found = f'{name} {number}'
+        return found
 
-            # Find the actual Setpoint Object
-            old_setpoint_obj = next(
-                (sp for sp in idf.idfobjects['THERMOSTATSETPOINT:DUALSETPOINT']
-                 if sp.Name.upper() == setpoint_name.upper()),
-                None
-            )
+    replaced_setpoints = set()
+    for thermostat in chosen:
+        zone_name = str(thermostat.Zone_or_ZoneList_Name).strip()
+        replaced_setpoints.add(key(thermostat.Control_1_Name))
+        setpoint_name = free_name(FANGER_DUAL_SETPOINT, f'Fanger Setpoint {zone_name}')
+        idf.newidfobject(
+            FANGER_DUAL_SETPOINT,
+            Name=setpoint_name,
+            Fanger_Thermal_Comfort_Heating_Schedule_Name=pmv_heating_schedule_name,
+            Fanger_Thermal_Comfort_Cooling_Schedule_Name=pmv_cooling_schedule_name
+        )
+        idf.newidfobject(
+            COMFORT_THERMOSTAT,
+            Name=free_name(COMFORT_THERMOSTAT, f'Comfort Control {zone_name}'),
+            Zone_or_ZoneList_Name=zone_name,
+            Averaging_Method='PeopleAverage',
+            Specific_People_Name='',
+            Minimum_DryBulb_Temperature_Setpoint=12.0,
+            Maximum_DryBulb_Temperature_Setpoint=40.0,
+            Thermal_Comfort_Control_Type_Schedule_Name=comfort_control_type_schedule_name,
+            Thermal_Comfort_Control_1_Object_Type=FANGER_DUAL_SETPOINT,
+            Thermal_Comfort_Control_1_Name=setpoint_name
+        )
+        _remove_thermostat(idf, thermostat, zone_name, verbose=False)
+    follow_one_group(idf)
 
-            if old_setpoint_obj:
-                # --- DATA EXTRACTION ---
-                zone_name = thermostat.Zone_or_ZoneList_Name
-                heating_sch = old_setpoint_obj.Heating_Setpoint_Temperature_Schedule_Name
-                cooling_sch = old_setpoint_obj.Cooling_Setpoint_Temperature_Schedule_Name
-
-                # Generate new names
-                new_setpoint_name = f"Fanger Setpoint {zone_name}"
-                new_control_name = f"Comfort Control {zone_name}"
-
-                # --- CREATION OF NEW OBJECTS ---
-
-                # 1. Create ThermostatSetpoint:ThermalComfort:Fanger:DualSetpoint
-                idf.newidfobject(
-                    'THERMOSTATSETPOINT:THERMALCOMFORT:FANGER:DUALSETPOINT',
-                    Name=new_setpoint_name,
-                    Fanger_Thermal_Comfort_Heating_Schedule_Name=pmv_heating_schedule_name,
-                    Fanger_Thermal_Comfort_Cooling_Schedule_Name=pmv_cooling_schedule_name,
-                    Heating_Setpoint_Temperature_Schedule_Name=heating_sch,
-                    Cooling_Setpoint_Temperature_Schedule_Name=cooling_sch
-                )
-
-                # 2. Create ZoneControl:Thermostat:ThermalComfort
-                idf.newidfobject(
-                    'ZONECONTROL:THERMOSTAT:THERMALCOMFORT',
-                    Name=new_control_name,
-                    Zone_or_ZoneList_Name=zone_name,
-                    Averaging_Method='PeopleAverage',
-                    Specific_People_Name='',
-                    Minimum_DryBulb_Temperature_Setpoint=12.0,
-                    Maximum_DryBulb_Temperature_Setpoint=40.0,
-                    Thermal_Comfort_Control_Type_Schedule_Name=comfort_control_type_schedule_name,
-                    Thermal_Comfort_Control_1_Object_Type='ThermostatSetpoint:ThermalComfort:Fanger:DualSetpoint',
-                    Thermal_Comfort_Control_1_Name=new_setpoint_name
-                )
-
-                # --- MARK FOR DELETION ---
-                thermostats_to_remove.append(thermostat)
-
-                if old_setpoint_obj not in setpoints_to_remove:
-                    setpoints_to_remove.append(old_setpoint_obj)
-
-                converted_zones.append(zone_name)
-
-    # 2. DELETE OLD OBJECTS
-    for th in thermostats_to_remove:
-        idf.removeidfobject(th)
-
-    for sp in setpoints_to_remove:
-        try:
-            idf.removeidfobject(sp)
-        except ValueError:
-            pass
+    # The dual setpoint objects that no other thermostat uses, in any of its controls
+    used = {key(value) for thermostat in objects(idf, THERMOSTAT) for value in thermostat.fieldvalues[4:]}
+    for setpoint in objects(idf, dual_setpoint):
+        if key(setpoint.Name) in replaced_setpoints - used:
+            idf.removeidfobject(setpoint)
+    # The other thermostats can have an operative temperature control, with which EnergyPlus 25.1 stops at random if
+    # a zone with HVAC equipment has no ZoneControl:Thermostat object
+    give_idle_thermostats(idf)
 
     return converted_zones
 
@@ -430,6 +537,7 @@ def inspect_thermostat_objects(idf: IDF) -> Dict[str, List[Dict[str, Any]]]:
     Inspects and retrieves key data from thermostat and setpoint objects in the IDF.
 
     Target Objects:
+
       1. ZoneControl:Thermostat
       2. ZoneControl:Thermostat:ThermalComfort
       3. ThermostatSetpoint:DualSetpoint
@@ -510,6 +618,10 @@ def set_operative_temp_control(idf_path: str = None, idf_object=None, idf_writer
     Sets the thermostat control to operative temperature for all ZoneControl:Thermostat objects.
     You can provide either the path to the IDF file or the eppy/besos IDF object.
 
+    The zones with HVAC equipment and without a ZoneControl:Thermostat object get one that controls nothing, since
+    EnergyPlus 25.1 stops at random with the operative temperature control of the others
+    (:func:`accim.sim.hvac.thermostats.give_idle_thermostats`, since 2026-12-26).
+
     :param idf_path: Path to the IDF file.
     :param idf_object: eppy or besos IDF object.
     :param idf_writer: With ``idf_path``, how eppy saves the file (since accim 1.2.0): 'eppy_units_table' (the
@@ -526,7 +638,9 @@ def set_operative_temp_control(idf_path: str = None, idf_object=None, idf_writer
     else:
         building = idf_object
 
-    thermostats = [i for i in building.idfobjects['ZoneControl:Thermostat']]
+    from accim.sim.hvac.thermostats import give_idle_thermostats, is_idle_thermostat
+
+    thermostats = [i for i in building.idfobjects['ZoneControl:Thermostat'] if not is_idle_thermostat(i)]
 
     if not thermostats:
         print("No ZoneControl:Thermostat objects found in the IDF.")
@@ -546,6 +660,7 @@ def set_operative_temp_control(idf_path: str = None, idf_object=None, idf_writer
             print(f"Added ZoneControl:Thermostat:OperativeTemperature for {t_name}")
         else:
             print(f"ZoneControl:Thermostat:OperativeTemperature already exists for {t_name}")
+    give_idle_thermostats(building)
 
     if idf_path is not None:
         from accim.sim.accis import numbers_with_all_digits, units_from_table

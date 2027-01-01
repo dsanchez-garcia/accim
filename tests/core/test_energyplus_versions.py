@@ -27,6 +27,7 @@ accim 1.0.0 renamed addAccis to AddAccis (add_accis_to_idf for IDF objects) and 
 arguments that follow PEP 8; the old names still work (see test_deprecation.py).
 """
 import builtins
+import collections
 import os
 import platform
 import re
@@ -107,8 +108,9 @@ def test_version_lists_include_the_latest_versions(version):
     assert version in SUPPORTED_ENERGYPLUS_VERSIONS
     assert version in ENERGYPLUS_VERSIONS_WITH_SPACES
     # The lists of accim 0.x
-    assert version in accim.lists.fullEPversionsList
-    assert version in accim.lists.epvers_space_objs
+    with pytest.warns(DeprecationWarning, match='use accim.constants'):
+        assert version in accim.lists.fullEPversionsList
+        assert version in accim.lists.epvers_space_objs
 
 
 @pytest.mark.parametrize('version', SUPPORTED_ENERGYPLUS_VERSIONS)
@@ -200,9 +202,10 @@ def test_addaccis_prompt_accepts_26_2(monkeypatch):
 def test_add_accis_to_idf_accepts_26_x(monkeypatch, idd_version, energyplus_version):
     monkeypatch.setattr(accis, 'AccimModel', _stub_accim_model)
 
+    # (a model without objects: add_accis_to_idf looks at its EMS programs and its thermostats before AccimModel)
     with pytest.raises(_Reached):
-        accis.add_accis_to_idf(SimpleNamespace(idd_version=idd_version), energyplus_version=energyplus_version,
-                               verbose=False, **FIRST_STAGE_ARGS)
+        accis.add_accis_to_idf(SimpleNamespace(idd_version=idd_version, idfobjects=collections.defaultdict(list)),
+                               energyplus_version=energyplus_version, verbose=False, **FIRST_STAGE_ARGS)
 
 
 def test_add_accis_to_idf_rejects_unlisted_version(monkeypatch):
@@ -292,11 +295,24 @@ def test_run_ep_auto_accepts_idfs_of_26_2(fake_run_folder, monkeypatch):
 
 @pytest.mark.parametrize('version', LATEST_VERSIONS)
 def test_run_ep_accepts_the_latest_versions(fake_run_folder, monkeypatch, version):
+    _write_idf(fake_run_folder / 'model[CS_INT EN16798[NS_X.idf', version)
     monkeypatch.setattr(builtins, 'input', _no_prompts)
 
     run.run_ep(only_accim_idfs=True, confirm=True, energyplus_version=version)
 
     assert _FakeIDF.iddname == _idd_path(version)
+
+
+def test_run_ep_rejects_a_version_that_is_not_that_of_the_idfs(fake_run_folder, monkeypatch):
+    # Until 2026-12-29, eppy read an IDF of 25.2 with the IDD of 26.2, and took some fields of its objects for others
+    monkeypatch.setattr(builtins, 'input', _no_prompts)
+    _write_idf(fake_run_folder / 'other[CS_INT EN16798[NS_X.idf', '26.2')
+
+    with pytest.raises(ValueError, match=r"energyplus_version='26\.2', but .* \(EnergyPlus 25\.2: "
+                                         r"\['model\[CS_INT EN16798\[NS_X\.idf'\]\)\. Give energyplus_version='auto'"):
+        run.run_ep(only_accim_idfs=True, confirm=False, energyplus_version='26.2')
+
+    assert _FakeIDF.iddname is None
 
 
 @pytest.mark.parametrize('backend', ['ems', 'api'])
@@ -395,8 +411,9 @@ class _FakeEMSModel:
 
 
 def test_pcm_of_the_initialisation_program_runs_at_begin_new_environment():
-    # Since EnergyPlus 26.2 (not 26.1: checked on 2026-11-03), a variable read before it is set in the first timestep
-    # of an environment stops the simulation. The variables that each zone keeps from one timestep to the next are read
+    # Since EnergyPlus 26.2 (not 26.1 with these programs, checked on 2026-11-03; it stops with others:
+    # test_the_rule_of_mixed_mode_simulates_with_26_1), a variable read before it is set in the first timestep of an
+    # environment stops the simulation. The variables that each zone keeps from one timestep to the next are read
     # before they are set, so InitASTvariables sets them at BeginNewEnvironment. The other programs of
     # ACCIS are run by RunACCIS_<zone>, without their own calling managers.
     idf = _FakeEMSModel(['SetComfTemp', 'SetAST_Master', 'SetAST', 'SetASTnoTol', 'InitASTvariables', 'SetInputData_Z1',
@@ -522,9 +539,9 @@ def test_addaccis_on_an_idf_updated_to_26_2(idf_26_2, tmp_path):
     assert 'SetInputData' not in programs and 'SetVOFinputData' not in programs
     assert any(p.startswith('ApplyAST_') for p in programs)
     assert any(p.startswith('SetWindowOperation_') for p in programs)
-    assert programs['InitASTvariables'][:4] == [
-        'set ACST_Block1_Zone2 = Null', 'set AHST_Block1_Zone2 = Null', 'set ComfTemp_Block1_Zone2 = Null',
-        'set CoolingSeason_Block1_Zone2 = 0']
+    assert programs['InitASTvariables'][:5] == [
+        'set SizingDone = 1', 'set ACST_Block1_Zone2 = Null', 'set AHST_Block1_Zone2 = Null',
+        'set ComfTemp_Block1_Zone2 = Null', 'set CoolingSeason_Block1_Zone2 = 0']
     pcms = {fields[0]: fields[1] for fields in _ems_objects(text, 'EnergyManagementSystem:ProgramCallingManager')}
     assert pcms['InitASTvariables'] == 'BeginNewEnvironment'
     assert pcms['RunACCIS_Block1_Zone1'] == 'BeginTimestepBeforePredictor'
@@ -592,6 +609,52 @@ def test_custom_model_simulates_with_26_1(tmp_path):
     assert 'EnergyPlus, Version 26.1' in err
     assert 'has not been initialized' not in err
     assert 'EnergyPlus Completed Successfully' in err, err[-3000:]
+
+
+# The rule of mixed mode ('rule') with ventilation controls 0 and 4, always occupied, for 1 day. Its programs have a
+# state that is set at BeginNewEnvironment, and EnergyPlus runs some timesteps before: until 2026-12-28, 26.1 stopped
+# there with "Variable = 'OPTNEXT' used in expression has not been initialized" ('HOTIFOPEN' with ventilation control 4).
+_SIMULATE_THE_RULE_SCRIPT = """
+import os, subprocess, sys
+os.chdir(sys.argv[1])
+from pathlib import Path
+from accim.sim import accis
+from accim.sim.accis import load_idf
+from accim.sim.apmv import set_zones_always_occupied
+from accim.utils import reduce_runtime
+building = load_idf('TestModel.idf')
+set_zones_always_occupied(building, verbose=False)
+building.save()
+accis.AddAccis(
+    script_type='vrf_mm', supply_air_temp_input_method='temperature difference', output_type='simplified',
+    output_frequencies=['hourly'], keep_existing_outputs=False, energyplus_version='auto', setpoint_type='temperature',
+    comfort_standard=[1], category=[2], comfort_mode=[3], hvac_mode=[2], ventilation_control=[0, 4],
+    mixed_mode_control='rule', confirm=True, verbose=False,
+)
+for control in (0, 4):
+    [output_idf] = Path('.').glob(f'TestModel[[]*VC_{control}*.idf')
+    building = load_idf(str(output_idf))
+    reduce_runtime(idf_object=building)
+    building.idfobjects['SimulationControl'][0].Run_Simulation_for_Sizing_Periods = 'No'
+    building.saveas(f'rule_{control}.idf')
+    subprocess.run(['<energyplus>', '-w', 'Seville.epw', '-d', f'out_{control}', f'rule_{control}.idf'],
+                   capture_output=True)
+"""
+
+
+@needs_26_1
+def test_the_rule_of_mixed_mode_simulates_with_26_1(tmp_path):
+    shutil.copy(SAMPLE_IDF, tmp_path / 'TestModel.idf')
+    accim.utils.update_idf_version(str(tmp_path / 'TestModel.idf'), '26.1')
+    shutil.copy(SAMPLE_EPW, tmp_path / 'Seville.epw')
+
+    _run_in_new_process(_SIMULATE_THE_RULE_SCRIPT, tmp_path, version='26.1')
+
+    for control in (0, 4):
+        err = (tmp_path / f'out_{control}' / 'eplusout.err').read_text(encoding='utf-8', errors='ignore')
+        assert 'EnergyPlus, Version 26.1' in err
+        assert 'has not been initialized' not in err, control
+        assert 'EnergyPlus Completed Successfully' in err, err[-3000:]
 
 
 # The sample model in people/ (People objects) and the same model in instances/, where each People object

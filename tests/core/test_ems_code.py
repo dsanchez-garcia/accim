@@ -9,8 +9,14 @@ import pytest
 
 from accim.sim.ems import program_lines as pl
 from accim.sim.ems.programs import indent_lines
-from accim.sim.ems.setast import MODULAR_COMFORT_MODES, get_setpoint_lines, has_setpoints, subprograms
-from accim.utils import get_setpoint_ems_code, print_setpoint_ems_code
+from accim.sim.ems.setast import (
+    MODULAR_COMFORT_MODES,
+    depends_on_comfort_mode,
+    get_setpoint_lines,
+    has_setpoints,
+    subprograms,
+)
+from accim.utils import get_setpoint_ems_code, get_setpoint_ems_programs, print_setpoint_ems_code
 
 
 def _sections(text):
@@ -67,7 +73,7 @@ def test_the_lines_of_each_comfort_mode_are_those_of_its_subprogram(comfort_stan
         [(name, lines)] = [(name, lines) for name, lines in sections.items() if name.startswith('SetAST_CS')]
         lines = [line.strip() for line in lines]
         subprogram = programs[name]
-        if subprogram[2] == '! The setpoints of this ComfStand do not depend on ComfMod':
+        if not depends_on_comfort_mode(comfort_standard):
             # ESP CTE and INT ISO7730: the subprogram, whole
             assert lines == subprogram
             continue
@@ -127,6 +133,21 @@ def test_the_inputs_of_the_custom_model():
 def test_the_arguments_that_give_no_setpoints_are_rejected(arguments, message):
     with pytest.raises(ValueError, match=message):
         get_setpoint_ems_code(**arguments)
+
+
+@pytest.mark.parametrize('arguments, message', [
+    (dict(setpoint_accuracy='high'), "setpoint_accuracy must be a number, not 'high'"),
+    (dict(setpoint_accuracy=0), 'setpoint_accuracy must be a number greater than 0, not 0'),
+    (dict(setpoint_accuracy=1e8), 'setpoint_accuracy must be 10000000 at most'),
+    (dict(setpoint_tolerance=[0.1]), r'setpoint_tolerance must be a number, not \[0\.1\]'),
+])
+def test_the_numbers_are_checked_as_those_of_the_output_idfs(arguments, message):
+    # The code would be that of an output IDF that accim does not write, since EnergyPlus stops with it
+    for function in (get_setpoint_ems_code, get_setpoint_ems_programs):
+        with pytest.raises(ValueError, match=message):
+            function(1, 2, 3, **arguments)
+    assert (get_setpoint_ems_code(1, 2, 3, setpoint_accuracy='100', setpoint_tolerance='0.25')
+            == get_setpoint_ems_code(1, 2, 3, setpoint_accuracy=100, setpoint_tolerance=0.25))
 
 
 def test_print_setpoint_ems_code(capsys):

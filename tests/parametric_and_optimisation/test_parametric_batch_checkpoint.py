@@ -165,6 +165,30 @@ def test_parametric_resume_from_checkpoint_skips_completed_tasks(tmp_path, monke
     assert sorted(refreshed_merged_df['x'].tolist()) == [1, 2, 3, 4]
 
 
+def test_the_batches_of_a_checkpoint_do_not_read_all_the_signatures_of_the_run_again(tmp_path):
+    """Series.isin() read the signatures of the whole run for each batch: the resume of 2,048 simulations in batches of
+    16 took 7.3 s instead of 2.3."""
+    class Signatures(set):
+        readings = 0
+
+        def __iter__(self):
+            Signatures.readings += 1
+            return super().__iter__()
+
+    paths = []
+    for batch in range(3):
+        rows = pd.DataFrame({'x': [2 * batch, 2 * batch + 1]})
+        rows['_accim_task_signature'] = [f's{x}' for x in rows['x']]
+        paths.append(str(tmp_path / f'{batch}.pkl'))
+        (rows.assign(other=1.0) if batch == 2 else rows).to_pickle(paths[-1])
+
+    merged = ParametricSimulation._merge_parametric_batch_pickles(paths, Signatures({'s0', 's2', 's3'}))
+
+    assert merged['x'].tolist() == [0, 2, 3]
+    assert 'other' not in merged.columns  # only the simulations of another run have it
+    assert Signatures.readings == 0
+
+
 def test_parametric_batch_size_validation(tmp_path):
     sim = _make_lightweight_parametric(epw='Test.epw')
     sim.parameters_values_df = pd.DataFrame({'x': [1]})

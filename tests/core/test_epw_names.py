@@ -151,7 +151,7 @@ def test_what_is_not_found_is_missing(make):
     ('Ankara', NOWHERE, _answer('Ankara, Türkiye', country='Türkiye'), 'coordinates'),
 ])
 def test_the_country_that_is_found_is_ascii(make, name, header, geocoder, source):
-    # EnergyPlus writes no CSV file for the simulations whose names are not ASCII
+    # EnergyPlus without accim writes no CSV file for the simulations whose names are not ASCII
     entry = _one(make(**{name: header}), name, geocode=geocoder is not None, geocoder=geocoder)
 
     assert (entry.new_name, entry.country_source) == ('Turkiye_Ankara_Present', source)
@@ -162,7 +162,7 @@ def test_a_given_country_that_is_not_ascii_is_kept_with_a_note(make):
     entry = _one(make(Ankara=NOWHERE), 'Ankara', locations={'Ankara': {'country': 'Türkiye'}})
 
     assert entry.new_name == 'Türkiye_Ankara_Present'
-    assert 'the new name is not ASCII: EnergyPlus writes no CSV file' in entry.notes[-1]
+    assert 'the new name is not ASCII: accim.run.run_ep() takes it, but EnergyPlus without accim' in entry.notes[-1]
 
 
 def test_a_header_that_is_not_utf_8(tmp_path):

@@ -19,6 +19,7 @@ import builtins
 import contextlib
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -31,6 +32,7 @@ from tkinter.scrolledtext import ScrolledText
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from accim import __version__
+from accim._stack_level import find_stack_level
 from accim.gui import forms, tasks
 
 __all__ = ['AccimApp', 'main']
@@ -444,6 +446,8 @@ class _ZoneTable:
                  find_zones: Callable[[], Any], title: str, name: str, hint: str, what: str = 'arguments'):
         self.app = app
         self.compose, self.split, self.title, self.name = compose, split, title, name
+        #: What the tab does when the rows of the table change
+        self.changed: Callable[[], Any] = lambda: None
         self._disabled: set = set()
         frame.columnconfigure(1, weight=1)
         self.tree = ttk.Treeview(frame, columns=('zone', 'arguments'), show='headings', height=4)
@@ -498,6 +502,7 @@ class _ZoneTable:
 
     def set_rows(self, rows) -> None:
         _set_rows(self.tree, rows)
+        self.changed()
 
     def values(self) -> Dict[str, str]:
         """The values of the fields that are enabled."""
@@ -531,13 +536,16 @@ class _ZoneTable:
         for item in self.tree.get_children():
             if str(self.tree.item(item, 'values')[0]).upper() == zone.upper():
                 self.tree.item(item, values=(zone, text))
-                return True
-        self.tree.insert('', 'end', values=(zone, text))
+                break
+        else:
+            self.tree.insert('', 'end', values=(zone, text))
+        self.changed()
         return True
 
     def remove_zones(self) -> None:
         for item in self.tree.selection():
             self.tree.delete(item)
+        self.changed()
 
     def clear_fields(self) -> None:
         for variable in self.vars.values():
@@ -625,10 +633,11 @@ class AddAccisTab(_Tab):
                      'setpoint_tolerance_start', 'setpoint_tolerance_end', 'setpoint_tolerance_step', 'name_suffix',
                      *forms.CUSTOM_MODEL_FIELDS, 'custom_outdoor_metric', *forms.CUSTOM_OUTDOOR_METRIC_FIELDS, 'epw',
                      'custom_regimes', *forms.SETPOINT_LIMIT_FIELDS, *forms.STATIC_SETPOINT_FIELDS,
-                     *forms.SUN2026_FIELDS, *forms.DRIFT_FIELDS, 'report_hours_below', 'long_term_range'):
+                     *forms.SUN2026_FIELDS, *forms.DRIFT_FIELDS, 'mixed_mode_control', 'report_hours_below',
+                     'long_term_range'):
             self.vars[name] = tk.StringVar(value=defaults[name])
         for name in ('keep_existing_outputs', 'add_building_averages', 'debug_ems', 'report_long_term_discomfort',
-                     *forms.EXISTING_HVAC_OPTIONS):
+                     'hvac_off_with_windows_open', *forms.EXISTING_HVAC_OPTIONS):
             self.vars[name] = tk.BooleanVar(value=defaults[name])
         self.vars['existing_hvac_availability_schedule'] = tk.StringVar(
             value=defaults['existing_hvac_availability_schedule'])
@@ -663,6 +672,7 @@ class AddAccisTab(_Tab):
         ttk.Label(self.bar, textvariable=self.count).pack(side='left', padx=6)
         self.vars['script_type'].trace_add('write', lambda *args: self.update_state())
         self.vars['setpoint_type'].trace_add('write', lambda *args: self.update_state())
+        self.vars['mixed_mode_control'].trace_add('write', lambda *args: self.update_state())
         self.update_state()
 
     def _idf_frame(self, parent) -> ttk.LabelFrame:
@@ -712,7 +722,7 @@ class AddAccisTab(_Tab):
         self.comfort_widgets: List[Any] = []
         header = ttk.Frame(frame)
         header.grid(row=0, column=0, columnspan=2, sticky='ew', pady=2)
-        ttk.Label(header, text='Comfort standards (select one or more):').pack(side='left')
+        ttk.Label(header, text='Comfort standards (one or more):').pack(side='left')
         self.zone_button = ttk.Button(header, text='Other values for some zones...',
                                       command=lambda: self.scroll.see(self.zone_frame))
         self.zone_button.pack(side='right')
@@ -772,14 +782,16 @@ class AddAccisTab(_Tab):
             check = ttk.Checkbutton(modes, text=f'{mode}: {label}', variable=self.hvac_modes[mode])
             check.grid(row=row, column=0, sticky='w')
             self.mixed_mode_widgets.append(check)
-        ttk.Label(frame, text='Ventilation controls\n(2 and 3: HVAC mode 2):').grid(row=1, column=0, sticky='nw',
-                                                                                 pady=2)
+        # The ventilation controls, below their label: beside it, their texts were cut
         controls = ttk.Frame(frame)
-        controls.grid(row=1, column=1, sticky='w')
-        for row, (control, label) in enumerate(forms.VENTILATION_CONTROLS.items()):
+        controls.grid(row=1, column=0, columnspan=2, sticky='w', pady=2)
+        ttk.Label(controls, text='Ventilation controls (2 to 4: HVAC mode 2):').grid(row=0, column=0, sticky='w')
+        for row, (control, label) in enumerate(forms.VENTILATION_CONTROLS.items(), start=1):
             check = ttk.Checkbutton(controls, text=f'{control}: {label}', variable=self.ventilation_controls[control])
-            check.grid(row=row, column=0, sticky='w')
+            check.grid(row=row, column=0, sticky='w', padx=(20, 0))
             self.mixed_mode_widgets.append(check)
+        ttk.Label(controls, text=forms.VENTILATION_NOTE, wraplength=540, foreground='gray25').grid(
+            row=len(forms.VENTILATION_CONTROLS) + 1, column=0, sticky='w', padx=(20, 0), pady=(0, 4))
         for row, (name, label) in enumerate((
                 ('ventilation_setpoint_offset', 'Offsets of the ventilation setpoint (°C):'),
                 ('min_outdoor_temp_offset', 'Offsets of the minimum outdoor temperature (°C):'),
@@ -788,6 +800,26 @@ class AddAccisTab(_Tab):
                 ('opening_factor_min_temp_diff', 'Opening factor: minimum temperature difference:'),
                 ('min_opening_factor', 'Opening factor above the maximum difference (0 to 1):')), start=2):
             self.mixed_mode_widgets.append(_grid_entry(frame, row, label, self.vars[name]))
+        # What decides when the windows take over from the HVAC system (accim.sim.ems.mixed_mode_control)
+        self.mixed_mode_combo = _grid_combo(frame, 8, 'Windows and HVAC system (HVAC mode 2):',
+                                            self.vars['mixed_mode_control'], tuple(forms.MIXED_MODE_CONTROLS),
+                                            width=16)
+        self.mixed_mode_widgets.append(self.mixed_mode_combo)
+        ttk.Label(frame, text='default: the windows of a zone open only if its HVAC system neither heated nor cooled '
+                              '(in a zone that nothing cools, if it did not heat). rule: the temperatures of the '
+                              'zone and of the outdoor air decide, in every timestep, whether it would stay within '
+                              'its setpoints with the windows open, and it is neither heated nor cooled while they '
+                              'are; it has no parameters.',
+                  wraplength=340, foreground='gray25').grid(row=9, column=0, columnspan=2, sticky='w', pady=(2, 0))
+        # Neither heating nor cooling while the windows are open (accim.sim.ems.hvac_off)
+        self.hvac_off_check = ttk.Checkbutton(frame, text='default: neither heating nor cooling in a zone while its '
+                                                          'windows are open',
+                                              variable=self.vars['hvac_off_with_windows_open'])
+        self.hvac_off_check.grid(row=10, column=0, columnspan=2, sticky='w', pady=(6, 0))
+        self.mixed_mode_widgets.append(self.hvac_off_check)
+        ttk.Label(frame, text='Without it, the thermostat of a zone keeps its last setpoints while the windows are '
+                              'open, and its HVAC system can start with them open (hvac_off_with_windows_open).',
+                  wraplength=340, foreground='gray25').grid(row=11, column=0, columnspan=2, sticky='w', pady=(2, 0))
         return frame
 
     def _custom_frame(self, parent) -> ttk.LabelFrame:
@@ -872,9 +904,9 @@ class AddAccisTab(_Tab):
                                               self.vars['long_term_range'], ('', *forms.LONG_TERM_RANGE_CHOICES),
                                               width=34))
         ttk.Label(frame, text='The heating setpoint is not lower than the minimum, and the cooling setpoint not '
-                              'higher than the maximum, whatever the comfort standard and comfort mode, with and '
-                              'without the tolerance (the setpoints that they bound are the minimum and the maximum). '
-                              'The PMV-based setpoints have neither. '
+                              'higher than the maximum, whatever the comfort standard and comfort mode. They bound the '
+                              'setpoints without the tolerance: the thermostats get the minimum plus the tolerance and '
+                              'the maximum minus it. The PMV-based setpoints have neither. '
                               'The long-term discomfort reports the occupied hours and degree hours of each zone '
                               'and of the building above the cooling setpoint and below the heating setpoint '
                               'without the tolerance, or outside the constant range of EN 16798-1, Table B.2, chosen '
@@ -925,11 +957,14 @@ class AddAccisTab(_Tab):
         hint = ('Empty fields take the values of each output IDF: with another comfort standard, give its category '
                 'and comfort mode too (the lists show those of the comfort standard of the zone). Other arguments: '
                 'pairs name=value separated by commas, for instance setpoint_tolerance=0.25, '
-                'cooling_season_start=01/06; the arguments of a zone are ' + ', '.join(forms.ZONE_ARGUMENTS)
-                + '. Preview checks that each zone has setpoints in all the output IDFs.')
+                'cooling_season_start=01/06, mixed_mode_control=rule; the arguments of a zone are '
+                + ', '.join(forms.ZONE_ARGUMENTS) + '. The arguments that a zone does not give are those of the form, '
+                'also those of the custom model and the weather file, whose fields are enabled if the comfort '
+                'standard of a zone has them. Preview checks that each zone has setpoints in all the output IDFs.')
         self.zone_table = _ZoneTable(self.app, frame, fields, forms.zone_row_text, forms.split_zone_arguments,
                                      self.find_zones, 'Arguments of a zone', 'zone_arguments', hint)
         self.zone_table.vars['comfort_standard'].trace_add('write', lambda *args: self._zone_standard_changed())
+        self.zone_table.changed = self.update_state
         # The names of the table of the zones of earlier versions of the window
         self.zone_tree = self.zone_table.tree
         self.zone_name = self.zone_table.zone
@@ -945,6 +980,14 @@ class AddAccisTab(_Tab):
 
     def selected_standards(self) -> List[int]:
         return [self.standards[index][0] for index in self.standard_list.curselection()]
+
+    def zone_standards(self) -> List[int]:
+        """The comfort standards that the zones of the table have of their own."""
+        try:
+            return forms.zone_standards(forms.zone_arguments(self.zone_rows()))
+        except forms.FormError:
+            # Rows of a session file that are no longer valid: Preview says why
+            return []
 
     def load_comfort_standards(self) -> bool:
         """Register the comfort standards defined by their data of some YAML files, for the rest of the session
@@ -1017,13 +1060,20 @@ class AddAccisTab(_Tab):
         _set_state([self.ems_code_button], temperature)
         # The PMV-based setpoints have neither minimum nor maximum (decision D5 of accim 1.2.0)
         _set_state(self.limit_widgets, temperature)
+        # ... nor what decides when the windows open in mixed mode and the box of the HVAC system off, whose zones accim
+        # does not ventilate with them; the box is of 'default'
+        control = self.vars['mixed_mode_control'].get()
+        _set_state([self.mixed_mode_combo], mixed_mode and temperature)
+        _set_state([self.hvac_off_check], mixed_mode and temperature and control == 'default')
         self.zone_table.set_state(temperature, () if mixed_mode else ('hvac_mode', 'ventilation_control'))
         standards = self.selected_standards() if temperature else []
-        _set_state(self.custom_widgets, 99 in standards)
+        # The zones of the table with these comfort standards take the fields that they do not give
+        with_zones = standards + (self.zone_standards() if temperature else [])
+        _set_state(self.custom_widgets, 99 in with_zones)
         _set_state(self.sun2026_widgets, bool(set(standards) & set(forms.SUN2026_STANDARDS)))
-        # The weather file also begins the outdoor metric of the comfort standards defined by their data that the EMS
-        # calculates, that of IND IMAC R 7DRM (9) and that of JPN Aqilah 2025
-        if 99 not in standards and forms.weather_file_standards(standards):
+        # The weather file also begins the outdoor metric of the other comfort standards that have one, as IND IMAC R
+        # 7DRM (9) and JPN Aqilah 2025
+        if 99 not in with_zones and forms.weather_file_standards(with_zones):
             _set_state([self.epw_entry, self.epw_button], True)
         self.categories.configure(text=forms.categories_hint(standards))
         self.comfort_modes.configure(text=forms.comfort_modes_hint(standards))
@@ -1049,7 +1099,7 @@ class AddAccisTab(_Tab):
 
         def done(zones):
             self.zone_table.set_zones(zones)
-            self.app.log_text(f'The occupied zones of {idfs[0]} are: {", ".join(zones)}\n')
+            self.app.log_text(f'{tasks.occupied_zones_text(idfs[0], zones)}\n')
 
         return self.app.run_task('Find the occupied zones', self.folder.get(),
                                  lambda: tasks.occupied_zones(idfs[0], version), on_done=done)
@@ -1073,7 +1123,8 @@ class AddAccisTab(_Tab):
             # The fields of the minimum and maximum of the setpoints, of the regimes of the custom model and of the
             # long-term discomfort are disabled
             values.update(dict.fromkeys(forms.SETPOINT_LIMIT_FIELDS, ''), custom_regimes='',
-                          report_long_term_discomfort=False, long_term_range='', drift_mode='')
+                          report_long_term_discomfort=False, long_term_range='', drift_mode='',
+                          mixed_mode_control='default', hvac_off_with_windows_open=False)
         return values
 
     def state(self) -> Dict[str, Any]:
@@ -1157,21 +1208,33 @@ class AddAccisTab(_Tab):
         folder = self.folder.get()
         # AddAccis asks before writing the output IDFs, after printing the estimated size of their results
         arguments['confirm'] = None
+        answers: List[bool] = []
 
         def confirm(question: str, printed: str) -> str:
-            return 'y' if self.app.ask_from_task('Add the ACCIS', _write_question(printed, folder, total)) else 'n'
+            if re.search(r'number of output IDFs is going to be 0\b', printed):
+                # AddAccis can take none of the input IDFs: there is nothing to ask
+                return 'n'
+            answers.append(self.app.ask_from_task('Add the ACCIS', _write_question(printed, folder, total)))
+            return 'y' if answers[-1] else 'n'
 
         def task():
             from accim.sim.accis import AddAccis
 
-            return len(AddAccis(**arguments).output_idfs)
+            return list(AddAccis(**arguments).output_idfs)
 
         def done(written):
             self.app.folder_changed()
-            if written:
-                self.app.show_info('Add the ACCIS', f'{written} output IDFs have been written.')
-            else:
+            if answers and not answers[-1]:
                 self.app.log_text('No output IDF has been written.\n')
+                return
+            # AddAccis goes on without the input IDFs that it cannot take, with a warning in the log for each one
+            without = [idf for idf in arguments['idfs']
+                       if not any(name.startswith(f'{idf[:-len(".idf")]}[') for name in written)]
+            message = f'{len(written)} output IDFs have been written.'
+            if without:
+                message += f' There are none of {", ".join(without)}: the log says why.'
+            show = self.app.show_error if without else self.app.show_info
+            show('Add the ACCIS', _dialog_text(message))
 
         return self.app.run_task('Add the ACCIS', folder, task, on_done=done, answers={ADD_ACCIS_QUESTION: confirm})
 
@@ -1207,11 +1270,13 @@ class ApmvTab(_Tab):
         self.vars: Dict[str, tk.Variable] = {}
         for name in ('idf', 'output_idf', 'energyplus_version', 'supply_air_temp_input_method', 'index',
                      'adaptive_coefficients', *forms.APMV_OPTIONS, *forms.APMV_SETPOINT_FIELDS,
-                     'cooling_season_start', 'cooling_season_end', *forms.PMV_INPUT_FIELDS):
+                     'cooling_season_start', 'cooling_season_end', *forms.PMV_INPUT_FIELDS,
+                     'mixed_mode_control', 'ventilation_control', *forms.PMV_MIXED_MODE_FIELDS):
             self.vars[name] = tk.StringVar(value=defaults[name])
         for name in ('add_vrf_system', 'always_occupied', 'other_pmv_related_outputs', 'report_ppd_weighted_hours',
-                     *forms.EPMV_OPTIONS):
+                     *forms.EPMV_OPTIONS, 'mixed_mode'):
             self.vars[name] = tk.BooleanVar(value=defaults[name])
+        self.vars['ventilation_control'].trace_add('write', lambda *args: self.update_state())
         self.frequencies = {f: tk.BooleanVar(value=f in defaults['output_frequencies'])
                             for f in forms.OUTPUT_FREQUENCIES}
         self._folder_row(0, 'Working folder (input IDFs):', refresh=True)
@@ -1293,6 +1358,49 @@ class ApmvTab(_Tab):
             forms.apmv_zone_row_text, forms.split_apmv_zone_setpoints, self.find_zones, 'Setpoints of a zone',
             'zone_setpoints', hint, what='setpoints')
 
+        # Mixed mode (accim.sim.pmv_mixed_mode): what decides when the windows open and how much they open, and the
+        # fields of the outdoor air and, beside them, those of the opening factor, all enabled with its box (the last
+        # ones, with ventilation control 2 only)
+        mixed = ttk.LabelFrame(body, text='Mixed mode (air-conditioning and natural ventilation)', padding=6)
+        mixed.grid(row=4, column=0, columnspan=2, sticky='ew', pady=4)
+        self.mixed_mode_check = ttk.Checkbutton(
+            mixed, text='Mixed mode: the EMS opens and closes the windows of the occupied zones (mixed_mode)',
+            variable=self.vars['mixed_mode'], command=self.update_state)
+        self.mixed_mode_check.grid(row=0, column=0, columnspan=4, sticky='w')
+        self.mixed_mode_widgets: List[Any] = [_grid_combo(
+            mixed, 1, 'What decides when the windows open (mixed_mode_control):', self.vars['mixed_mode_control'],
+            tuple(forms.MIXED_MODE_CONTROLS), width=8), _grid_combo(
+            mixed, 2, 'How much they open (ventilation_control):', self.vars['ventilation_control'],
+            tuple(str(control) for control in forms.PMV_VENTILATION_CONTROLS), width=8)]
+        self.opening_factor_widgets: List[Any] = []
+        fields = list(forms.PMV_MIXED_MODE_FIELDS.items())
+        rows = (len(fields) + 1)//2
+        for index, (name, (label, _)) in enumerate(fields):
+            row, column = 3 + index % rows, 2*(index//rows)
+            widgets = (self.opening_factor_widgets if name in forms.PMV_OPENING_FACTOR_FIELDS
+                       else self.mixed_mode_widgets)
+            widgets.append(_grid_entry(mixed, row, f'{label}:', self.vars[name], width=8, column=column))
+            if column:
+                # Some room between the two columns of fields
+                mixed.grid_slaves(row=row, column=column)[0].grid_configure(padx=(16, 6))
+        ttk.Label(mixed, text='default: the EMS opens the windows of an occupied zone if its HVAC system '
+                              'neither heated nor cooled in the previous timestep, its index is above the ventilation '
+                              'setpoint (the middle of its heating and cooling setpoints, plus the offset) and below '
+                              'the cooling setpoint, the outdoor air is cooler than the zone and warmer than the '
+                              'minimum, and the wind speed is not above the maximum (-50 °C and 50 m/s are no '
+                              'limits). In a zone that nothing cools, only the heating counts, and the index can be '
+                              'above the cooling setpoint. rule: also while the zone is cooled, if the temperatures of '
+                              'the zone and of the outdoor air say that it would stay within its setpoints with the '
+                              'windows open. Ventilation control 4 (the default): the windows open as much as holds '
+                              'the zone at its ventilation setpoint, from its heat balance; 2: as much as the three '
+                              'fields of the opening factor say, by how much cooler than the zone the outdoor air is. '
+                              'The windows are closed on the design days. While those of a zone are '
+                              'open, its thermostat has no setpoints: neither heating nor cooling. A zone without '
+                              'windows that the EMS can open stays air-conditioned, with a warning. Without mixed '
+                              'mode, the model keeps the control of its windows, which are closed on the design days.',
+                  foreground='gray25', wraplength=900).grid(row=3 + rows, column=0, columnspan=4, sticky='w',
+                                                            pady=(2, 0))
+
         ttk.Button(self.bar, text='Apply the setpoints', command=self.apply).pack(side='left')
         ttk.Label(body, text='The thermostats keep an index of the comfort of each zone between the heating and cooling '
                              'setpoints (section 4.8 of the documentation): the aPMV, which corrects the PMV for the '
@@ -1304,7 +1412,7 @@ class ApmvTab(_Tab):
                              'expectancy factor e (0.5 to 1) of buildings without air-conditioning in warm climates, '
                              'in the cooling season and on the warm side of the scale; or the PMV. To simulate the new '
                              'IDF in the tab "5. Run the simulations", uncheck "Only the output IDFs of accim".',
-                  foreground='gray25', wraplength=900).grid(row=4, column=0, columnspan=2, sticky='w')
+                  foreground='gray25', wraplength=900).grid(row=5, column=0, columnspan=2, sticky='w')
         self.update_state()
 
     def refresh(self) -> None:
@@ -1315,8 +1423,12 @@ class ApmvTab(_Tab):
             self.vars['idf'].set(idfs[0] if idfs else '')
 
     def update_state(self) -> None:
-        """Enable the fields of the index of the setpoints only (and the supply air temperature with the VRF systems)."""
+        """Enable the fields of the index of the setpoints only (and the supply air temperature with the VRF systems,
+        and the fields of mixed mode with its box, those of the opening factor with ventilation control 2)."""
         _set_state([self.supply_air], self.vars['add_vrf_system'].get())
+        mixed_mode = self.vars['mixed_mode'].get()
+        _set_state(self.mixed_mode_widgets, mixed_mode)
+        _set_state(self.opening_factor_widgets, mixed_mode and self.vars['ventilation_control'].get() == '2')
         index = self.vars['index'].get()
         others = {name for key, names in forms.PMV_INDEX_PARAMETERS.items() if key != index for name in names}
         for name, entry in self.setpoint_entries.items():
@@ -1356,7 +1468,7 @@ class ApmvTab(_Tab):
 
         def done(zones):
             self.zone_table.set_zones(zones)
-            self.app.log_text(f'The occupied zones of {idf} are: {", ".join(zones)}\n')
+            self.app.log_text(f'{tasks.occupied_zones_text(idf, zones)}\n')
 
         return self.app.run_task('Find the occupied zones', self.folder.get(),
                                  lambda: tasks.occupied_zones(idf, version), on_done=done)
@@ -2236,7 +2348,9 @@ class ParametricTab(_Tab):
             side='left', padx=6)
         ttk.Label(parameters, text='Options, separated by commas (1, 2, 3), for the full set; or a range (0.2 to 0.6) '
                                    'for the Latin hypercube sample of the custom models and of the setpoints of a '
-                                   'hook.', foreground='gray25',
+                                   'hook. The options of drift_mode, mixed_mode_control, custom_outdoor_metric and '
+                                   'hvac_off_with_windows_open can be their names (none, rate, rule, rmot, True...).',
+                  foreground='gray25',
                   wraplength=420).grid(row=4, column=0, columnspan=3, sticky='w')
 
         existing = ttk.LabelFrame(body, text='Existing HVAC systems (script type ex_ac): keep the operative temperature '
@@ -2464,6 +2578,22 @@ class ParametricTab(_Tab):
             _export_dataframe(self.app, self.results, self.folder.get(), 'accim_parametric_results.csv')
 
 
+def _window_geometry(root) -> str:
+    """The size with which the window opens, in the format of tkinter.
+
+    1250 x 850 pixels with the fonts of a screen without scaling, 96 pixels per inch, and in proportion with bigger ones
+    (:func:`_set_dpi_awareness`): with fewer pixels, the texts of the tabs are cut. Never more than the screen, whose
+    top it takes if it needs nearly all of its width.
+    """
+    scale = max(root.winfo_fpixels('1i') / 96, 1)
+    screen = root.winfo_screenwidth()
+    width = min(round(1250 * scale), screen)
+    # (80: the title of the window and the bar of the system)
+    height = min(round(850 * scale), root.winfo_screenheight() - round(80 * scale))
+    place = f'+{(screen - width) // 2}+0' if width > 0.9 * screen else ''
+    return f'{width}x{height}{place}'
+
+
 class AccimApp:
     """The main window of the graphical user interface of accim.
 
@@ -2484,7 +2614,7 @@ class AccimApp:
     def __init__(self, root: Optional[tk.Tk] = None):
         self.root = root if root is not None else tk.Tk()
         self.root.title(f'accim {__version__}: Adaptive-Comfort-Control-Implemented Model')
-        self.root.geometry('1250x850')
+        self.root.geometry(_window_geometry(self.root))
         self.root.minsize(800, 600)
         # The errors of the buttons and of the fields (a file that another program has open, for instance) are shown;
         # tkinter only prints them in the console
@@ -2687,13 +2817,18 @@ class AccimApp:
         if not os.path.isdir(folder):
             self.show_error(title, f'The folder {folder!r} does not exist.')
             return False
+        processes = tasks.TaskProcesses()
+        thread = threading.Thread(target=self.execute, args=(title, folder, function, on_done, answers),
+                                  name=f'accim: {title}', daemon=True)
         self.set_busy(True, f'{title}...')
         self.log_text(f'\n===== {title} ({folder}) =====\n')
-        self._title = title
-        self._processes = tasks.TaskProcesses()
-        self._thread = threading.Thread(target=self.execute, args=(title, folder, function, on_done, answers),
-                                        name=f'accim: {title}', daemon=True)
-        self._thread.start()
+        self._title, self._processes, self._thread = title, processes, thread
+        try:
+            thread.start()
+        except RuntimeError:
+            # Python cannot start more threads: without its end, the window would be busy for ever
+            self.set_busy(False, f'{title}: failed.')
+            raise
         return True
 
     def task_running(self) -> bool:
@@ -2875,4 +3010,5 @@ def main(force_exit: bool = False) -> None:
     if force_exit:
         os._exit(0)
     warnings.warn(f'The window of accim is closed, but its last task has not stopped yet: the thread {app.thread_name!r} '
-                  f'is still running, and ends when its present step does.', RuntimeWarning, stacklevel=2)
+                  f'is still running, and ends when its present step does.', RuntimeWarning,
+                  stacklevel=find_stack_level())

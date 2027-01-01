@@ -5,6 +5,7 @@ the BESOS contract: it returns the objectives, followed by the simulation folder
 keep_dirs=True, and records the add_outputs in problem.add_outputs_list only when that
 list exists.
 """
+import copy
 import os
 
 import pandas as pd
@@ -41,7 +42,7 @@ class _FakeEvaluatorEP:
 
     def __call__(self, values, keep_dirs=False):
         # Like BESOS, each parameter of the problem writes its value into the building.
-        for parameter, value in zip(self.problem.inputs, values):
+        for parameter, value in zip(self.problem.parameters, values):
             parameter.selector.set(self.building, value)
         if self.problem.add_outputs_list is not None:
             self.problem.add_outputs_list.append(list(values) + [11.0, 22.0])
@@ -60,7 +61,8 @@ def fake_besos(monkeypatch):
 
     _FakeEvaluatorEP.created = []
     monkeypatch.setattr(besos.evaluator, 'EvaluatorEP', _FakeEvaluatorEP)
-    monkeypatch.setattr(accim.utils, 'get_building', lambda path: object())
+    # (a model in the JSON format, which the readers of besos also prepare)
+    monkeypatch.setattr(accim.utils, 'get_building', lambda path: {'Output:Meter': {}, 'Output:Variable': {}})
     monkeypatch.setattr(main_module, '_ensure_run_energyplus_copies_in_idf', lambda: None)
     return _FakeEvaluatorEP
 
@@ -169,9 +171,9 @@ def test_worker_applies_the_additional_parameters_and_the_accim_ones(fake_besos,
 
     assert accim_values == [('custom_slope', 0.4)]
     assert WRITTEN_VALUES == [('roof thickness', 0.12)]
-    inputs = fake_besos.created[-1].problem.inputs
-    assert inputs[1] is roof
-    assert not inputs[0].selector
+    parameters = fake_besos.created[-1].problem.parameters
+    assert parameters[1] is roof
+    assert not parameters[0].selector
     assert result['roof_thickness'] == 0.12
 
 
@@ -181,3 +183,29 @@ def test_worker_ignores_parameters_without_selector_as_before(fake_besos, tmp_pa
 
     assert WRITTEN_VALUES == []
     assert result['energy'] == 5.0
+
+
+def test_the_copy_of_a_model_looks_for_no_method_among_the_fields_of_its_objects(monkeypatch):
+    # BESOS copies the model for each simulation with copy.deepcopy, which asks each object for its __deepcopy__. eppy
+    # looked for it among the names of all the fields of the class, 10,001 in Schedule:Compact: 4.3 s for each copy of
+    # the sample model with the ACCIS (measured on 2027-01-01 with eppy 0.6.7)
+    extensible_fields = pytest.importorskip('eppy.ext_field_functions')
+    from eppy.bunch_subclass import EpBunch
+
+    idd = [{'extensible:1': ['']}, {'field': ['Name']}, {'field': ['Schedule Type Limits Name']},
+           {'field': ['Field 1'], 'begin-extensible': ['']}, {'field': ['Field 2']}]
+    schedule = EpBunch(['SCHEDULE:COMPACT', 'On', 'Any Number', 'Through: 12/31'],
+                       ['key', 'Name', 'Schedule_Type_Limits_Name', 'Field_1', 'Field_2'], idd)
+    asked = []
+    original = extensible_fields.islegalextensiblefield
+    monkeypatch.setattr(extensible_fields, 'islegalextensiblefield',
+                        lambda objidd, name: asked.append(name) or original(objidd, name))
+
+    copied = copy.deepcopy(schedule)
+
+    assert asked == []
+    copied.Field_1 = 'Through: 6/30'
+    assert (type(copied), copied.Name, copied.Field_2) == (EpBunch, 'On', '')
+    assert schedule.obj == ['SCHEDULE:COMPACT', 'On', 'Any Number', 'Through: 12/31']
+    # The fields that an object does not have yet are found as before
+    assert schedule.Field_9 == '' and asked == ['Field_9']

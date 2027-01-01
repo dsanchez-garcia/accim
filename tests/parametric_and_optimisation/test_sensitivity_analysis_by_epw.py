@@ -18,18 +18,12 @@ from accim.parametric_and_optimisation.main import ParametricSimulation  # noqa:
 BOUNDS = {'x1': (0.0, 1.0), 'x2': (0.0, 1.0)}
 
 
-class _Input:
-    def __init__(self, name, low, high):
-        self.name = name
-        self.value_descriptors = [RangeParameter(low, high)]
-
-
 class _Problem:
     def __init__(self):
-        self.inputs = [_Input(name, *bounds) for (name, bounds) in BOUNDS.items()]
+        self.value_descriptors = [RangeParameter(*bounds, name=name) for (name, bounds) in BOUNDS.items()]
 
     def names(self, kind):
-        return [i.name for i in self.inputs] if kind == 'inputs' else ['obj']
+        return list(BOUNDS) if kind == 'inputs' else ['obj']
 
 
 def _simulation(samples, epws):

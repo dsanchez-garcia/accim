@@ -384,17 +384,28 @@ _DESCRIPTIVE_COLUMNS = ('Model', 'ComfStand', 'CAT', 'ComfMod', 'HVACmode', 'Ven
 def _zone_column(columns: Sequence[str], zone: str, prefix: Optional[str] = None) -> Optional[str]:
     """The column of an output of a zone: the EMS output 'EMS:<output>_<zone> [unit](frequency)' (``prefix``), or the
     operative temperature, '<zone>_Zone Operative Temperature (°C)' with rename_cols, or '<zone>:Zone Operative
-    Temperature [C](<frequency>)' (the names of the columns of Table)."""
+    Temperature [C](<frequency>)' (the names of the columns of Table).
+
+    The EMS outputs of a zone that Table names after its space (the models of OpenStudio) have the name of its People
+    object after that of the zone ('EMS:OCCUPIED HOURS_BLOCK1:SPACE 1_OCCUPANTS [H](HOURLY)'). Those of another zone
+    whose name begins with that of this one ('BLOCK1:SPACE 1_2', which the columns of the operative temperature tell, or
+    'BLOCK1:SPACE 1 [A]') are not its own.
+    """
     zone_upper = zone.upper()
-    for column in columns:
-        name = str(column).upper()
-        if prefix is not None:
-            if name.startswith(prefix + zone_upper + ' ['):
-                return column
-        elif name in (f'{zone_upper}_{_OPERATIVE_TEMPERATURE} (°C)', ) or (
-                name.startswith(f'{zone_upper}:{_OPERATIVE_TEMPERATURE} [')):
-            return column
-    return None
+    names = {column: str(column).upper() for column in columns}
+    renamed, not_renamed = f'_{_OPERATIVE_TEMPERATURE} (°C)', f':{_OPERATIVE_TEMPERATURE} ['
+    if prefix is None:
+        return next((column for column, name in names.items()
+                     if name == zone_upper + renamed or name.startswith(zone_upper + not_renamed)), None)
+    own = prefix + zone_upper
+    exact = next((column for column, name in names.items()
+                  if name.startswith(f'{own} [') and '[' not in name[len(own) + 2:]), None)
+    if exact is not None:
+        return exact
+    others = {name.split(end)[0] for name in names.values() for end in (renamed, not_renamed) if end in name}
+    longer = tuple(prefix + other for other in others if other.startswith(f'{zone_upper}_'))
+    return next((column for column, name in names.items()
+                 if name.startswith(f'{own}_') and not name.startswith(longer)), None)
 
 
 #: The names of the columns of Table with the running mean outdoor temperature of EN 16798-1 that EnergyPlus calculates

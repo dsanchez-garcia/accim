@@ -6,7 +6,7 @@ the mean radiant temperature of each zone. With it, the model also runs with Ene
 
 The unit tests use the Erl interpreter of accim and the sample model with the ACCIS; the last tests simulate it with
 EnergyPlus 25.1 and compare the setpoints of the fallback with those of the hook (the differences measured on
-2026-12-10 are in :mod:`accim.sim.ems.set_feedback`; the tests reproduce them), and with EnergyPlus 9.6, whose Python
+2026-12-29 are in :mod:`accim.sim.ems.set_feedback`; the tests reproduce them), and with EnergyPlus 9.6, whose Python
 API cannot run the hooks.
 """
 import shutil
@@ -81,13 +81,18 @@ def test_the_program_of_the_feedback_without_the_causal_band():
                           'set EstimateACST = Z_OpT+(26.5-SET_Pierce_Z)/0.8']
     assert 'set HookACST_Z = HookACST_Z+0.4*(EstimateACST-HookACST_Z)' in other
     assert 'if HookAHST_Z < 12.0' in other and 'elseif HookACST_Z > 38.0' in other
+    # With the outputs of the setpoints of the SET of the zone (since 2026-12-23), the program sets them to the
+    # setpoints of its estimates where no hook ran, before anything else: two lines more, and the others as they were
+    reported = sf.program_lines('Z', 21.0, 27.0, None, 0.5, 1.0, (10.0, 40.0), None, None, activity='SET_Act_Z',
+                                setpoints=('SET_H_SP_Z', 'SET_C_SP_Z'))
+    assert reported == lines[:1] + ['set SET_H_SP_Z = 21.0', 'set SET_C_SP_Z = 27.0'] + lines[1:]
 
 
 def test_the_feedback_of_the_set_in_the_erl_interpreter():
     from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
 
     programs = {'SetSETFeedback_Z': sf.program_lines('Z', 21.0, 27.0, None, 0.5, 1.0, (10.0, 40.0), None, None,
-                                                     activity='SET_Act_Z'),
+                                                     activity='SET_Act_Z', setpoints=('SET_H_SP_Z', 'SET_C_SP_Z')),
                 'ApplyHookSetpoints_Z': hs.program_lines('Z')}
     variables = set().union(*variables_in_programs(programs).values())
     # It has no variables of the causal TSV, which the models of apply_set_setpoints have not
@@ -96,9 +101,11 @@ def test_the_feedback_of_the_set_in_the_erl_interpreter():
     erl.strict = True
 
     def timestep(flag, activity, pierce=24.0, operative=25.0, given=(20.0, 27.0)):
+        # The outputs of the setpoints of the SET as a hook with other numbers would have left them
         for name, value in dict(HookSetpoints_Z=flag, HookAHST_Z=given[0], HookACST_Z=given[1], SET_Pierce_Z=pierce,
                                 SET_Act_Z=activity, Z_OpT=operative, ZoneTimeStep=0.25, SETsaturated_Z=0.25,
-                                SET_Z=23.0, AHST=18.0, ACST=26.0, AHSTtol=0.0, ACSTtol=0.0, SetpointAcc=10.0).items():
+                                SET_Z=23.0, AHST=18.0, ACST=26.0, AHSTtol=0.0, ACSTtol=0.0, SetpointAcc=10.0,
+                                SET_H_SP_Z=1.0, SET_C_SP_Z=2.0).items():
             erl.set(name, value)
         erl.run('SetSETFeedback_Z')
         flag = erl.get('HookSetpoints_Z')
@@ -113,6 +120,8 @@ def test_the_feedback_of_the_set_in_the_erl_interpreter():
     assert flag == 1 and given == pytest.approx((20.0 + 0.5 * (22.0 - 20.0), 27.0 + 0.5 * (28.0 - 27.0)))
     assert applied == pytest.approx(given, abs=0.051) and reset == 0
     assert (erl.get('SET_Z'), erl.get('SETsaturated_Z')) == (24.0, 0.0)
+    # And it sets the outputs of the setpoints of the SET, those of its estimates (since 2026-12-23)
+    assert (erl.get('SET_H_SP_Z'), erl.get('SET_C_SP_Z')) == (21.0, 27.0)
     # In the first timestep of an environment with the SET (InitHookSetpoints sets the setpoints to 0), the estimates
     flag, given, applied, reset = timestep(0.0, 110.7, given=(0.0, 0.0))
     assert flag == 1 and given == pytest.approx((22.0, 28.0)) and applied == pytest.approx(given, abs=0.051)
@@ -123,15 +132,20 @@ def test_the_feedback_of_the_set_in_the_erl_interpreter():
     flag, given, applied, reset = timestep(1.0, 110.7)
     assert (flag, given, applied, reset) == (1, (20.0, 27.0), (20.0, 27.0), 0)
     assert (erl.get('SET_Z'), erl.get('SETsaturated_Z')) == (23.0, 0.25)
+    # (the outputs of the setpoints of the SET are then those of the hook)
+    assert (erl.get('SET_H_SP_Z'), erl.get('SET_C_SP_Z')) == (1.0, 2.0)
     flag, given, applied, reset = timestep(-1.0, 110.7)
     assert (flag, given, applied, reset) == (-1, (20.0, 27.0), (18.0, 26.0), 0)
     assert (erl.get('SET_Z'), erl.get('SETsaturated_Z')) == (23.0, 0.25)
+    assert (erl.get('SET_H_SP_Z'), erl.get('SET_C_SP_Z')) == (1.0, 2.0)
     # Without the SET of EnergyPlus, or with an activity level of 0 (as the hook): the setpoints of the ACCIS, and no
-    # hours at a limit of the range
+    # hours at a limit of the range; the outputs of the setpoints of the SET are its numbers all the same (they are
+    # averaged outputs, and the first timestep of each environment has no SET yet)
     for activity, pierce in ((0.0, 24.0), (110.7, 0.0)):
         flag, given, applied, reset = timestep(0.0, activity, pierce=pierce)
         assert (flag, given, applied, reset) == (0, (20.0, 27.0), (18.0, 26.0), 0)
         assert (erl.get('SET_Z'), erl.get('SETsaturated_Z')) == (23.0, 0.0)
+        assert (erl.get('SET_H_SP_Z'), erl.get('SET_C_SP_Z')) == (21.0, 27.0)
 
 
 @needs_idd
@@ -161,11 +175,15 @@ def test_apply_set_setpoints_with_the_fallback_of_the_ems(tmp_path):
         assert lines[position + 1:position + 3] == [f'run SetSETFeedback_{zone}', f'run ApplyHookSetpoints_{zone}']
         # With the setpoints of the SET, the defaults of the relaxation and of the slope and the range of the hook,
         # skipping the timesteps with an activity level of 0 as the hook, and without the causal TSV
+        # (and with the outputs of the setpoints of the SET, since 2026-12-23)
         assert _program(building, f'SetSETFeedback_{zone}') == sf.program_lines(
             zone, 21, 27, None, sf.DEFAULT_RELAXATION, sf.DEFAULT_SLOPE, ch.SET_TEMPERATURE_RANGE, None, None,
-            activity=f'SET_Act_{zone}')
+            activity=f'SET_Act_{zone}', setpoints=(f'SET_H_SP_{zone}', f'SET_C_SP_{zone}'))
         assert not [name for name in declared if any(name == f'{causal}_{zone}' for causal in CAUSAL)]
-        assert {f'SET_{zone}', f'SETsaturated_{zone}', f'HookRH_{zone}'} <= declared
+        assert {f'SET_{zone}', f'SET_H_SP_{zone}', f'SET_C_SP_{zone}', f'SETsaturated_{zone}',
+                f'HookRH_{zone}'} <= declared
+        assert {('*', f'{output}_{zone}', frequency) for output in ch.SET_SETPOINT_OUTPUTS
+                for frequency in ('Timestep', 'Hourly')} <= requested
     assert sorted(sf.feedback_zones(building)) == sorted(hs.hook_zones(building)) == ZONES
     # The model keeps the arguments of its hook and those of the feedback
     kept = ha.hook_arguments(building)
@@ -208,7 +226,8 @@ def test_apply_set_setpoints_with_the_fallback_of_the_ems(tmp_path):
     assert (kept['ems_fallback'], kept['ems_relaxation'], kept['ems_slope']) == (1, 0.4, 0.8)
     for zone in ZONES:
         assert _program(other, f'SetSETFeedback_{zone}') == sf.program_lines(
-            zone, 20.5, 26.5, None, 0.4, 0.8, (12, 38), None, None, activity=f'SET_Act_{zone}')
+            zone, 20.5, 26.5, None, 0.4, 0.8, (12, 38), None, None, activity=f'SET_Act_{zone}',
+            setpoints=(f'SET_H_SP_{zone}', f'SET_C_SP_{zone}'))
 
 
 @needs_idd
@@ -313,7 +332,10 @@ def test_modify_set_setpoints_writes_the_feedback_of_the_set_again(tmp_path):
     kept = ha.hook_arguments(building)
     assert (kept['set_heating_setpoint'], kept['set_cooling_setpoint']) == (21.5, 26.5)
     for zone in ZONES:
-        assert _program(building, f'SetSETFeedback_{zone}')[2:4] == [
+        # The outputs of the setpoints of the SET (since 2026-12-23) and the estimates, with the new setpoints
+        assert _program(building, f'SetSETFeedback_{zone}')[1:6] == [
+            f'set SET_H_SP_{zone} = 21.5', f'set SET_C_SP_{zone} = 26.5',
+            f'if SET_Pierce_{zone} > 0 && SET_Act_{zone} > 0',
             f'set EstimateAHST = {zone}_OpT+(21.5-SET_Pierce_{zone})/1.0',
             f'set EstimateACST = {zone}_OpT+(26.5-SET_Pierce_{zone})/1.0']
     # What the model with the fallback cannot take: nothing changes then
@@ -335,15 +357,40 @@ def test_modify_set_setpoints_writes_the_feedback_of_the_set_again(tmp_path):
     kept = ha.hook_arguments(building)
     assert (kept['set_heating_setpoint'], kept['set_cooling_setpoint']) == (30, 26.5)
     assert 'set_midpoint' not in kept and 'set_band' not in kept
-    assert _program(building, f'SetSETFeedback_{ZONES[0]}')[2] == (
+    assert _program(building, f'SetSETFeedback_{ZONES[0]}')[4] == (
         f'set EstimateAHST = {ZONES[0]}_OpT+(30.0-SET_Pierce_{ZONES[0]})/1.0')
+    assert _program(building, f'SetSETFeedback_{ZONES[0]}')[1] == f'set SET_H_SP_{ZONES[0]} = 30.0'
     with pytest.raises(ValueError, match=r'set_heating_setpoint \(30\) must be lower than set_cooling_setpoint'):
         ch.hook_from_model(building)
     ch.modify_set_setpoints(building, check=False, set_cooling_setpoint=32)
     assert ch.hook_from_model(building).set_cooling_setpoint == 32
-    assert _program(building, f'SetSETFeedback_{ZONES[0]}')[2:4] == [
+    assert _program(building, f'SetSETFeedback_{ZONES[0]}')[1:3] + _program(
+        building, f'SetSETFeedback_{ZONES[0]}')[4:6] == [
+        f'set SET_H_SP_{ZONES[0]} = 30.0', f'set SET_C_SP_{ZONES[0]} = 32.0',
         f'set EstimateAHST = {ZONES[0]}_OpT+(30.0-SET_Pierce_{ZONES[0]})/1.0',
         f'set EstimateACST = {ZONES[0]}_OpT+(32.0-SET_Pierce_{ZONES[0]})/1.0']
+    # A model prepared before 2026-12-23 has not the outputs of the setpoints of the SET: its programs of the feedback
+    # are written again without their lines, which would set variables that the model does not declare
+    old = _new_model(tmp_path, 'old')
+    ch.apply_set_setpoints(old, 27, 21, **FALLBACK)
+    names = {f'{prefix}_{zone}' for prefix in ch.SET_SETPOINT_OUTPUTS.values() for zone in ZONES}
+    for declaration in list(old.idfobjects['EnergyManagementSystem:GlobalVariable']):
+        declared = [str(name) for name in declaration.fieldvalues[1:]]
+        if names & set(declared):
+            old.removeidfobject(declaration)
+            old.newidfobject('EnergyManagementSystem:GlobalVariable',
+                             **{f'Erl_Variable_{n}_Name': name
+                                for n, name in enumerate([d for d in declared if d not in names], start=1)})
+    for output in [o for o in old.idfobjects['EnergyManagementSystem:OutputVariable']
+                   if str(o.EMS_Variable_Name) in names]:
+        old.removeidfobject(output)
+    assert len(names) == 2 * len(ZONES) and not names & {
+        str(name) for g in old.idfobjects['EnergyManagementSystem:GlobalVariable'] for name in g.fieldvalues[1:]}
+    ch.modify_set_setpoints(old, set_cooling_setpoint=28)
+    for zone in ZONES:
+        assert _program(old, f'SetSETFeedback_{zone}') == sf.program_lines(
+            zone, 21, 28, None, sf.DEFAULT_RELAXATION, sf.DEFAULT_SLOPE, ch.SET_TEMPERATURE_RANGE, None, None,
+            activity=f'SET_Act_{zone}')
     # The parameters of the fallback, in a model of the SET without it
     plain = _new_model(tmp_path, 'plain')
     ch.apply_set_setpoints(plain, 27, 21, method='bisection', tr_mode='zone')
@@ -391,20 +438,23 @@ def _setpoints(frame, zone, kind):
 
 @needs_energyplus
 def test_the_fallback_of_the_ems_of_the_set_in_energyplus(tmp_path, monkeypatch):
-    # Measured on 2026-12-10 (EnergyPlus 25.1, pythermalcomfort 4.8.1; the sample model in Seville, 15 to 17 July,
+    # Measured on 2026-12-29 (EnergyPlus 25.1, pythermalcomfort 4.8.1; the sample model in Seville, 15 to 17 July,
     # setpoints of the SET of 21 and 27 °C, the People objects of the model: 1.06 met, 0.5 clo, 0.137 m/s): the model
     # with the fallback runs with the EMS backend, which gives the results of the backend of the API without the hook,
     # exactly; with the hook that the model keeps, the backend of the API gives those of the model without the
     # fallback, exactly (the hook gives the setpoints first, and the feedback does nothing); and the setpoints of the
-    # feedback follow those of the hook: on 16 and 17 July, its cooling setpoints are 0.11 and 0.12 K above them on
-    # average (0.26 and 0.27 K in absolute value), its heating setpoints 0.07 and 0.05 K below (0.11 and 0.14 K in
-    # absolute value), the operative temperatures within 0.82 K of those of the hook, and the electricity for cooling
-    # of the three days 1.0 % above (486.7 against 481.8 MJ). In the timesteps with the cooling coil of a zone on in
-    # both simulations, its cooling setpoint is 0.12 K below that of the hook on average (0.22 and 0.26 K at most):
-    # the SET of EnergyPlus is that much above that of the hook
-    measured = {('Block1_Zone1', 'Cooling'): 0.112, ('Block1_Zone1', 'Heating'): -0.069,
-                ('Block1_Zone2', 'Cooling'): 0.115, ('Block1_Zone2', 'Heating'): -0.055}
-    while_cooled = {'Block1_Zone1': -0.115, 'Block1_Zone2': -0.124}
+    # feedback follow those of the hook: on 16 and 17 July, its cooling setpoints are 0.15 K above them on average
+    # (0.22 and 0.23 K in absolute value), its heating setpoints 0.03 and 0.02 K below (0.08 and 0.16 K in absolute
+    # value), the operative temperatures within 0.80 K of those of the hook, and the electricity for cooling of the
+    # three days 8.8 % below (439.5 against 481.8 MJ), because EnergyPlus sizes the model with the setpoints of the
+    # comfort standard of its zones, with cooling loads 10 % smaller than with the hook (with those of the hook, 2.6 %
+    # below). In the timesteps with the cooling coil of a zone on in both simulations, its cooling setpoint is 0.06 K
+    # below that of the hook on average (0.14 and 0.15 K at most): the SET of EnergyPlus is above that of the hook.
+    # Until that day, with the systems sized with an outdoor mean of 0 °C (accim.sim.ems.design_day_mean), they were
+    # 0.11 and 0.12 K above, 0.07 and 0.05 K below, 0.12 K below while cooled and 1.0 % above
+    measured = {('Block1_Zone1', 'Cooling'): 0.147, ('Block1_Zone1', 'Heating'): -0.034,
+                ('Block1_Zone2', 'Cooling'): 0.154, ('Block1_Zone2', 'Heating'): -0.016}
+    while_cooled = {'Block1_Zone1': -0.061, 'Block1_Zone2': -0.059}
     from accim.run import run_ep
     from accim.sim.ems.hook_setpoints import MissingHookWarning
     from accim.sim.energyplus_api import run_simulations
@@ -462,21 +512,27 @@ def test_the_fallback_of_the_ems_of_the_set_in_energyplus(tmp_path, monkeypatch)
         # No hook ran in the simulation of the EMS backend (the relative humidity that it would have read is 0)
         assert (ems[next(c for c in ems.columns if c.startswith(f'EMS:HookRH_{zone} ['))] == 0).all()
         assert (hook[next(c for c in hook.columns if c.startswith(f'EMS:HookRH_{zone} ['))].iloc[1:] > 0).all()
+        # The outputs of the setpoints of the SET (since 2026-12-23) are the two numbers of the model in every
+        # timestep of the run period, the first one too: those that the feedback sets, without a hook (EnergyPlus
+        # alone), and those that the hook sets, with the fallback in the model or without it
+        for frame in (ems, both, hook):
+            for name, value in (('SET Heating Setpoint', 21.0), ('SET Cooling Setpoint', 27.0)):
+                assert set(frame[next(c for c in frame.columns if c.startswith(f'EMS:{name}_{zone} [C]'))]) == {value}
     cooling = next(c for c in ems.columns if c.startswith('Cooling:Electricity'))
-    assert ems[cooling].sum() / hook[cooling].sum() == pytest.approx(1.010, abs=0.005)
+    assert ems[cooling].sum() / hook[cooling].sum() == pytest.approx(0.912, abs=0.005)
 
 
 @needs_energyplus
 def test_the_slope_of_the_fallback_of_the_set_in_winter(tmp_path):
-    # Measured on 2026-12-10 (as above, 8 to 10 January, with the 1.0 clo of the People objects of the model in
+    # Measured on 2026-12-29 (as above, 8 to 10 January, with the 1.0 clo of the People objects of the model in
     # winter): the zones float between the setpoints most of the time, far from the heating one, which is then an
     # extrapolation with the slope. With the default slope (1.0), on 9 and 10 January the heating setpoints of the
     # feedback are 1.0 K above those of the hook on average, and its cooling setpoints 0.6 K below; with a slope of
-    # 0.78 K per K (ems_slope), 0.09 K below and 0.01 to 0.03 K below
-    measured = {(1.0, 'Block1_Zone1', 'Cooling'): -0.607, (1.0, 'Block1_Zone1', 'Heating'): 1.002,
-                (1.0, 'Block1_Zone2', 'Cooling'): -0.606, (1.0, 'Block1_Zone2', 'Heating'): 1.026,
-                (0.78, 'Block1_Zone1', 'Cooling'): -0.010, (0.78, 'Block1_Zone1', 'Heating'): -0.094,
-                (0.78, 'Block1_Zone2', 'Cooling'): -0.030, (0.78, 'Block1_Zone2', 'Heating'): -0.091}
+    # 0.78 K per K (ems_slope), 0.08 and 0.07 K below and within 0.01 K
+    measured = {(1.0, 'Block1_Zone1', 'Cooling'): -0.620, (1.0, 'Block1_Zone1', 'Heating'): 0.989,
+                (1.0, 'Block1_Zone2', 'Cooling'): -0.613, (1.0, 'Block1_Zone2', 'Heating'): 1.019,
+                (0.78, 'Block1_Zone1', 'Cooling'): 0.003, (0.78, 'Block1_Zone1', 'Heating'): -0.081,
+                (0.78, 'Block1_Zone2', 'Cooling'): -0.011, (0.78, 'Block1_Zone2', 'Heating'): -0.072}
     from accim.sim.energyplus_api import run_simulations
 
     pythermalcomfort_models()
@@ -532,12 +588,12 @@ with warnings.catch_warnings():
 
 def test_the_fallback_of_the_set_with_an_energyplus_version_before_24_2(tmp_path):
     # The Python API of the EnergyPlus versions before 24.2 cannot run the hooks, so their models had no setpoints of
-    # the SET; with the fallback, EnergyPlus runs them alone. Tried on 2026-12-10 with the sample model of EnergyPlus
+    # the SET; with the fallback, EnergyPlus runs them alone. Tried on 2026-12-29 with the sample model of EnergyPlus
     # 9.6 (15 and 16 July in Seville, setpoints of the SET of 21 and 27 °C): EnergyPlus 9.6 runs it with the EMS backend
-    # of run_ep; the cooling setpoints of 16 July go from 26.5 to 27.5 °C and from 26.4 to 27.5 °C; and with the
+    # of run_ep; the cooling setpoints of 16 July go from 26.6 to 27.5 °C and from 26.4 to 27.5 °C; and with the
     # cooling coils on, the feedback stays at its fixed point, where the SET of the occupants at the cooling setpoint
     # (that of EnergyPlus of the timestep, plus the slope times the distance of the operative temperature to the
-    # setpoint) is the setpoint of the SET, within 0.13 K. In a new Python session: eppy reads all the models of a
+    # setpoint) is the setpoint of the SET, within 0.11 K. In a new Python session: eppy reads all the models of a
     # session with one IDD
     import os
     import subprocess

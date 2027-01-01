@@ -4,10 +4,26 @@ accim.sim.ems package
 Submodules
 ----------
 
+accim.sim.ems.auto\_opening module
+----------------------------------
+
+.. automodule:: accim.sim.ems.auto_opening
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.ems.custom\_regimes module
 ------------------------------------
 
 .. automodule:: accim.sim.ems.custom_regimes
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.sim.ems.design\_day\_mean module
+--------------------------------------
+
+.. automodule:: accim.sim.ems.design_day_mean
    :members:
    :show-inheritance:
    :undoc-members:
@@ -52,6 +68,14 @@ accim.sim.ems.hook\_setpoints module
    :show-inheritance:
    :undoc-members:
 
+accim.sim.ems.hvac\_off module
+------------------------------
+
+.. automodule:: accim.sim.ems.hvac_off
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.ems.inputs module
 ---------------------------
 
@@ -64,6 +88,14 @@ accim.sim.ems.long\_term\_discomfort module
 -------------------------------------------
 
 .. automodule:: accim.sim.ems.long_term_discomfort
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.sim.ems.mixed\_mode\_control module
+-----------------------------------------
+
+.. automodule:: accim.sim.ems.mixed_mode_control
    :members:
    :show-inheritance:
    :undoc-members:
@@ -84,6 +116,22 @@ accim.sim.ems.outdoor\_metric module
    :show-inheritance:
    :undoc-members:
 
+accim.sim.ems.own\_names module
+-------------------------------
+
+.. automodule:: accim.sim.ems.own_names
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.sim.ems.previous\_accis module
+------------------------------------
+
+.. automodule:: accim.sim.ems.previous_accis
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.ems.program\_lines module
 -----------------------------------
 
@@ -96,6 +144,14 @@ accim.sim.ems.programs module
 -----------------------------
 
 .. automodule:: accim.sim.ems.programs
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.sim.ems.running\_mean module
+-----------------------------------
+
+.. automodule:: accim.sim.ems.running_mean
    :members:
    :show-inheritance:
    :undoc-members:
@@ -144,6 +200,22 @@ accim.sim.ems.static\_setpoints module
 --------------------------------------
 
 .. automodule:: accim.sim.ems.static_setpoints
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.sim.ems.thermal\_comfort\_zones module
+--------------------------------------------
+
+.. automodule:: accim.sim.ems.thermal_comfort_zones
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.sim.ems.window\_rule module
+---------------------------------
+
+.. automodule:: accim.sim.ems.window_rule
    :members:
    :show-inheritance:
    :undoc-members:

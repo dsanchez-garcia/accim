@@ -69,7 +69,6 @@ def test_comfort_standard_10_reads_the_mean_of_30_days():
 
 def test_comfort_standard_9_reads_the_mean_of_7_days():
     # Model A: Tneut = 0.39·Tout-7DRM + 18.42. EnergyPlus has no arithmetic mean of 7 days: the EMS calculates it
-    assert sdl.BUILT_IN_METRICS == {9: ('ndrm', 0.8, 7)}
     assert sdl.built_in_metric(9) == ('ndrm', 0.8, 7) and sdl.built_in_metric('x') is None
     assert sdl.own_metric_inputs(9) == METRIC_INPUTS
     assert 9 in sdl.outdoor_metric_standards()
@@ -353,7 +352,7 @@ def test_modify_accis_with_9(tmp_path, monkeypatch):
     assert _metric_inputs(idf)['Block1_Zone1'] == METRIC_INPUTS
     modify_accis(idf, zone_arguments={'Block1:Zone1': {'comfort_standard': 99, 'comfort_mode': 3,
                                                        'custom_outdoor_metric': 'daily_mean'}})
-    assert _metric_inputs(idf)['Block1_Zone1'] == {'CustAST_metric': 4, 'CustAST_alpha': 0.8, 'CustAST_days': 7}
+    assert _metric_inputs(idf)['Block1_Zone1'] == {'CustAST_metric': 4, 'CustAST_alpha': 0.8, 'CustAST_days': 30}
 
 
 @needs_idd

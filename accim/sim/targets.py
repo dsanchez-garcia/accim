@@ -9,6 +9,7 @@ import warnings
 from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
+from accim._stack_level import find_stack_level
 from accim.utils.people import get_energyplus_spaces, get_people_instances
 
 __all__ = ['Target', 'begins_as_ems_name', 'resolve_targets', 'sanitize_ems_name']
@@ -125,7 +126,7 @@ def resolve_targets(building) -> List[Target]:
                     f"creates the space '{zones[zone_upper]['remainder']}' for the latter and splits the "
                     f"occupants of the zone among its spaces ({', '.join(i['name'] for i in zone_instances)}). "
                     f"accim takes all of them into account. To avoid the remainder space, assign every "
-                    f"surface of the zone to a Space."
+                    f"surface of the zone to a Space.", stacklevel=find_stack_level()
                 )
             targets.append(Target(
                 df_key=zone_name,

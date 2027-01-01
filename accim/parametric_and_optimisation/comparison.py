@@ -12,6 +12,8 @@ import difflib
 import numpy as np
 import pandas as pd
 import accim.parametric_and_optimisation.sampling_plans as sampling_plans
+from accim.parametric_and_optimisation import params_dicts
+from accim.parametric_and_optimisation.results_files import may_have_results, read_results
 
 
 def compare_simulation_instances(
@@ -34,6 +36,7 @@ def compare_simulation_instances(
     """Compare two simulation-result sources and report if they are equivalent.
     
     Supported sources for ``left`` and ``right``:
+
     - ``ParametricSimulation`` / ``OptimisationSimulation`` instances
     - ``pandas.DataFrame`` objects
     - file paths to ``.pkl/.pickle``, ``.csv`` or ``.json`` outputs
@@ -51,10 +54,11 @@ def compare_simulation_instances(
         are inferred from ``df.attrs['outputs_names']``.
     :param ignore_columns: columns to drop before comparing.
     :param compare_attrs: when ``True``, compare ``DataFrame.attrs`` metadata.
-    :param ignore_attr_keys: attr keys ignored when ``compare_attrs=True``. By default, ``'idf_backup_path'`` and
-        ``'sampling'`` (the sampling of the plan, which the results say since accim 1.2.0 and those of a CSV file
-        do not keep).
+    :param ignore_attr_keys: attr keys ignored when ``compare_attrs=True``. By default, ``'idf_backup_path'``,
+        ``'sampling'``, ``'constraints_names'`` and ``'constraint_bounds'`` (the sampling of the plan and the
+        constraints of an optimisation, which the results say since accim 1.2.0 and those of a CSV file do not keep).
     :param inputs_mismatch_strategy: fallback strategy when input batteries differ.
+
         - ``strict``: do not attempt fallback matching.
         - ``auto``: prefer nearest matching by reference columns; fallback to row order.
         - ``nearest``: nearest matching between non-common input rows.
@@ -64,6 +68,7 @@ def compare_simulation_instances(
     :param reference_max_distance: optional max normalized distance allowed for
         nearest matches. Pairs above threshold are ignored.
     :param equal_mode: how ``report['equal']`` is computed.
+
         - ``strict`` (default): requires identical input sets.
         - ``relaxed``: allows different input sets if fallback/reference matching
           finds equivalent output behaviour.
@@ -72,13 +77,18 @@ def compare_simulation_instances(
     :param max_examples: maximum number of mismatch examples to return.
     :param prefer_pickle_from_instances: when ``True``, and an instance has a saved
         file path, the corresponding pickle is loaded first to compare persisted data.
-    :return: dictionary report with schema, input-set and output-difference details.
+    :return: dictionary report with schema, input-set and output-difference details. ``report['equal']`` is ``True``
+        if the results are equal and ``False`` if something differs. It is ``None`` if nothing differs but no output
+        could be compared (two sources with other outputs, with outputs without values or without rows): the results
+        may differ, and ``report['messages']`` says why they could not be compared (until 2026-12-29, ``equal`` was
+        ``True`` then). ``None`` is not true in an ``if``; a code that has to tell it from different results compares
+        it with ``None``. The same goes for ``equal_strict`` and ``equal_relaxed``.
     
     Usage
     -----
     Use `compare_simulation_instances` within ACCIM parametric and optimisation workflows.
     """
-    from collections import Counter, defaultdict
+    from collections import defaultdict
 
     def _derive_pickle_candidate(path: str) -> str:
         root, ext = os.path.splitext(path)
@@ -87,23 +97,7 @@ def compare_simulation_instances(
         return f'{root}.pkl'
 
     def _load_df_from_path(pathlike: Union[str, os.PathLike]) -> pd.DataFrame:
-        path = os.path.abspath(os.fspath(pathlike))
-        ext = os.path.splitext(path)[1].lower()
-        if ext in {'.pkl', '.pickle'}:
-            return pd.read_pickle(path)
-        if ext == '.csv':
-            return pd.read_csv(path)
-        if ext == '.json':
-            with open(path, 'r', encoding='utf-8') as f:
-                payload = json.load(f)
-            if isinstance(payload, dict) and 'data' in payload:
-                df = pd.DataFrame(payload['data'])
-                attrs = payload.get('attrs', {}) if isinstance(payload.get('attrs', {}), dict) else {}
-                for (k, v) in attrs.items():
-                    df.attrs[k] = v
-                return df
-            return pd.read_json(path)
-        raise ValueError(f'Unsupported file extension for comparison source: {path}')
+        return read_results(os.path.abspath(os.fspath(pathlike)), other_json=True)
 
     def _infer_run_type(df: pd.DataFrame) -> str:
         if 'pareto-optimal' in df.columns:
@@ -336,11 +330,20 @@ def compare_simulation_instances(
 
         return eq_mask, max_abs_diff
 
-    def _safe_float(value: Any) -> float:
-        coerced = pd.to_numeric(pd.Series([value]), errors='coerce').iloc[0]
-        if pd.isna(coerced):
-            return np.nan
-        return float(coerced)
+    def _same_rows_in_any_order(left_rows: pd.DataFrame, right_rows: pd.DataFrame, columns: list[str]) -> bool:
+        # Whether each row of the left has a row of its own in the right with the same values, within the tolerances
+        if len(left_rows) != len(right_rows):
+            return False
+        free = right_rows.reset_index(drop=True)
+        for position in range(len(left_rows)):
+            repeated = left_rows.iloc[[position] * len(free)].reset_index(drop=True)
+            same = pd.Series(True, index=free.index)
+            for col in columns:
+                same &= _compare_series_values(repeated[col], free[col])[0]
+            if not same.any():
+                return False
+            free = free.drop(index=same.idxmax()).reset_index(drop=True)
+        return True
 
     def _split_reference_columns(
         left_df_ref: pd.DataFrame,
@@ -367,33 +370,31 @@ def compare_simulation_instances(
 
         return numeric_cols, categorical_cols, numeric_ranges
 
-    def _reference_distance(
-        left_row: pd.Series,
-        right_row: pd.Series,
+    def _reference_distances(
+        left_df_ref: pd.DataFrame,
+        right_df_ref: pd.DataFrame,
         numeric_cols: list[str],
         categorical_cols: list[str],
         numeric_ranges: dict[str, float],
-    ) -> float:
-        terms: list[float] = []
+    ) -> np.ndarray:
+        # The distance from each row of the left (the rows of the array) to each one of the right (its columns): the
+        # mean of the distances in each column, from 0 to 1
+        total = np.zeros((len(left_df_ref), len(right_df_ref)))
 
         for col in numeric_cols:
-            lv = _safe_float(left_row.get(col, pd.NA))
-            rv = _safe_float(right_row.get(col, pd.NA))
-            if np.isnan(lv) and np.isnan(rv):
-                terms.append(0.0)
-            elif np.isnan(lv) or np.isnan(rv):
-                terms.append(1.0)
-            else:
-                terms.append(abs(lv - rv) / float(numeric_ranges.get(col, 1.0)))
+            lv = pd.to_numeric(left_df_ref[col], errors='coerce').to_numpy(dtype=float, na_value=np.nan)[:, None]
+            rv = pd.to_numeric(right_df_ref[col], errors='coerce').to_numpy(dtype=float, na_value=np.nan)[None, :]
+            term = np.abs(lv - rv) / float(numeric_ranges.get(col, 1.0))
+            term = np.where(np.isnan(lv) | np.isnan(rv), 1.0, term)
+            total += np.where(np.isnan(lv) & np.isnan(rv), 0.0, term)
 
         for col in categorical_cols:
-            lv = _normalise_scalar(left_row.get(col, pd.NA))
-            rv = _normalise_scalar(right_row.get(col, pd.NA))
-            terms.append(0.0 if lv == rv else 1.0)
+            right_values = [_normalise_scalar(value) for value in right_df_ref[col]]
+            for (position, value) in enumerate(left_df_ref[col]):
+                left_value = _normalise_scalar(value)
+                total[position] += [0.0 if left_value == right_value else 1.0 for right_value in right_values]
 
-        if len(terms) == 0:
-            return 0.0
-        return float(sum(terms) / len(terms))
+        return total / max(1, len(numeric_cols) + len(categorical_cols))
 
     def _pair_rows_by_row_order(
         left_df_ref: pd.DataFrame,
@@ -404,8 +405,10 @@ def compare_simulation_instances(
         right_temp = right_df_ref.copy()
 
         if len(ref_cols) > 0:
-            left_temp['__sort_key__'] = left_temp[ref_cols].astype(str).agg('|'.join, axis=1)
-            right_temp['__sort_key__'] = right_temp[ref_cols].astype(str).agg('|'.join, axis=1)
+            # (one text for each row, also without rows, and with cells without a value)
+            for table in (left_temp, right_temp):
+                texts = [[str(value) for value in table[col]] for col in ref_cols]
+                table['__sort_key__'] = ['|'.join(row) for row in zip(*texts)]
         else:
             left_temp['__sort_key__'] = left_temp['__input_key__'].map(repr)
             right_temp['__sort_key__'] = right_temp['__input_key__'].map(repr)
@@ -430,28 +433,26 @@ def compare_simulation_instances(
             ref_cols=ref_cols,
         )
 
-        candidates: list[tuple[float, int, int]] = []
-        for left_idx in left_df_ref.index:
-            left_row = left_df_ref.loc[left_idx]
-            for right_idx in right_df_ref.index:
-                right_row = right_df_ref.loc[right_idx]
-                distance = _reference_distance(
-                    left_row=left_row,
-                    right_row=right_row,
-                    numeric_cols=numeric_cols,
-                    categorical_cols=categorical_cols,
-                    numeric_ranges=numeric_ranges,
-                )
-                if max_distance is None or distance <= float(max_distance):
-                    candidates.append((distance, left_idx, right_idx))
-
-        candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+        distances = _reference_distances(
+            left_df_ref=left_df_ref,
+            right_df_ref=right_df_ref,
+            numeric_cols=numeric_cols,
+            categorical_cols=categorical_cols,
+            numeric_ranges=numeric_ranges,
+        )
         pairs: list[tuple[int, int, Optional[float]]] = []
         used_left: set[int] = set()
         used_right: set[int] = set()
 
         max_pairs = min(len(left_df_ref), len(right_df_ref))
-        for distance, left_idx, right_idx in candidates:
+        # From the nearest pair of rows to the farthest one; at the same distance, in the order of the rows
+        for candidate in np.argsort(distances, axis=None, kind='stable'):
+            (left_position, right_position) = divmod(int(candidate), len(right_df_ref))
+            distance = distances[left_position, right_position]
+            if max_distance is not None and not distance <= float(max_distance):
+                break
+            left_idx = left_df_ref.index[left_position]
+            right_idx = right_df_ref.index[right_position]
             if left_idx in used_left or right_idx in used_right:
                 continue
             pairs.append((left_idx, right_idx, float(distance)))
@@ -549,8 +550,11 @@ def compare_simulation_instances(
         ]
     ignore_columns_set = {str(c) for c in ignore_columns}
 
-    left_work = left_df.drop(columns=[c for c in ignore_columns_set if c in left_df.columns], errors='ignore').copy()
-    right_work = right_df.drop(columns=[c for c in ignore_columns_set if c in right_df.columns], errors='ignore').copy()
+    # (the rows are paired by the labels of the index, which must not be repeated)
+    left_work = left_df.drop(columns=[c for c in ignore_columns_set if c in left_df.columns],
+                             errors='ignore').reset_index(drop=True)
+    right_work = right_df.drop(columns=[c for c in ignore_columns_set if c in right_df.columns],
+                               errors='ignore').reset_index(drop=True)
 
     left_columns = list(left_work.columns)
     right_columns = list(right_work.columns)
@@ -604,6 +608,22 @@ def compare_simulation_instances(
             c for c in common_columns
             if c not in input_columns_used and c != 'pareto-optimal'
         ]
+
+    # The outputs among the columns that are compared: those that the caller or the results name, and, if the results
+    # do not name them (those of a CSV file) or their columns have other names (those in kWh/m2), the columns with
+    # numbers that are not parameters. Only with values in both sources: without them nothing is compared
+    not_outputs = {'epw', 'idf', 'pareto-optimal'}.union(
+        params_dicts.study_parameter_names(None, left_df), params_dicts.study_parameter_names(None, right_df))
+
+    def _is_an_output_with_values(column: str) -> bool:
+        if column in inferred_output_columns:
+            return bool(left_work[column].notna().any() and right_work[column].notna().any())
+        if output_columns is not None or column in not_outputs:
+            return False
+        return all(pd.to_numeric(df[column], errors='coerce').notna().any() for df in (left_work, right_work))
+
+    outputs_with_values = [c for c in dict.fromkeys(input_columns_used + output_columns_used)
+                           if _is_an_output_with_values(c)]
 
     left_input_keys = _build_key_tuples(left_work, input_columns_used)
     right_input_keys = _build_key_tuples(right_work, input_columns_used)
@@ -697,20 +717,28 @@ def compare_simulation_instances(
         else:
             output_report['comparison_mode'] = 'multiset_per_input'
 
-            left_output_tuples = _build_key_tuples(left_work, output_columns_used)
-            right_output_tuples = _build_key_tuples(right_work, output_columns_used)
-            left_grouped = defaultdict(Counter)
-            right_grouped = defaultdict(Counter)
+            left_grouped = defaultdict(list)
+            right_grouped = defaultdict(list)
+            for (position, key) in enumerate(left_input_keys):
+                left_grouped[key].append(position)
+            for (position, key) in enumerate(right_input_keys):
+                right_grouped[key].append(position)
 
-            for (key, out_tuple) in zip(left_input_keys, left_output_tuples):
-                left_grouped[key][out_tuple] += 1
-            for (key, out_tuple) in zip(right_input_keys, right_output_tuples):
-                right_grouped[key][out_tuple] += 1
-
-            mismatched_keys = []
-            for key in common_input_keys:
-                if left_grouped[key] != right_grouped[key]:
-                    mismatched_keys.append(key)
+            # First the rows of each input in their order, all at once (the usual case, and a quick one), and then those
+            # of the inputs that differ, in any order
+            same_size = [key for key in common_input_keys if len(left_grouped[key]) == len(right_grouped[key])]
+            left_ordered = left_work.iloc[[position for key in same_size for position in left_grouped[key]]]
+            right_ordered = right_work.iloc[[position for key in same_size for position in right_grouped[key]]]
+            same_in_order = np.ones(len(left_ordered), dtype=bool)
+            for col in output_columns_used:
+                same_in_order &= _compare_series_values(left_ordered[col].reset_index(drop=True),
+                                                        right_ordered[col].reset_index(drop=True))[0].to_numpy()
+            to_pair = {left_input_keys[position] for position in left_ordered.index[~same_in_order]}
+            mismatched_keys = [
+                key for key in common_input_keys
+                if len(left_grouped[key]) != len(right_grouped[key]) or key in to_pair and not _same_rows_in_any_order(
+                    left_work.iloc[left_grouped[key]], right_work.iloc[right_grouped[key]], output_columns_used)
+            ]
 
             output_report['rows_compared'] = int(len(common_input_keys))
             output_report['mismatched_rows_count'] = int(len(mismatched_keys))
@@ -725,8 +753,8 @@ def compare_simulation_instances(
                         col: key[idx] if idx < len(key) else None
                         for (idx, col) in enumerate(input_columns_used)
                     },
-                    'left_rows_for_input': int(sum(left_grouped[key].values())),
-                    'right_rows_for_input': int(sum(right_grouped[key].values())),
+                    'left_rows_for_input': len(left_grouped[key]),
+                    'right_rows_for_input': len(right_grouped[key]),
                 }
                 for key in sorted(mismatched_keys, key=lambda item: repr(item))[:max_examples]
             ]
@@ -885,9 +913,9 @@ def compare_simulation_instances(
     }
     if compare_attrs:
         if ignore_attr_keys is None:
-            # The sampling of the plan (since accim 1.2.0) is not a result: the results of a CSV file, or those of
-            # accim before 1.2.0, do not say it, and are the same results
-            ignore_attr_keys = ['idf_backup_path', sampling_plans.ATTR]
+            # The sampling of the plan and the constraints (since accim 1.2.0) are not results: those of a CSV file, or
+            # of accim before 1.2.0, do not say them, and are the same results
+            ignore_attr_keys = ['idf_backup_path', sampling_plans.ATTR, 'constraints_names', 'constraint_bounds']
         ignore_attr_keys_set = {str(k) for k in ignore_attr_keys}
 
         left_attrs = {
@@ -927,14 +955,18 @@ def compare_simulation_instances(
             and len(different_values) == 0
         )
 
+    simulations_compared = len(common_input_keys) + reference_report['pairs_compared']
+    outputs_compared = len(outputs_with_values) > 0 and simulations_compared > 0
+    output_report['compared'] = outputs_compared
+
     messages = []
     if len(columns_only_left) > 0 or len(columns_only_right) > 0:
         messages.append(
             'Schemas differ between sources (see schema.columns_only_left / columns_only_right).'
         )
-    if len(output_columns_used) == 0:
+    if outputs_compared and len(output_columns_used) == 0:
         messages.append(
-            'No output columns were inferred; only input-set consistency was checked.'
+            'The names of the outputs are not known; all the common columns were compared as inputs.'
         )
     if left_duplicate_input_rows > 0 or right_duplicate_input_rows > 0:
         messages.append(
@@ -946,12 +978,16 @@ def compare_simulation_instances(
             f"Fallback reference comparison executed using strategy '{reference_report.get('strategy_used')}'."
         )
 
-    equal_strict = bool(
+    def _said(same: bool) -> Optional[bool]:
+        # What differs is different; what does not is equal only if some output was compared
+        return None if same and not outputs_compared else same
+
+    equal_strict = _said(
         same_input_set
         and output_report['same_for_common_inputs']
         and (attrs_report['equal'] if compare_attrs else True)
     )
-    equal_relaxed = bool(
+    equal_relaxed = _said(
         output_report['mismatched_rows_count'] == 0
         and (
             same_input_set
@@ -963,6 +999,13 @@ def compare_simulation_instances(
         and (attrs_report['equal'] if compare_attrs else True)
     )
     equal = equal_relaxed if equal_mode == 'relaxed' else equal_strict
+    output_report['same_for_common_inputs'] = _said(output_report['same_for_common_inputs'])
+    if not outputs_compared:
+        why = ('no simulation is in both sources' if simulations_compared == 0
+               else f'none of {output_columns} is in both sources with values' if output_columns is not None
+               else 'no output is in both sources with values')
+        messages.append(f'No output could be compared: {why}.'
+                        + (' Whether the results are equal is not known, and equal is None.' if equal is None else ''))
 
     return {
         'equal': equal,
@@ -1027,7 +1070,8 @@ def _collect_pickle_files(
     directory : Any
         Path-like value used by this routine.
     glob_pattern : Any
-        Pattern of the names of the files looked for in the folders ('*.pkl' by default).
+        Pattern of the names of the files looked for in the folders (``'*.pkl'`` by default). The checkpoints, the
+        batches and the summaries of the studies, which are not results, are left out.
     recursive : Any
         If True, the subfolders are searched too (False by default).
     
@@ -1055,7 +1099,7 @@ def _collect_pickle_files(
         discovered = [
             os.path.abspath(path)
             for path in pyglob.glob(pattern, recursive=recursive)
-            if os.path.isfile(path) and os.path.splitext(path)[1].lower() in valid_exts
+            if os.path.isfile(path) and os.path.splitext(path)[1].lower() in valid_exts and may_have_results(path)
         ]
         collected.extend(discovered)
 
@@ -1086,7 +1130,7 @@ def _collect_pickle_files(
             )
         for match in matches:
             match_abs = os.path.abspath(match)
-            if os.path.isfile(match_abs):
+            if os.path.isfile(match_abs) and may_have_results(match_abs):
                 ext = os.path.splitext(match_abs)[1].lower()
                 if ext in valid_exts:
                     collected.append(match_abs)
@@ -1235,7 +1279,8 @@ def compare_latest_pickles_in_folders(
     right_dir : Any
         Path-like value used by this routine.
     glob_pattern : Any
-        Pattern of the names of the files looked for in the folders ('*.pkl' by default).
+        Pattern of the names of the files looked for in the folders (``'*.pkl'`` by default). The checkpoints, the
+        batches and the summaries of the studies, which are not results, are left out.
     recursive : Any
         If True, the subfolders are searched too (False by default).
     input_columns : Any
@@ -1249,7 +1294,8 @@ def compare_latest_pickles_in_folders(
     compare_attrs : Any
         If True (default), the attrs of the two tables are compared too.
     ignore_attr_keys : Any
-        Keys of the attrs that are not compared; None leaves out 'idf_backup_path' and 'sampling'.
+        Keys of the attrs that are not compared; None leaves out 'idf_backup_path', 'sampling' and those of the
+        constraints of an optimisation.
     reference_max_distance : Any
         Largest distance between two simulations paired by 'nearest': the mean over the reference columns of their
         differences, each from 0 to 1. None (default) sets no limit.
@@ -1292,7 +1338,7 @@ def compare_latest_pickles_in_folders(
     )
 
     return {
-        'equal': bool(comparison.get('equal', False)),
+        'equal': comparison['equal'],
         'left_dir': os.path.abspath(os.fspath(left_dir)),
         'right_dir': os.path.abspath(os.fspath(right_dir)),
         'glob_pattern': glob_pattern,
@@ -1331,18 +1377,26 @@ def compare_multiple_pickles_with_reference(
     """Compare multiple pickle files against one reference pickle.
     
     ``reference`` can be:
+
     - ``None``: first file in ordered list (default)
     - ``int``: index in ordered list
     - ``str/path``: absolute path or basename present in the ordered list
     
     File selection options:
+
     - ``pickle_sources``: mixed list of files, directories, and/or glob patterns.
     - ``pickle_paths`` / ``pickle_list``: explicit file list (aliases).
-    - ``directory`` + ``glob_pattern``: directory scan.
+    - ``directory`` + ``glob_pattern``: directory scan. The checkpoints and the batches of the studies, which are
+      not results, are left out.
     
     Flexible mismatch/reference behaviour can be controlled with
     ``inputs_mismatch_strategy``, ``reference_columns``, ``reference_max_distance``
     and ``equal_mode``.
+
+    The report counts the files that are equal to the reference (``equal_count``), those that are different
+    (``different_count``) and those of which it is not known, because no output could be compared
+    (``unknown_count``; see ``equal`` in :func:`compare_simulation_instances`). ``equal_all`` is ``True`` if all of
+    them are equal, ``False`` if any is different, and ``None`` otherwise.
     
     Parameters
     ----------
@@ -1364,7 +1418,8 @@ def compare_multiple_pickles_with_reference(
     compare_attrs : Any
         If True (default), the attrs of the two tables are compared too.
     ignore_attr_keys : Any
-        Keys of the attrs that are not compared; None leaves out 'idf_backup_path' and 'sampling'.
+        Keys of the attrs that are not compared; None leaves out 'idf_backup_path', 'sampling' and those of the
+        constraints of an optimisation.
     numeric_atol : Any
         Absolute tolerance of the numbers, as in numpy.isclose (1e-6 by default).
     numeric_rtol : Any
@@ -1423,13 +1478,16 @@ def compare_multiple_pickles_with_reference(
             {
                 'index': idx,
                 'pickle': candidate_pickle,
-                'equal': bool(comparison.get('equal', False)),
+                'equal': comparison['equal'],
                 'comparison': comparison,
             }
         )
 
-    equal_count = int(sum(1 for item in comparisons if item['equal']))
-    different_count = int(len(comparisons) - equal_count)
+    equal_count = sum(1 for item in comparisons if item['equal'] is True)
+    different_count = sum(1 for item in comparisons if item['equal'] is False)
+    # Those of which it is not known, because no output could be compared
+    unknown_count = len(comparisons) - equal_count - different_count
+    equal_all = False if different_count else None if unknown_count or not comparisons else True
 
     return {
         'reference_pickle': reference_pickle,
@@ -1439,7 +1497,8 @@ def compare_multiple_pickles_with_reference(
         'compared_pickles_count': int(len(comparisons)),
         'equal_count': equal_count,
         'different_count': different_count,
-        'equal_all': different_count == 0,
+        'unknown_count': unknown_count,
+        'equal_all': equal_all,
         'order_by': order_by,
         'descending': descending,
         'comparisons': comparisons,
@@ -1545,7 +1604,7 @@ class ComparisonSessionMixin:
         self.history.append(
             {
                 'operation': operation,
-                'equal': bool(comparison.get('equal')) if isinstance(comparison, dict) else None,
+                'equal': comparison.get('equal') if isinstance(comparison, dict) else None,
                 'report': report,
             }
         )
@@ -1574,7 +1633,8 @@ class ComparisonSessionMixin:
         Returns
         -------
         dict
-            Comparison report with equality flags and mismatch details.
+            Comparison report with equality flags and mismatch details. Its ``equal`` is ``None``, and not ``True``,
+            if no output could be compared (see :func:`compare_simulation_instances`).
 
         Usage
         -----
@@ -1611,7 +1671,8 @@ class ComparisonSessionMixin:
         right_dir : Union[str, os.PathLike]
             Folder scanned for the latest right pickle.
         glob_pattern : str
-            File pattern used during folder scan.
+            File pattern used during folder scan. The checkpoints and the batches of the studies, which are not results,
+            are left out.
         recursive : bool
             Whether folder scanning should recurse into subdirectories.
         **overrides : dict
@@ -1663,7 +1724,8 @@ class ComparisonSessionMixin:
         right_dir : Any
             Path-like value used by this routine.
         glob_pattern : Any
-            Pattern of the names of the files looked for in the folders ('*.pkl' by default).
+            Pattern of the names of the files looked for in the folders (``'*.pkl'`` by default). The checkpoints, the
+            batches and the summaries of the studies, which are not results, are left out.
         recursive : Any
             If True, the subfolders are searched too (False by default).
         preferred_name_tokens : Any
@@ -1691,7 +1753,7 @@ class ComparisonSessionMixin:
             candidates = [
                 os.path.abspath(path)
                 for path in pyglob.glob(pattern, recursive=recursive)
-                if os.path.isfile(path)
+                if os.path.isfile(path) and may_have_results(path)
             ]
             if len(candidates) == 0:
                 raise ValueError(
@@ -1719,7 +1781,7 @@ class ComparisonSessionMixin:
         )
 
         report = {
-            'equal': bool(comparison.get('equal', False)),
+            'equal': comparison['equal'],
             'left_dir': os.path.abspath(os.fspath(left_dir)),
             'right_dir': os.path.abspath(os.fspath(right_dir)),
             'glob_pattern': glob_pattern,
@@ -1767,23 +1829,7 @@ class ComparisonSessionMixin:
         df = SimulationComparisonSession._load_source_dataframe('results.pkl')
         """
         def _load_path(pathlike: Union[str, os.PathLike]) -> pd.DataFrame:
-            path = os.path.abspath(os.fspath(pathlike))
-            ext = os.path.splitext(path)[1].lower()
-            if ext in {'.pkl', '.pickle'}:
-                return pd.read_pickle(path)
-            if ext == '.csv':
-                return pd.read_csv(path)
-            if ext == '.json':
-                with open(path, 'r', encoding='utf-8') as f:
-                    payload = json.load(f)
-                if isinstance(payload, dict) and 'data' in payload:
-                    df = pd.DataFrame(payload['data'])
-                    attrs = payload.get('attrs') if isinstance(payload.get('attrs'), dict) else {}
-                    for key, value in attrs.items():
-                        df.attrs[key] = value
-                    return df
-                return pd.read_json(path)
-            raise ValueError(f'Unsupported source extension for output analysis: {path}')
+            return read_results(os.path.abspath(os.fspath(pathlike)), other_json=True)
 
         def _candidate_paths(raw_path: Union[str, os.PathLike]) -> list[str]:
             absolute = os.path.abspath(os.fspath(raw_path))
@@ -2220,7 +2266,8 @@ class ComparisonSessionMixin:
         directory : Union[str, os.PathLike, None]
             Directory scanned when source lists are not provided.
         glob_pattern : str
-            File pattern used in directory scan.
+            File pattern used in directory scan. The checkpoints and the batches of the studies, which are not results,
+            are left out.
         recursive : bool
             Whether directory scanning is recursive.
         reference : Optional[Union[int, str, os.PathLike]]
@@ -2299,7 +2346,8 @@ class ComparisonSessionMixin:
         Returns
         -------
         dict
-            Summary dictionary with key equality and matching indicators.
+            Summary dictionary with key equality and matching indicators, and the messages of the comparison, which
+            say why ``equal`` is ``None`` when no output could be compared.
 
         Usage
         -----
@@ -2324,6 +2372,7 @@ class ComparisonSessionMixin:
             'same_input_set': self.last_inputs.get('same_input_set') if isinstance(self.last_inputs, dict) else None,
             'mismatched_rows_count': self.last_outputs.get('mismatched_rows_count') if isinstance(self.last_outputs, dict) else None,
             'reference_strategy': self.last_reference.get('strategy_used') if isinstance(self.last_reference, dict) else None,
+            'messages': list(self.last_comparison.get('messages') or []),
         }
 
 
@@ -2368,7 +2417,8 @@ class ComparisonMixin:
         compare_attrs : Any
             If True (default), the attrs of the two tables are compared too.
         ignore_attr_keys : Any
-            Keys of the attrs that are not compared; None leaves out 'idf_backup_path' and 'sampling'.
+            Keys of the attrs that are not compared; None leaves out 'idf_backup_path', 'sampling' and those of the
+            constraints of an optimisation.
         inputs_mismatch_strategy : Any
             How to pair the simulations whose inputs are only in one source: 'nearest' (the closest reference
             columns), 'row_order' (sorted by them), 'auto' (default, the better of the two) or 'strict' (not paired).
@@ -2391,6 +2441,12 @@ class ComparisonMixin:
         prefer_pickle_from_instances : Any
             If True (default), the results of an instance are read from its pickle file when it exists, instead of
             from memory.
+
+        Returns
+        -------
+        dict
+            The report of the comparison. Its ``equal`` is ``True``, ``False`` or, if nothing differs but no output
+            could be compared, ``None`` (see :func:`compare_simulation_instances`).
         
         Usage
         -----

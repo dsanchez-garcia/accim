@@ -12,9 +12,14 @@ These functions call :func:`accim.sim.pmv_index.apply_pmv_index_setpoints`, whic
 spaces from the Global Model Hierarchy (Space > ZoneList > Zone) and generates the EnergyManagementSystem (EMS) objects
 that control thermal comfort dynamically. This module also has the functions that prepare the models for these
 setpoints (:func:`add_vrf_system`, :func:`set_pmv_input_parameters`...).
+
+The models are fully air-conditioned, with the windows under the control of the model, unless ``mixed_mode=True`` is
+given to the functions of the setpoints: then the EMS opens and closes the windows of the occupied zones, with neither
+heating nor cooling while they are open (:mod:`accim.sim.pmv_mixed_mode`).
 """
 
 import hashlib
+import math
 import numbers
 import os
 import warnings
@@ -26,9 +31,12 @@ import numpy as np
 import pandas as pd
 
 from accim._deprecation import accepts_legacy_kwargs
+from accim._stack_level import find_stack_level
 from accim.sim.pmv_index import (_resolve_targets, apply_pmv_index_setpoints, arguments_table,
                                  both_adaptive_coefficients, get_adaptive_coefficients, metabolic_correction_names,
                                  resolve_adaptive_coefficients)
+from accim.sim.pmv_mixed_mode import DEFAULTS as _MIXED_MODE
+from accim.sim.pmv_mixed_mode import _model_name
 from accim.sim.targets import sanitize_ems_name
 from accim.utils.editing import transform_ddmm_to_int
 from accim.utils.people import get_people_definition, get_people_objects, is_people_instance
@@ -134,6 +142,15 @@ def apply_apmv_setpoints(
         adaptive_coefficient_by: str = 'season',
         adaptive_coefficients: Optional[str] = None,
         report_ppd_weighted_hours: bool = False,
+        mixed_mode: bool = False,
+        mixed_mode_control: Union[str, int, dict] = _MIXED_MODE['mixed_mode_control'],
+        ventilation_control: Union[int, dict] = _MIXED_MODE['ventilation_control'],
+        ventilation_setpoint_offset: Union[float, dict] = _MIXED_MODE['ventilation_setpoint_offset'],
+        min_outdoor_temp: Union[float, dict] = _MIXED_MODE['min_outdoor_temp'],
+        max_wind_speed: Union[float, dict] = _MIXED_MODE['max_wind_speed'],
+        opening_factor_max_temp_diff: Union[float, dict] = _MIXED_MODE['opening_factor_max_temp_diff'],
+        opening_factor_min_temp_diff: Union[float, dict] = _MIXED_MODE['opening_factor_min_temp_diff'],
+        min_opening_factor: Union[float, dict] = _MIXED_MODE['min_opening_factor'],
 ) -> IDF:
     """
     Applies setpoints based on the Adaptive Predicted Mean Vote (aPMV) index.
@@ -160,17 +177,20 @@ def apply_apmv_setpoints(
         ``adaptive_coefficients`` to use the two coefficients of an entry (a key on one side with the numeric default
         on the other, which has no source, warns). The keys of the grade 'literature' warn.
     :param pmv_cooling_setpoint: Target aPMV setpoint for cooling. Float or Dict. Default is 0.5. The PMV setpoint
-        applied to the thermostat is obtained with the inverse aPMV formula, PMV = aPMV/(1 - lambda*aPMV). With
-        ``adaptive_coefficient_by='pmv_sign'``, it must be >= 0 (a ``ValueError`` otherwise).
+        applied to the thermostat is obtained with the inverse aPMV formula, PMV = aPMV/(1 - lambda*aPMV). No PMV has
+        an aPMV of 1/lambda or more, so a warning names the zones with such a setpoint: with 100, to leave a zone
+        without cooling, give it a coefficient of 0. With ``adaptive_coefficient_by='pmv_sign'``, it must be >= 0 (a
+        ``ValueError`` otherwise).
     :param pmv_heating_setpoint: Target aPMV setpoint for heating. Float or Dict. Default is -0.5. Converted to PMV in
-        the same way. With ``adaptive_coefficient_by='pmv_sign'``, it must be <= 0.
-    :param cooling_setpoint_tolerance_cooling_season: Tolerance to widen the cooling setpoint band during cooling
+        the same way, and above 1/lambda, with a lambda below 0. With ``adaptive_coefficient_by='pmv_sign'``, it must be
+        <= 0.
+    :param cooling_setpoint_tolerance_cooling_season: Tolerance added to the cooling setpoint in the cooling
         season.
-    :param cooling_setpoint_tolerance_heating_season: Tolerance to widen the cooling setpoint band during heating
+    :param cooling_setpoint_tolerance_heating_season: Tolerance added to the cooling setpoint in the heating
         season.
-    :param heating_setpoint_tolerance_cooling_season: Tolerance to widen the heating setpoint band during cooling
+    :param heating_setpoint_tolerance_cooling_season: Tolerance added to the heating setpoint in the cooling
         season.
-    :param heating_setpoint_tolerance_heating_season: Tolerance to widen the heating setpoint band during heating
+    :param heating_setpoint_tolerance_heating_season: Tolerance added to the heating setpoint in the heating
         season.
     :param cooling_season_start: Start day of the cooling season. Can be an integer (Day of Year) or string ('dd/mm').
         Default is 121 (1 May), as cooling_season_start in AddAccis.
@@ -201,6 +221,40 @@ def apply_apmv_setpoints(
         16798-2:2019, Annex D, with the setpoints without the tolerances as the range, on the scale of the PMV (the
         output ``PPD Weighted Hours_<zone>``, see :func:`accim.sim.pmv_index.ppd_weighted_hours_lines`); False (the
         default) for none.
+    :param mixed_mode: True for mixed mode (since accim 1.2.0, :mod:`accim.sim.pmv_mixed_mode`): the EMS opens and
+        closes the windows of the occupied zones, and the thermostat of a zone has no setpoints (neither heating nor
+        cooling) while its windows have an opening. The windows of an occupied zone open if its HVAC system neither
+        heated nor cooled in the previous timestep, the zone needs an opening to be held at its ventilation setpoint
+        (with ``ventilation_control=2``, its index is above it), its index is below its cooling setpoint, the outdoor
+        air is cooler than the zone and warmer than ``min_outdoor_temp``, and the wind speed is not above
+        ``max_wind_speed``; on the design days they are closed. False (the default) for the models of before: fully
+        air-conditioned, with the windows under the control of the model. Each of the arguments below, which are those
+        of the mixed mode, is a value for all the zones or a dict {zone: value} whose missing zones take the default of
+        the argument.
+    :param mixed_mode_control: What decides when the windows open, as in :class:`accim.sim.accis.AddAccis`:
+        ``'default'`` (the default), the conditions above; or ``'rule'``, the rule of the ACCIS
+        (:mod:`accim.sim.ems.window_rule`), which compares the temperatures of the zone and of the outdoor air in every
+        timestep, also while the zone is cooled, with the setpoints of the index turned into operative temperatures. Or
+        their codes, 0 and 1. ``'rule'`` needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
+    :param ventilation_control: How much the windows open, with the codes of :class:`accim.sim.accis.AddAccis`: 4 (the
+        default), the automatic opening (:mod:`accim.sim.ems.auto_opening`): in every timestep, the opening factor that
+        holds the zone at its ventilation setpoint, calculated from the heat balance of its air; or 2, the opening
+        factor that depends on the difference between the indoor and outdoor temperatures (the last three arguments,
+        which 4 does not use: other values than their defaults give a warning with it). 2 needs ``mixed_mode=True`` (a
+        ``ValueError`` otherwise).
+    :param ventilation_setpoint_offset: What is added to the middle of the heating and cooling setpoints (with their
+        tolerances) for the ventilation setpoint, above which the windows open; on the scale of the index. Default is
+        0: with setpoints of -0.5 and 0.5, the windows open above neutral.
+    :param min_outdoor_temp: The outdoor air temperature (°C) at or below which the windows stay closed. The default,
+        -50, is no limit.
+    :param max_wind_speed: The wind speed (m/s) above which the windows stay closed. The default, 50, is no limit.
+    :param opening_factor_max_temp_diff: With ``ventilation_control=2``, the difference between the temperatures of the
+        zone and of the outdoor air (K) from which the windows open by ``min_opening_factor``. Default is 6.
+    :param opening_factor_min_temp_diff: With ``ventilation_control=2``, the difference (K) up to which the windows
+        open fully. Default is 1.
+    :param min_opening_factor: With ``ventilation_control=2``, the opening factor of the windows from
+        ``opening_factor_max_temp_diff``, between 0 and 1 (1 opens them fully in every case; with 0 they are shut from
+        that difference). Default is 0.25.
     :return: The modified BESOS IDF object with EMS controls added.
 
     The arguments had other names before accim 1.0.0 (outputs_freq, other_PMV_related_outputs, adap_coeff_cooling,
@@ -238,6 +292,15 @@ def apply_apmv_setpoints(
         default_heating_setpoint_tolerance_heating_season=default_heating_setpoint_tolerance_heating_season,
         verbose=verbose,
         report_ppd_weighted_hours=report_ppd_weighted_hours,
+        mixed_mode=mixed_mode,
+        mixed_mode_control=mixed_mode_control,
+        ventilation_control=ventilation_control,
+        ventilation_setpoint_offset=ventilation_setpoint_offset,
+        min_outdoor_temp=min_outdoor_temp,
+        max_wind_speed=max_wind_speed,
+        opening_factor_max_temp_diff=opening_factor_max_temp_diff,
+        opening_factor_min_temp_diff=opening_factor_min_temp_diff,
+        min_opening_factor=min_opening_factor,
     )
 
 
@@ -265,6 +328,15 @@ def apply_epmv_setpoints(
         default_heating_setpoint_tolerance_heating_season: float = 0.1,
         verbose: bool = True,
         report_ppd_weighted_hours: bool = False,
+        mixed_mode: bool = False,
+        mixed_mode_control: Union[str, int, dict] = _MIXED_MODE['mixed_mode_control'],
+        ventilation_control: Union[int, dict] = _MIXED_MODE['ventilation_control'],
+        ventilation_setpoint_offset: Union[float, dict] = _MIXED_MODE['ventilation_setpoint_offset'],
+        min_outdoor_temp: Union[float, dict] = _MIXED_MODE['min_outdoor_temp'],
+        max_wind_speed: Union[float, dict] = _MIXED_MODE['max_wind_speed'],
+        opening_factor_max_temp_diff: Union[float, dict] = _MIXED_MODE['opening_factor_max_temp_diff'],
+        opening_factor_min_temp_diff: Union[float, dict] = _MIXED_MODE['opening_factor_min_temp_diff'],
+        min_opening_factor: Union[float, dict] = _MIXED_MODE['min_opening_factor'],
 ) -> IDF:
     """
     Applies setpoints based on the PMV with the expectancy factor (ePMV) of Fanger and Toftum (2002), ePMV = e·PMV,
@@ -319,6 +391,40 @@ def apply_epmv_setpoints(
         16798-2:2019, Annex D, with the setpoints without the tolerances as the range, on the scale of the PMV (the
         output ``PPD Weighted Hours_<zone>``, see :func:`accim.sim.pmv_index.ppd_weighted_hours_lines`); False (the
         default) for none.
+    :param mixed_mode: True for mixed mode (since accim 1.2.0, :mod:`accim.sim.pmv_mixed_mode`): the EMS opens and
+        closes the windows of the occupied zones, and the thermostat of a zone has no setpoints (neither heating nor
+        cooling) while its windows have an opening. The windows of an occupied zone open if its HVAC system neither
+        heated nor cooled in the previous timestep, the zone needs an opening to be held at its ventilation setpoint
+        (with ``ventilation_control=2``, its index is above it), its index is below its cooling setpoint, the outdoor
+        air is cooler than the zone and warmer than ``min_outdoor_temp``, and the wind speed is not above
+        ``max_wind_speed``; on the design days they are closed. False (the default) for the models of before: fully
+        air-conditioned, with the windows under the control of the model. Each of the arguments below, which are those
+        of the mixed mode, is a value for all the zones or a dict {zone: value} whose missing zones take the default of
+        the argument.
+    :param mixed_mode_control: What decides when the windows open, as in :class:`accim.sim.accis.AddAccis`:
+        ``'default'`` (the default), the conditions above; or ``'rule'``, the rule of the ACCIS
+        (:mod:`accim.sim.ems.window_rule`), which compares the temperatures of the zone and of the outdoor air in every
+        timestep, also while the zone is cooled, with the setpoints of the index turned into operative temperatures. Or
+        their codes, 0 and 1. ``'rule'`` needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
+    :param ventilation_control: How much the windows open, with the codes of :class:`accim.sim.accis.AddAccis`: 4 (the
+        default), the automatic opening (:mod:`accim.sim.ems.auto_opening`): in every timestep, the opening factor that
+        holds the zone at its ventilation setpoint, calculated from the heat balance of its air; or 2, the opening
+        factor that depends on the difference between the indoor and outdoor temperatures (the last three arguments,
+        which 4 does not use: other values than their defaults give a warning with it). 2 needs ``mixed_mode=True`` (a
+        ``ValueError`` otherwise).
+    :param ventilation_setpoint_offset: What is added to the middle of the heating and cooling setpoints (with their
+        tolerances) for the ventilation setpoint, above which the windows open; on the scale of the index. Default is
+        0: with setpoints of -0.5 and 0.5, the windows open above neutral.
+    :param min_outdoor_temp: The outdoor air temperature (°C) at or below which the windows stay closed. The default,
+        -50, is no limit.
+    :param max_wind_speed: The wind speed (m/s) above which the windows stay closed. The default, 50, is no limit.
+    :param opening_factor_max_temp_diff: With ``ventilation_control=2``, the difference between the temperatures of the
+        zone and of the outdoor air (K) from which the windows open by ``min_opening_factor``. Default is 6.
+    :param opening_factor_min_temp_diff: With ``ventilation_control=2``, the difference (K) up to which the windows
+        open fully. Default is 1.
+    :param min_opening_factor: With ``ventilation_control=2``, the opening factor of the windows from
+        ``opening_factor_max_temp_diff``, between 0 and 1 (1 opens them fully in every case; with 0 they are shut from
+        that difference). Default is 0.25.
     :return: The modified IDF object.
     :raises ValueError: If an expectancy factor is not between 0.5 and 1.
     """
@@ -349,6 +455,15 @@ def apply_epmv_setpoints(
         default_heating_setpoint_tolerance_heating_season=default_heating_setpoint_tolerance_heating_season,
         verbose=verbose,
         report_ppd_weighted_hours=report_ppd_weighted_hours,
+        mixed_mode=mixed_mode,
+        mixed_mode_control=mixed_mode_control,
+        ventilation_control=ventilation_control,
+        ventilation_setpoint_offset=ventilation_setpoint_offset,
+        min_outdoor_temp=min_outdoor_temp,
+        max_wind_speed=max_wind_speed,
+        opening_factor_max_temp_diff=opening_factor_max_temp_diff,
+        opening_factor_min_temp_diff=opening_factor_min_temp_diff,
+        min_opening_factor=min_opening_factor,
     )
 
 
@@ -372,6 +487,15 @@ def apply_pmv_setpoints(
         default_heating_setpoint_tolerance_heating_season: float = 0.1,
         verbose: bool = True,
         report_ppd_weighted_hours: bool = False,
+        mixed_mode: bool = False,
+        mixed_mode_control: Union[str, int, dict] = _MIXED_MODE['mixed_mode_control'],
+        ventilation_control: Union[int, dict] = _MIXED_MODE['ventilation_control'],
+        ventilation_setpoint_offset: Union[float, dict] = _MIXED_MODE['ventilation_setpoint_offset'],
+        min_outdoor_temp: Union[float, dict] = _MIXED_MODE['min_outdoor_temp'],
+        max_wind_speed: Union[float, dict] = _MIXED_MODE['max_wind_speed'],
+        opening_factor_max_temp_diff: Union[float, dict] = _MIXED_MODE['opening_factor_max_temp_diff'],
+        opening_factor_min_temp_diff: Union[float, dict] = _MIXED_MODE['opening_factor_min_temp_diff'],
+        min_opening_factor: Union[float, dict] = _MIXED_MODE['min_opening_factor'],
 ) -> IDF:
     """
     Applies setpoints based on the predicted mean vote (PMV) of Fanger, for instance those of the categories of
@@ -403,6 +527,40 @@ def apply_pmv_setpoints(
         16798-2:2019, Annex D, with the setpoints without the tolerances as the range, on the scale of the PMV (the
         output ``PPD Weighted Hours_<zone>``, see :func:`accim.sim.pmv_index.ppd_weighted_hours_lines`); False (the
         default) for none.
+    :param mixed_mode: True for mixed mode (since accim 1.2.0, :mod:`accim.sim.pmv_mixed_mode`): the EMS opens and
+        closes the windows of the occupied zones, and the thermostat of a zone has no setpoints (neither heating nor
+        cooling) while its windows have an opening. The windows of an occupied zone open if its HVAC system neither
+        heated nor cooled in the previous timestep, the zone needs an opening to be held at its ventilation setpoint
+        (with ``ventilation_control=2``, its index is above it), its index is below its cooling setpoint, the outdoor
+        air is cooler than the zone and warmer than ``min_outdoor_temp``, and the wind speed is not above
+        ``max_wind_speed``; on the design days they are closed. False (the default) for the models of before: fully
+        air-conditioned, with the windows under the control of the model. Each of the arguments below, which are those
+        of the mixed mode, is a value for all the zones or a dict {zone: value} whose missing zones take the default of
+        the argument.
+    :param mixed_mode_control: What decides when the windows open, as in :class:`accim.sim.accis.AddAccis`:
+        ``'default'`` (the default), the conditions above; or ``'rule'``, the rule of the ACCIS
+        (:mod:`accim.sim.ems.window_rule`), which compares the temperatures of the zone and of the outdoor air in every
+        timestep, also while the zone is cooled, with the setpoints of the index turned into operative temperatures. Or
+        their codes, 0 and 1. ``'rule'`` needs ``mixed_mode=True`` (a ``ValueError`` otherwise).
+    :param ventilation_control: How much the windows open, with the codes of :class:`accim.sim.accis.AddAccis`: 4 (the
+        default), the automatic opening (:mod:`accim.sim.ems.auto_opening`): in every timestep, the opening factor that
+        holds the zone at its ventilation setpoint, calculated from the heat balance of its air; or 2, the opening
+        factor that depends on the difference between the indoor and outdoor temperatures (the last three arguments,
+        which 4 does not use: other values than their defaults give a warning with it). 2 needs ``mixed_mode=True`` (a
+        ``ValueError`` otherwise).
+    :param ventilation_setpoint_offset: What is added to the middle of the heating and cooling setpoints (with their
+        tolerances) for the ventilation setpoint, above which the windows open; on the scale of the index. Default is
+        0: with setpoints of -0.5 and 0.5, the windows open above neutral.
+    :param min_outdoor_temp: The outdoor air temperature (°C) at or below which the windows stay closed. The default,
+        -50, is no limit.
+    :param max_wind_speed: The wind speed (m/s) above which the windows stay closed. The default, 50, is no limit.
+    :param opening_factor_max_temp_diff: With ``ventilation_control=2``, the difference between the temperatures of the
+        zone and of the outdoor air (K) from which the windows open by ``min_opening_factor``. Default is 6.
+    :param opening_factor_min_temp_diff: With ``ventilation_control=2``, the difference (K) up to which the windows
+        open fully. Default is 1.
+    :param min_opening_factor: With ``ventilation_control=2``, the opening factor of the windows from
+        ``opening_factor_max_temp_diff``, between 0 and 1 (1 opens them fully in every case; with 0 they are shut from
+        that difference). Default is 0.25.
     :return: The modified IDF object.
     """
     return apply_pmv_index_setpoints(
@@ -426,6 +584,15 @@ def apply_pmv_setpoints(
         default_heating_setpoint_tolerance_heating_season=default_heating_setpoint_tolerance_heating_season,
         verbose=verbose,
         report_ppd_weighted_hours=report_ppd_weighted_hours,
+        mixed_mode=mixed_mode,
+        mixed_mode_control=mixed_mode_control,
+        ventilation_control=ventilation_control,
+        ventilation_setpoint_offset=ventilation_setpoint_offset,
+        min_outdoor_temp=min_outdoor_temp,
+        max_wind_speed=max_wind_speed,
+        opening_factor_max_temp_diff=opening_factor_max_temp_diff,
+        opening_factor_min_temp_diff=opening_factor_min_temp_diff,
+        min_opening_factor=min_opening_factor,
     )
 
 
@@ -524,25 +691,20 @@ def get_input_template_dictionary(building: IDF) -> Dict[str, str]:
 def set_zones_always_occupied(building: IDF, verbose: bool = True):
     """
     Sets the occupancy schedule of all 'People' objects (and 'People:Instance' objects, in
-    EnergyPlus 26.2) to 'On' (always occupied). If the 'On' schedule does not exist, it creates it.
+    EnergyPlus 26.2) to 'On' (always occupied). If the 'On' schedule does not exist, it creates it
+    (:func:`accim.sim.hvac.schedules.give_schedule`: with a warning if that of the model is not always 1).
 
     :param building: The BESOS/eppy IDF object.
     :param verbose: If True, prints success messages. Warnings are always printed.
     """
+    from accim.sim.hvac.schedules import give_schedule
+
     # Create 'On' schedule if missing
-    if building.getobject('Schedule:Compact', 'On') is None:
-        building.newidfobject(
-            'Schedule:Compact',
-            Name='On',
-            Schedule_Type_Limits_Name="Any Number",
-            Field_1='Through: 12/31',
-            Field_2='For: AllDays',
-            Field_3='Until: 24:00,1'
-        )
+    if give_schedule(building, 'On', 'Through: 12/31', 'For: AllDays', 'Until: 24:00,1'):
         if verbose:
             print("Added Schedule: On")
     else:
-        warnings.warn("Schedule 'On' already exists. Using existing schedule.")
+        warnings.warn("Schedule 'On' already exists. Using existing schedule.", stacklevel=find_stack_level())
 
     # Apply to all People and People:Instance objects
     for i in get_people_objects(building):
@@ -565,30 +727,53 @@ def add_vrf_system(
     Adds a Variable Refrigerant Flow (VRF) system to each occupied zone of the model, controlled by
     thermal comfort (Fanger) thermostats, on which apply_apmv_setpoints can then act. The VRF systems are
     autosized, so the zone, system and plant sizing calculations of the model are enabled, as AddAccis does.
-    They replace the zone equipment of the model, so its ZoneHVAC:IdealLoadsAirSystem objects are removed.
+    They replace the zone equipment of the model, which is removed whole: its ideal loads systems, packaged
+    terminal units, fans, coils... (:mod:`accim.sim.hvac.zone_systems`).
     The zones are fully air-conditioned, as with the ScriptType 'vrf_ac' of AddAccis: the windows and doors of the
     model keep its control, but are closed on the design days, so that EnergyPlus sizes the VRF systems with them
-    closed (see :mod:`accim.sim.ems.design_days`).
+    closed (see :mod:`accim.sim.ems.design_days`). ``mixed_mode=True`` of the functions of the setpoints
+    (:func:`apply_apmv_setpoints`...) then gives the windows to the EMS, which also closes them on the design days
+    (:mod:`accim.sim.pmv_mixed_mode`).
 
-    :param building: The BESOS/eppy IDF object.
+    :param building: The BESOS/eppy IDF object. A model of the ACCIS whose zones have ``hvac_off_with_windows_open``
+        or ``mixed_mode_control`` 'rule' is a ValueError since 2026-12-26, before anything changes: both act through the
+        setpoint temperatures of the ACCIS, which the thermal comfort thermostats of these
+        systems do not follow (:mod:`accim.sim.ems.thermal_comfort_zones`). And since 2026-12-28 a model whose zones
+        are served by loops (an AirLoopHVAC, or a PlantLoop with their equipment) is a ValueError that names them:
+        EnergyPlus would stop with them without their zones. Remove them before, or apply the setpoints based on the
+        PMV to the HVAC systems that the model has, without this function. And since 2026-12-29 a model with EMS objects
+        of its own whose names it cannot share with those that this function adds is a ValueError that names them, too
+        (:mod:`accim.sim.ems.own_names`).
     :param supply_air_temp_input_method: Method for supply air temperature ('supply air temperature' or
         'temperature difference').
-    :param vrf_eer: Energy Efficiency Ratio for cooling.
-    :param vrf_cop: Coefficient of Performance for heating.
-    :param vrf_availability_schedule: Name of the availability schedule for the VRF system.
+    :param vrf_eer: Energy Efficiency Ratio for cooling: a number (a ValueError otherwise, before anything changes).
+    :param vrf_cop: Coefficient of Performance for heating: a number, too.
+    :param vrf_availability_schedule: Name of the availability schedule for the VRF system: a schedule of the model, or
+        'On 24/7' (the default), which accim adds (always 1); another name is a ValueError.
     :param verbose: If True, prints the process.
 
     The arguments had other names before accim 1.0.0 (SupplyAirTempInputMethod, eer, cop, VRFschedule,
     verbose_mode), which keep working with a DeprecationWarning.
     """
+    call = dict(locals())
+    from accim.sim.arguments import as_numbers
+    from accim.sim.build import check_pmv_setpoints
     from accim.sim.ems.design_days import close_windows_on_design_days
+    from accim.sim.ems.own_names import check_own_ems_names
     from accim.sim.hvac import vrf
     from accim.sim.model import AccimModel
     from accim.sim.outputs import enable_sizing_calculations
     from accim.sim.people import set_comfort_models
 
+    vrf_eer, vrf_cop = as_numbers(dict(vrf_eer=vrf_eer, vrf_cop=vrf_cop)).values()
+    # A model that got the setpoints without these systems has their thermal comfort thermostats, and these systems
+    # would give each zone a second one, with which EnergyPlus stops: said here, before anything changes
+    check_pmv_setpoints(building, 'vrf_ac', 'pmv')
+    check_own_ems_names(building, lambda model: add_vrf_system(**{**call, 'building': model, 'verbose': False}))
     # The EMS names of the setpoints based on the PMV end with the name of the zone: it can begin with a digit
-    model = AccimModel(building, 'vrf_ac', 'pmv', verbose=verbose, ems_names_begin_with_zone=False)
+    # (its name in the messages is that of its file, where it has one, instead of the text of the object)
+    model = AccimModel(building, 'vrf_ac', 'pmv', verbose=verbose, name=_model_name(building),
+                       ems_names_begin_with_zone=False)
     set_comfort_models(model)
     vrf.add_vrf_system(model, supply_air_temp_input_method, vrf_eer=vrf_eer, vrf_cop=vrf_cop,
                        vrf_availability_schedule=vrf_availability_schedule)
@@ -608,12 +793,17 @@ def change_adaptive_coeff(building: IDF, df_arguments: pd.DataFrame):
         :func:`generate_df_from_args`, with the columns adaptive_coefficient_cooling, adaptive_coefficient_heating
         and underscore_zonename; the names of the columns before accim 1.0.0, adap_coeff_cooling and
         adap_coeff_heating, keep working with a DeprecationWarning).
+    :raises ValueError: If the model has the changeover of a development version of accim
+        (:func:`accim.sim.ems.mixed_mode_control.check_no_changeover`).
     """
+    from accim.sim.ems.mixed_mode_control import check_no_changeover
+
+    check_no_changeover(building)
     legacy = {old: new for old, new in _LEGACY_SETPOINT_ARGUMENTS.items()
               if old in df_arguments.columns and new not in df_arguments.columns}
     if legacy:
         warnings.warn(f'The names of the columns {list(legacy)} of df_arguments are deprecated since accim 1.0.0; '
-                      f'use {list(legacy.values())} instead.', DeprecationWarning, stacklevel=2)
+                      f'use {list(legacy.values())} instead.', DeprecationWarning, stacklevel=find_stack_level())
         df_arguments = df_arguments.rename(columns=legacy)
     for i in df_arguments.index:
         zonename = df_arguments.loc[i, 'underscore_zonename']
@@ -641,6 +831,7 @@ def add_ems_debug_output(building: IDF, verbose: bool = True):
     available actuators, internal variables, and runtime errors.
 
     Configuration applied:
+
     - Actuator Availability: Verbose
     - Internal Variable Availability: Verbose
     - EMS Runtime Language Debug Output Level: Verbose
@@ -662,7 +853,8 @@ def add_ems_debug_output(building: IDF, verbose: bool = True):
             print("Added Output:EnergyManagementSystem object (Verbose Debugging)")
     else:
         # Warn if it already exists, as it might have different settings
-        warnings.warn("Output:EnergyManagementSystem object already exists. Skipping creation.")
+        warnings.warn("Output:EnergyManagementSystem object already exists. Skipping creation.",
+                      stacklevel=find_stack_level())
 
 
 def _day_of_year(name: str, value: Union[float, str]) -> int:
@@ -748,30 +940,48 @@ def _seasonal_schedule_values(building: IDF, name: str, start: int, end: int) ->
     return None
 
 
-def _give_fanger_model(target: Any) -> None:
-    """Give the Fanger model to a People object (or to the People:Definition object of a People:Instance object) that
-    has not it, in its first field Thermal Comfort Model n Type that is empty, keeping the models that it has: those of
-    the ACCIS (AdaptiveASH55 and AdaptiveCEN15251) give the running mean outdoor temperatures that its sensors read.
-    Without an empty field, the first one gets it (as all the objects did before accim 1.2.0)."""
+def _fanger_model_field(target: Any) -> Optional[str]:
+    """The field of a People object (or of the People:Definition object of a People:Instance object) that gets the
+    Fanger model: its first field Thermal Comfort Model n Type that is empty, so that it keeps the models that it has
+    (those of the ACCIS, AdaptiveASH55 and AdaptiveCEN15251, give the running mean outdoor temperatures that its
+    sensors read); None if it has the Fanger model already.
+
+    :raises ValueError: If it has not the Fanger model, and all those fields have another one.
+    """
     fields = [field for field in (f'Thermal_Comfort_Model_{n}_Type' for n in range(1, 8)) if hasattr(target, field)]
     models = [str(getattr(target, field) or '').strip() for field in fields]
     if 'FANGER' in (model.upper() for model in models):
-        return
+        return None
     empty = [field for field, model in zip(fields, models) if not model]
-    setattr(target, (empty or ['Thermal_Comfort_Model_1_Type'])[0], 'Fanger')
+    if not empty:
+        raise ValueError(f'The {target.key} object "{target.Name}" has no empty field for the thermal comfort model '
+                         f"'Fanger', with which EnergyPlus calculates the PMV of its occupants: take one of its models "
+                         f'out ({models}).')
+    return empty[0]
+
+
+def _give_fanger_model(target: Any) -> None:
+    """Give the Fanger model to a People object, or to a People:Definition object, that has not it
+    (:func:`_fanger_model_field`)."""
+    field = _fanger_model_field(target)
+    if field is not None:
+        setattr(target, field, 'Fanger')
+
+
+def _remove_schedule(building: IDF, name: str) -> None:
+    """Remove the schedule with a name, of any type, if the model has one: EnergyPlus stops with two."""
+    from accim.sim.hvac.schedules import find_schedule
+
+    _, existing = find_schedule(building, name)
+    if existing is not None:
+        building.removeidfobject(existing)
 
 
 def _write_compact_schedule(building: IDF, name: str, fields: List[str]) -> None:
-    """Adds a Schedule:Compact object with these fields (after its type limits), replacing the one with this name (or
-    the Schedule:File object of a function of the clothing insulation, :func:`_write_clothing_schedule`)."""
-    from accim.sim.schedule_files import remove_schedule_file
-
-    # Only the models with Schedule:File objects can have one with this name (eppy gives an empty sequence otherwise)
-    if building.idfobjects.get('SCHEDULE:FILE'):
-        remove_schedule_file(building, name)
-    existing = building.getobject('Schedule:Compact', name)
-    if existing is not None:
-        building.removeidfobject(existing)
+    """Adds a Schedule:Compact object with these fields (after its type limits), replacing the schedule with this name,
+    of any type (that of a function of the clothing insulation is a Schedule:File object,
+    :func:`_write_clothing_schedule`)."""
+    _remove_schedule(building, name)
     building.newidfobject('Schedule:Compact', Name=name, Schedule_Type_Limits_Name='Any Number',
                           **{f'Field_{n}': field for n, field in enumerate(fields, start=1)})
 
@@ -827,26 +1037,58 @@ def clothing_insulation_values(function: Callable, epw: Union[str, os.PathLike],
     if values.min() < low or values.max() > high:
         warnings.warn(f'The clothing insulation of the function {name} goes from {values.min():.2f} to '
                       f'{values.max():.2f} clo, outside {low} to {high} clo, the range in which ISO 7730:2025 '
-                      f'(section 4) uses the PMV.')
+                      f'(section 4) uses the PMV.', stacklevel=find_stack_level())
     elif values.max() > ASHRAE55_MAX_CLOTHING_INSULATION:
         warnings.warn(f'The clothing insulation of the function {name} reaches {values.max():.2f} clo, above '
-                      f'{ASHRAE55_MAX_CLOTHING_INSULATION} clo, with which ASHRAE 55-2020 does not use the PMV.')
+                      f'{ASHRAE55_MAX_CLOTHING_INSULATION} clo, with which ASHRAE 55-2020 does not use the PMV.',
+                      stacklevel=find_stack_level())
     return pd.Series(values, index=temperatures.index, name='clothing_insulation')
 
 
 def _write_clothing_schedule(building: IDF, name: str, values: pd.Series, epw: Union[str, os.PathLike]) -> Path:
     """Write the hourly clothing insulation of a function as a Schedule:File object of the model
-    (:func:`accim.sim.schedule_files.write_schedule_file`), replacing the Schedule:Compact object with its name: a CSV
+    (:func:`accim.sim.schedule_files.write_schedule_file`), replacing the schedule with its name, of any type: a CSV
     file in the folder of the model, named after the schedule, the weather file and its values (so that the files of
     other values, or of other models in the folder, are not replaced)."""
     from accim.sim.schedule_files import write_schedule_file
 
-    existing = building.getobject('Schedule:Compact', name)
-    if existing is not None:
-        building.removeidfobject(existing)
     digest = hashlib.sha1(','.join(repr(float(value)) for value in values).encode('utf-8')).hexdigest()[:8]
     return write_schedule_file(building, name, values.to_numpy(), f'{name}_{Path(os.fspath(epw)).stem}_{digest}.csv',
                                epw=epw)
+
+
+def _people_number(value: Any, name: str, zone: str = '') -> Any:
+    """An input of the PMV of the occupants as a number if it is a text with one ('0.5'), as in the other arguments; the
+    numbers, None, 'dynamic_ashrae55', the functions and the dictionaries by season, as they are.
+
+    :raises ValueError: If it is something else. Until 2027-01-01 it was written in the schedule, with which EnergyPlus
+        stops.
+    """
+    from accim.sim.arguments import as_numbers
+
+    number = isinstance(value, numbers.Real) and not isinstance(value, bool)
+    dynamic = isinstance(value, str) and value.strip().lower() == _DYNAMIC_CLOTHING
+    if value is None or number or dynamic or callable(value) or isinstance(value, dict):
+        return value
+    try:
+        return as_numbers({name: value}, zone)[name]
+    except ValueError as error:
+        text = f" (its only text is '{_DYNAMIC_CLOTHING}')" if name == 'clothing_insulation' else ''
+        raise ValueError(f'{str(error)[:-1]}{text}.') from None
+
+
+def _check_people_input(value: Any, name: str) -> None:
+    """Stop with a value of an input of the PMV of the occupants that cannot be (since 2026-12-29): EnergyPlus would
+    calculate the PMV with it, or stop. What is not a number is not looked at here.
+
+    :param name: 'activity_level', 'clothing_insulation', 'air_velocity' or 'work_efficiency'.
+    """
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return
+    valid, wanted = {'activity_level': (value > 0, 'above 0 W/person'),
+                     'work_efficiency': (0 <= value <= 1, 'between 0 and 1')}.get(name, (value >= 0, '0 or more'))
+    if not valid or math.isinf(value):
+        raise ValueError(f'{name} must be {wanted}, not {value!r}.')
 
 
 @_accepts_legacy_arguments
@@ -872,9 +1114,10 @@ def set_pmv_input_parameters(
     People:Instance objects, and the Fanger model is set in the 'People:Definition' objects they reference.
 
     The People objects that get a schedule also get the Fanger model, if they have not it, in their first field Thermal
-    Comfort Model n Type that is empty: the models that they have stay. (Before accim 1.2.0 the Fanger model replaced
-    their first model; in a model with the ACCIS that is AdaptiveASH55, whose running mean outdoor temperature a sensor
-    of the ACCIS reads, and EnergyPlus stopped with a fatal error.)
+    Comfort Model n Type that is empty: the models that they have stay. If all those fields have one, it is an error,
+    as with the setpoints based on the PMV (since 2026-12-26; until then the first one was replaced). (Before accim
+    1.2.0 the Fanger model replaced their first model always; in a model with the ACCIS that is AdaptiveASH55, whose
+    running mean outdoor temperature a sensor of the ACCIS reads, and EnergyPlus stopped with a fatal error.)
 
     In a model prepared for the setpoints of a hook that reads the inputs of the occupants from the People objects
     (:mod:`accim.sim.comfort_hooks`), the sensors of the hook are those of the schedules that the People objects had
@@ -929,11 +1172,17 @@ def set_pmv_input_parameters(
     :raises ValueError: If an activity level is given for a People object whose activity level has the metabolic
         correction of :func:`apply_epmv_setpoints`, which reads it from its schedule: set it before applying them.
         Also, if a dictionary by season does not have the keys 'heating_season' and 'cooling_season' only, or has a
-        value that is not a number, if a dictionary with one season is given for a People object whose schedule is not
+        value that is not a number (since 2027-01-01, also a value without seasons that is not one), if a dictionary
+        with one season is given for a People object whose schedule is not
         one that this function writes with the same days, if 'dynamic_ashrae55' or a function is given for another
-        parameter, if the days of the cooling season are not days of the year or are the same day, or if a function of
+        parameter, if the days of the cooling season are not days of the year or are the same day, if a function of
         the clothing insulation has no weather file or does not give valid values
-        (:func:`clothing_insulation_values`); the model does not change.
+        (:func:`clothing_insulation_values`), or if a People object that gets a schedule has not the Fanger model nor
+        an empty field for it; and, since 2026-12-29, if a value cannot be (an activity level that is not above 0, a
+        negative clothing insulation or air velocity, a work efficiency that is not between 0 and 1), or if
+        'dynamic_ashrae55' is given to the occupants of a zone with a thermal comfort (Fanger) thermostat, with which
+        EnergyPlus stops (:func:`accim.sim.ems.thermal_comfort_zones.check_dynamic_clothing`). The model does not
+        change.
     """
     # 0. The cooling season of the values by season
     season_start = _day_of_year('cooling_season_start', cooling_season_start)
@@ -971,15 +1220,18 @@ def set_pmv_input_parameters(
             return _DYNAMIC_CLOTHING
         return value
 
-    def check_function(value, name):
+    def check_value(value, name, zone=''):
         # Only the clothing insulation can be a function of an outdoor temperature (task H6 of the review of 1.2.0)
         if callable(value) and name != 'clothing_insulation':
             raise ValueError(f'A function (of an outdoor temperature of the weather file) is a value of '
                              f'clothing_insulation, not of {name}.')
+        value = _people_number(value, name, zone)
+        for number in (value.values() if isinstance(value, dict) else [value]):
+            _check_people_input(number, name)
         return value
 
     # Helper to map input args (Float, Dict, or None) to a lookup dictionary
-    def map_arg_to_lookup(arg_val, label, arg_name=None, name=None):
+    def map_arg_to_lookup(arg_val, arg_name=None, name=None):
         # arg_name: the name of the argument if it takes values by season ('dynamic_ashrae55' for the clothing)
         name = name or arg_name
         data = {}
@@ -990,23 +1242,31 @@ def set_pmv_input_parameters(
             # Validate keys
             dropped = [k for k in arg_val if k not in df_keys]
             if dropped:
-                warnings.warn(f"Keys dropped from {label}: {dropped}")
+                seasons = f', and the keys of a dictionary by season are {list(_SEASONS)}' if arg_name else ''
+                warnings.warn(f'These keys of {name} are not zones of the model, and their values are not used: '
+                              f'{dropped}. The names of its zones are {df_keys}{seasons}.',
+                              stacklevel=find_stack_level())
 
             for k in df_keys:
-                value = check_function(arg_val.get(k, None), name)  # None if key missing in user dict
+                value = check_value(arg_val.get(k, None), name, k)  # None if key missing in user dict
                 data[k] = normalize(value, arg_name) if arg_name and value is not None else value
         else:
             # Apply single value to all targets
-            value = check_function(arg_val, name)
+            value = check_value(arg_val, name)
             value = normalize(value, arg_name) if arg_name else value
             for k in df_keys:
                 data[k] = value
         return data
 
-    val_map_activity = map_arg_to_lookup(activity_level, 'activity', 'activity_level')
-    val_map_clo = map_arg_to_lookup(clothing_insulation, 'clo', 'clothing_insulation')
-    val_map_vel = map_arg_to_lookup(air_velocity, 'vel', 'air_velocity')
-    val_map_eff = map_arg_to_lookup(work_efficiency, 'eff', name='work_efficiency')
+    val_map_activity = map_arg_to_lookup(activity_level, 'activity_level')
+    val_map_clo = map_arg_to_lookup(clothing_insulation, 'clothing_insulation')
+    val_map_vel = map_arg_to_lookup(air_velocity, 'air_velocity')
+    val_map_eff = map_arg_to_lookup(work_efficiency, name='work_efficiency')
+    dynamic = [target['zone_name'] for target in target_data if val_map_clo.get(target['df_key']) == _DYNAMIC_CLOTHING]
+    if dynamic:
+        from accim.sim.ems.thermal_comfort_zones import check_dynamic_clothing, thermal_comfort_thermostats
+
+        check_dynamic_clothing('this model', dynamic, thermal_comfort_thermostats(building))
     if clothing_outdoor_metric not in CLOTHING_OUTDOOR_METRICS:
         raise ValueError(f'clothing_outdoor_metric must be one of {list(CLOTHING_OUTDOOR_METRICS)} (the hourly columns '
                          f'of accim.sim.preview.outdoor_metrics), not {clothing_outdoor_metric!r}.')
@@ -1056,6 +1316,15 @@ def set_pmv_input_parameters(
                                  f"seasons.")
             kept_seasons[(people.Name.strip().upper(), field)] = found
 
+    # The Fanger model that they get needs an empty field, unless they have it: looked at before changing the model
+    for people in get_people_objects(building):
+        people_keys = people_to_keys.get(people.Name.strip().upper(), [])
+        if people_keys and any(val_map.get(people_keys[0]) is not None
+                               for val_map in (val_map_activity, val_map_clo, val_map_vel, val_map_eff)):
+            target = get_people_definition(building, people) if is_people_instance(people) else people
+            if target is not None:
+                _fanger_model_field(target)
+
     # 3. Iterate over People and People:Instance objects
     for people in get_people_objects(building):
         p_name = people.Name
@@ -1073,7 +1342,7 @@ def set_pmv_input_parameters(
             if len({val_map.get(k) for k in people_keys}) > 1:
                 warnings.warn(f"People object '{p_name}' applies to several targets ({people_keys}) with different "
                               f"values of {arg_name}. It can only have one schedule, so the value of "
-                              f"'{target_key}' is used.")
+                              f"'{target_key}' is used.", stacklevel=find_stack_level())
 
         # --- B. Retrieve Values ---
         # If the user didn't provide the arg, these will be None
@@ -1141,7 +1410,8 @@ def set_pmv_input_parameters(
                 definition = get_people_definition(building, people)
                 if definition is None:
                     warnings.warn(f"People:Definition '{people.People_Definition_Name}' of People:Instance "
-                                  f"'{p_name}' not found: the Fanger model could not be set.")
+                                  f"'{p_name}' not found: the Fanger model could not be set.",
+                                  stacklevel=find_stack_level())
                 else:
                     _give_fanger_model(definition)
             else:

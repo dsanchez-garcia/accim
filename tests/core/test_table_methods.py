@@ -189,6 +189,18 @@ def test_custom_order_orders_the_values_of_a_column(table):
     assert table.df[COOLING].tolist() == table.df_backup[COOLING].tolist()
 
 
+def test_custom_order_tells_the_values_that_it_does_not_have(table):
+    table.format_table(type_of_table='custom', custom_cols=[COOLING])
+
+    # A misspelt name: the rows of London lost their city without a message
+    with pytest.warns(UserWarning, match=r"The order of the column 'EPW_City_or_subcountry' has names that it does not "
+                                         r"have: \['Londn'\] and does not have \['London'\], whose rows have no value"):
+        table.custom_order(ordered_list=['Londn', 'Aberdeen'], column_to_order='EPW_City_or_subcountry')
+    assert table.df['EPW_City_or_subcountry'].isna().sum() == 2
+    with pytest.warns(UserWarning, match=r"'ComfMod' does not have \['CM_3'\], whose rows have no value in it"):
+        table.custom_order(ordered_list=['CM_0'], column_to_order='ComfMod')
+
+
 def test_concatenated_csv_gives_the_same_table(tmp_path, monthly, monkeypatch):
     name = 'roundtrip[srcfreq-hourly[freq-monthly[frequency_agg_func-sum[standard_outputs-True[CSVconcatenated.csv'
     for csv in SAMPLE_CSVS:

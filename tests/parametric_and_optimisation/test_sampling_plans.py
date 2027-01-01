@@ -609,7 +609,6 @@ def test_the_results_of_a_parametric_simulation_say_the_sampling_of_their_plan(t
     assert 'sampling' not in _run(study, tmp_path / 'bare', df=bare).attrs
 
 
-@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
 def test_a_resumed_simulation_says_the_sampling_of_the_plan_of_its_checkpoint(tmp_path, study):
     _quiet(study.sampling_morris, num_samples=4, num_levels=4, seed=1)
     first = study.parameters_values_df.copy()
@@ -638,7 +637,6 @@ def test_a_resumed_simulation_says_the_sampling_of_the_plan_of_its_checkpoint(tm
     assert once_more.attrs['sampling'] == {'method': 'morris', 'num_samples': 4, 'num_levels': 4, 'seed': 1}
 
 
-@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
 def test_the_rows_chosen_from_a_plan_do_not_say_its_sampling(tmp_path, study):
     _quiet(study.sampling_morris, num_samples=4, num_levels=4, seed=1)
     plan = study.parameters_values_df.copy()
@@ -686,7 +684,6 @@ class _Building:
             file.write(f'Version,{self.idfname};\n')
 
 
-@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
 def test_the_rows_of_a_session_loaded_from_the_results_of_two_buildings(tmp_path, study):
     study.buildings = [_Building('A.idf'), _Building('B.idf')]
     study.building = study.buildings[0]
@@ -728,7 +725,6 @@ def test_the_rows_of_a_session_loaded_from_the_results_of_two_buildings(tmp_path
 
 # The ranges of the parameters, which a session that only loaded results lacks -----------------------------------------
 
-@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
 def test_a_session_that_only_loaded_results_is_told_what_its_analysis_lacks(tmp_path, study):
     import matplotlib
 
@@ -781,11 +777,20 @@ def test_a_session_that_only_loaded_results_is_told_what_its_analysis_lacks(tmp_
 def test_the_samplings_of_a_session_without_its_problem_are_told_what_it_lacks():
     # A session with its parameters, as ranges, and without the problem that set_problem makes from them
     session = ParametricSimulation.__new__(ParametricSimulation)
-    session.descriptors_has_range = True
-    for sampling in (session.sampling_sobol, session.sampling_morris):
-        with pytest.raises(ValueError, match=LACKS_THE_PROBLEM):
-            sampling(num_samples=4)
+    samplings = ((session.sampling_sobol, {'num_samples': 4}), (session.sampling_morris, {'num_samples': 4}),
+                 (session.sampling_lhs, {'num_samples': 4}), (session.sampling_full_factorial, {'level': 2}))
+    for ranges in (None, True):  # Also a session without parameters, as one that only loaded results
+        if ranges is not None:
+            session.descriptors_has_range = ranges
+        for (sampling, arguments) in samplings:
+            with pytest.raises(ValueError, match=LACKS_THE_PROBLEM):
+                sampling(**arguments)
+    session.descriptors_has_range = False
+    for (sampling, arguments) in samplings:
+        with pytest.raises(KeyError, match=f'{sampling.__name__} method can only be used with range descriptors'):
+            sampling(**arguments)
     assert not hasattr(session, 'parameters_values_df')
+    session.descriptors_has_range = True
     # ... and with it, they draw their plans
     session.problem = _problem()
     _quiet(session.sampling_morris, num_samples=4, seed=1)
@@ -794,7 +799,6 @@ def test_the_samplings_of_a_session_without_its_problem_are_told_what_it_lacks()
 
 # The comparators of two runs ----------------------------------------------------------------------------------------
 
-@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
 def test_the_comparison_of_two_runs_is_not_that_of_their_samplings(tmp_path, study):
     # The plan of a Latin hypercube kept in a CSV file to repeat it, as the documentation advises: the results of
     # the repeat are the same, and do not say the sampling, which the file does not keep

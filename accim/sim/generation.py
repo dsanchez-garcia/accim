@@ -14,24 +14,40 @@ backend of the Python API of EnergyPlus and of the feedback of the EMS that foll
 """
 
 import math
+import re
 import warnings
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterator, List, Optional, Union
 
 import numpy as np
 
-from accim.sim.arguments import as_list, to_day_of_year
+from accim._stack_level import find_stack_level
+from accim.sim.arguments import _number_of, as_list, check_outdoor_limits, to_day_of_year
+from accim.sim.ems.auto_opening import AUTOMATIC_OPENING
 from accim.sim.ems.inputs import input_lines, input_programs, input_values
 from accim.sim.ems.programs import set_program_lines
 from accim.sim.ems.setast import has_setpoints
+from accim.sim.ems.static_setpoints import check_thermostat_setpoints, has_static_setpoints
 from accim.sim.standards import COMFORT_STANDARDS, HOOK_COMFORT_STANDARDS
 
-__all__ = ['Combination', 'GenerationArguments', 'OutputIdfs', 'check_combinations', 'combinations',
-           'generates_output_idf', 'hook_setpoints_arguments', 'hook_zone_arguments_errors', 'output_name',
-           'set_combination', 'valid_values', 'zone_arguments_errors', 'zone_input_arguments']
+__all__ = ['Combination', 'DEFAULT_VENTILATION_CONTROLS', 'GenerationArguments', 'OutputIdfs', 'check_combinations',
+           'check_name_suffix', 'check_static_setpoints_of_zones', 'combinations', 'generates_output_idf',
+           'hook_setpoints_arguments',
+           'hook_zone_arguments_errors', 'output_name', 'set_combination', 'uses_opening_factor', 'valid_values',
+           'zone_arguments_errors', 'zone_input_arguments']
 
 Number = Union[int, float]
+#: The ventilation controls (``ventilation_control``) of mixed mode (HVACmode 2)
+VENTILATION_CONTROLS = (0, 1, 2, 3, AUTOMATIC_OPENING)
+#: The ventilation control of each HVAC mode if nobody gives it (since 2026-12-31): in mixed mode, the automatic
+#: opening, with which the windows do not cool the zones too much in cold weather; the other modes do not have it
+DEFAULT_VENTILATION_CONTROLS = {0: 0, 1: 0, 2: AUTOMATIC_OPENING}
+#: The ventilation controls of mixed mode that open the windows with the venting opening factor, by the difference
+#: between the indoor and outdoor temperatures
+OPENING_FACTOR_CONTROLS = (2, 3)
+#: The ventilation controls that natural ventilation (HVAC mode 1) does not have
+_MIXED_MODE_CONTROLS = (2, 3, AUTOMATIC_OPENING)
 _STATIC_MODES = (0.1, 0.2, 0.3, 0.4, 0.5, 1.1, 1.2, 1.3, 1.4, 1.5)
 #: The ventilation arguments of the zones with HVACmode 0 in the output IDFs, where ventilation is not used
 NO_VENTILATION = {'ventilation_control': 0, 'ventilation_setpoint_offset': 0, 'min_outdoor_temp_offset': 7,
@@ -41,6 +57,45 @@ NO_VENTILATION = {'ventilation_control': 0, 'ventilation_setpoint_offset': 0, 'm
 _SET_OFFSET_COMFORT_MODES = {24: 2}
 #: The arguments of a zone that the hook of a comfort standard sets for all the zones of the model
 _HOOK_ZONE_ARGUMENTS = ('comfort_standard', 'category', 'comfort_mode')
+#: The characters that a file name cannot have, and '[', which separates the parts of the names of the output IDFs
+_NOT_IN_SUFFIX = re.compile(r'[\\/:*?"<>|\[]')
+
+
+def check_name_suffix(name_suffix: Any) -> str:
+    """The suffix of the names of the output IDFs, '' for None.
+
+    :raises ValueError: If it has a character that a file name cannot have, or '[' (since 2026-12-29). Windows writes a
+        file with ':' in its name inside another one, without an error, and
+        :class:`accim.data.postprocessing.main.Table` cannot read the results of a name with '['.
+    """
+    suffix = '' if name_suffix is None else str(name_suffix)
+    if _NOT_IN_SUFFIX.search(suffix):
+        raise ValueError('name_suffix: give it without \\ / : * ? " < > |, which a file name cannot have, nor [, which '
+                         f'separates the parts of the names of the output IDFs, not {suffix!r}.')
+    return suffix
+
+
+def uses_opening_factor(hvac_mode: Any, ventilation_control: Any) -> bool:
+    """Whether the windows of a zone open with the venting opening factor, whose arguments are
+    ``opening_factor_max_temp_diff``, ``opening_factor_min_temp_diff`` and ``min_opening_factor``: always with natural
+    ventilation (HVAC mode 1), and with :data:`OPENING_FACTOR_CONTROLS` in mixed mode (2)."""
+    return hvac_mode == 1 or (hvac_mode == 2 and ventilation_control in OPENING_FACTOR_CONTROLS)
+
+
+def _once(values: Any) -> List[Any]:
+    """The values of a list, once each: a repeated one would write the same output IDFs again."""
+    return list(dict.fromkeys(as_list(values)))
+
+
+def _numbers_once(name: str, values: Any) -> List[float]:
+    """The numbers of an argument with an output IDF for each value, once each (:func:`_once`).
+
+    :raises ValueError: If one of them is not a number, with the name of the argument.
+    """
+    try:
+        return _once([float(value) for value in as_list(values)])
+    except (TypeError, ValueError):
+        raise ValueError(f'{name} must be a number, or a list of numbers, not {values!r}.') from None
 
 
 @dataclass
@@ -51,7 +106,8 @@ class GenerationArguments:
     category: List[Number]
     comfort_mode: List[Number]
     hvac_mode: List[int] = field(default_factory=lambda: [0])
-    ventilation_control: List[int] = field(default_factory=lambda: [0])
+    #: None for that of each HVAC mode (:data:`DEFAULT_VENTILATION_CONTROLS`)
+    ventilation_control: Optional[List[int]] = None
     setpoint_accuracy: Number = 10000
     category_cooling_offset: Number = 0
     category_heating_offset: Number = 0
@@ -96,6 +152,12 @@ class GenerationArguments:
     delta_cool: Number = 1.0
     delta_heat: Number = 1.0
     initial_T_rm_in: Optional[Number] = None  # noqa: N815
+    #: What decides when the windows take over from the HVAC system in mixed mode (see
+    #: :mod:`accim.sim.ems.mixed_mode_control`; the zones with 'default' do not have its input)
+    mixed_mode_control: str = 'default'
+    #: Neither heating nor cooling in the zones while their windows are open in mixed mode (see
+    #: :mod:`accim.sim.ems.hvac_off`; the zones without it do not have its input)
+    hvac_off_with_windows_open: bool = False
     #: The arguments of the output IDFs of comfort standard 24, INT Sun2026 SET (since 2026-12-10), which are those of
     #: :func:`accim.sim.comfort_hooks.apply_sun2026_setpoints`: the half-width of its band of TSV, the offset of the
     #: setpoints from the neutral SET (comfort mode 2 only), and the relaxation and the slope of the feedback of the
@@ -106,18 +168,18 @@ class GenerationArguments:
     ems_slope: Optional[Number] = None
 
     def __post_init__(self):
-        self.comfort_standard = as_list(self.comfort_standard)
-        self.category = as_list(self.category)
-        self.comfort_mode = as_list(self.comfort_mode)
-        self.hvac_mode = as_list(self.hvac_mode)
-        self.ventilation_control = as_list(self.ventilation_control)
-        self.ventilation_setpoint_offset = [float(v) for v in as_list(self.ventilation_setpoint_offset)]
-        self.min_outdoor_temp_offset = [float(v) for v in as_list(self.min_outdoor_temp_offset)]
-        self.max_wind_speed = [float(v) for v in as_list(self.max_wind_speed)]
+        self.comfort_standard = _once(self.comfort_standard)
+        self.category = _once(self.category)
+        self.comfort_mode = _once(self.comfort_mode)
+        self.hvac_mode = _once([_number_of(mode) for mode in as_list(self.hvac_mode)])
+        if self.ventilation_control is not None:
+            self.ventilation_control = _once(self.ventilation_control)
+        for name in ('ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed'):
+            setattr(self, name, _numbers_once(name, getattr(self, name)))
+        check_outdoor_limits(vars(self))
         self.cooling_season_start = to_day_of_year(self.cooling_season_start, 'cooling_season_start')
         self.cooling_season_end = to_day_of_year(self.cooling_season_end, 'cooling_season_end')
-        if self.name_suffix is None:
-            self.name_suffix = ''
+        self.name_suffix = check_name_suffix(self.name_suffix)
 
     @classmethod
     def air_conditioned(cls, **kwargs) -> 'GenerationArguments':
@@ -126,6 +188,13 @@ class GenerationArguments:
                       min_outdoor_temp_offset=[0], max_wind_speed=[0], opening_factor_max_temp_diff=1,
                       opening_factor_min_temp_diff=0, min_opening_factor=0)
         return cls(**kwargs)
+
+    def ventilation_controls(self, hvac_mode: int) -> List[int]:
+        """The ventilation controls of the output IDFs (or of the zones) with an HVAC mode: those given, whether or not
+        it has them, or its default."""
+        if self.ventilation_control is None:
+            return [DEFAULT_VENTILATION_CONTROLS.get(hvac_mode, 0)]
+        return self.ventilation_control
 
     def tolerances(self) -> List[float]:
         """The setpoint tolerances, from setpoint_tolerance_start to setpoint_tolerance_end (both included) in steps
@@ -177,7 +246,8 @@ def _generates(comfort_standard: int, category: Number, comfort_mode: Number) ->
         standard = COMFORT_STANDARDS[comfort_standard]
         return category in standard.categories and comfort_mode in standard.comfort_modes
     if comfort_standard in (1, 4, 5, 22):
-        if comfort_standard in (1, 22) and category not in range(0, 4):
+        # Not category 0, which accim took until its version 1.1.0: no program has a branch for it, and EnergyPlus stops
+        if comfort_standard in (1, 22) and category not in (1, 2, 3):
             return False
         if comfort_standard in (4, 5) and category not in (1, 2):
             return False
@@ -202,9 +272,9 @@ def _ventilation(args: GenerationArguments, comfort_standard, category, comfort_
             for tol in args.tolerances():
                 yield Combination(comfort_standard, category, comfort_mode, hvac_mode, None, None, None, None, tol)
             continue
-        for ventilation_control in args.ventilation_control:
+        for ventilation_control in args.ventilation_controls(hvac_mode):
             # Natural ventilation (HVACmode 1) only has the ventilation controls 0 and 1
-            if hvac_mode == 1 and ventilation_control in (2, 3):
+            if hvac_mode == 1 and ventilation_control in _MIXED_MODE_CONTROLS:
                 continue
             for ventilation_setpoint_offset in args.ventilation_setpoint_offset:
                 for min_outdoor_temp_offset in args.min_outdoor_temp_offset:
@@ -252,11 +322,11 @@ def combinations(args: GenerationArguments, setpoint_type: str = 'temperature') 
                 yield from _ventilation(args, comfort_standard, category, comfort_mode)
     if skipped:
         warnings.warn(f'The combinations of (ComfStand, ComfMod) {sorted(set(skipped))} have no setpoints, so no '
-                      f'output IDF has been generated for them.', UserWarning, stacklevel=3)
+                      f'output IDF has been generated for them.', UserWarning, stacklevel=find_stack_level())
     if without_offset:
         warnings.warn(f'The combinations of (ComfStand, ComfMod) {sorted(set(without_offset))} need set_offset, the '
                       f'offset of their setpoints from the neutral SET (K), so no output IDF has been generated for '
-                      f'them.', UserWarning, stacklevel=3)
+                      f'them.', UserWarning, stacklevel=find_stack_level())
 
 
 def valid_values(comfort_standard: int):
@@ -291,11 +361,45 @@ def _why_no_ventilation(args: GenerationArguments) -> str:
                 f'{args.setpoint_tolerance_end} and setpoint_tolerance_step={args.setpoint_tolerance_step} give no '
                 f'tolerance of the setpoints: the start must not be above the end')
     empty = [name for name in ('hvac_mode', 'ventilation_control', 'ventilation_setpoint_offset',
-                               'min_outdoor_temp_offset', 'max_wind_speed') if not list(getattr(args, name))]
+                               'min_outdoor_temp_offset', 'max_wind_speed') if getattr(args, name) == []]
     if 'hvac_mode' in empty or (empty and all(mode != 0 for mode in args.hvac_mode)):
         return f'{", ".join(empty)} {"is an empty list" if len(empty) == 1 else "are empty lists"}'
     return (f'hvac_mode={list(args.hvac_mode)} has natural ventilation only (HVAC mode 1), whose ventilation controls '
             f'are 0 and 1, and ventilation_control={list(args.ventilation_control)}')
+
+
+def _values_of_none(args: GenerationArguments) -> List[str]:
+    """What to say of the categories, the comfort modes and the ventilation controls given that no comfort standard (or
+    HVAC mode) given has, while other values of the same list give output IDFs: nothing else says that they are left out
+    (since 2027-01-01).
+
+    Those that only some of the comfort standards have are not told: each one takes its own values of the lists, as in
+    most of the calls with several comfort standards (``comfort_standard=[1, 2], category=[2, 80]``), and AddAccis
+    prints the names of the output IDFs."""
+    own = {number: valid_values(number) for number in dict.fromkeys(args.comfort_standard)
+           if number != 0 and number in COMFORT_STANDARDS}
+    # (_generates, and not the valid values: the comfort modes that it takes and that have no setpoints are told by
+    # combinations)
+    categories = {category for number, (_, modes) in own.items() for category in args.category
+                  if any(_generates(number, category, mode) for mode in modes)}
+    comfort_modes = {mode for number, (valid, _) in own.items() for mode in args.comfort_mode
+                     if any(_generates(number, category, mode) for category in valid)}
+    messages = []
+    for name, values, known, position, label in (
+            ('category', args.category, categories, 0, 'categories'),
+            ('comfort_mode', args.comfort_mode, comfort_modes, 1, 'comfort modes')):
+        left_out = [value for value in values if value not in known]
+        if known and left_out:
+            standards = '; '.join(f'comfort standard {COMFORT_STANDARDS[number].title} has the {label} '
+                                  f'{valid[position]}' for number, valid in own.items())
+            messages.append(f'{name}={left_out}: {standards}')
+    if 1 in args.hvac_mode and 2 not in args.hvac_mode:
+        controls = args.ventilation_controls(1)
+        left_out = [control for control in controls if control in _MIXED_MODE_CONTROLS]
+        if 0 < len(left_out) < len(controls):
+            messages.append(f'ventilation_control={left_out}: natural ventilation (HVAC mode 1) has the ventilation '
+                            f'controls 0 and 1')
+    return messages
 
 
 def check_combinations(args: GenerationArguments, combos, setpoint_type: str = 'temperature') -> None:
@@ -307,15 +411,28 @@ def check_combinations(args: GenerationArguments, combos, setpoint_type: str = '
     is not that of a comfort standard, categories or comfort modes that the comfort standard does not have, or
     arguments of the HVAC mode, the ventilation or the tolerance of the setpoints that give no combination. Comfort
     mode 2 of comfort standard 24 without ``set_offset`` is not an error: :func:`combinations` tells it with a warning.
+    An HVAC mode without output IDFs is told with a warning too, if others have them (natural ventilation with
+    ``ventilation_control=[4]``, for instance; since 2026-12-31), and so is a category, a comfort mode or a ventilation
+    control of a list that none of the comfort standards (or HVAC modes) given has, such as the category 0 (since
+    2027-01-01).
 
     :param args: The arguments.
     :param combos: Their combinations (:func:`combinations`).
     :param setpoint_type: 'pmv' for the setpoints based on the PMV, which have no comfort standard.
-    :raises ValueError: If the arguments give no output IDF.
+    :raises ValueError: If the arguments give no output IDF, or some with an HVAC mode or a ventilation control that
+        do not exist (those of the zones with their own arguments are looked at with the rest of them,
+        :func:`zone_arguments_errors`).
     """
     if setpoint_type == 'pmv':
         return
+    unknown_modes = [mode for mode in args.hvac_mode if mode not in DEFAULT_VENTILATION_CONTROLS]
+    if unknown_modes:
+        raise ValueError(f'hvac_mode {unknown_modes} is not valid (valid: {list(DEFAULT_VENTILATION_CONTROLS)}).')
     combos = list(combos)
+    controls = {combination.ventilation_control for combination in combos} - {None}
+    unknown_controls = sorted(controls - set(VENTILATION_CONTROLS), key=str)
+    if unknown_controls:
+        raise ValueError(f'ventilation_control {unknown_controls} is not valid (valid: {list(VENTILATION_CONTROLS)}).')
     generated = {combination.comfort_standard for combination in combos}
     given = f'category={list(args.category)} and comfort_mode={list(args.comfort_mode)}'
     ventilation = _why_no_ventilation(args)
@@ -351,7 +468,14 @@ def check_combinations(args: GenerationArguments, combos, setpoint_type: str = '
         return
     if details:
         warnings.warn(f'No output IDF is generated for some of comfort_standard={list(args.comfort_standard)}: '
-                      f'{"; ".join(details)}.', UserWarning, stacklevel=3)
+                      f'{"; ".join(details)}.', UserWarning, stacklevel=find_stack_level())
+    left_out = [why for why in (_why_no_ventilation(replace(args, hvac_mode=[mode]))
+                                for mode in dict.fromkeys(args.hvac_mode)) if why]
+    if left_out:
+        warnings.warn(f'No output IDF is generated for some of hvac_mode={list(args.hvac_mode)}: '
+                      f'{"; ".join(left_out)}.', UserWarning, stacklevel=find_stack_level())
+    for message in _values_of_none(args):
+        warnings.warn(f'No output IDF is generated with {message}.', UserWarning, stacklevel=find_stack_level())
 
 
 def _x(value) -> str:
@@ -378,7 +502,9 @@ def zone_input_arguments(args: GenerationArguments, combination: Combination,
     The arguments of the combination, or those of the zone in ``zone_arguments``. With ESP CTE (ComfStand 0), the
     category is 1 and the comfort mode 0; with HVACmode 0, the ventilation arguments are those of no ventilation.
     The ventilation arguments that the combination does not have (HVACmode 0) and the zone needs (HVACmode 1 or 2
-    in ``zone_arguments``) are the first values of those of AddAccis.
+    in ``zone_arguments``) are the first values of those of AddAccis. If neither the call nor the zone gives the
+    ventilation control, it is the default of the HVAC mode of the zone, which can be other than that of the
+    combination.
     """
     a = args
     c = combination
@@ -400,6 +526,7 @@ def zone_input_arguments(args: GenerationArguments, combination: Combination,
         static_heating_setpoint=a.static_heating_setpoint, static_cooling_setpoint=a.static_cooling_setpoint,
         drift_mode=a.drift_mode, max_drift_rate=a.max_drift_rate, alpha_indoor=a.alpha_indoor,
         delta_cool=a.delta_cool, delta_heat=a.delta_heat, initial_T_rm_in=a.initial_T_rm_in,
+        mixed_mode_control=a.mixed_mode_control, hvac_off_with_windows_open=a.hvac_off_with_windows_open,
         opening_factor_max_temp_diff=a.opening_factor_max_temp_diff,
         opening_factor_min_temp_diff=a.opening_factor_min_temp_diff, min_opening_factor=a.min_opening_factor,
     )
@@ -409,6 +536,9 @@ def zone_input_arguments(args: GenerationArguments, combination: Combination,
     if arguments['hvac_mode'] == 0:
         arguments.update(NO_VENTILATION)
     else:
+        if (zone_arguments or {}).get('ventilation_control') is None and (
+                args.ventilation_control is None or arguments['ventilation_control'] is None):
+            arguments['ventilation_control'] = args.ventilation_controls(arguments['hvac_mode'])[0]
         for name in NO_VENTILATION:
             if arguments[name] is None:
                 arguments[name] = getattr(args, name)[0]
@@ -441,10 +571,27 @@ def zone_arguments_errors(arguments: Mapping[str, Any], mixed_mode: bool) -> Lis
     if hvac_mode not in (0, 1, 2) or (hvac_mode != 0 and not mixed_mode):
         valid = [0, 1, 2] if mixed_mode else [0]
         errors.append(f'hvac_mode {hvac_mode!r} is not valid with this script type (valid: {valid})')
-    elif arguments['ventilation_control'] not in ((0, 1) if hvac_mode == 1 else (0, 1, 2, 3)):
+    elif arguments['ventilation_control'] not in ((0, 1) if hvac_mode == 1 else VENTILATION_CONTROLS):
         errors.append(f"ventilation_control {arguments['ventilation_control']!r} is not valid with "
                       f"hvac_mode {hvac_mode}")
     return errors
+
+
+def check_static_setpoints_of_zones(args: GenerationArguments, combos,
+                                    zone_arguments: Optional[Mapping[str, Mapping[str, Any]]] = None) -> None:
+    """Check that the static setpoints of the zones do not cross in their thermostats in any output IDF, with the
+    tolerance of the setpoints (:func:`accim.sim.ems.static_setpoints.check_thermostat_setpoints`, since 2027-01-01).
+
+    :param args: The arguments of the output IDFs.
+    :param combos: Their combinations (:func:`combinations`).
+    :param zone_arguments: The arguments of some zones, as those of :func:`set_combination`.
+    :raises ValueError: If they cross.
+    """
+    for zone, own in {'': {}, **(zone_arguments or {})}.items():
+        for combination in combos:
+            arguments = zone_input_arguments(args, combination, own)
+            if has_static_setpoints(arguments['comfort_standard']):
+                check_thermostat_setpoints(input_values(arguments), zone)
 
 
 def hook_zone_arguments_errors(combination: Combination, zone_arguments: Mapping[str, Any]) -> List[str]:

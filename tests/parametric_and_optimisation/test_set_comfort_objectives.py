@@ -599,10 +599,13 @@ def test_the_reducers_of_the_comfort_of_the_set_in_a_parametric_simulation(tmp_p
             assert row[f'HoursInCausalBand_{zone}'] == pytest.approx(csv[band].sum(), abs=1e-9)
             assert row[f'TSV_causal_{zone}'] == pytest.approx(csv[tsv].mean(), abs=1e-9)
             assert row[f'SETsaturated_{zone}'] == pytest.approx(csv[limit].sum(), abs=1e-9) == 0
-            # Two working days of 12 occupied hours, most of them within the band: a zone can pass a limit of the
-            # band in the timesteps in which it arrives at a setpoint, which is that limit
+            # Two working days of July of 12 occupied hours, most of them within the band: a zone can pass a limit of
+            # the band in the timesteps in which it arrives at a setpoint, which is that limit, and in the hottest
+            # hours, those for which the VRF systems are sized (by 0.024 at most)
             assert row[f'Occupied Hours_{zone}'] == pytest.approx(24.0, abs=1e-9)
-            assert 18.0 < row[f'HoursInCausalBand_{zone}'] <= 24.0
+            assert 16.0 < row[f'HoursInCausalBand_{zone}'] <= 24.0
+            [occupied_hours] = [name for name in csv.columns if name.startswith(f'EMS:Occupied Hours_{zone} [')]
+            assert csv.loc[csv[occupied_hours] > 0, tsv].max() < row['tsv_limit'] + 0.03
     # The wider band (a cooling setpoint of a higher SET) has a higher causal TSV, and needs less energy (measured on
     # 2026-12-12 with EnergyPlus 25.1: a mean causal TSV of the two days of 0.31 and 0.32 with the band of 0.5, and of
     # 0.53 and 0.55 with that of 1.0)

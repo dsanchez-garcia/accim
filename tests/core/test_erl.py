@@ -82,6 +82,15 @@ def test_erl_round_rounds_halves_away_from_zero():
     assert [erl_round(v) for v in (0.5, 1.5, 2.5, -0.5, -1.5, 2.4999)] == [1.0, 2.0, 3.0, -1.0, -2.0, 2.0]
 
 
+def test_erl_round_gives_the_integers_of_32_bits_of_energyplus():
+    # Out of the range of an integer of 32 bits, as EnergyPlus 25.1, which gives no message (measured on 2026-12-29)
+    assert [erl_round(v) for v in (2147483647.4, -2147483648.4)] == [2147483647.0, -2147483648.0]
+    for value in (2147483647.5, 3e9, 1e300, -2147483649.5, -3e9, math.inf, -math.inf, math.nan):
+        assert erl_round(value) == -2147483648.0, value
+    # In a program too, whose values may be infinite
+    assert _evaluate('@Round (28.2 * 1e8)') == _evaluate('@Round (10 ^ 400)') == -2147483648.0
+
+
 @pytest.mark.parametrize('function, level, text', [
     ('@WarnEP', 'warning', 'EMS user program issued warning with error code = 3.50'),
     ('@SevereWarnEP', 'severe', 'EMS user program issued severe warning with error code = 3.50'),
@@ -325,6 +334,50 @@ def test_initialise_set_variables_as_the_first_runs_of_energyplus():
 def test_syntax_errors(lines, message):
     with pytest.raises(ErlSyntaxError, match=message):
         ErlProgramSet({'P': lines}, global_variables=['R'])
+
+
+def _nested(blocks, line='set R = 1'):
+    """The lines of some blocks ('if' or 'while'), one inside another."""
+    lines, ends = [], []
+    for block in blocks:
+        lines += [f'{block} R < 1', 'set S = 1']
+        ends.insert(0, f'end{block}')
+    return [*lines, line, *ends]
+
+
+def _series(elseif, with_else):
+    return (['if R > 0', 'set R = 1'] + ['elseif R > 0', 'set R = 2'] * elseif
+            + (['else', 'set R = 3'] if with_else else []) + ['endif'])
+
+
+@pytest.mark.parametrize('lines, message', [
+    (_nested(['if'] * 6), 'Detected IF nested deeper than is allowed'),
+    (_nested(['while'] + ['if'] * 6), 'Detected IF nested deeper than is allowed'),
+    (_nested(['while', 'while']), 'Detected WHILE nested deeper than is allowed'),
+    (_nested(['while', 'if', 'while']), 'Detected WHILE nested deeper than is allowed'),
+    (_series(201, False), 'Detected ELSEIF series that is longer than allowed'),
+    (_series(200, True), 'Detected ELSEIF-ELSE series that is longer than allowed'),
+])
+def test_the_blocks_that_energyplus_refuses(lines, message):
+    """EnergyPlus 9.4, 25.1 and 26.2 stopped with these programs and these messages, and took those of the next test
+    (measured on 2026-12-29); the interpreter ran them."""
+    with pytest.raises(ErlSyntaxError, match=message):
+        ErlProgramSet({'P': lines}, global_variables=['R', 'S'])
+
+
+@pytest.mark.parametrize('lines, value', [
+    (_nested(['if'] * 5), 1.0),
+    (_nested(['while'] + ['if'] * 5), 1.0),
+    (_nested(['if', 'while', 'if']), 1.0),
+    # One WHILE after another
+    ([*_nested(['while']), 'set R = 0', *_nested(['while'])], 1.0),
+    (_series(200, False), 0.0),
+    (_series(199, True), 3.0),
+])
+def test_the_blocks_that_energyplus_takes(lines, value):
+    programs = ErlProgramSet({'P': ['set R = 0', *lines]}, global_variables=['R', 'S'])
+    programs.run('P')
+    assert programs.get('R') == value
 
 
 def test_running_a_missing_program():

@@ -56,6 +56,62 @@ def _stamps(days, steps_per_hour=1):
 DESIGN_DAYS = [(7, 15), (8, 15), (9, 15), (1, 15)]
 
 
+def _eso_outputs(folder, monkeypatch, frequency, rows, records, eio=None):
+    """The outputs of an ESO file with some records of dates, whose ReadVarsESO writes these rows, numbered."""
+    def run(command, cwd, **arguments):
+        lines = [f'Date/Time,Electricity:Facility [J]({frequency})', *(f'{row},{i}' for i, row in enumerate(rows))]
+        Path(cwd, 'outputs.csv').write_text('\n'.join(lines) + '\n')
+        return subprocess.CompletedProcess(command, 0, '', '')
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    monkeypatch.setattr('accim.utils.outputs._find_readvarseso', lambda *arguments: 'ReadVarsESO')
+    (folder / 'eplusout.eso').write_text('\n'.join(['End of Data Dictionary', *records, 'End of Data']) + '\n')
+    if eio is not None:
+        (folder / 'eplusout.eio').write_text(eio)
+    return read_eso_using_readvarseso(str(folder / 'eplusout.eso'))['data'][frequency.capitalize()]
+
+
+@pytest.mark.parametrize('with_eio', [True, False])
+def test_the_months_of_an_eso_file_with_the_outputs_of_the_months_only(tmp_path, monkeypatch, with_eio):
+    """ReadVarsESO only names the months ('July'), and its CSV file is in another folder than the eio file of the
+    simulation, which says that they are of one run period: each one was taken for an environment, so the outputs were
+    those of the last month (and so they were later without the eio file, which the ESO file does not need)."""
+    eio = ' Environment,SEVILLE,WeatherFileRunPeriod,06/28/2023,08/10/2023,Wednesday,44,Use RunPeriod Specified Day\n'
+    outputs = _eso_outputs(tmp_path, monkeypatch, 'Monthly', ['June', 'July', 'August'],
+                           ['1,SEVILLE', '4,3, 6', '4,34, 7', '4,44, 8'], eio if with_eio else None)
+    assert outputs.index.tolist() == ['June', 'July', 'August']
+
+
+@pytest.mark.parametrize('frequency, rows, records, kept', [
+    # Two design days, of July and of January, and a run period of three months; and a design day on its eve
+    ('Monthly', ['July', 'January', 'June', 'July', 'August'],
+     ['1,A', '4,1, 7', '1,B', '4,1, 1', '1,SEVILLE', '4,3, 6', '4,34, 7', '4,44, 8'], 3),
+    ('Daily', [' 07/15', ' 07/16', ' 07/17'],
+     ['1,A', '3,1, 7,15, 0,SummerDesignDay', '1,SEVILLE', '3,1, 7,16, 0,Sunday', '3,2, 7,17, 0,Monday'], 2),
+    ('RunPeriod', ['simdays=1', 'simdays=44'], ['1,A', '5,1', '1,SEVILLE', '5,44'], 1)])
+def test_the_eso_file_says_the_rows_of_its_run_period_without_outputs_of_hours(tmp_path, monkeypatch, frequency, rows,
+                                                                               records, kept):
+    """It has a record for each day, month and environment, so the eio file is not needed."""
+    outputs = _eso_outputs(tmp_path, monkeypatch, frequency, rows, records)
+    assert outputs.index.tolist() == rows[-kept:]
+    assert outputs.iloc[:, 0].tolist() == list(range(len(rows)))[-kept:]
+
+
+def test_an_eso_file_with_design_days_only_has_no_outputs_of_the_run_period(tmp_path, monkeypatch):
+    eio = ' Environment,A,SizingPeriod:DesignDay,07/15,07/15,SummerDesignDay,1\n'
+    outputs = _eso_outputs(tmp_path, monkeypatch, 'Monthly', ['July'], ['1,A', '4,1, 7'], eio)
+    assert outputs.empty
+
+
+def test_the_months_of_a_csv_file_without_its_eio_file_are_all_kept(tmp_path):
+    """The rows do not say of which environment they are: the outputs were those of the last month, without a word."""
+    path = tmp_path / 'eplusout.csv'
+    path.write_text('Date/Time,Electricity:Facility [J](Monthly)\n June,1\n July,2\n August,3\n')
+    with pytest.warns(UserWarning, match='eplusout.csv. was read, but it has the outputs of the months or of the run'):
+        outputs = read_csv_outputs(str(path))['data']['Monthly']
+    assert outputs.iloc[:, 0].tolist() == [1, 2, 3]
+
+
 def test_the_environments_of_the_rows_of_the_outputs():
     # The sizing periods of the sample model and a run period from 1 January: five environments
     stamps = _stamps(DESIGN_DAYS + _days(1, 1, 73))

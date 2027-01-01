@@ -32,7 +32,47 @@ order = resolve_subplot_order(values=['B', 'A'], mode='alphabetical')
 
 
 import numpy as np
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
+
+
+def names_of_the_values(parameters) -> list:
+    """The names of the values of some parameters of besos, which are the columns of the plans and of the results: those
+    of their value descriptors. A parameter of a study can write several values (``additional_params``), each with its
+    descriptor; besos 2 deprecates ``Parameter.name``, which is an error in those.
+
+    :param parameters: The parameters (``parameters_list``, or ``problem.parameters``), or None.
+    """
+    return list(dict.fromkeys(descriptor.name for parameter in parameters or ()
+                              for descriptor in parameter.value_descriptors))
+
+
+def only_loaded_results(session) -> bool:
+    """Whether a session has no problem of its own (``set_problem()``): at most, the stand-in of the results that it
+    loaded (``MockProblem``)."""
+    return type(getattr(session, 'problem', None)).__name__ in ('NoneType', 'MockProblem')
+
+
+def names_in_the_results(session, part: Literal['inputs', 'outputs'], source: Literal['parametric', 'optimisation'],
+                         method: str) -> list:
+    """The names of the parameters or of the outputs of the results of a session, for a method that needs them: those
+    of its problem or, in a session that only loaded results, those that the results say.
+
+    :param part: 'inputs' (the parameters) or 'outputs'.
+    :param source: The results: 'parametric' or 'optimisation'.
+    :param method: The name of the method, for the error.
+    :raises ValueError: If nothing says them, as in a session that only loaded a CSV file without them.
+    """
+    argument = {'inputs': 'parameters_names', 'outputs': 'outputs_names'}[part]
+    results = getattr(session, 'outputs_param_simulation' if source == 'parametric' else 'outputs_optimisation', None)
+    names = (getattr(results, 'attrs', None) or {}).get(argument) if only_loaded_results(session) else None
+    if names is None and hasattr(getattr(session, 'problem', None), 'names'):
+        names = session.problem.names(part)
+    if names is None:
+        raise ValueError(f"{method}() needs to know which columns of the results are the "
+                         f"{'parameters' if part == 'inputs' else 'outputs'}, and the results do not say it, as those "
+                         f"of a CSV file. Load them with load_outputs_{source}(..., {argument}=[...]), or from their "
+                         f"pickle (.pkl) or JSON file, which say it.")
+    return list(names)
 
 
 def descriptor_has_options(values):
@@ -74,7 +114,8 @@ def descriptor_has_options(values):
 
 import pandas as pd
 import ast
-from datetime import datetime, timedelta
+from datetime import datetime
+from functools import lru_cache
 
 
 class _AutoYearStartDate(str):
@@ -105,27 +146,32 @@ def _auto_year_start_date(month: int, day: int, hour: int) -> str:
 def expand_to_hourly_dataframe(
         df: pd.DataFrame,
         parameter_columns: list,
-        start_date: str = _DEFAULT_HOURLY_START_DATE,
+        start_date: Union[str, list] = _DEFAULT_HOURLY_START_DATE,
         hourly_columns: list = None,
 ):
     """Expands a dataframe with hourly data columns into an hourly dataframe.
     
-    Parameters:
-    df (pd.DataFrame): The input dataframe containing parameters and hourly data columns.
-    parameter_columns (list): The list of column names that contain input parameters.
-    start_date (str): The start date and time in the format 'YYYY-MM-DD HH'. EnergyPlus labels
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The input dataframe containing parameters and hourly data columns.
+    parameter_columns : list
+        The list of column names that contain input parameters.
+    start_date : str
+        The start date and time in the format 'YYYY-MM-DD HH'. EnergyPlus labels
         each hourly value with the end of its hour, so the first value of a run starting on
         1 January is labelled '01'. With the default start_date, the year is a leap year only
         when the series has 8784 hourly values (2024), otherwise 2023; an explicit start_date
-        keeps its year.
-    
-    Returns:
-    pd.DataFrame: The expanded dataframe with an additional datetime column.
-    
-    Parameters
-    ----------
+        keeps its year. A list has the start date of each row (since 2026-12-29) or, for a row whose
+        hours do not all follow each other (those of several run periods), the start date of each
+        stretch of them and its number of hours: (('2023-07-01 01', 72), ('2023-12-28 01', 168)).
     hourly_columns : Any
         Names of the columns with a list of hourly values in each cell; None (default) finds them.
+    
+    Returns
+    -------
+    pd.DataFrame
+        The expanded dataframe with an additional datetime column.
     
     Usage
     -----
@@ -155,10 +201,13 @@ def expand_to_hourly_dataframe(
     # Convert string representations of lists into actual lists
     for col in hourly_columns:
         # print(f"Processing column: {col}")
-        if not df_subset[col].empty and isinstance(df_subset[col].iloc[0], str):
-            print(f"First element of '{col}' is a string. Attempting evaluation...")
+        if any(isinstance(value, str) for value in df_subset[col]):
+            print(f"The cells of '{col}' are strings. Attempting evaluation...")
             evaluated_values = []
             for value in df_subset[col]:
+                if not isinstance(value, str):  # A list, or an empty cell
+                    evaluated_values.append(value)
+                    continue
                 try:
                     evaluated_values.append(ast.literal_eval(value.strip()))
                 except (ValueError, TypeError, SyntaxError, Exception) as e:
@@ -169,9 +218,6 @@ def expand_to_hourly_dataframe(
             continue
             # print(f"First element of '{col}' is not a string. Assuming it's already a list.")
 
-
-    # Convert start_date to datetime object
-    start_datetime = datetime.strptime(start_date, '%Y-%m-%d %H')
 
     def _as_hourly_series(value):
         if isinstance(value, np.ndarray):
@@ -191,19 +237,40 @@ def expand_to_hourly_dataframe(
         lengths_i = [len(row_series[col][i]) for col in hourly_columns if len(row_series[col][i]) > 0]
         row_lengths.append(max(lengths_i) if lengths_i else 0)
 
-    if isinstance(start_date, _AutoYearStartDate):
-        year = _hourly_series_year(max(row_lengths, default=0))
-        if (start_datetime.month, start_datetime.day) == (2, 29):
-            year = 2024
-        start_datetime = start_datetime.replace(year=year)
+    # The start of each row, whose year, if the file that says it has none, is chosen from the length of the series
+    start_dates = [start_date] * n_rows if isinstance(start_date, str) else list(start_date)
+    if len(start_dates) != n_rows:
+        raise ValueError(f'start_date must be a date, or a list with that of each of the {n_rows} rows of the table; '
+                         f'it has {len(start_dates)}.')
+    series_year = _hourly_series_year(max(row_lengths, default=0))
+
+    def _start_datetime(text):
+        start_datetime = datetime.strptime(text, '%Y-%m-%d %H')
+        if isinstance(text, _AutoYearStartDate):
+            leap_day = (start_datetime.month, start_datetime.day) == (2, 29)
+            start_datetime = start_datetime.replace(year=2024 if leap_day else series_year)
+        return start_datetime
+
+    @lru_cache(maxsize=None)
+    def _datetimes(stretches, num_hours):
+        """The dates of the hours of a row, from the start and the number of hours of each stretch of them; the last
+        one goes on until the last value."""
+        (parts, left) = ([], num_hours)
+        for (number, (start, hours)) in enumerate(stretches, 1):
+            hours = left if number == len(stretches) else min(hours, left)
+            parts.append(pd.date_range(start=start, periods=hours, freq='h').to_numpy())
+            left -= hours
+        return np.concatenate(parts)
+
+    row_stretches = [tuple((_start_datetime(text), hours) for (text, hours) in
+                           ([(start, None)] if isinstance(start, str) else start)) for start in start_dates]
 
     # FAST PATH (vectorised): triggers for the common case where every row
     # reports the same number of hourly steps (e.g. 8760 for a full-year run)
     # and every hourly column has that exact length in every row. This avoids
     # pandas' row-wise .apply(axis=1) (which builds one small DataFrame per
-    # row via a Python-level loop) and the per-row Python `timedelta` loop,
-    # both of which scale very poorly (minutes to hours) for large batches of
-    # parametric/optimisation simulations.
+    # row via a Python-level loop), which scales very poorly (minutes to hours)
+    # for large batches of parametric/optimisation simulations.
     is_regular = (
         n_rows > 0
         and len(set(row_lengths)) == 1
@@ -213,14 +280,13 @@ def expand_to_hourly_dataframe(
 
     if is_regular:
         num_hours = row_lengths[0]
-        datetimes = pd.date_range(start=start_datetime, periods=num_hours, freq='h').to_numpy()
         hours = np.arange(1, num_hours + 1)
 
         data = {}
         for col in parameter_columns:
             data[col] = np.repeat(df_subset[col].to_numpy(), num_hours)
         data['hour'] = np.tile(hours, n_rows)
-        data['datetime'] = np.tile(datetimes, n_rows)
+        data['datetime'] = np.concatenate([_datetimes(stretches, num_hours) for stretches in row_stretches])
         for col in hourly_columns:
             data[col] = np.concatenate([
                 np.asarray(row_series[col][i], dtype=float) for i in range(n_rows)
@@ -241,7 +307,8 @@ def expand_to_hourly_dataframe(
         num_hours = max(lengths)
         expanded_rows = {col: [row[col]] * num_hours for col in parameter_columns}
         expanded_rows['hour'] = list(range(1, num_hours + 1))
-        expanded_rows['datetime'] = [start_datetime + timedelta(hours=i) for i in range(num_hours)]
+        # (the index of df_subset is the position of each row)
+        expanded_rows['datetime'] = _datetimes(row_stretches[row.name], num_hours)
 
         for col in hourly_columns:
             values = hourly_values[col]
@@ -266,8 +333,22 @@ def expand_to_hourly_dataframe(
     return expanded_df
 
 
+def is_empty_cell(cell: Any) -> bool:
+    """Whether a cell of a column with hourly values has none (NaN or None), such as that of an output in the
+    simulations of an IDF that does not have it."""
+    return bool(pd.api.types.is_scalar(cell) and pd.isna(cell))
+
+
+def first_column_with(columns, text: str) -> Optional[str]:
+    """The first column with a text in its name, or None: one with the capitals of the text or, without any, one with
+    other capitals, since the columns have the names of the outputs as the user writes them
+    ('heating:electricity')."""
+    found = [column for column in columns if text.lower() in str(column).lower()]
+    return next((column for column in found if text in str(column)), found[0] if found else None)
+
+
 def identify_hourly_columns(df):
-    """Identifies the columns which contains strings representing lists.
+    """Identifies the columns which contains strings representing lists. Some of their cells can be empty.
     
     :param df: the pandas DataFrame
     :return: the list of column names
@@ -290,10 +371,11 @@ def identify_hourly_columns(df):
         return False
 
 
-    hourly_columns = [
-        col for col in df.columns
-        if len(df[col]) > 0 and df[col].apply(_is_hourly_value).all()
-    ]
+    hourly_columns = []
+    for col in df.columns:
+        cells = [cell for cell in df[col] if not is_empty_cell(cell)]
+        if cells and all(_is_hourly_value(cell) for cell in cells):
+            hourly_columns.append(col)
 
 
     if not hourly_columns:

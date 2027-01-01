@@ -19,6 +19,7 @@ def test_sampling_full_set():
 
     sim.set_parameters(accis_params_dict={'comfort_standard': [0, 1]})
     df_var = sim.get_output_variables_df_from_idf()
+    df_var = df_var[df_var['key_value'] != '*']  # A reader finds one output, and not those of all the zones
     df_meter = sim.get_output_meters_df_from_idf()
     if not df_var.empty:
         df_var = df_var.rename(columns={'reporting_frequency': 'frequency'})
@@ -45,6 +46,7 @@ def test_sampling_lhs():
 
     sim.set_parameters(accis_params_dict=dict(ts.CUSTOM_RANGES))  # Rangos (tuplas)
     df_var = sim.get_output_variables_df_from_idf()
+    df_var = df_var[df_var['key_value'] != '*']  # A reader finds one output, and not those of all the zones
     df_meter = sim.get_output_meters_df_from_idf()
     if not df_var.empty:
         df_var = df_var.rename(columns={'reporting_frequency': 'frequency'})
@@ -71,6 +73,7 @@ def test_sampling_sobol():
 
     sim.set_parameters(accis_params_dict=dict(ts.CUSTOM_RANGES))
     df_var = sim.get_output_variables_df_from_idf()
+    df_var = df_var[df_var['key_value'] != '*']  # A reader finds one output, and not those of all the zones
     df_meter = sim.get_output_meters_df_from_idf()
     if not df_var.empty:
         df_var = df_var.rename(columns={'reporting_frequency': 'frequency'})
@@ -98,6 +101,7 @@ def test_sampling_morris():
 
     sim.set_parameters(accis_params_dict=dict(ts.CUSTOM_RANGES))
     df_var = sim.get_output_variables_df_from_idf()
+    df_var = df_var[df_var['key_value'] != '*']  # A reader finds one output, and not those of all the zones
     df_meter = sim.get_output_meters_df_from_idf()
     if not df_var.empty:
         df_var = df_var.rename(columns={'reporting_frequency': 'frequency'})
@@ -126,6 +130,7 @@ def test_sampling_full_factorial():
     # El diseño factorial completo es de rangos: 2 niveles de cada uno de los 2 parámetros
     sim.set_parameters(accis_params_dict=dict(ts.CUSTOM_RANGES))
     df_var = sim.get_output_variables_df_from_idf()
+    df_var = df_var[df_var['key_value'] != '*']  # A reader finds one output, and not those of all the zones
     df_meter = sim.get_output_meters_df_from_idf()
     if not df_var.empty:
         df_var = df_var.rename(columns={'reporting_frequency': 'frequency'})

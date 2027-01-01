@@ -50,8 +50,8 @@ previous_files = [i for i in os.listdir()]
 from accim.data.postprocessing.main import Table
 dataset_hourly = Table(
     #datasets=list #Since we are not specifying any list, it will use all available CSVs in the folder
-    source_frequency='hourly', # This lets accim know which is the frequency of the input CSVs. Input CSVs with multiple frequencies are also allowed. It can be 'hourly', 'daily', 'monthly' and 'runperiod'. It can also be 'timestep' but might generate errors.
-    frequency='hourly', # If 'daily', accim will aggregate the rows in days. It can be 'hourly', 'daily', 'monthly' and 'runperiod'. It can also be 'timestep' but might generate errors.
+    source_frequency='hourly', # This lets accim know which is the frequency of the input CSVs. Input CSVs with multiple frequencies are also allowed. It can be 'timestep', 'hourly', 'daily', 'monthly' and 'runperiod'.
+    frequency='hourly', # If 'daily', accim will aggregate the rows in days. It can be 'timestep', 'hourly', 'daily', 'monthly' and 'runperiod'.
     frequency_agg_func='sum', #sum or mean when the rows are aggregated in days, months or runperiod; since the CSVs are hourly and frequency is 'hourly', there is no aggregation here
     standard_outputs=True, 
     level=['building'], # A list containing the strings 'block' and/or 'building'. For instance, if ['block', 'building'], accim will generate new columns to sum up or average in blocks and building level.
@@ -104,8 +104,8 @@ dataset_hourly.occupied_zone_list
 concatenated_csvname = 'notebook_example'
 dataset_hourly_indirect = Table(
     #datasets=list #Since we are not specifying any list, it will use all available CSVs in the folder
-    source_frequency='hourly', # This lets accim know which is the frequency of the input CSVs. Input CSVs with multiple frequencies are also allowed. It can be 'hourly', 'daily', 'monthly' and 'runperiod'. It can also be 'timestep' but might generate errors.
-    frequency='hourly', # If 'daily', accim will aggregate the rows in days. It can be 'hourly', 'daily', 'monthly' and 'runperiod'. It can also be 'timestep' but might generate errors.
+    source_frequency='hourly', # This lets accim know which is the frequency of the input CSVs. Input CSVs with multiple frequencies are also allowed. It can be 'timestep', 'hourly', 'daily', 'monthly' and 'runperiod'.
+    frequency='hourly', # If 'daily', accim will aggregate the rows in days. It can be 'timestep', 'hourly', 'daily', 'monthly' and 'runperiod'.
     frequency_agg_func='sum', #sum or mean when the rows are aggregated in days, months or runperiod; since the CSVs are hourly and frequency is 'hourly', there is no aggregation here
     standard_outputs=True, 
     concatenated_csv_name=concatenated_csvname #Useful when working with large datasets. It saves the output dataset to a CSV file, so you don't need to re-do some work. Afterwards, it can be imported with source_concatenated_csv_filepath argument.

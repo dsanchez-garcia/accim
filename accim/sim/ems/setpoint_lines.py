@@ -8,6 +8,11 @@ and comfort mode (ComfMod), as in accim 0.x.
 The key ``(ComfStand, None)`` holds the lines of a comfort standard whose lines do not depend on
 the comfort mode, or that it uses for the comfort modes without their own key. The lines of every
 combination are followed by :data:`ROUNDING`.
+
+``CurrentTime`` is the end of the timestep: 24 in the last one of the day, for which the setpoints by
+hour of 0 and of comfort mode 1 of 1 and 2 have no line (``CurrentTime < 24``). In it, the zone keeps
+its own setpoints of the timestep before, which are those of the same hours of the night: its program
+``RunACCIS_<zone>`` gives them back to ACST and AHST.
 """
 
 from typing import Dict, Optional, Tuple, Union
@@ -253,239 +258,234 @@ set AHST = 19+AHSTtol
 endif
 """),
     (3, 1): _lines("""
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.48+14.4+ACSToffset+ACSTtol
+if (RMOT >= ACSTall) && (RMOT <= ACSTaul)
+set ACST = RMOT*0.48+14.4+ACSToffset+ACSTtol
 elseif CAT==80
-if PMOT < ACSTall
+if RMOT < ACSTall
 set ACST = 28+ACSTtol
-elseif PMOT > ACSTaul
+elseif RMOT > ACSTaul
 set ACST = 28+ACSTtol
 endif
 elseif CAT==90
-if PMOT < ACSTall
+if RMOT < ACSTall
 set ACST = 27+ACSTtol
-elseif PMOT > ACSTaul
+elseif RMOT > ACSTaul
 set ACST = 27+ACSTtol
 endif
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.48+14.4+AHSToffset+AHSTtol
+if (RMOT >= AHSTall) && (RMOT <= AHSTaul)
+set AHST = RMOT*0.48+14.4+AHSToffset+AHSTtol
 elseif CAT==80
-if PMOT < AHSTall
+if RMOT < AHSTall
 set AHST = 18+AHSTtol
-elseif PMOT > AHSTaul
+elseif RMOT > AHSTaul
 set AHST = 18+AHSTtol
 endif
 elseif CAT==90
-if PMOT < AHSTall
+if RMOT < AHSTall
 set AHST = 19+AHSTtol
-elseif PMOT > AHSTaul
+elseif RMOT > AHSTaul
 set AHST = 19+AHSTtol
 endif
 endif
 """),
     (3, 2): _lines("""
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.48+14.4+ACSToffset+ACSTtol
+if (RMOT >= ACSTall) && (RMOT <= ACSTaul)
+set ACST = RMOT*0.48+14.4+ACSToffset+ACSTtol
 elseif CAT==80
-if PMOT < ACSTall
+if RMOT < ACSTall
 set ACST = 25+ACSTtol
-elseif PMOT > ACSTaul
+elseif RMOT > ACSTaul
 set ACST = 27+ACSTtol
 endif
 elseif CAT==90
-if PMOT < ACSTall
+if RMOT < ACSTall
 set ACST = 24+ACSTtol
-elseif PMOT > ACSTaul
+elseif RMOT > ACSTaul
 set ACST = 26+ACSTtol
 endif
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.48+14.4+AHSToffset+AHSTtol
+if (RMOT >= AHSTall) && (RMOT <= AHSTaul)
+set AHST = RMOT*0.48+14.4+AHSToffset+AHSTtol
 elseif CAT==80
-if PMOT < AHSTall
+if RMOT < AHSTall
 set AHST = 19+AHSTtol
-elseif PMOT > AHSTaul
+elseif RMOT > AHSTaul
 set AHST = 22+AHSTtol
 endif
 elseif CAT==90
-if PMOT < AHSTall
+if RMOT < AHSTall
 set AHST = 20+AHSTtol
-elseif PMOT > AHSTaul
+elseif RMOT > AHSTaul
 set AHST = 23+AHSTtol
 endif
 endif
 """),
     (3, 3): _lines("""
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.48+14.4+ACSToffset+ACSTtol
-elseif PMOT < ACSTall
+if (RMOT >= ACSTall) && (RMOT <= ACSTaul)
+set ACST = RMOT*0.48+14.4+ACSToffset+ACSTtol
+elseif RMOT < ACSTall
 set ACST = ACSTall*0.48+14.4+ACSToffset+ACSTtol
-elseif PMOT > ACSTaul
+elseif RMOT > ACSTaul
 set ACST = ACSTaul*0.48+14.4+ACSToffset+ACSTtol
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.48+14.4+AHSToffset+AHSTtol
-elseif PMOT < AHSTall
+if (RMOT >= AHSTall) && (RMOT <= AHSTaul)
+set AHST = RMOT*0.48+14.4+AHSToffset+AHSTtol
+elseif RMOT < AHSTall
 set AHST = AHSTall*0.48+14.4+AHSToffset+AHSTtol
-elseif PMOT > AHSTaul
+elseif RMOT > AHSTaul
 set AHST = AHSTaul*0.48+14.4+AHSToffset+AHSTtol
 endif
 """),
+    # CHN GBT50785 Cold and HotMild (4 and 5; GB/T 50785-2012, 5.2.4): the lines of the upper (ACST) and lower (AHST)
+    # limits of the indoor operative temperature in categories I and II, with the weighted mean outdoor temperature of
+    # the 7 previous days (Tout_metric), kept within the limits of the indoor temperature of the standard, also out of
+    # the applicability limits (comfort mode 3): 18 to 28 °C in category I, and in category II 18 to 30 °C the upper
+    # line and 16 to 28 °C the lower one. In category I the band of the standard ends in one temperature, 18 °C in the
+    # cold and 28 °C in the heat, which no thermostat can hold: accim keeps the setpoints 2 K apart, the width of the
+    # band of category II at its ends (the cooling one is not below 20 °C, nor the heating one above 26 °C). Until
+    # 2026-12-29, accim took those limits for limits of the outdoor temperature, so the setpoints had none, and read
+    # PMOT (notes/comfort-standards-check-2026-12-22.md).
     (4, 3): _lines("""
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
 if CAT == 1
-set ACST = PMOT*0.77+12.04+ACSTtol
+set ACST = Tout_metric*0.77+12.04
+if ACST < 20
+set ACST = 20
+elseif ACST > 28
+set ACST = 28
+endif
+set ACST = ACST+ACSTtol
+set AHST = Tout_metric*0.87+2.76
+if AHST < 18
+set AHST = 18
+elseif AHST > 26
+set AHST = 26
+endif
+set AHST = AHST+AHSTtol
 elseif CAT == 2
-set ACST = PMOT*0.73+15.28+ACSTtol
+set ACST = Tout_metric*0.73+15.28
+if ACST < 18
+set ACST = 18
+elseif ACST > 30
+set ACST = 30
 endif
-elseif PMOT < ACSTall
-if CAT == 1
-set ACST = ACSTall*0.77+12.04+ACSTtol
-elseif CAT == 2
-set ACST = ACSTall*0.73+15.28+ACSTtol
+set ACST = ACST+ACSTtol
+set AHST = Tout_metric*0.91-0.48
+if AHST < 16
+set AHST = 16
+elseif AHST > 28
+set AHST = 28
 endif
-elseif PMOT > ACSTaul
-if CAT == 1
-set ACST = ACSTaul*0.77+12.04+ACSTtol
-elseif CAT == 2
-set ACST = ACSTaul*0.73+15.28+ACSTtol
-endif
-endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-if CAT == 1
-set AHST = PMOT*0.87+2.76+AHSTtol
-elseif CAT == 2
-set AHST = PMOT*0.91-0.48+AHSTtol
-endif
-elseif PMOT < AHSTall
-if CAT == 1
-set AHST = AHSTall*0.87+2.76+AHSTtol
-elseif CAT == 2
-set AHST = AHSTall*0.91-0.48+AHSTtol
-endif
-elseif PMOT > AHSTaul
-if CAT == 1
-set AHST = AHSTaul*0.87+2.76+AHSTtol
-elseif CAT == 2
-set AHST = AHSTaul*0.91-0.48+AHSTtol
-endif
+set AHST = AHST+AHSTtol
 endif
 """),
     (5, 3): _lines("""
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
 if CAT == 1
-set ACST = PMOT*0.77+9.34+ACSTtol
+set ACST = Tout_metric*0.77+9.34
+if ACST < 20
+set ACST = 20
+elseif ACST > 28
+set ACST = 28
+endif
+set ACST = ACST+ACSTtol
+set AHST = Tout_metric*0.87-0.31
+if AHST < 18
+set AHST = 18
+elseif AHST > 26
+set AHST = 26
+endif
+set AHST = AHST+AHSTtol
 elseif CAT == 2
-set ACST = PMOT*0.73+12.72+ACSTtol
+set ACST = Tout_metric*0.73+12.72
+if ACST < 18
+set ACST = 18
+elseif ACST > 30
+set ACST = 30
 endif
-elseif PMOT < ACSTall
-if CAT == 1
-set ACST = ACSTall*0.77+9.34+ACSTtol
-elseif CAT == 2
-set ACST = ACSTall*0.73+12.72+ACSTtol
+set ACST = ACST+ACSTtol
+set AHST = Tout_metric*0.91-3.69
+if AHST < 16
+set AHST = 16
+elseif AHST > 28
+set AHST = 28
 endif
-elseif PMOT > ACSTaul
-if CAT == 1
-set ACST = ACSTaul*0.77+9.34+ACSTtol
-elseif CAT == 2
-set ACST = ACSTaul*0.73+12.72+ACSTtol
-endif
-endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-if CAT == 1
-set AHST = PMOT*0.87-0.31+AHSTtol
-elseif CAT == 2
-set AHST = PMOT*0.91-3.69+AHSTtol
-endif
-elseif PMOT < AHSTall
-if CAT == 1
-set AHST = AHSTall*0.87-0.31+AHSTtol
-elseif CAT == 2
-set AHST = AHSTall*0.91-3.69+AHSTtol
-endif
-elseif PMOT > AHSTaul
-if CAT == 1
-set AHST = AHSTaul*0.87-0.31+AHSTtol
-elseif CAT == 2
-set AHST = AHSTaul*0.91-3.69+AHSTtol
-endif
+set AHST = AHST+AHSTtol
 endif
 """),
     (6, 2): _lines("""
 if CAT==80
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.30+25.9+ACSTtol
-elseif PMOT < ACSTall
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.30+25.9+ACSTtol
+elseif Tout_metric < ACSTall
 set ACST = 25+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 27+ACSTtol
 endif
 elseif CAT==90
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.30+23.6+ACSTtol
-elseif PMOT < ACSTall
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.30+23.6+ACSTtol
+elseif Tout_metric < ACSTall
 set ACST = 24+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 26+ACSTtol
 endif
 endif
 if CAT==80
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.32+14.88+AHSTtol
-elseif PMOT < AHSTall
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.32+14.88+AHSTtol
+elseif Tout_metric < AHSTall
 set AHST = 19+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 22+AHSTtol
 endif
 elseif CAT==90
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.31+17.14+AHSTtol
-elseif PMOT < AHSTall
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.31+17.14+AHSTtol
+elseif Tout_metric < AHSTall
 set AHST = 20+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 23+AHSTtol
 endif
 endif
 """),
     (6, 3): _lines("""
 if CAT == 80
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.30+25.9+ACSTtol
-elseif (PMOT < ACSTall)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.30+25.9+ACSTtol
+elseif (Tout_metric < ACSTall)
 set ACST = ACSTall*0.30+25.9+ACSTtol
-elseif (PMOT > ACSTaul)
+elseif (Tout_metric > ACSTaul)
 set ACST = ACSTaul*0.30+25.9+ACSTtol
 endif
 elseif CAT == 90
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.30+23.6+ACSTtol
-elseif (PMOT < ACSTall)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.30+23.6+ACSTtol
+elseif (Tout_metric < ACSTall)
 set ACST = ACSTall*0.30+23.6+ACSTtol
-elseif (PMOT > ACSTaul)
+elseif (Tout_metric > ACSTaul)
 set ACST = ACSTaul*0.30+23.6+ACSTtol
 endif
 endif
 if CAT == 80
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.32+14.88+AHSTtol
-elseif (PMOT < AHSTall)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.32+14.88+AHSTtol
+elseif (Tout_metric < AHSTall)
 set AHST = AHSTall*0.32+14.88+AHSTtol
-elseif (PMOT > AHSTaul)
+elseif (Tout_metric > AHSTaul)
 set AHST = AHSTaul*0.32+14.88+AHSTtol
 endif
 elseif CAT == 90
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.31+17.14+AHSTtol
-elseif (PMOT < AHSTall)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.31+17.14+AHSTtol
+elseif (Tout_metric < AHSTall)
 set AHST = AHSTall*0.31+17.14+AHSTtol
-elseif (PMOT > AHSTaul)
+elseif (Tout_metric > AHSTaul)
 set AHST = AHSTaul*0.31+17.14+AHSTtol
 endif
 endif
 """),
-    # The static setpoints of the IND IMAC comfort standards (7 to 10: comfort mode 0, and comfort mode 1 out of the
-    # applicability limits; also comfort mode 1 of 11, IND Dhaka): the neutral operative temperature of the
+    # The static setpoints of the IND IMAC comfort standards and of IND Dhaka (7 to 11: comfort mode 0, and comfort mode
+    # 1 out of the applicability limits): the neutral operative temperature of the
     # air-conditioned buildings of the National Building Code of India 2016 (Volume 2, Part 8, Section 3, 6.2 c), the
     # approach of the air temperature), 0.078·T + 23.25 with the 30-day outdoor running mean (PMOT) and ±1.5 K for
     # 90 % of acceptability; the line is equation 3 of Dhaka & Mathur (2017), Building and Environment 112, 296-307,
@@ -542,9 +542,9 @@ set ACST = 27+ACSTtol
 endif
 elseif CAT==85
 if PMOT < ACSTall
-set ACST = 25.72+ACSTtol
+set ACST = 24.5+ACSTtol
 elseif PMOT > ACSTaul
-set ACST = 27.89+ACSTtol
+set ACST = 26.5+ACSTtol
 endif
 elseif CAT==90
 if PMOT < ACSTall
@@ -563,9 +563,9 @@ set AHST = 22+AHSTtol
 endif
 elseif CAT==85
 if PMOT < AHSTall
-set AHST = 20.77+AHSTtol
+set AHST = 19.5+AHSTtol
 elseif PMOT > AHSTaul
-set AHST = 24.26+AHSTtol
+set AHST = 22.5+AHSTtol
 endif
 elseif CAT==90
 if PMOT < AHSTall
@@ -642,9 +642,9 @@ set ACST = 27+ACSTtol
 endif
 elseif CAT==85
 if PMOT < ACSTall
-set ACST = 25.72+ACSTtol
+set ACST = 24.5+ACSTtol
 elseif PMOT > ACSTaul
-set ACST = 27.89+ACSTtol
+set ACST = 26.5+ACSTtol
 endif
 elseif CAT==90
 if PMOT < ACSTall
@@ -663,9 +663,9 @@ set AHST = 22+AHSTtol
 endif
 elseif CAT==85
 if PMOT < AHSTall
-set AHST = 20.77+AHSTtol
+set AHST = 19.5+AHSTtol
 elseif PMOT > AHSTaul
-set AHST = 24.26+AHSTtol
+set AHST = 22.5+AHSTtol
 endif
 elseif CAT==90
 if PMOT < AHSTall
@@ -710,7 +710,7 @@ endif
     # IND IMAC R 7DRM (9), comfort modes 1 to 3: the adaptive setpoints and their applicability read Tout_metric, the
     # arithmetic mean of the daily means of the 7 previous days that the EMS code of the outdoor metric calculates
     # (accim.sim.ems.standard_lines.BUILT_IN_METRICS; Rawal et al., 2022, model A), instead of PMOT, the mean of 30
-    # days, as until accim 1.2.0. The static setpoints of the Indian building code keep PMOT, as in 7, 8 and 10; in
+    # days, as before accim 1.2.0. The static setpoints of the Indian building code keep PMOT, as in 7, 8 and 10; in
     # comfort mode 1, the heating setpoint out of the limits is 2.72 or 1.5 K below their line (it was above, the
     # values of the cooling setpoint; the decisions of 2026-11-12, notes/decisions.md).
     (9, 1): _lines("""
@@ -798,7 +798,7 @@ set AHST = PMOT*0.078+23.25-1.5+AHSTtol
 endif
 """),
     # IND IMAC R 30DRM (10), comfort modes 1 to 3: PMOT, the running mean of 30 days of EnergyPlus (Rawal et al., 2022,
-    # model B), as its comfort temperature and its static setpoints; until accim 1.2.0 they read RMOT, the exponential
+    # model B), as its comfort temperature and its static setpoints; before accim 1.2.0 they read RMOT, the exponential
     # running mean of EnergyPlus (the decisions of 2026-11-12, notes/decisions.md).
     (10, 1): _lines("""
 if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
@@ -866,6 +866,20 @@ elseif PMOT < AHSTall
 set AHST = AHSTall*0.42+17.6+AHSToffset+AHSTtol
 elseif PMOT > AHSTaul
 set AHST = AHSTaul*0.42+17.6+AHSToffset+AHSTtol
+endif
+"""),
+    # IND Dhaka (11), comfort mode 0: the static setpoints of the National Building Code of India, those that its
+    # comfort mode 1 has out of the applicability limits (since 2026-12-29)
+    (11, 0): _lines("""
+if CAT==80
+set ACST = PMOT*0.078+23.25+2.72+ACSTtol
+elseif CAT==90
+set ACST = PMOT*0.078+23.25+1.5+ACSTtol
+endif
+if CAT==80
+set AHST = PMOT*0.078+23.25-2.72+AHSTtol
+elseif CAT==90
+set AHST = PMOT*0.078+23.25-1.5+AHSTtol
 endif
 """),
     (11, 1): _lines("""
@@ -1056,13 +1070,13 @@ set ACST = 23+ACSTtol
 endif
 endif
 if (CAT==80)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 elseif (CAT==90)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1084,13 +1098,13 @@ set ACST = 23+ACSTtol
 endif
 endif
 if (CAT==80)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 elseif (CAT==90)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1112,13 +1126,13 @@ set ACST = 23+ACSTtol
 endif
 endif
 if (CAT==80)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 elseif (CAT==90)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1140,13 +1154,13 @@ set ACST = 23+ACSTtol
 endif
 endif
 if (CAT==80)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 elseif (CAT==90)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1168,13 +1182,13 @@ set ACST = 23+ACSTtol
 endif
 endif
 if (CAT==80)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 elseif (CAT==90)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1194,9 +1208,9 @@ set ACST = 23+ACSTtol
 endif
 endif
 if CAT == 80
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+15.9+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+15.9+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 27+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1212,9 +1226,9 @@ set ACST = 24+ACSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+15.9+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+15.9+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 26+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1231,20 +1245,20 @@ endif
 endif
 endif
 if CAT == 80
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+15.9+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+15.9+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+15.9+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+15.9+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1265,9 +1279,9 @@ set ACST = 23+ACSTtol
 endif
 endif
 if CAT == 80
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+15.9+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+15.9+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 27+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1283,9 +1297,9 @@ set ACST = 24+ACSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+15.9+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+15.9+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 26+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1302,20 +1316,20 @@ endif
 endif
 endif
 if CAT == 80
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+15.9+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+15.9+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+15.9+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+15.9+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1336,9 +1350,9 @@ set ACST = 23+ACSTtol
 endif
 endif
 if CAT == 80
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+15.9+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+15.9+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 27+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1354,9 +1368,9 @@ set ACST = 24+ACSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+15.9+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+15.9+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 26+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1373,20 +1387,20 @@ endif
 endif
 endif
 if CAT == 80
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+15.9+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+15.9+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+15.9+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+15.9+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1407,9 +1421,9 @@ set ACST = 23+ACSTtol
 endif
 endif
 if CAT == 80
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+15.9+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+15.9+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 27+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1425,9 +1439,9 @@ set ACST = 24+ACSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+15.9+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+15.9+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 26+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1444,20 +1458,20 @@ endif
 endif
 endif
 if CAT == 80
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+15.9+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+15.9+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+15.9+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+15.9+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1478,9 +1492,9 @@ set ACST = 23+ACSTtol
 endif
 endif
 if CAT == 80
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+15.9+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+15.9+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 27+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1496,9 +1510,9 @@ set ACST = 24+ACSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+15.9+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+15.9+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 26+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1515,20 +1529,20 @@ endif
 endif
 endif
 if CAT == 80
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+15.9+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+15.9+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+15.9+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+15.9+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1548,33 +1562,33 @@ else
 set ACST = 23+ACSTtol
 endif
 endif
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+15.9+ACSToffset+ACSTtol
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+15.9+ACSToffset+ACSTtol
 elseif CAT==80
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 25+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 27+ACSTtol
 endif
 elseif CAT==90
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 24+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 26+ACSTtol
 endif
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+15.9+AHSToffset+AHSTtol
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+15.9+AHSToffset+AHSTtol
 elseif CAT==80
-if PMOT < AHSTall
+if Tout_metric < AHSTall
 set AHST = 19+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 22+AHSTtol
 endif
 elseif CAT==90
-if PMOT < AHSTall
+if Tout_metric < AHSTall
 set AHST = 20+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 23+AHSTtol
 endif
 endif
@@ -1591,18 +1605,18 @@ else
 set ACST = 23+ACSTtol
 endif
 endif
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+15.9+ACSToffset+ACSTtol
-elseif PMOT < ACSTall
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+15.9+ACSToffset+ACSTtol
+elseif Tout_metric < ACSTall
 set ACST = ACSTall*0.26+15.9+ACSToffset+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = ACSTaul*0.26+15.9+ACSToffset+ACSTtol
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+15.9+AHSToffset+AHSTtol
-elseif PMOT < AHSTall
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+15.9+AHSToffset+AHSTtol
+elseif Tout_metric < AHSTall
 set AHST = AHSTall*0.26+15.9+AHSToffset+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = AHSTaul*0.26+15.9+AHSToffset+AHSTtol
 endif
 """),
@@ -1634,13 +1648,13 @@ set ACST = 23+ACSTtol
 endif
 endif
 if (CAT==80)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 elseif (CAT==90)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1662,13 +1676,13 @@ set ACST = 23+ACSTtol
 endif
 endif
 if (CAT==80)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 elseif (CAT==90)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1690,13 +1704,13 @@ set ACST = 23+ACSTtol
 endif
 endif
 if (CAT==80)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 elseif (CAT==90)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1718,13 +1732,13 @@ set ACST = 23+ACSTtol
 endif
 endif
 if (CAT==80)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 elseif (CAT==90)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1746,13 +1760,13 @@ set ACST = 23+ACSTtol
 endif
 endif
 if (CAT==80)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 elseif (CAT==90)
-if (CurrentTime >6) && (CurrentTime < 12)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1772,9 +1786,9 @@ set ACST = 23+ACSTtol
 endif
 endif
 if CAT == 80
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+16.75+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+16.75+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 27+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1790,9 +1804,9 @@ set ACST = 24+ACSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+16.75+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+16.75+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 26+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1809,20 +1823,20 @@ endif
 endif
 endif
 if CAT == 80
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+16.75+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+16.75+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+16.75+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+16.75+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1843,9 +1857,9 @@ set ACST = 23+ACSTtol
 endif
 endif
 if CAT == 80
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+16.75+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+16.75+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 27+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1861,9 +1875,9 @@ set ACST = 24+ACSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+16.75+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+16.75+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 26+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1880,20 +1894,20 @@ endif
 endif
 endif
 if CAT == 80
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+16.75+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+16.75+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+16.75+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+16.75+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1914,9 +1928,9 @@ set ACST = 23+ACSTtol
 endif
 endif
 if CAT == 80
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+16.75+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+16.75+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 27+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1932,9 +1946,9 @@ set ACST = 24+ACSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+16.75+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+16.75+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 26+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -1951,20 +1965,20 @@ endif
 endif
 endif
 if CAT == 80
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+16.75+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+16.75+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+16.75+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+16.75+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -1985,9 +1999,9 @@ set ACST = 23+ACSTtol
 endif
 endif
 if CAT == 80
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+16.75+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+16.75+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 27+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -2003,9 +2017,9 @@ set ACST = 24+ACSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+16.75+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+16.75+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 26+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -2022,20 +2036,20 @@ endif
 endif
 endif
 if CAT == 80
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+16.75+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+16.75+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+16.75+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+16.75+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -2056,9 +2070,9 @@ set ACST = 23+ACSTtol
 endif
 endif
 if CAT == 80
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+16.75+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+16.75+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 27+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -2074,9 +2088,9 @@ set ACST = 24+ACSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+16.75+ACSToffset+ACSTtol
-elseif (PMOT < ACSTall) || (PMOT > ACSTaul)
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+16.75+ACSToffset+ACSTtol
+elseif (Tout_metric < ACSTall) || (Tout_metric > ACSTaul)
 if (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.1)
 set ACST = 26+ACSTtol
 elseif (CurrentTime > 6) && (CurrentTime < 23) && (ComfMod == 1.2)
@@ -2093,20 +2107,20 @@ endif
 endif
 endif
 if CAT == 80
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+16.75+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+16.75+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 20+AHSTtol
 else
 set AHST = 18+AHSTtol
 endif
 endif
 elseif CAT==90
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+16.75+AHSToffset+AHSTtol
-elseif (PMOT < AHSTall) || (PMOT > AHSTaul)
-if (CurrentTime >6) && (CurrentTime < 12)
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+16.75+AHSToffset+AHSTtol
+elseif (Tout_metric < AHSTall) || (Tout_metric > AHSTaul)
+if CurrentTime > 6
 set AHST = 21+AHSTtol
 else
 set AHST = 19+AHSTtol
@@ -2126,33 +2140,33 @@ else
 set ACST = 23+ACSTtol
 endif
 endif
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+16.75+ACSToffset+ACSTtol
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+16.75+ACSToffset+ACSTtol
 elseif CAT==80
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 25+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 27+ACSTtol
 endif
 elseif CAT==90
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 24+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 26+ACSTtol
 endif
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+16.75+AHSToffset+AHSTtol
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+16.75+AHSToffset+AHSTtol
 elseif CAT==80
-if PMOT < AHSTall
+if Tout_metric < AHSTall
 set AHST = 19+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 22+AHSTtol
 endif
 elseif CAT==90
-if PMOT < AHSTall
+if Tout_metric < AHSTall
 set AHST = 20+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 23+AHSTtol
 endif
 endif
@@ -2169,186 +2183,216 @@ else
 set ACST = 23+ACSTtol
 endif
 endif
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.26+16.75+ACSToffset+ACSTtol
-elseif PMOT < ACSTall
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.26+16.75+ACSToffset+ACSTtol
+elseif Tout_metric < ACSTall
 set ACST = ACSTall*0.26+16.75+ACSToffset+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = ACSTaul*0.26+16.75+ACSToffset+ACSTtol
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.26+16.75+AHSToffset+AHSTtol
-elseif PMOT < AHSTall
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.26+16.75+AHSToffset+AHSTtol
+elseif Tout_metric < AHSTall
 set AHST = AHSTall*0.26+16.75+AHSToffset+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = AHSTaul*0.26+16.75+AHSToffset+AHSTtol
 endif
 """),
     (15, 0): _lines("""
+if (CAT==80)
+if PMOT < 20
+set ACST = 23.5+ACSTtol
+set AHST = 21+AHSTtol
+else
+set ACST = 25.5+ACSTtol
+set AHST = 22.5+AHSTtol
+endif
+elseif (CAT==90)
+if PMOT < 20
+set ACST = 23+ACSTtol
+set AHST = 21.5+AHSTtol
+else
 set ACST = 25+ACSTtol
-set AHST = 20+AHSTtol
+set AHST = 23+AHSTtol
+endif
+endif
 """),
     (15, 1): _lines("""
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.56+12.74+ACSToffset+ACSTtol
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.56+12.74+ACSToffset+ACSTtol
 elseif CAT==80
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 23.5+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 25.5+ACSTtol
 endif
 elseif CAT==90
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 23+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 25+ACSTtol
 endif
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.56+12.74+AHSToffset+AHSTtol
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.56+12.74+AHSToffset+AHSTtol
 elseif CAT==80
-if PMOT < AHSTall
+if Tout_metric < AHSTall
 set AHST = 21+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 22.5+AHSTtol
 endif
 elseif CAT==90
-if PMOT < AHSTall
-set AHST = 23+AHSTtol
-elseif PMOT > AHSTaul
+if Tout_metric < AHSTall
+set AHST = 21.5+AHSTtol
+elseif Tout_metric > AHSTaul
 set AHST = 23+AHSTtol
 endif
 endif
 """),
     (15, 2): _lines("""
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.56+12.74+ACSToffset+ACSTtol
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.56+12.74+ACSToffset+ACSTtol
 elseif CAT==80
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 25+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 27+ACSTtol
 endif
 elseif CAT==90
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 24+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 26+ACSTtol
 endif
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.56+12.74+AHSToffset+AHSTtol
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.56+12.74+AHSToffset+AHSTtol
 elseif CAT==80
-if PMOT < AHSTall
+if Tout_metric < AHSTall
 set AHST = 19+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 22+AHSTtol
 endif
 elseif CAT==90
-if PMOT < AHSTall
+if Tout_metric < AHSTall
 set AHST = 20+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 23+AHSTtol
 endif
 endif
 """),
     (15, 3): _lines("""
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.56+12.74+ACSToffset+ACSTtol
-elseif PMOT < ACSTall
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.56+12.74+ACSToffset+ACSTtol
+elseif Tout_metric < ACSTall
 set ACST = ACSTall*0.56+12.74+ACSToffset+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = ACSTaul*0.56+12.74+ACSToffset+ACSTtol
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.56+12.74+AHSToffset+AHSTtol
-elseif PMOT < AHSTall
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.56+12.74+AHSToffset+AHSTtol
+elseif Tout_metric < AHSTall
 set AHST = AHSTall*0.56+12.74+AHSToffset+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = AHSTaul*0.56+12.74+AHSToffset+AHSTtol
 endif
 """),
     (16, 0): _lines("""
+if (CAT==80)
+if PMOT < 20
+set ACST = 23.5+ACSTtol
+set AHST = 21+AHSTtol
+else
+set ACST = 25.5+ACSTtol
+set AHST = 22.5+AHSTtol
+endif
+elseif (CAT==90)
+if PMOT < 20
+set ACST = 23+ACSTtol
+set AHST = 21.5+AHSTtol
+else
 set ACST = 25+ACSTtol
-set AHST = 20+AHSTtol
+set AHST = 23+AHSTtol
+endif
+endif
 """),
     (16, 1): _lines("""
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.09+22.32+ACSToffset+ACSTtol
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.09+22.32+ACSToffset+ACSTtol
 elseif CAT==80
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 23.5+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 25.5+ACSTtol
 endif
 elseif CAT==90
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 23+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 25+ACSTtol
 endif
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.09+22.32+AHSToffset+AHSTtol
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.09+22.32+AHSToffset+AHSTtol
 elseif CAT==80
-if PMOT < AHSTall
+if Tout_metric < AHSTall
 set AHST = 21+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 22.5+AHSTtol
 endif
 elseif CAT==90
-if PMOT < AHSTall
-set AHST = 23+AHSTtol
-elseif PMOT > AHSTaul
+if Tout_metric < AHSTall
+set AHST = 21.5+AHSTtol
+elseif Tout_metric > AHSTaul
 set AHST = 23+AHSTtol
 endif
 endif
 """),
     (16, 2): _lines("""
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.09+22.32+ACSToffset+ACSTtol
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.09+22.32+ACSToffset+ACSTtol
 elseif CAT==80
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 25+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 27+ACSTtol
 endif
 elseif CAT==90
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 24+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 26+ACSTtol
 endif
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.09+22.32+AHSToffset+AHSTtol
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.09+22.32+AHSToffset+AHSTtol
 elseif CAT==80
-if PMOT < AHSTall
+if Tout_metric < AHSTall
 set AHST = 19+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 22+AHSTtol
 endif
 elseif CAT==90
-if PMOT < AHSTall
+if Tout_metric < AHSTall
 set AHST = 20+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 23+AHSTtol
 endif
 endif
 """),
     (16, 3): _lines("""
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.09+22.32+ACSToffset+ACSTtol
-elseif PMOT < ACSTall
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.09+22.32+ACSToffset+ACSTtol
+elseif Tout_metric < ACSTall
 set ACST = ACSTall*0.09+22.32+ACSToffset+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = ACSTaul*0.09+22.32+ACSToffset+ACSTtol
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.09+22.32+AHSToffset+AHSTtol
-elseif PMOT < AHSTall
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.09+22.32+AHSToffset+AHSTtol
+elseif Tout_metric < AHSTall
 set AHST = AHSTall*0.09+22.32+AHSToffset+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = AHSTaul*0.09+22.32+AHSToffset+AHSTtol
 endif
 """),
@@ -2897,50 +2941,50 @@ endif
 endif
 """),
     (21, 2): _lines("""
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.678+13.51+ACSToffset+ACSTtol
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.678+13.51+ACSToffset+ACSTtol
 elseif CAT==80
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 25+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 27+ACSTtol
 endif
 elseif CAT==90
-if PMOT < ACSTall
+if Tout_metric < ACSTall
 set ACST = 24+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = 26+ACSTtol
 endif
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.678+13.51+AHSToffset+AHSTtol
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.678+13.51+AHSToffset+AHSTtol
 elseif CAT==80
-if PMOT < AHSTall
+if Tout_metric < AHSTall
 set AHST = 19+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 22+AHSTtol
 endif
 elseif CAT==90
-if PMOT < AHSTall
+if Tout_metric < AHSTall
 set AHST = 20+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = 23+AHSTtol
 endif
 endif
 """),
     (21, 3): _lines("""
-if (PMOT >= ACSTall) && (PMOT <= ACSTaul)
-set ACST = PMOT*0.678+13.51+ACSToffset+ACSTtol
-elseif PMOT < ACSTall
+if (Tout_metric >= ACSTall) && (Tout_metric <= ACSTaul)
+set ACST = Tout_metric*0.678+13.51+ACSToffset+ACSTtol
+elseif Tout_metric < ACSTall
 set ACST = ACSTall*0.678+13.51+ACSToffset+ACSTtol
-elseif PMOT > ACSTaul
+elseif Tout_metric > ACSTaul
 set ACST = ACSTaul*0.678+13.51+ACSToffset+ACSTtol
 endif
-if (PMOT >= AHSTall) && (PMOT <= AHSTaul)
-set AHST = PMOT*0.678+13.51+AHSToffset+AHSTtol
-elseif PMOT < AHSTall
+if (Tout_metric >= AHSTall) && (Tout_metric <= AHSTaul)
+set AHST = Tout_metric*0.678+13.51+AHSToffset+AHSTtol
+elseif Tout_metric < AHSTall
 set AHST = AHSTall*0.678+13.51+AHSToffset+AHSTtol
-elseif PMOT > AHSTaul
+elseif Tout_metric > AHSTaul
 set AHST = AHSTaul*0.678+13.51+AHSToffset+AHSTtol
 endif
 """),

@@ -8,6 +8,8 @@ import os
 import warnings
 import pandas as pd
 
+from accim._stack_level import find_stack_level
+
 
 class CategoriesMixin:
     """The category columns of the results (a base of ``SimulationBase``)."""
@@ -175,7 +177,7 @@ class CategoriesMixin:
                 f"(e.g. 'type' -> 'epw_type') to avoid silent data loss. "
                 f"Update your highlight_dict / col / row / hue arguments accordingly.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=find_stack_level(),
             )
         # Build the effective EPW rules dict with collision-safe names
         safe_epw_rules = {
@@ -202,6 +204,7 @@ class CategoriesMixin:
                         warnings.warn(
                             f"Column '{category}' already exists in {attr} and will be overwritten.",
                             UserWarning,
+                            stacklevel=find_stack_level(),
                         )
                         df[category] = col_values
                     else:
@@ -219,6 +222,7 @@ class CategoriesMixin:
                         warnings.warn(
                             f"Column '{category}' already exists in {attr} and will be overwritten.",
                             UserWarning,
+                            stacklevel=find_stack_level(),
                         )
                         df[category] = col_values
                     else:
@@ -248,6 +252,53 @@ class CategoriesMixin:
                         print(f'  [info] Mapping rules persisted to {pkl_path}')
                     except Exception as _e:
                         print(f'  [!] Could not update {pkl_path}: {_e}')
+
+    @staticmethod
+    def _epw_suffix_categories_of(epws, suffix_map: dict, fallback: str = 'historical') -> list:
+        """The category of each weather file by the suffix of its name: the text after its last ``'_'``.
+
+        The rule of :meth:`add_epw_suffix_category`, and of the results that are loaded with its categories. The names
+        of the files, and the suffixes of the map, may have the extension or not: 'Seville_tmy' and 'Seville_tmy.epw'
+        are the same (until 2026-12-29, the names with the extension got the fallback).
+
+        :param epws: the names of the weather files (the column ``epw`` of the results), with their folder or without.
+        :param suffix_map: ``{suffix: category}``.
+        :param fallback: the category of the files whose suffix is not in ``suffix_map``.
+        :return: the category of each name, in their order.
+
+        Usage
+        -----
+        Use `SimulationBase._epw_suffix_categories_of` within ACCIM parametric and optimisation workflows.
+
+        Examples
+        --------
+        result = self._epw_suffix_categories_of(['Seville_tmy.epw'], {'tmy': 'typical'})  # ['typical']
+        """
+        def stem(name) -> str:
+            name = str(name).replace('\\', '/').rsplit('/', 1)[-1]
+            return name[:-len('.epw')] if name.lower().endswith('.epw') else name
+
+        categories = {stem(suffix): category for (suffix, category) in suffix_map.items()}
+        return [categories.get(stem(epw).rsplit('_', 1)[-1], fallback) for epw in epws]
+
+    def _restore_epw_suffix_categories(self, df: pd.DataFrame) -> None:
+        """Write again, in some loaded results, the columns of :meth:`add_epw_suffix_category` that their attrs say.
+
+        :param df: the loaded results, which are changed in place.
+
+        Usage
+        -----
+        Use `SimulationBase._restore_epw_suffix_categories` within ACCIM parametric and optimisation workflows.
+        """
+        rules = df.attrs.get('epw_suffix_categories')
+        if not rules:
+            return
+        self.epw_suffix_categories = rules
+        if 'epw' in df.columns:
+            for (col_name, rule) in rules.items():
+                df[col_name] = self._epw_suffix_categories_of(
+                    df['epw'], rule['suffix_map'], rule.get('fallback', 'historical'))
+        print(f'  [info] epw_suffix_categories restored: {list(rules)}')
 
     def add_epw_suffix_category(
         self,
@@ -283,7 +334,7 @@ class CategoriesMixin:
         
         :param col_name: Name of the new column to create / overwrite.
         :param suffix_map: Mapping from EPW filename suffix (the last ``'_'``-delimited
-            token) to the desired category label.
+            token, without the extension of the file) to the desired category label.
             Example: ``{'tmy': 'tmy', 'met': 'met'}``.
         :param fallback: Label assigned when the suffix is not found in ``suffix_map``.
             Default ``'historical'``.
@@ -316,10 +367,6 @@ class CategoriesMixin:
             'optimisation_monthly':  'outputs_optimisation_monthly',
         }
 
-        def _resolve(epw_value: str) -> str:
-            suffix = str(epw_value).rsplit('_', 1)[-1]
-            return suffix_map.get(suffix, fallback)
-
         for df_key in df_types:
             attr = df_attr_map.get(df_key)
             if not attr:
@@ -330,7 +377,7 @@ class CategoriesMixin:
             if 'epw' not in df.columns:
                 continue
 
-            df[col_name] = df['epw'].apply(_resolve)
+            df[col_name] = self._epw_suffix_categories_of(df['epw'], suffix_map, fallback)
 
             # Persist rule in DataFrame.attrs so it survives pickle/load
             if 'epw_suffix_categories' not in df.attrs:
@@ -432,14 +479,15 @@ class CategoriesMixin:
         if epw_rules and not epw_df.empty:
             category_cols = list(epw_rules.keys())
             for _, r in epw_df.iterrows():
-                unmatched_cats = [c for c in category_cols if c in r and r[c] is None]
+                # The None of a column of texts is a NaN with pandas 3
+                unmatched_cats = [c for c in category_cols if c in r and pd.isna(r[c])]
                 if unmatched_cats:
                     unmatched.append(f"  EPW '{r['file']}' -> no match for: {unmatched_cats}")
 
         if idf_rules and not idf_df.empty:
             category_cols = list(idf_rules.keys())
             for _, r in idf_df.iterrows():
-                unmatched_cats = [c for c in category_cols if c in r and r[c] is None]
+                unmatched_cats = [c for c in category_cols if c in r and pd.isna(r[c])]
                 if unmatched_cats:
                     unmatched.append(f"  IDF '{r['file']}' -> no match for: {unmatched_cats}")
 

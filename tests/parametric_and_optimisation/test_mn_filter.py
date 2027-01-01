@@ -249,7 +249,6 @@ def _worker_without_energyplus(idf_path, epw, epwname, idf_basename, out_dir, pr
     return result
 
 
-@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
 @pytest.mark.parametrize('method, rows', [('sobol', 8 * (2 * 3 + 2)), ('morris', 4 * (3 + 1))])
 def test_the_plans_of_sobol_and_morris_are_simulated_whole(tmp_path, monkeypatch, method, rows):
     """The plans of the sensitivity analysis are not filtered: not at their sampling, and neither when the filter is
@@ -303,7 +302,6 @@ def test_the_plans_of_sobol_and_morris_are_simulated_whole(tmp_path, monkeypatch
     assert sim.mn_filter.contains(filtered[pairs[0]].astype(float), filtered[pairs[1]].astype(float)).all()
 
 
-@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
 def test_the_rows_chosen_from_a_plan_of_morris_are_filtered(tmp_path, monkeypatch):
     """pandas keeps the attrs of a plan in the rows chosen from it, which say its sampling and are not that plan: the
     filter is applied to them, as to the other plans of the user, and neither they nor their results say a sampling."""
@@ -345,7 +343,6 @@ def test_the_rows_chosen_from_a_plan_of_morris_are_filtered(tmp_path, monkeypatc
     assert sim.mn_filter.contains(results[pairs[0]].astype(float), results[pairs[1]].astype(float)).all()
 
 
-@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
 def test_the_excluded_rows_are_those_of_the_plan_of_the_session():
     """The rows that the filter excluded from a plan are not kept as those of the plan of Sobol or of Morris that comes
     after it, from which none is excluded (``plot_mn_filter`` draws them)."""

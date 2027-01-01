@@ -48,6 +48,8 @@ project are in [notes/README.md](notes/README.md), and how the documentation is 
   which an argument answers. What a function needs and does not get is an error that names the value given and the
   valid choices.
 - New code takes the folders and files that it works with as arguments, and deletes only what it created.
+- A warning shows the line of the user, not one of accim: `warnings.warn(..., stacklevel=find_stack_level())`
+  (`accim._stack_level`; `tests/core/test_warning_places.py` finds those without it).
 - Each fix has a test that fails without it. The tests use `tmp_path`, no network and seeded random numbers.
 
 ## Recording a change

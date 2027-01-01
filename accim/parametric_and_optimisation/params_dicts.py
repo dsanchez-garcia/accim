@@ -34,7 +34,10 @@ those that the additional parameters of a study can have. For the same reason, t
 the ATHB and of the PMV have the prefixes ``athb_`` and ``pmv_hook_`` (``athb_met``, ``pmv_hook_clo``...;
 ``pmv_cooling_setpoint`` and ``pmv_heating_setpoint`` are the parameters of the Fanger thermostats of ``'apmv
 setpoints'`` and ``'epmv setpoints'``, and ``pmv_hook_cooling_setpoint`` and ``pmv_hook_heating_setpoint`` those of
-:func:`accim.sim.comfort_hooks.apply_pmv_hook_setpoints`).
+:func:`accim.sim.comfort_hooks.apply_pmv_hook_setpoints`). And those of the mixed mode of the setpoints based on the
+PMV (:data:`pmv_mixed_mode_params`, of ``'apmv setpoints'`` and ``'epmv setpoints'``) have the prefix ``pmv_``
+(``pmv_mixed_mode``, ``pmv_mixed_mode_control``, ``pmv_max_wind_speed``...): ``mixed_mode_control``,
+``max_wind_speed``... are the parameters of the ACCIS, with other modifiers.
 
 Usage
 -----
@@ -50,6 +53,7 @@ import functools
 import re
 import warnings
 
+from accim._stack_level import find_stack_level
 from accim.parametric_and_optimisation.funcs_for_besos import param_accis, param_apmv, param_hooks, param_set
 from accim.sim.arguments import DEPRECATED_ARGUMENT_NAMES
 from accim.sim.ems.custom_regimes import REGIME_INPUTS
@@ -87,6 +91,12 @@ accim_predef_model_params = {
     'delta_cool': param_accis.modify_DeltaCool,
     'delta_heat': param_accis.modify_DeltaHeat,
     'initial_T_rm_in': param_accis.modify_InitTrmIn,
+    # What decides when the windows take over from the HVAC system in mixed mode (accim.sim.ems.mixed_mode_control,
+    # 2026-12-27; it takes 0 and 1)
+    'mixed_mode_control': param_accis.modify_MixedModeCtrl,
+    # Neither heating nor cooling while the windows are open in mixed mode (accim.sim.ems.hvac_off, 2026-12-24; it
+    # takes 1 and 0)
+    'hvac_off_with_windows_open': param_accis.modify_HVACoffVent,
 }
 accim_custom_model_params = {
     # accim custom models parameters
@@ -115,6 +125,31 @@ accim_custom_model_params = {
     'delta_cool': param_accis.modify_DeltaCool,
     'delta_heat': param_accis.modify_DeltaHeat,
     'initial_T_rm_in': param_accis.modify_InitTrmIn,
+    # What decides when the windows take over from the HVAC system in mixed mode (accim.sim.ems.mixed_mode_control,
+    # 2026-12-27; it takes 0 and 1)
+    'mixed_mode_control': param_accis.modify_MixedModeCtrl,
+    # Neither heating nor cooling while the windows are open in mixed mode (accim.sim.ems.hvac_off, 2026-12-24; it
+    # takes 1 and 0)
+    'hvac_off_with_windows_open': param_accis.modify_HVACoffVent,
+}
+#: The mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`, 2026-12-24): its arguments, with
+#: the prefix ``pmv_``, since ``mixed_mode_control``, ``max_wind_speed``... are the parameters of the ACCIS above, with
+#: other modifiers (and ``ventilation_setpoint_offset`` is K there, and on the scale of the index here).
+#: ``pmv_mixed_mode`` takes 1 and 0, which keeps the windows closed, ``pmv_mixed_mode_control`` 0 ('default') and 1
+#: ('rule'), and ``pmv_ventilation_control`` 4 (the automatic opening, the default) and 2 (the opening factor by the
+#: difference between the temperatures, with the last three, which 4 does not use:
+#: :func:`accim.sim.pmv_mixed_mode.check_parameters`); a model without the mixed mode gets it from the modifier of any
+#: of them, with the defaults of its arguments
+pmv_mixed_mode_params = {
+    'pmv_mixed_mode': param_apmv.change_pmv_mixed_mode_all_zones,
+    'pmv_mixed_mode_control': param_apmv.change_pmv_mixed_mode_control_all_zones,
+    'pmv_ventilation_control': param_apmv.change_pmv_ventilation_control_all_zones,
+    'pmv_ventilation_setpoint_offset': param_apmv.change_pmv_ventilation_setpoint_offset_all_zones,
+    'pmv_min_outdoor_temp': param_apmv.change_pmv_min_outdoor_temp_all_zones,
+    'pmv_max_wind_speed': param_apmv.change_pmv_max_wind_speed_all_zones,
+    'pmv_opening_factor_max_temp_diff': param_apmv.change_pmv_opening_factor_max_temp_diff_all_zones,
+    'pmv_opening_factor_min_temp_diff': param_apmv.change_pmv_opening_factor_min_temp_diff_all_zones,
+    'pmv_min_opening_factor': param_apmv.change_pmv_min_opening_factor_all_zones,
 }
 apmv_setpoints_params = {
     # apmv setpoints parameters
@@ -128,6 +163,9 @@ apmv_setpoints_params = {
     'clothing_insulation': param_apmv.change_clothing_insulation_all_zones,
     'activity_level': param_apmv.change_activity_level_all_zones,
     'air_velocity': param_apmv.change_air_velocity_all_zones,
+    # The mixed mode of the setpoints based on the PMV (accim.sim.pmv_mixed_mode, 2026-12-24; pmv_mixed_mode takes 1
+    # and 0)
+    **pmv_mixed_mode_params,
 }
 epmv_setpoints_params = {
     # epmv setpoints parameters (the setpoints are on the ePMV scale)
@@ -139,6 +177,9 @@ epmv_setpoints_params = {
     'clothing_insulation': param_apmv.change_clothing_insulation_all_zones,
     'activity_level': param_apmv.change_activity_level_all_zones,
     'air_velocity': param_apmv.change_air_velocity_all_zones,
+    # The mixed mode of the setpoints based on the PMV (accim.sim.pmv_mixed_mode, 2026-12-24; pmv_mixed_mode takes 1
+    # and 0; its ventilation setpoint offset is on the ePMV scale)
+    **pmv_mixed_mode_params,
 }
 #: The parameters of the ACCIS that act on the setpoints that a hook gives to it (:mod:`accim.sim.ems.hook_setpoints`:
 #: the rounding and the tolerance of the setpoints, their minimum and maximum, the mode of the HVAC system and the
@@ -164,6 +205,8 @@ hook_accis_params = {name: accim_predef_model_params[name] for name in (
     'delta_cool',
     'delta_heat',
     'initial_T_rm_in',
+    'mixed_mode_control',
+    'hvac_off_with_windows_open',
 )}
 #: The inputs of the occupants in the schedules of the People objects (accim 1.2.0): the clothing insulation (clo), the
 #: activity level (W/person) and the air velocity (m/s) of 'apmv setpoints', with their modifiers, and the value of
@@ -244,6 +287,45 @@ pmv_hook_setpoints_params = {
     **hook_accis_params,
 }
 
+#: The parameters that set the values of other two ones: ``{parameter: (the others)}``. Not those of the People objects
+#: for the whole year and for a season (``activity_level`` and ``activity_level_heating_season``...), which a study
+#: cannot have together, in any order (:func:`accim.parametric_and_optimisation.set_setpoints.check_parameters`)
+COMBINED_PARAMETERS = {
+    'custom_offset': ('custom_cooling_offset', 'custom_heating_offset'),
+    'custom_upper_limit': ('custom_cooling_upper_limit', 'custom_heating_upper_limit'),
+    'custom_lower_limit': ('custom_cooling_lower_limit', 'custom_heating_lower_limit'),
+    'adaptive_coefficient': ('adaptive_coefficient_cooling', 'adaptive_coefficient_heating'),
+    'pmv_setpoint': ('pmv_cooling_setpoint', 'pmv_heating_setpoint'),
+}
+
+
+def check_order(names) -> None:
+    """Look at the order of the parameters of a study, which the simulations apply one after the other: a parameter
+    that sets the values of other two ones (:data:`COMBINED_PARAMETERS`) after one of them would replace its options,
+    and the rows of the plan that only differ in them would be the same simulation. So it would be with
+    ``comfort_standard`` after the parameters of the outdoor metric of the custom model, in a model whose zones have a
+    comfort standard with its own mean outdoor temperature (4, 5, 6, 9, 13 to 16 and 21), which they do not change.
+
+    :param names: The names of the parameters, in the order of the study.
+    :raises ValueError: In that case.
+    """
+    names = list(names)
+    for combined, others in COMBINED_PARAMETERS.items():
+        replaced = [name for name in others if name in names and combined in names
+                    and names.index(name) < names.index(combined)]
+        if replaced:
+            raise ValueError(f'The parameter {combined!r} sets the values of {replaced[0]!r} too, and it comes after '
+                             f'it in the study, so the options of {replaced[0]!r} would have no effect: give '
+                             f'{combined!r} before it, or only one of them.')
+    if 'comfort_standard' in names:
+        lost = [name for name in ('custom_outdoor_metric', 'custom_alpha', 'custom_days')
+                if name in names[:names.index('comfort_standard')]]
+        if lost:
+            raise ValueError(f'The parameter {lost[0]!r} is that of the custom model, and it comes before '
+                             f"'comfort_standard' in the study: a model with a comfort standard whose mean outdoor "
+                             f"temperature is its own would lose its options. Give 'comfort_standard' before it.")
+
+
 all_params = {}
 all_params.update(accim_predef_model_params)
 all_params.update(accim_custom_model_params)
@@ -308,6 +390,68 @@ def custom_regime_modifier(name):
                        f'(custom_regime_<regime>_<field>, with the fields {list(CUSTOM_REGIME_FIELDS)}).')
     return functools.partial(param_accis.modify_custom_regime, regime=found[0], field=found[1])
 
+
+#: The parameters whose values go in pairs, the first one lower than the second one: the minimum of the heating setpoint
+#: and the maximum of the cooling one, and the static setpoints
+SETPOINT_PAIRS = (('heating_setpoint_minimum', 'cooling_setpoint_maximum'),
+                  ('static_heating_setpoint', 'static_cooling_setpoint'))
+#: The parameters of the ventilation whose value ``hvac_mode`` gives too, if the study does not
+OF_THE_VENTILATION = ('ventilation_control', 'ventilation_setpoint_offset', 'min_outdoor_temp_offset', 'max_wind_speed')
+
+
+def check_additional_parameters(parameters) -> None:
+    """Refuse the parameters of the user that have the name of one of accim, for which the parametric simulations write
+    that one: the modifier of accim would run, and never the selector of the user.
+
+    :param parameters: Parameters of besos (``additional_params`` of ``set_parameters``, or those of a problem).
+    :raises ValueError: If the selector of one of them is not that of accim
+        (:func:`accim.parametric_and_optimisation.parameters.accis_parameter`).
+    """
+    names = {str(name).lower() for name in all_params}
+    for parameter in parameters:
+        selector = getattr(parameter, 'selector', None)
+        setter = getattr(selector, '_set', None)
+        while isinstance(setter, functools.partial):
+            setter = setter.func
+        if selector is None or type(selector).__name__ == 'DummySelector' \
+                or str(getattr(setter, '__module__', '')).split('.')[0] == 'accim':
+            continue
+        for descriptor in getattr(parameter, 'value_descriptors', None) or []:
+            if str(getattr(descriptor, 'name', '')).lower() in names:
+                raise ValueError(f'The parameter {descriptor.name!r} of additional_params has the name of one of accim, '
+                                 f'which the simulations would write in its place: give it another name, or give the '
+                                 f'values of that of accim in accis_params_dict.')
+
+
+def study_modifier(name):
+    """The modifier with which a study applies a parameter of :data:`all_params`: that of :data:`all_params`, but for
+    two kinds of them (a ``functools.partial``, which can be sent to other processes):
+
+    - the parameters of :data:`SETPOINT_PAIRS`, which it writes without looking at the other value of the pair
+      (``check_pair=False``). The parameters are applied one after the other, so the first value of a valid pair can
+      cross the value that the model has for the second one (until 2026-12-29, a ValueError that depended on the order
+      of the parameters);
+    - the arguments of the ventilation that another HVAC mode gives to the zones if nobody gives them
+      (:data:`OF_THE_VENTILATION`): the model keeps the values that its zones had (``of_study=True``), so that
+      ``hvac_mode`` gives the same model before and after these parameters
+      (:func:`accim.parametric_and_optimisation.funcs_for_besos.param_accis.modify_HVACmode`). Also a combination that
+      does not exist, natural ventilation with ``ventilation_control`` 4 (until 2026-12-31, its simulation had 0 in one
+      of the two orders, without a message, and EnergyPlus stopped in the other one).
+
+    :func:`accim.parametric_and_optimisation.funcs_for_besos.param_accis.check_setpoint_pairs` looks at the pairs of
+    the model of each simulation, when it has all the parameters.
+
+    :param name: The name of the parameter.
+    :raises KeyError: If the name is not one of :data:`all_params`.
+    """
+    modifier = all_params[name]
+    if any(name in pair for pair in SETPOINT_PAIRS):
+        return functools.partial(modifier, check_pair=False)
+    if name in OF_THE_VENTILATION:
+        return functools.partial(modifier, of_study=True)
+    return modifier
+
+
 #: The names of the parameters in accim 0.x -> their names since accim 1.0.0
 LEGACY_PARAMETER_NAMES = {
     'ComfStand': 'comfort_standard',
@@ -361,13 +505,12 @@ def legacy_parameter_name(name):
     return _LEGACY_BY_LOWER.get(name.lower())
 
 
-def resolve_parameter_name(name, stacklevel: int = 3):
+def resolve_parameter_name(name):
     """The name of a parameter: its name in :data:`all_params` (case-insensitive), or the new name of a name of
     accim 0.x, with a DeprecationWarning. Other names (those of the additional parameters, for instance) are
     returned unchanged.
 
     :param name: The name of the parameter.
-    :param stacklevel: The stack level of the warning (that of the caller of the public function by default).
     """
     if not isinstance(name, str):
         return name
@@ -378,12 +521,11 @@ def resolve_parameter_name(name, stacklevel: int = 3):
         return name
     version = _LEGACY_VERSIONS.get(name.lower(), '1.0.0')
     warnings.warn(f'The parameter name {name!r} is deprecated since accim {version} and will be removed in a future '
-                  f'version; use {new!r} instead.', DeprecationWarning, stacklevel=stacklevel)
+                  f'version; use {new!r} instead.', DeprecationWarning, stacklevel=find_stack_level())
     return new
 
 
-def rename_legacy_parameter_columns(df, context: str = 'The DataFrame', category=DeprecationWarning,
-                                    stacklevel: int = 3):
+def rename_legacy_parameter_columns(df, context: str = 'The DataFrame', category=DeprecationWarning):
     """The DataFrame with the columns named as the parameters of accim 0.x renamed to their names since accim
     1.0.0 (the same DataFrame if it has none), with a warning.
 
@@ -391,7 +533,6 @@ def rename_legacy_parameter_columns(df, context: str = 'The DataFrame', category
     :param context: The description of the DataFrame in the warning.
     :param category: The category of the warning (DeprecationWarning for the plans given in the code, UserWarning
         for the results of earlier versions read from files).
-    :param stacklevel: The stack level of the warning.
     """
     columns = getattr(df, 'columns', None)
     if columns is None:
@@ -416,7 +557,7 @@ def rename_legacy_parameter_columns(df, context: str = 'The DataFrame', category
         else:
             message = (f'{context}: the columns {list(renamed)} have the names of the parameters in accim 0.x, so they '
                        f'are renamed to {list(renamed.values())} (their names since accim 1.0.0).')
-        warnings.warn(message, category, stacklevel=stacklevel)
+        warnings.warn(message, category, stacklevel=find_stack_level())
     out = df.rename(columns=renamed)
     # The attributes of the DataFrame (the names of the parameters and outputs of the results...)
     out.attrs = attrs

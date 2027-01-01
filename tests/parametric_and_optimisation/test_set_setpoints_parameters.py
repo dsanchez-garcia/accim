@@ -492,9 +492,10 @@ def test_the_full_sets_leave_out_the_setpoints_of_the_set_that_cross():
     assert kept.index.tolist() == [0, 3] and list(kept.columns) == list(plan.columns)
     # One of the setpoints only: there is nothing to compare
     assert len(param_accis.drop_invalid_param_combinations(plan[['set_heating_setpoint']])) == 4
-    # The rules of the windows of mixed mode are those of the accim predefined models
-    mixed = pd.DataFrame({'set_cooling_setpoint': [27.0, 27.0], 'hvac_mode': [0, 2], 'ventilation_control': [1, 1]})
-    assert param_accis.drop_invalid_param_combinations(mixed).index.tolist() == [1]
+    # The windows of mixed mode, as in the accim predefined models: they are closed with hvac_mode 0, so of the two rows
+    # of the same model one stays (until 2026-12-29, only the one of ventilation_control 0 could)
+    mixed = pd.DataFrame({'set_cooling_setpoint': [27.0] * 3, 'hvac_mode': [0, 0, 2], 'ventilation_control': [1, 0, 1]})
+    assert param_accis.drop_invalid_param_combinations(mixed).index.tolist() == [0, 2]
 
 
 def test_the_plan_of_the_simulations_is_checked_before_them(tmp_path, monkeypatch):
@@ -634,7 +635,8 @@ def test_besos_simulates_the_models_that_need_a_hook_with_it(tmp_path, besos_run
     for name in ('plain', 'fallback'):
         eplus_funcs.run_energyplus(paths[name], out_dir=tmp_path / 'out', epw='site.epw', error_mode='Silent')
     assert [call[0] for call in besos_runs['besos']] == [str(paths['plain']), str(paths['fallback'])]
-    assert besos_runs['besos'][0][1:] == (tmp_path / 'out', 'site.epw', {'error_mode': 'Silent'})
+    # (accim keeps the folder of a simulation that fails, so besos is told not to)
+    assert besos_runs['besos'][0][1:] == (tmp_path / 'out', 'site.epw', {'error_mode': 'Silent', 'err_dir': None})
     assert besos_runs['hook'] == []
     # The model that needs a hook, with the backend of the API and the hook that it keeps, with the names of the
     # output files of BESOS and without the CSV files

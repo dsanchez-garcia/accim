@@ -26,8 +26,9 @@ With accim you can:
 - apply the adaptive setpoint temperatures of the predefined comfort models (international,
   regional and local) or of a custom model, with air-conditioning, natural ventilation or
   mixed-mode operation (:doc:`3_quick tutorial`, :doc:`4_detailed use`);
-- apply setpoints based on the adaptive predicted mean vote (aPMV)
-  (:doc:`jupyter_notebooks/example_apmv_setpoints_paper/using_apmv_setpoints`);
+- apply setpoints based on the predicted mean vote (PMV) of Fanger, on its adaptive version (aPMV,
+  :doc:`jupyter_notebooks/example_apmv_setpoints_paper/using_apmv_setpoints`) or on its extension for warm
+  climates (ePMV), and on the SET and the ATHB (sections 4.8 and 4.9 of :doc:`4_detailed use`);
 - rename the weather files, run the simulations (with the Energy Management System of EnergyPlus, or
   through its Python API) and make tables and figures of the results (How-to Guides);
 - run parametric studies, sensitivity analyses and multi-objective optimisations of these controls
@@ -37,7 +38,9 @@ With accim you can:
 
 If you are new to accim, start with :doc:`1_requirements`, :doc:`2_installation` and
 :doc:`3_quick tutorial`. If you used accim 0.x, see :doc:`9_migration_guide`: since accim 1.0.0,
-the names follow the conventions of Python, and the old names still work.
+the names follow the conventions of Python, and the old names still work. If you used accim 1.0 or
+1.1, read its section 9.5: many results change in accim 1.2.0, and it says which ones, why and how
+much.
 
 .. toctree::
    :maxdepth: 7

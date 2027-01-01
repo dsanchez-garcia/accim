@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 from accim._besos_compat import patch_besos_read_eso, unread_eso_message
+from accim._stack_level import find_stack_level
 from accim.constants import SUPPORTED_ENERGYPLUS_VERSIONS
 from accim.energyplus import find_energyplus
 from accim.utils.editing import reduce_runtime
@@ -56,6 +57,27 @@ def _outputs_without_schedule(building: Any) -> Iterator[None]:
             output.Schedule_Name = schedule
 
 
+@contextmanager
+def _paths_from_another_folder(building: Any) -> Iterator[None]:
+    """A model with the paths of its files with which EnergyPlus finds them for the copy that besos simulates in another
+    folder (:func:`accim.sim.schedule_files.absolute_schedule_files`) within the context, and with its own ones after
+    it."""
+    from accim.sim.schedule_files import FILE_FIELDS, _objects, absolute_schedule_files
+
+    paths_of_plugins = 'PythonPlugin:SearchPaths'
+    before = [(item, list(item.obj)) for object_type in (*FILE_FIELDS, paths_of_plugins)
+              for item in _objects(building, object_type)]
+    number = len(_objects(building, paths_of_plugins))
+    try:
+        absolute_schedule_files(building, run_folder=os.getcwd())
+        yield
+    finally:
+        for item, fields in before:
+            item.obj[:] = fields
+        for item in _objects(building, paths_of_plugins)[number:]:
+            building.removeidfobject(item)
+
+
 class print_available_outputs_mod:
     def __init__(
             self,
@@ -74,7 +96,10 @@ class print_available_outputs_mod:
         their schedule (their field Schedule Name), whose lines of the ESO file besos does not read: the outputs are
         listed with their frequency, and the model keeps its schedules. If besos cannot read the ESO file of the test
         simulation, a ``RuntimeError`` says why (until then, ``AttributeError: 'NoneType' object has no attribute
-        'keys'``), and the files of the test simulation stay in ``out_dir``.
+        'keys'``), and the files of the test simulation stay in ``out_dir``. That copy has the absolute paths of the
+        files that the objects of the model read from relative ones, in the current folder or in that of the model
+        (:func:`accim.sim.schedule_files.absolute_schedule_files`; before, EnergyPlus only found those of the current
+        folder).
 
         :param building: The besos or eppy idf class instance.
         :param version: Deprecated.
@@ -95,6 +120,7 @@ class print_available_outputs_mod:
                 "the version argument is deprecated for print_available_outputs,"
                 " and will be removed in the future",
                 FutureWarning,
+                stacklevel=find_stack_level(),
             )
             from besos.eplus_funcs import get_idf_version
             assert version == get_idf_version(building), "Incorrect version"
@@ -111,7 +137,7 @@ class print_available_outputs_mod:
         existed = os.path.isdir(out_dir)
         before = set(os.listdir(out_dir)) if existed else set()
         # besos writes the model with eppy before simulating it: its copy, without the schedules of the outputs
-        with units_from_table(idf_writer), _outputs_without_schedule(building):
+        with units_from_table(idf_writer), _outputs_without_schedule(building), _paths_from_another_folder(building):
             results = run_building(building, stdout_mode="Verbose", out_dir=out_dir)
         if results is None:
             raise RuntimeError(f'The test simulation of the outputs of the model ended, but its outputs cannot be '
@@ -247,6 +273,24 @@ def _eso_run_period_start(eso_path: str) -> Optional[str]:
     return found
 
 
+def _eso_run_period_rows(eso_path: str) -> Optional[int]:
+    """The rows of the last environment of an ESO file (the run period) in the CSV file of ReadVarsESO, for a file with
+    the outputs of days, months or run periods only, whose rows do not say it (' 07/01', 'July'): a row for each record
+    of its shortest frequency (``3,<day>...``, ``4,<day>,<month>``, ``5,<day>``) after its last environment record (1).
+    None for a file with outputs of hours or timesteps, whose first date says it (:func:`_eso_run_period_start`)."""
+    rows, in_data = Counter(), False
+    with open(eso_path, 'r', encoding='latin-1') as eso:
+        for line in eso:
+            if not in_data:
+                in_data = line.startswith('End of Data Dictionary')
+            elif line.startswith('1,'):
+                rows.clear()
+            elif line[:2] in ('2,', '3,', '4,', '5,', '6,'):
+                rows[line[:2]] += 1
+    shortest = min(rows, default='2,')
+    return None if shortest == '2,' else rows[shortest]
+
+
 #: The frequency of an output with a schedule of its own and the name of the schedule, at the end of its column in the
 #: CSV files of ReadVarsESO, after the units: 'BLOCK1:ZONE1:Zone Mean Air Temperature [C](Hourly:ON)'
 _CSV_SCHEDULE = re.compile(r'(?<=\])\((Hourly|Daily|Monthly|RunPeriod|Annual|TimeStep|Each Call):(.*)\)$',
@@ -268,7 +312,8 @@ def _csv_column_and_schedule(column: str) -> Tuple[str, str]:
     return f'{column[:match.start()]}({match.group(1)})', match.group(2).strip()
 
 
-def _rows_of_the_run_period(table: pd.DataFrame, csv_path: str, first_stamp: Optional[str] = None) -> pd.DataFrame:
+def _rows_of_the_run_period(table: pd.DataFrame, csv_path: str, first_stamp: Optional[str] = None,
+                            rows: Optional[int] = None) -> pd.DataFrame:
     """The rows of the last run period of the table of a CSV file of the outputs of a simulation, in the order of
     their dates, without the values of the months and of the run periods that are not of it.
 
@@ -282,12 +327,21 @@ def _rows_of_the_run_period(table: pd.DataFrame, csv_path: str, first_stamp: Opt
     :param first_stamp: The date and time of the first row of the run period, if it is known: the rows before it
         are left out (those of a sizing period that ends the day before the run period begins, which the dates do
         not tell apart without the eio file).
+    :param rows: The number of rows of the run period, if it is known (:func:`_eso_run_period_rows`): the last ones of
+        the file, of ReadVarsESO.
     """
     from accim.data.postprocessing import simulation_csv
 
     eio = os.path.splitext(os.fspath(csv_path))[0] + '.eio'
     environments = simulation_csv.read_environments(eio) if os.path.isfile(eio) else []
-    kept = simulation_csv.run_period_rows(table['Date/Time'], environments, last_only=True)
+    with_run_period = not environments or not all(environment.sizing for environment in environments)
+    if rows is not None and with_run_period:
+        return table.iloc[-rows:].reset_index(drop=True)
+    kept = simulation_csv.run_period_rows(table['Date/Time'], environments, last_only=True,
+                                          left_out=simulation_csv.have_schedules(table.columns))
+    if kept.attrs['notes'] and first_stamp is None:
+        warnings.warn(f"The CSV file '{csv_path}' was read, but {'; '.join(kept.attrs['notes'])}.", UserWarning,
+                      stacklevel=find_stack_level())
     if first_stamp is not None:
         stamps = table['Date/Time'].astype(str).str.strip().to_numpy()[kept.index.to_numpy()]
         first = np.flatnonzero(stamps == first_stamp.strip())
@@ -305,8 +359,8 @@ def _rows_of_the_run_period(table: pd.DataFrame, csv_path: str, first_stamp: Opt
     return table
 
 
-def read_csv_outputs(csv_path: str, only_run_period: bool = True,
-                     run_period_start: Optional[str] = None) -> Dict[str, Dict[str, pd.DataFrame]]:
+def read_csv_outputs(csv_path: str, only_run_period: bool = True, run_period_start: Optional[str] = None,
+                     run_period_rows: Optional[int] = None) -> Dict[str, Dict[str, pd.DataFrame]]:
     """The outputs of a CSV file of ReadVarsESO (as that which EnergyPlus leaves next to its ESO file), as
     :func:`read_eso_using_readvarseso` returns them, which reads its CSV file with this function.
 
@@ -321,7 +375,7 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
     dates, with the design days among the days of the run period (:func:`_rows_of_the_run_period`; before accim
     1.2.0, and in its first versions, the last rows that followed each other were taken, which in such a file can be
     those of a design day). The eio file of the simulation, beside the CSV file, says which environments were
-    simulated; without it, they are told from the rows. Until accim 1.2.0, a jump back of the
+    simulated; without it, they are told from the rows. Before accim 1.2.0, a jump back of the
     month told them apart, so the rows of a sizing period of the same month as the first day of the run period were
     taken as part of it, and, without such a jump, the rows of an output file of more than 8800 rows were cut to the
     last 8760 (those of an hourly year), so the outputs at timestep frequency of a run period of more than about 61
@@ -335,7 +389,7 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
     once (the same key, variable, units and frequency, without a schedule or with other schedules), each of those
     with a schedule has the name of its schedule after the variable (``'Zone Mean Air Temperature (ON)'``), and the
     one without a schedule has its name. The metadata of a file with such outputs have a fourth column,
-    ``Schedule``, with the name of the schedule of each output ('' without one). Until accim 1.2.0, those outputs
+    ``Schedule``, with the name of the schedule of each output ('' without one). Before accim 1.2.0, those outputs
     were under the frequency 'Other', with the end of the name of the schedule as the variable (``'ON)'``).
 
     :param csv_path: The CSV file.
@@ -347,15 +401,21 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
         first row of the run period is then the first one with it from the last environment of the dates on, which
         tells apart a sizing period whose last day is the day before the run period begins.
     :type run_period_start: str, optional
+    :param run_period_rows: The number of rows of the run period, the last ones of a CSV file of ReadVarsESO, if it is
+        known: :func:`read_eso_using_readvarseso` takes it from the ESO file if this has no outputs of hours or
+        timesteps, since the rows of the months ('July') do not say of which environment they are.
+    :type run_period_rows: int, optional
     :return: ``{'data': {frequency: DataFrame}, 'metadata': {frequency: DataFrame}}``, with the frequencies of the
         file ('Timestep', 'Hourly', 'Daily', 'Monthly', 'Runperiod'...). The metadata of each frequency have the
         columns ``Report Type`` (the variable), ``Area`` (the key) and ``Units``, and ``Schedule`` if the file has
         outputs with a schedule of their own.
     :rtype: dict
     """
+    from accim.data.postprocessing import simulation_csv
+
     try:
         # utf-8-sig para evitar problemas con BOM
-        df_all = pd.read_csv(csv_path, encoding='utf-8-sig')
+        df_all = simulation_csv.read_energyplus_csv(csv_path, encoding='utf-8-sig')
         df_all.columns = df_all.columns.str.strip()  # Limpiar espacios en headers
     except Exception as e:
         raise RuntimeError(f"Fallo al leer el CSV generado: {e}")
@@ -363,7 +423,7 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
     # --- 5. FILTRAR DÍAS DE DISEÑO ---
     date_col = 'Date/Time'
     if only_run_period and date_col in df_all.columns:
-        df_all = _rows_of_the_run_period(df_all, csv_path, run_period_start)
+        df_all = _rows_of_the_run_period(df_all, csv_path, run_period_start, run_period_rows)
 
     # --- 6. SEPARAR POR FRECUENCIA Y CREAR METADATA ---
     data_dict = {}
@@ -398,12 +458,12 @@ def read_csv_outputs(csv_path: str, only_run_period: bool = True,
         # 1. Quitar sufijo de frecuencia
         clean_col = re.sub(r'\([a-zA-Z]+\)$', '', raw_col_name).strip()
 
-        # 2. Extraer Unidades
+        # 2. Extraer Unidades (the last brackets: the key can have others, 'OFFICE [A]:Zone Mean Air Temperature [C]')
         units = "-"
-        unit_match = re.search(r'\[(.*?)\]', clean_col)
-        if unit_match:
-            units = unit_match.group(1)
-            clean_col = re.sub(r'\s*\[.*?\]', '', clean_col).strip()
+        pairs = list(re.finditer(r'\s*\[([^\[\]]*)\]', clean_col))
+        if pairs:
+            units = pairs[-1].group(1)
+            clean_col = (clean_col[:pairs[-1].start()] + clean_col[pairs[-1].end():]).strip()
 
         # 3. Extraer Area y Variable
         # CORRECCIÓN AQUÍ: Usar rsplit en lugar de split
@@ -488,7 +548,7 @@ def read_eso_using_readvarseso(
 
     eso_path = os.path.abspath(eso_file_path)
     if not os.path.exists(eso_path):
-        raise FileNotFoundError(f"No se encuentra el archivo .eso: {eso_path}")
+        raise FileNotFoundError(f"The ESO file does not exist: {eso_path}")
     readvars_path = _find_readvarseso(eso_path, eplus_install_dir)
     with tempfile.TemporaryDirectory(prefix='accim_readvars_') as work_dir:
         # ReadVarsESO reads the paths of its RVI file in the encoding of the system, up to 255 characters
@@ -503,12 +563,19 @@ def read_eso_using_readvarseso(
                                  errors='replace')
         csv_path = os.path.join(work_dir, 'outputs.csv')
         if process.returncode != 0:
-            raise RuntimeError(f"ReadVarsESO falló.\nError: {process.stderr or process.stdout}")
+            raise RuntimeError(f"ReadVarsESO failed.\nError: {process.stderr or process.stdout}")
         if not os.path.exists(csv_path):
-            raise FileNotFoundError(f"No se generó el archivo CSV: {process.stdout.strip()}")
-        # The first date and time of the run period, from the ESO file (see read_csv_outputs)
+            raise FileNotFoundError(f"ReadVarsESO wrote no CSV file: {process.stdout.strip()}")
+        # The eio file of the simulation says if the model only simulates its sizing periods
+        eio_path = os.path.splitext(eso_path)[0] + '.eio'
+        if only_run_period and os.path.isfile(eio_path):
+            _link_or_copy(eio_path, os.path.join(work_dir, 'outputs.eio'))
+        # The first date and time of the run period or, without outputs of hours, its number of rows, from the ESO file
+        # (see read_csv_outputs)
         run_period_start = _eso_run_period_start(eso_path) if only_run_period else None
-        result = read_csv_outputs(csv_path, only_run_period=only_run_period, run_period_start=run_period_start)
+        run_period_rows = _eso_run_period_rows(eso_path) if only_run_period and run_period_start is None else None
+        result = read_csv_outputs(csv_path, only_run_period=only_run_period, run_period_start=run_period_start,
+                                  run_period_rows=run_period_rows)
         kept_path = os.path.splitext(eso_path)[0] + '.csv'
         if not cleanup and not os.path.exists(kept_path):
             shutil.copyfile(csv_path, kept_path)
@@ -539,7 +606,7 @@ def _find_readvarseso(eso_path: str, eplus_install_dir: Optional[str]) -> str:
                 return str(path)
     found = shutil.which(name)
     if found is None:
-        raise FileNotFoundError(f"No se pudo encontrar '{name}'. Por favor, especifica 'eplus_install_dir'.")
+        raise FileNotFoundError(f"{name} was not found. Give the folder of EnergyPlus in eplus_install_dir.")
     return found
 
 
@@ -570,6 +637,7 @@ def identify_variable_key_pattern(
     then, ``"Error: Variable '...' was not found in the simulation output."``). The file of the model is not changed.
 
     It uses a two-level search strategy:
+
     1. **Direct Object Match:** Checks the first field of every object in the IDF (obj.obj[1])
        to see if it matches the ESO Key. This handles systems like VRF, Boilers, Chillers, etc.
     2. **Hierarchy Match:** If no direct object is found, it analyzes the Zone/Space/People
@@ -594,9 +662,9 @@ def identify_variable_key_pattern(
     from accim.sim.schedule_files import absolute_schedule_files
     patch_besos_read_eso()
     building = get_building(idf_path)
-    # besos simulates a copy of the model in another folder, where EnergyPlus would not find the files of the relative
-    # paths of its Schedule:File objects
-    absolute_schedule_files(building)
+    # besos simulates a copy of the model in another folder, where EnergyPlus would not find the files of its relative
+    # paths
+    absolute_schedule_files(building, run_folder=os.getcwd())
 
     # Check if the requested Output:Variable exists in the IDF.
     # We check for Key_Value='*' to ensure we capture all instances.

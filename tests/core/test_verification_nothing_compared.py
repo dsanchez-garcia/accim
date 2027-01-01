@@ -19,11 +19,13 @@ def verify(monkeypatch):
     frame = _frame(timestamps, {('Environment', 'Site Outdoor Air Drybulb Temperature', 'C'): np.zeros(24)})
     monkeypatch.setattr(verification, 'read_eso_using_readvarseso',
                         lambda **keywords: {'data': {'Hourly': frame}, 'metadata': {}})
-    monkeypatch.setattr('accim.sim.accis.load_idf', lambda path: SimpleNamespace())
+    monkeypatch.setattr('accim.sim.accis.load_idf',
+                        lambda path: SimpleNamespace(idfobjects={'EnergyManagementSystem:Program': []}))
 
     def run(lines=(), **arguments):
-        for name in ('_setpoints_not_met', '_window_mismatches', '_pmv_index_mismatches', '_setpoint_mismatches',
-                     '_setpoint_limit_mismatches', '_long_term_mismatches'):
+        for name in ('_setpoints_not_met', '_window_mismatches', '_hvac_off_mismatches', '_pmv_window_mismatches',
+                     '_pmv_index_mismatches', '_setpoint_mismatches', '_setpoint_limit_mismatches',
+                     '_long_term_mismatches'):
             monkeypatch.setattr(verification, name, lambda *a, name=name: ([], list(dict(lines).get(name, ()))))
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
@@ -72,3 +74,15 @@ def test_the_checks_that_compare_something_pass(verify, capsys, line):
     assert result.empty and result.attrs['compared'] is True and messages == []
     assert result.attrs['not_checked'] == []
     assert 'All checks passed. No mismatches detected.' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('lines, last', [
+    (["  'W1' Check2_OpeningFactor (x): 0 mismatch(es) in 143 timesteps; open in 3"],
+     '0 mismatch(es) of the operation of the windows.'),
+    (["  'W1' Check2_OpeningFactor (x): 0 mismatch(es) in 143 timesteps; open in 3",
+      "  'W2': not checked, without its outputs.", '  Not checked: it needs the outputs at timestep frequency.'],
+     '0 mismatch(es) of the operation of the windows in what was checked: 2 line(s) above say what was not, and why.'),
+])
+def test_the_summary_of_the_verifier_says_what_it_did_not_check(verify, lines, last):
+    verify({'_window_mismatches': lines})  # (it gives their functions those lines)
+    assert verification.AccimSimulationVerifier('run.eso', 'model.idf').summary.splitlines()[-1] == last

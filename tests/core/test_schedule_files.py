@@ -232,13 +232,13 @@ def test_energyplus_finds_the_files_of_relative_paths_next_to_the_idf_file(tmp_p
 
 
 #: run_ep with the backend of the API, in a new process, without absolute_schedule_files. The library of the API of
-#: EnergyPlus must stay out of the process of the tests: after it, the first call of numba of pythermalcomfort in
-#: another test stopped that process with an access violation (see accim.sim.energyplus_api.prepare_hooks)
+#: EnergyPlus stays out of the process of the tests, where it can only be of one version (until 2026-12-31, the first
+#: call of numba after it stopped that process with an access violation, see load_energyplus_api)
 _API_WITHOUT_ABSOLUTE_PATHS = """
 import warnings
 import accim.sim.schedule_files as sf
 from accim.run import run_ep
-sf.absolute_schedule_files = lambda idf, folders=None: {}
+sf.absolute_schedule_files = lambda idf, folders=None, **kwargs: {}
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter('always')
     [result] = run_ep(only_accim_idfs=False, confirm=True, energyplus_version='auto', backend='api', processes=0)
@@ -272,7 +272,7 @@ def test_run_ep_simulates_a_model_moved_with_its_schedule_files(tmp_path, monkey
     outputs.unlink()
     not_found = r'Schedule:File="PROBE", File Name: "probe\.csv" not found'
     if backend == 'ems':
-        monkeypatch.setattr(sf, 'absolute_schedule_files', lambda idf, folders=None: {})
+        monkeypatch.setattr(sf, 'absolute_schedule_files', lambda idf, folders=None, **kwargs: {})
         with pytest.raises(EnergyPlusRunError, match=not_found):
             run_ep(only_accim_idfs=False, confirm=True, energyplus_version='auto', backend=backend, processes=0)
     else:

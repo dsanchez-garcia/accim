@@ -719,7 +719,7 @@ def hours_in_causal_band(result):
 
     Comfort standard 24 (INT Sun2026 SET, the causal SET model of Sun, Brager & Schiavon, 2026) counts in each timestep
     the occupied hours of each zone whose standard effective temperature (SET) is within the band of the thermal
-    sensation vote (TSV) of the model, ±``tsv_limit`` (±0.5 by default, a SET of 19.1 to 28.2 °C): the EMS output
+    sensation vote (TSV) of the model, ``±tsv_limit`` (±0.5 by default, a SET of 19.1 to 28.2 °C): the EMS output
     ``HoursInCausalBand_<zone>``, summed, in hours. The hook of the SET sets it
     (:class:`accim.sim.comfort_hooks.Sun2026SetpointHook`, with the SET of pythermalcomfort) or, in the models with the
     fallback of the EMS (``ems_fallback=True``), their EMS code (:mod:`accim.sim.ems.set_feedback`, with the SET of the

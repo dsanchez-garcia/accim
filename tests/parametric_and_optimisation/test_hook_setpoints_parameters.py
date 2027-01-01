@@ -296,7 +296,7 @@ def test_set_parameters_tries_the_parameters_of_the_athb_in_the_models(tmp_path,
         simulation.set_parameters(accis_params_dict={'athb_clo': [0.5, -1]})
     # The values of the parameters of a study are numbers: the clothing of the behavioural adaptation ('adaptive',
     # the default of apply_athb_setpoints) is that of the models of the studies without athb_clo
-    with pytest.raises(ValueError, match="could not convert string to float: 'adaptive'"):
+    with pytest.raises(ValueError, match="options of the parameter 'athb_clo' must be numbers, not 'adaptive'"):
         simulation.set_parameters(accis_params_dict={'athb_clo': ['adaptive', 0.5]})
     assert hook_arguments(building) == kept and 'clo' not in kept
     # Both setpoints: a warning if their values overlap, and the full set without the combinations that cross
@@ -378,9 +378,10 @@ def test_the_full_sets_leave_out_the_setpoints_of_the_athb_and_of_the_pmv_that_c
         assert kept.index.tolist() == [0, 3] and list(kept.columns) == list(plan.columns)
         # One of the setpoints only: there is nothing to compare
         assert len(param_accis.drop_invalid_param_combinations(plan[[heating]])) == 4
-        # The rules of the windows of mixed mode are those of the accim predefined models
-        mixed = pd.DataFrame({cooling: [0.5, 0.5], 'hvac_mode': [0, 2], 'ventilation_control': [1, 1]})
-        assert param_accis.drop_invalid_param_combinations(mixed).index.tolist() == [1]
+        # The windows of mixed mode, as in the accim predefined models: they are closed with hvac_mode 0, so of the two
+        # rows of the same model one stays (until 2026-12-29, only the one of ventilation_control 0 could)
+        mixed = pd.DataFrame({cooling: [0.5] * 3, 'hvac_mode': [0, 0, 2], 'ventilation_control': [1, 0, 1]})
+        assert param_accis.drop_invalid_param_combinations(mixed).index.tolist() == [0, 2]
 
 
 def test_the_plan_of_the_setpoints_of_the_athb_and_of_the_pmv_is_checked(tmp_path, monkeypatch):

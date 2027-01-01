@@ -131,7 +131,8 @@ def test_the_backend_of_the_api_warns_of_the_models_without_their_hook(tmp_path,
 
     monkeypatch.setattr(runner, '_run_job', run_job)
     with pytest.warns(hs.MissingHookWarning) as caught:
-        runner.run_simulations([(plain, EPW), (hooked, EPW), (hooked, None, {'before_programs': [_before_hook]})],
+        runner.run_simulations([(plain, EPW), (hooked, EPW),
+                                (hooked, None, {'before_programs': [_before_hook], 'output_prefix': 'before'})],
                                processes=0)
     assert [str(w.message) for w in caught if issubclass(w.category, hs.MissingHookWarning)] == [
         hs.missing_hook_message(['hooked[x.idf'], 'api')]
@@ -251,7 +252,7 @@ def test_energyplus_alone_writes_a_severe_error_without_the_hook(tmp_path, fallb
 def test_the_simulation_with_the_hook_has_no_severe_error(tmp_path, met):
     # met=None: that of the People objects, which is 0 in the timesteps in which the hook gives no setpoints
     from accim.sim import comfort_hooks
-    from accim.sim.energyplus_api import run_simulation
+    from accim.sim.energyplus_api import run_simulations
 
     def prepare(model):
         if met is None:
@@ -261,9 +262,13 @@ def test_the_simulation_with_the_hook_has_no_severe_error(tmp_path, met):
         return comfort_hooks.apply_athb_setpoints(model, met=met)
 
     _, path, hook = _prepared(tmp_path, prepare)
+    # In a process of its own, as the other tests that simulate with the API: run here, the library of the API of
+    # EnergyPlus stays in the process of pytest (until 2026-12-31, the first function that numba compiled or loaded in a
+    # later test stopped that process with an access violation, see load_energyplus_api)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        result = run_simulation(path, EPW, output_directory=tmp_path / 'api', before_programs=[hook])
+        [result] = run_simulations([(path, EPW, {'output_directory': tmp_path / 'api'})], processes=1,
+                                   before_programs=[hook])
     assert result.success, result.error
     [err] = (tmp_path / 'api').glob('*.err')
     assert SEVERE not in err.read_text(errors='replace')

@@ -42,6 +42,10 @@ exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store', 'accim/sample_files', '*
 # accim.gui.app uses tkinter, which the Python of the build may not have (it is not installed with pip)
 autodoc_mock_imports = ['tkinter']
 
+# Many docstrings end with a section 'Usage', which napoleon does not know: it read its title, its line of dashes and
+# its text as three more parameters, exceptions or returned values, after the section before it.
+napoleon_custom_sections = ['Usage']
+
 # The notebooks are shown with the outputs stored in them: they need EnergyPlus, so they are run
 # beforehand (see docs/prepare_parametric_notebooks.py), never while building the documentation.
 nbsphinx_execute = 'never'

@@ -7,12 +7,14 @@ set_output_*_to_idf(validate=True), and the plans without comfort_standard. Now 
 coefficients of 'accim custom model' (those of ASHRAE 55 with 80 % acceptability).
 """
 import shutil
+import warnings
 from pathlib import Path
 
 import pytest
 
 from accim.energyplus import idd_path
 from accim.parametric_and_optimisation.main import AccimPredefModelsParamSim
+from accim.sim.accis import add_accis_to_idf, modify_accis
 from accim.sim.ems.erl import ErlProgramSet, variables_in_programs
 
 REPO = Path(__file__).resolve().parents[2]
@@ -61,10 +63,26 @@ def test_the_baseline_is_a_valid_comfort_model(building, pmot, comf_temp):
     assert inputs
     for lines in inputs:
         assert lines[:5] == ['set ComfStand = 99', 'set CAT = 80', 'set ComfMod = 3', 'set HVACmode = 2',
-                             'set VentCtrl = 0']
+                             'set VentCtrl = 4']  # The default of mixed mode since 2026-12-31 (0 before)
         assert {'set SetpointAcc = 10000', 'set m = 0.31', 'set n = 17.8'} <= set(lines)
     # Below the lower applicability limit (10 C), the setpoints of the custom model keep those of the limit
     _, acst, ahst = _setpoints(building, pmot)
     assert acst == pytest.approx(comf_temp + 3.5 - 0.1)
     assert ahst == pytest.approx(comf_temp - 3.5 + 0.1)
     assert ahst < acst
+
+
+def test_a_model_that_has_the_accis_keeps_its_arguments(building):
+    # Until 2026-12-29, the baseline replaced the comfort standard, the modes and the custom model that its user chose
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        add_accis_to_idf(building, script_type='vrf_mm', supply_air_temp_input_method='temperature difference',
+                         output_type='simplified', output_frequencies=['hourly'], keep_existing_outputs=True,
+                         setpoint_type='temperature', verbose=False)
+    modify_accis(building, comfort_standard=2, category=90, comfort_mode=3, hvac_mode=1, ventilation_control=1,
+                 setpoint_tolerance=0.2, custom_slope=0.4)
+    chosen = {name: lines for name, lines in _program_lines(building).items() if name.startswith('SetInputData_')}
+    AccimPredefModelsParamSim(buildings=[building], epws=['Seville.epw'], output_type='simplified',
+                              script_type='vrf_mm')
+    assert chosen
+    assert {name: _program_lines(building)[name] for name in chosen} == chosen

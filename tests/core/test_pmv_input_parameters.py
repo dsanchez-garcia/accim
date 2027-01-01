@@ -315,6 +315,36 @@ def test_the_fanger_model_goes_beside_the_models_of_the_people_objects(tmp_path)
     assert models(zone2) == ['Pierce', 'fanger', '', '']
 
 
+def _values(building):
+    """The values of all the objects of a model (its text, idfstr(), takes eppy much longer)."""
+    return {key: [list(obj.fieldvalues) for obj in objects] for key, objects in building.idfobjects.items() if objects}
+
+
+def test_a_people_object_without_a_field_for_the_fanger_model_is_an_error(tmp_path):
+    # Until 2026-12-26 the Fanger model replaced its first model, while the setpoints based on the PMV raised an error
+    # with the same object
+    building = _model(tmp_path)
+    zone1, _ = _people(building, 'Block1:Zone1')
+    fields = [f'Thermal_Comfort_Model_{number}_Type' for number in range(1, 8)
+              if f'Thermal_Comfort_Model_{number}_Type' in zone1.fieldnames]
+    for field in fields:
+        zone1[field] = 'Pierce'
+    before = _values(building)
+    message = 'The PEOPLE object "People Block1:Zone1" has no empty field for the thermal comfort model \'Fanger\''
+    with pytest.raises(ValueError, match=message):
+        apmv.set_pmv_input_parameters(building, clothing_insulation=0.7, verbose=False)
+    assert _values(building) == before
+    with pytest.raises(ValueError, match=message):
+        apmv.apply_pmv_setpoints(building, verbose=False)
+    assert _values(building) == before
+    # The other zone can get its schedules, and a People object that has the model already needs no field for it
+    apmv.set_pmv_input_parameters(building, clothing_insulation={'Block1:Zone2': 0.7}, verbose=False)
+    assert [str(zone1[field]) for field in fields] == ['Pierce'] * len(fields)
+    zone1[fields[-1]] = 'Fanger'
+    apmv.set_pmv_input_parameters(building, clothing_insulation=0.7, verbose=False)
+    assert [str(zone1[field]) for field in fields] == ['Pierce'] * (len(fields) - 1) + ['Fanger']
+
+
 @pytest.mark.parametrize('arguments, message', [
     (dict(activity_level='dynamic_ashrae55'), 'is a value of clothing_insulation, not of activity_level'),
     (dict(air_velocity='dynamic_ashrae55'), 'is a value of clothing_insulation, not of air_velocity'),
@@ -566,6 +596,58 @@ def test_set_clothing_method_warns_about_a_people_object_without_a_clothing_insu
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         set_clothing_method(building, 'DynamicClothingModelASHRAE55', verbose=False)
+
+
+@pytest.mark.parametrize('name, value, message', [
+    ('activity_level', 0, 'above 0 W/person, not 0'), ('activity_level', -10.0, 'above 0 W/person'),
+    ('clothing_insulation', -1, '0 or more, not -1'), ('air_velocity', -0.1, '0 or more, not -0.1'),
+    ('work_efficiency', 3, 'between 0 and 1, not 3'), ('work_efficiency', -0.1, 'between 0 and 1'),
+    ('clothing_insulation', float('nan'), '0 or more'), ('air_velocity', float('inf'), '0 or more')])
+def test_a_value_that_cannot_be_is_refused(tmp_path, name, value, message):
+    building = _model(tmp_path)
+    before = building.idfstr()
+    given = [value, {'Block1:Zone1': value}]
+    if name != 'work_efficiency':
+        given += [{'heating_season': value, 'cooling_season': 1}, {'Block1:Zone2': {'heating_season': 1,
+                                                                                    'cooling_season': value}}]
+    for argument in given:
+        with pytest.raises(ValueError, match=f'{name} must be {message}'):
+            apmv.set_pmv_input_parameters(building, **{name: argument}, verbose=False)
+    assert building.idfstr() == before
+    apmv.set_pmv_input_parameters(building, **{name: 1}, verbose=False)
+
+
+def test_the_dynamic_clothing_is_refused_in_the_zones_with_fanger_thermostats(tmp_path):
+    # EnergyPlus stopped (9.4 to 26.2): 'GetPeople Clothing Insulation: Clothing Insulation schedule is not found'
+    building = _model(tmp_path)
+    apmv.set_pmv_input_parameters(building, clothing_insulation='dynamic_ashrae55', verbose=False)
+    before = building.idfstr()
+    refused = 'EnergyPlus stops with the dynamic clothing model of ASHRAE 55'
+    for function in (apmv.add_vrf_system, apmv.apply_apmv_setpoints):
+        with pytest.raises(ValueError, match=refused):
+            function(building, verbose=False)
+        assert building.idfstr() == before
+    apmv.set_pmv_input_parameters(building, clothing_insulation=0.7, verbose=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        apmv.add_vrf_system(building, verbose=False)
+        apmv.apply_apmv_setpoints(building, verbose=False)
+    before = building.idfstr()
+    building.newidfobject('Schedule:Constant', Name='Always dynamic', Hourly_Value=2)
+    for argument in ('dynamic_ashrae55', {'Block1:Zone2': 'dynamic_ashrae55'}):
+        with pytest.raises(ValueError, match=refused):
+            apmv.set_pmv_input_parameters(building, clothing_insulation=argument, verbose=False)
+    with pytest.raises(ValueError, match=refused):
+        set_clothing_method(building, 'DynamicClothingModelASHRAE55', verbose=False)
+    with pytest.raises(ValueError, match=refused):
+        set_clothing_method(building, 'CalculationMethodSchedule', calculation_method_schedule='Always dynamic',
+                            verbose=False)
+    building.removeidfobject(building.getobject('Schedule:Constant', 'Always dynamic'))
+    assert building.idfstr() == before
+    # With the schedule in some period of the year, EnergyPlus runs
+    _method_schedule(building)
+    set_clothing_method(building, 'CalculationMethodSchedule', calculation_method_schedule='Clothing method',
+                        verbose=False)
 
 
 @pytest.mark.skipif(not (_energyplus() and SAMPLE_IDF.exists() and SAMPLE_EPW.exists()),

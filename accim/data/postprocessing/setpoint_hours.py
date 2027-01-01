@@ -24,6 +24,9 @@ from typing import Iterable, List, Optional, Union
 import numpy as np
 import pandas as pd
 
+from accim._stack_level import find_stack_level
+from accim.data.postprocessing.simulation_csv import AUXILIARY_CSV, read_energyplus_csv
+
 __all__ = [
     'BUILDING',
     'OCCUPIED_HOURS',
@@ -49,9 +52,6 @@ _FREQUENCIES = ('timestep', 'hourly', 'daily', 'monthly', 'runperiod', 'annual',
 _FREQUENCY_ORDER = ('runperiod', 'annual', 'monthly', 'daily', 'hourly', 'timestep', 'detailed', 'each call', '')
 # The building averages of add_building_averages, which are not zones
 _NOT_ZONES = ('BUILDING_AVERAGE',)
-# The CSV files of EnergyPlus and of Table that have no outputs of the zones
-_AUXILIARY_CSV = ('Meter.csv', 'Table.csv', 'Zsz.csv', 'Ssz.csv', 'Map.csv', 'Screen.csv', 'CSVconcatenated.csv',
-                  'Rows_not_corr_agg.csv', 'Rows_with_NaNs.csv')
 
 PathLike = Union[str, os.PathLike]
 
@@ -150,7 +150,7 @@ def _csv_files(results) -> tuple:
         if os.path.isdir(path):
             # The names of the CSV files of run_ep have '[', which glob would take for a pattern
             files += sorted(os.path.normpath(os.path.join(path, name)) for name in os.listdir(path)
-                            if name.lower().endswith('.csv') and not any(name.endswith(a) for a in _AUXILIARY_CSV))
+                            if name.lower().endswith('.csv') and not name.endswith(AUXILIARY_CSV))
         elif os.path.isfile(path):
             files.append(path)
             explicit.add(path)
@@ -169,7 +169,7 @@ def _summary_of_csv_files(files: List[str], explicit: set) -> pd.DataFrame:
             skipped.append(file)
             continue
         wanted = {column for _, outputs in zones.values() for column in outputs.values()}
-        data = pd.read_csv(file, usecols=lambda c: c in wanted)
+        data = read_energyplus_csv(file, usecols=lambda c: c in wanted)
         row = {'Source': file}
         for zone, outputs in zones.values():
             for output in (OCCUPIED_HOURS, WITHIN_SETPOINTS):
@@ -183,7 +183,7 @@ def _summary_of_csv_files(files: List[str], explicit: set) -> pd.DataFrame:
     skipped_explicit = [f for f in skipped if f in explicit]
     if skipped_explicit:
         warnings.warn(f'These CSV files have no hours of the ACCIS and have been skipped: {skipped_explicit}',
-                      UserWarning, stacklevel=3)
+                      UserWarning, stacklevel=find_stack_level())
     return pd.DataFrame(rows)
 
 

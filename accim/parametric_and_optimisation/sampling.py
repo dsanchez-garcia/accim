@@ -12,10 +12,12 @@ import numpy as np
 import pandas as pd
 from besos import sampling
 from besos.parameters import RangeParameter, CategoryParameter
+from accim._stack_level import find_stack_level
 import accim.parametric_and_optimisation.funcs_for_besos.param_accis as bf_accim
 from accim.parametric_and_optimisation.mn_filter import MNFilter, MNFilterMapping
 import accim.parametric_and_optimisation.params_dicts as params_dicts
 import accim.parametric_and_optimisation.sampling_plans as sampling_plans
+from accim.parametric_and_optimisation.utils import names_of_the_values
 
 
 def _full_factorial_plan(problem: Any, level: int) -> pd.DataFrame:
@@ -122,10 +124,12 @@ class SamplingMixin:
 
         Examples
         --------
-        self.set_mn_filter()
-        self.set_mn_filter(offset=0.17)
-        self.set_mn_filter(drop_models=[17, 'Kumar et al. [84]'],
-                           add_models=[{'author': 'New model', 'year': 2024, 'mode': 'MM', 'm': 0.33, 'n': 18.8}])
+        ::
+
+            self.set_mn_filter()
+            self.set_mn_filter(offset=0.17)
+            self.set_mn_filter(drop_models=[17, 'Kumar et al. [84]'],
+                               add_models=[{'author': 'New model', 'year': 2024, 'mode': 'MM', 'm': 0.33, 'n': 18.8}])
         """
         if not enabled:
             self.mn_filter = None
@@ -133,7 +137,7 @@ class SamplingMixin:
             return None
         parameters_list = getattr(self, 'parameters_list', None) or []
         if len(parameters_list) > 0:
-            names = [p.value_descriptors[0].name for p in parameters_list]
+            names = names_of_the_values(parameters_list)
             missing = [p for p in ('custom_slope', 'custom_intercept') if p not in names]
             if missing:
                 raise ValueError(
@@ -185,6 +189,7 @@ class SamplingMixin:
                 f'sampling_{sampling_plans.sampling_of(df)["method"]}, because the sensitivity analysis needs the '
                 'complete sample.',
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
             if store_excluded:
                 # None of its rows is excluded: those of the plan before are not of this one
@@ -195,6 +200,7 @@ class SamplingMixin:
                 f'{context}: the m-n filter is set, but the plan has no custom_slope and custom_intercept columns; '
                 'it is not applied.',
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
             return df
         inside = np.asarray(
@@ -215,6 +221,39 @@ class SamplingMixin:
         if kept.empty:
             raise ValueError(f'{context}: all (custom_slope, custom_intercept) combinations are outside the m-n band.')
         return kept
+
+    def _domain_of_plan(self, mn_filter_mode: Optional[str] = None) -> dict:
+        """The ranges of the parameters of the problem and the m-n filter of the session: what a random sampling draws a
+        plan in. A resumed run takes the plan of its checkpoint for one that the same sampling draws again, if this is
+        the same (``_plan_of_resume``).
+
+        Parameters
+        ----------
+        mn_filter_mode : str, optional
+            That of ``sampling_lhs``.
+
+        Returns
+        -------
+        dict
+            ``ranges`` ({name: (minimum, maximum)}) and ``mn_filter`` (None without it).
+
+        Usage
+        -----
+        Internal helper of the random samplings and of the resumed runs.
+
+        Examples
+        --------
+        domain = self._domain_of_plan()
+        """
+        from accim.parametric_and_optimisation.checkpoints import _value_signature
+
+        ranges = {}
+        for descriptor in getattr(getattr(self, 'problem', None), 'value_descriptors', None) or []:
+            if hasattr(descriptor, 'min') and hasattr(descriptor, 'max'):
+                ranges[str(descriptor.name)] = (float(descriptor.min), float(descriptor.max))
+        mn_filter = getattr(self, 'mn_filter', None)
+        return {'ranges': ranges,
+                'mn_filter': None if mn_filter is None else [mn_filter_mode, _value_signature(mn_filter)]}
 
     def _drop_sampling_of_other_rows(self, df: pd.DataFrame, context: str) -> pd.DataFrame:
         """Takes from a plan the sampling that it says, when its rows are not those of the plan of that sampling.
@@ -261,6 +300,7 @@ class SamplingMixin:
             'as a plan that does not say its sampling: the m-n filter, if one is set, is applied to it, and its '
             'results do not say a sampling.',
             UserWarning,
+            stacklevel=find_stack_level(),
         )
         df = df.copy()
         del df.attrs[sampling_plans.ATTR]
@@ -328,6 +368,7 @@ class SamplingMixin:
                     f'{context}: custom_slope and custom_intercept must be ranges (min, max) to be drawn inside the '
                     'm-n band; the pairs outside the band are dropped instead.',
                     UserWarning,
+                    stacklevel=find_stack_level(),
                 )
                 return df
             ranges[name] = (float(descriptor.min), float(descriptor.max))
@@ -371,6 +412,7 @@ class SamplingMixin:
                 f'{context}: the m-n filter is not applied, because the sensitivity analysis needs the '
                 'complete sample.',
                 UserWarning,
+                stacklevel=find_stack_level(),
             )
             # None of the rows of this plan is excluded: those of the plan before are not of this one
             self.mn_filter_excluded_df = None
@@ -401,7 +443,7 @@ class SamplingMixin:
             raise ValueError(f'The m-n filter needs custom_slope and custom_intercept among the optimisation parameters (missing: {missing}).')
         bounds = {}
         for name in ('custom_slope', 'custom_intercept'):
-            descriptor = self.problem.inputs[names.index(name)].value_descriptors[0]
+            descriptor = self.problem.value_descriptors[names.index(name)]
             if not isinstance(descriptor, RangeParameter):
                 raise ValueError(f'The m-n filter in optimisation needs {name} as a range (min, max).')
             bounds[name] = (float(descriptor.min), float(descriptor.max))
@@ -439,7 +481,7 @@ class SamplingMixin:
         parameters_values = {}
         if has_params:
             for p in self.parameters_list:
-                parameters_values.update({p.value_descriptors[0].name: p.value_descriptors[0].options})
+                parameters_values.update({descriptor.name: descriptor.options for descriptor in p.value_descriptors})
                 
         if hasattr(self, 'buildings') and len(self.buildings) > 0:
             idf_names = [self._get_idf_identifier(b, i) for i, b in enumerate(self.buildings)]
@@ -464,6 +506,7 @@ class SamplingMixin:
 
     def sampling_custom(self, custom_plan: Union[List[dict], dict, pd.DataFrame]):
         """Sets a custom simulation plan.
+
         :param custom_plan: A pandas DataFrame, a list of dictionaries, or a dictionary mapping IDFs to EPWs.
             Example list: [{'idf': 'Building_A', 'epw': 'seville.epw'}, {'idf': 'Building_B', 'epw': 'madrid.epw'}]
             Example dict: {'Building_A': 'seville.epw', 'Building_B': ['madrid_2024.epw', 'madrid_2025.epw']}
@@ -554,10 +597,8 @@ class SamplingMixin:
         --------
         result = self.sampling_full_factorial(level=...)
         """
-        if self.descriptors_has_range:
-            parameters_values_df = _full_factorial_plan(self.problem, level)
-        else:
-            raise KeyError('sampling_full_factorial method can only be used with range descriptors.')
+        self._check_ranges('sampling_full_factorial')
+        parameters_values_df = _full_factorial_plan(self.problem, level)
         self.parameters_values_df = self._expand_samples_with_buildings_and_epws(parameters_values_df)
         self._apply_mn_filter_to_samples('sampling_full_factorial')
         sampling_plans.record_sampling(self.parameters_values_df, 'full_factorial', level=level)
@@ -584,15 +625,44 @@ class SamplingMixin:
         """
         if mn_filter_mode not in ('inside', 'exclude'):
             raise ValueError("sampling_lhs: mn_filter_mode must be 'inside' or 'exclude'.")
-        if self.descriptors_has_range:
-            parameters_values_df = sampling.dist_sampler(sampling.lhs, self.problem, num_samples=num_samples)
-        else:
-            raise KeyError('sampling_lhs method can only be used with range descriptors.')
+        self._check_ranges('sampling_lhs')
+        parameters_values_df = sampling.dist_sampler(sampling.lhs, self.problem, num_samples=num_samples)
         if mn_filter_mode == 'inside':
             parameters_values_df = self._sample_mn_inside_band(parameters_values_df, context='sampling_lhs')
         self.parameters_values_df = self._expand_samples_with_buildings_and_epws(parameters_values_df)
         self._apply_mn_filter_to_samples('sampling_lhs')
         sampling_plans.record_sampling(self.parameters_values_df, 'lhs', num_samples=num_samples)
+        self.parameters_values_df.attrs[sampling_plans.DOMAIN_ATTR] = self._domain_of_plan(mn_filter_mode)
+
+    def _descriptors_of_the_problem(self) -> list:
+        """The descriptors of the parameters of the problem of the session, that of ``set_problem``.
+
+        :raises ValueError: if the session lacks that problem; its message says how to give it to the session
+        """
+        try:
+            return self.problem.value_descriptors
+        except AttributeError:
+            # No problem of besos in the session: at most, the stand-in of load_outputs_parametric, with the names alone
+            raise ValueError(
+                'The samplings and the sensitivity analysis of Sobol and of Morris need the ranges of the parameters, '
+                'and this session lacks the problem that holds them: set_problem() makes it from the parameters of '
+                'set_parameters() and the outputs of set_output_readers(), and a session that only loads results '
+                '(load_outputs_parametric()) has, at most, the names of their parameters and of their outputs. Set '
+                'the parameters of the study with their ranges, its outputs and its problem in this session with '
+                'those three methods, as before the simulations, and call the method again: the results that the '
+                'session loaded stay.') from None
+
+    def _check_ranges(self, method: str) -> None:
+        """Raise the error of a method that draws its values within the ranges of the parameters, if it cannot.
+
+        :param method: The name of the method, for the message.
+        :raises KeyError: if the parameters of the session are not ranges
+        :raises ValueError: if the session lacks the problem that holds them, or its problem has other parameters
+        """
+        if getattr(self, 'descriptors_has_range', None) is False:
+            raise KeyError(f'{method} method can only be used with range descriptors.')
+        self._descriptors_of_the_problem()
+        self._check_problem_is_that_of_the_session(method, outputs=False)
 
     def _get_salib_problem(self) -> dict:
         """Internal method to build the SALib problem dictionary based on besos parameters.
@@ -610,25 +680,13 @@ class SamplingMixin:
         --------
         result = self._get_salib_problem()
         """
-        try:
-            inputs = self.problem.inputs
-        except AttributeError:
-            # No problem of besos in the session: at most, the stand-in of load_outputs_parametric, with the names alone
-            raise ValueError(
-                'The samplings and the sensitivity analysis of Sobol and of Morris need the ranges of the parameters, '
-                'and this session lacks the problem that holds them: set_problem() makes it from the parameters of '
-                'set_parameters() and the outputs of set_output_readers(), and a session that only loads results '
-                '(load_outputs_parametric()) has, at most, the names of their parameters and of their outputs. Set '
-                'the parameters of the study with their ranges, its outputs and its problem in this session with '
-                'those three methods, as before the simulations, and call the method again: the results that the '
-                'session loaded stay.') from None
+        descriptors = self._descriptors_of_the_problem()
         names = self.problem.names('inputs')
         bounds = []
         from besos.parameters import RangeParameter
-        for inp in inputs:
-            desc = inp.value_descriptors[0]
+        for desc in descriptors:
             if not isinstance(desc, RangeParameter):
-                raise ValueError(f'Parameter {inp.name} must be a RangeParameter for Sensitivity Analysis.')
+                raise ValueError(f'Parameter {desc.name} must be a RangeParameter for Sensitivity Analysis.')
             bounds.append([desc.min, desc.max])
         problem = {'num_vars': len(names), 'names': names, 'bounds': bounds}
         return problem
@@ -658,8 +716,7 @@ class SamplingMixin:
         --------
         result = self.sampling_sobol(num_samples=..., seed=...)
         """
-        if not self.descriptors_has_range:
-            raise KeyError('sampling_sobol method can only be used with range descriptors.')
+        self._check_ranges('sampling_sobol')
         try:
             from SALib.sample import sobol as sobol_sampler
         except ImportError:
@@ -671,6 +728,7 @@ class SamplingMixin:
         self.parameters_values_df = self._expand_samples_with_buildings_and_epws(parameters_values_df)
         sampling_plans.record_sampling(self.parameters_values_df, 'sobol', num_samples=num_samples,
                                        calc_second_order=True, seed=sampling_plans.seed_of_record(seed))
+        self.parameters_values_df.attrs[sampling_plans.DOMAIN_ATTR] = self._domain_of_plan()
         self._warn_mn_filter_not_applied('sampling_sobol')
 
     def sampling_morris(self, num_samples: int=100, num_levels: int=4, seed: Optional[int]=None):
@@ -696,8 +754,7 @@ class SamplingMixin:
         --------
         result = self.sampling_morris(num_samples=..., num_levels=..., seed=...)
         """
-        if not self.descriptors_has_range:
-            raise KeyError('sampling_morris method can only be used with range descriptors.')
+        self._check_ranges('sampling_morris')
         try:
             from SALib.sample import morris as morris_sampler
         except ImportError:
@@ -709,4 +766,5 @@ class SamplingMixin:
         self.parameters_values_df = self._expand_samples_with_buildings_and_epws(parameters_values_df)
         sampling_plans.record_sampling(self.parameters_values_df, 'morris', num_samples=num_samples,
                                        num_levels=num_levels, seed=sampling_plans.seed_of_record(seed))
+        self.parameters_values_df.attrs[sampling_plans.DOMAIN_ATTR] = self._domain_of_plan()
         self._warn_mn_filter_not_applied('sampling_morris')

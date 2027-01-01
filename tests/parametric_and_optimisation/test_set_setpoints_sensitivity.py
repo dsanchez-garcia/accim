@@ -265,7 +265,6 @@ def test_the_sensitivity_analysis_of_each_weather_file(tmp_path, monkeypatch, li
 
 
 @needs_idd
-@pytest.mark.filterwarnings('ignore:Call to deprecated function:DeprecationWarning')  # besos, of Problem.inputs
 def test_the_sensitivity_analysis_of_the_results_loaded_in_another_session(tmp_path, monkeypatch, linear_worker):
     _pythermalcomfort()
     import matplotlib

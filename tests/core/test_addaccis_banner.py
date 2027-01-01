@@ -4,6 +4,7 @@ Before, the link to the full example pointed to jupyter_notebooks/full_example/f
 which does not exist in the documentation (404); the page is full_example_IBPSA.
 """
 import builtins
+import collections
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,8 +59,10 @@ def test_addaccis_prints_the_link_to_the_full_example(monkeypatch, capsys):
 def test_add_accis_to_idf_prints_the_banner_in_verbose_mode(monkeypatch, capsys, verbose):
     monkeypatch.setattr(accis, 'AccimModel', _stub_accim_model)
 
+    # (a model without objects: add_accis_to_idf looks at its EMS programs and its thermostats before AccimModel)
     with pytest.raises(_Reached):
-        accis.add_accis_to_idf(SimpleNamespace(idd_version=(25, 1, 0)), script_type='ex_ac', output_type='standard',
-                               output_frequencies=['hourly'], setpoint_type='temp', verbose=verbose)
+        accis.add_accis_to_idf(SimpleNamespace(idd_version=(25, 1, 0), idfobjects=collections.defaultdict(list)),
+                               script_type='ex_ac', output_type='standard', output_frequencies=['hourly'],
+                               setpoint_type='temp', verbose=verbose)
 
     assert (FULL_EXAMPLE in capsys.readouterr().out) == verbose

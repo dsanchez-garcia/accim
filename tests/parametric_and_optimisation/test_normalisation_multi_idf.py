@@ -16,9 +16,13 @@ named in the 'idf' column of its row. These tests pin that:
 - an IDF without floor area, or several different areas for a table without 'idf' column,
   raise a ValueError that says how to fix it instead of using 1 m2 or the first area (before,
   these rows were divided silently by a wrong area); the robustness analysis uses the area of
-  the IDF it simulates.
+  the IDF it simulates;
+- in the results of several sessions joined with merge(), each IDF has the area of its own model
+  (until 2027-01-01, the area of the model of one session divided the energy of all of them).
 """
 import os
+import warnings
+from pathlib import Path
 from types import SimpleNamespace
 
 import matplotlib
@@ -272,6 +276,67 @@ def test_custom_area_dictionary_must_name_exactly_the_loaded_idfs_and_keeps_prev
         sim.set_building_floor_area(mode='custom', custom_area={**AREAS, 'office_a.idf': 10.0})
 
     assert sim.building_floor_area == AREAS
+
+
+# ----------------------------------------------------------------------------- the sessions joined with merge()
+
+@pytest.fixture
+def office(monkeypatch, tmp_path):
+    """A study of one office in its own session and folder; the models of the folders are read as they were."""
+    def read(path):
+        name = next(name for name in AREAS if Path(path).name.startswith(f'accim_idf_backup_{name}_pre_parametric_'))
+        return make_idf(path, zones=['Z1'], floors={'Z1': AREAS[name]})
+
+    monkeypatch.setattr('accim.utils.get_building', read)
+    return lambda name: _run_fake_parametric(monkeypatch, tmp_path / name, [f'{name}.idf'])
+
+
+@pytest.mark.parametrize('with_areas', [(), (0,), (1,), (0, 1, 2)])
+def test_each_idf_of_the_merged_sessions_has_its_floor_area(office, tmp_path, with_areas):
+    sessions = [office(name) for name in AREAS]
+    for number in with_areas:
+        sessions[number].set_building_floor_area()
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', UserWarning)  # (the area of each one was said to be another one than the first)
+        merged = ParametricSimulation.merge_all(sessions)
+    if len(with_areas) < len(sessions):
+        if with_areas:  # The area that one of them has is not that of the others
+            with pytest.raises(ValueError, match='no floor area for the IDF'):
+                merged.normalize_outputs()
+        merged.set_building_floor_area()
+    assert merged.building_floor_area == pytest.approx(AREAS)
+
+    # Also in another session that loads the merged results
+    merged.outputs_param_simulation.to_pickle(tmp_path / 'merged.pkl')
+    loaded = _new_parametric()
+    loaded.load_outputs_parametric(pickle_path=str(tmp_path / 'merged.pkl'))
+    assert loaded.set_building_floor_area() == pytest.approx(AREAS)
+    for session in (merged, loaded):
+        session.normalize_outputs()
+        results = session.outputs_param_simulation
+        assert results['Heating:Electricity_kWh/m2'].tolist() == pytest.approx(_expected_kwh_per_m2(results))
+
+
+def test_the_merged_idfs_without_their_model_have_no_floor_area(office, tmp_path):
+    sessions = [office(name) for name in ('office_a', 'office_b')]
+    for path in (tmp_path / 'office_b').glob('accim_idf_backup_*'):
+        path.unlink()
+    merged = sessions[0].merge(sessions[1])
+    with pytest.warns(UserWarning, match=r"IDF\(s\) \['office_b'\], whose models are neither in the session"):
+        assert merged.set_building_floor_area() == pytest.approx({'office_a': 25.0})
+    with pytest.raises(ValueError, match=r"no floor area for the IDF\(s\) \['office_b'\]"):
+        merged.normalize_outputs()
+    with pytest.raises(ValueError, match='office_b'):
+        merged._hp_floor_area(merged.outputs_param_simulation)  # (that of the hourly figures)
+
+    # They can be given, also without any model
+    given = {'office_a': 25.0, 'office_b': 50.0}
+    merged.buildings, merged.building, merged.idf_backup_path = [], None, None
+    for session in (merged, sessions[0].merge(sessions[1])):
+        assert session.set_building_floor_area(mode='custom', custom_area=given) == given
+        session.normalize_outputs()
+        results = session.outputs_param_simulation
+        assert results['Heating:Electricity_kWh/m2'].tolist() == pytest.approx(_expected_kwh_per_m2(results))
 
 
 # ----------------------------------------------------------------------------- wrong or missing mapping

@@ -33,6 +33,8 @@ import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
+from accim._stack_level import find_stack_level
+
 __all__ = [
     'COMFORT_STANDARDS',
     'ComfortStandard',
@@ -159,7 +161,7 @@ COMFORT_STANDARDS: Dict[int, ComfortStandard] = {s.number: s for s in [
     ComfortStandard(10, 'IND IMAC R 30DRM', '10 = IND IMAC R 30DRM', _ACCEPTABILITY_80_90,
                     _adaptive_modes('IMAC R 30DRM', 'Indian Building Code')),
     ComfortStandard(11, 'IND Dhaka', '11 = IND Dhaka', _ACCEPTABILITY_80_90,
-                    {m: d for m, d in _adaptive_modes('Dhaka', 'Indian Building Code').items() if m != 0}),
+                    _adaptive_modes('Dhaka', 'Indian Building Code')),
     ComfortStandard(12, 'ROU Udrea', '12 = ROM Udrea', _ACCEPTABILITY_80_90,
                     _adaptive_modes('Udrea', 'Romanian Building Code')),
     ComfortStandard(13, 'AUS Williamson', '13 = AUS Williamson', _ACCEPTABILITY_80_90,
@@ -387,7 +389,8 @@ class ComfortStandardDefinition:
             warnings.warn(f'The offsets (cooling_offset, heating_offset) of the categories {crossed} of the {where} '
                           f'have the sign that is not usual: the setpoints are the comfort temperature plus the '
                           f'offsets, so a cooling offset below 0 puts the cooling setpoint below the comfort '
-                          f'temperature, and a heating offset above 0 the heating setpoint above it.', stacklevel=3)
+                          f'temperature, and a heating offset above 0 the heating setpoint above it.',
+                          stacklevel=find_stack_level())
         object.__setattr__(self, 'category_offsets', offsets)
         modes = list(standard.comfort_modes)
         if not modes or any(mode not in DEFINITION_COMFORT_MODES for mode in modes):

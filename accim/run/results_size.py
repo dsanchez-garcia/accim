@@ -16,8 +16,10 @@ import hashlib
 import os
 import platform
 import re
+import shutil
 import subprocess
 import tempfile
+import threading
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -25,8 +27,11 @@ from typing import Dict, List, Optional, Sequence
 
 import pandas as pd
 
-from accim.energyplus import find_energyplus, read_idf_version
-from accim.run.run import _idf_names, get_iddfile_from_idfs, simulation_name
+from accim._stack_level import find_stack_level
+from accim.energyplus import (RUN_PREFIX, cannot_write, file_to_open, find_energyplus, folder_of_runs, path_from,
+                              read_idf_version)
+from accim.run._simulations import say
+from accim.run.run import _idf_names, get_iddfile_from_idfs
 from accim.sim.results_size import SIZE_COLUMNS, SimulationSize, estimate_simulation_size, format_size
 
 __all__ = ['RESULTS_SIZE_COLUMNS', 'estimate_results_size']
@@ -41,6 +46,9 @@ _OUTPUT_OBJECTS = re.compile(r'(output:|outputcontrol:|sizingperiod:)|(runperiod
 _ARGUMENT_OBJECTS = ('energymanagementsystem:program', 'energymanagementsystem:subroutine')
 #: The output files of a simulation of run_ep, by the end of their names, and the size they are part of.
 _FILES = {'.eso': 'eso', '.csv': 'csv', '.mtr': 'mtr', 'Meter.csv': 'meter_csv', '.sql': 'sql'}
+#: The models are read one at a time: accim changes how eppy reads the numbers of some of them
+#: (:func:`accim.sim.accis.numbers_as_text`), for all the threads
+_READING = threading.Lock()
 
 
 def _outputs_signature(path: str) -> str:
@@ -74,14 +82,26 @@ def _csv_values(path: Path) -> int:
 
 
 def _simulate(idf: str, epw: str, version: str) -> SimulationSize:
-    """Run a simulation as run_ep runs it (EnergyPlus with ReadVarsESO and ExpandObjects, the output files named
-    'IDF name[EPW name'), in a temporary folder, and measure its output files."""
+    """Run a simulation as run_ep runs it (EnergyPlus with ReadVarsESO and ExpandObjects), in a temporary folder, and
+    measure its output files.
+
+    :raises RuntimeError: If the simulation fails.
+    """
     folder = find_energyplus(version)
     program = folder / ('energyplus.exe' if platform.system() == 'Windows' else 'energyplus')
-    prefix = simulation_name(idf, epw)
-    with tempfile.TemporaryDirectory(prefix='accim_results_size_') as work:
+    idf = os.path.abspath(idf)
+    idf_folder = os.path.dirname(idf)
+    # The names of the output files, which are not kept, are in ASCII whatever those of the IDF and the EPW are
+    prefix = RUN_PREFIX
+    with tempfile.TemporaryDirectory(prefix='accim_results_size_',
+                                     dir=folder_of_runs([tempfile.gettempdir(), idf_folder])) as work:
+        if cannot_write(os.path.splitext(idf)[0]):
+            # EnergyPlus and ReadVarsESO open other files beside the IDF
+            idf = _copy_model(idf, os.path.join(work, 'in.idf'), [os.getcwd(), idf_folder])
+        epw = file_to_open(epw, os.path.join(work, 'weather.epw'))
         # ReadVarsESO also writes files with fixed names in the working folder
-        arguments = ['-w', os.path.abspath(epw), '-d', work, '-p', prefix, '-s', 'C', '-r', '-x', os.path.abspath(idf)]
+        arguments = ['-w', path_from(epw, work), '-d', path_from(work, work), '-p', prefix, '-s', 'C', '-r', '-x',
+                     path_from(idf, work)]
         result = subprocess.run([str(program)] + arguments, cwd=work, capture_output=True, text=True, errors='replace')
         files = {path.name[len(prefix):]: path for path in Path(work).iterdir()
                  if path.is_file() and path.name.startswith(prefix)}
@@ -97,10 +117,29 @@ def _simulate(idf: str, epw: str, version: str) -> SimulationSize:
     return size
 
 
+def _copy_model(idf: str, copy: str, folders: List[str]) -> str:
+    """Copy an IDF file to the folder where EnergyPlus runs. The objects of the copy that read files have the absolute
+    paths of those that EnergyPlus finds in some folders for the IDF, or those of copies of them
+    (:func:`accim.sim.schedule_files.absolute_schedule_files`).
+
+    :return: The path of the copy.
+    """
+    from accim.sim.schedule_files import FILE_FIELDS, absolute_schedule_files
+
+    shutil.copyfile(idf, copy)
+    text = Path(copy).read_bytes().lower()
+    if any(object_type.lower().encode() in text for object_type in (*FILE_FIELDS, 'PythonPlugin:Instance')):
+        with _READING:
+            absolute_schedule_files(copy, folders, copies=os.path.dirname(copy), run_folder=os.path.dirname(copy))
+    return copy
+
+
 def _estimate(idf: str) -> SimulationSize:
     from accim.sim.accis import load_idf
 
-    return estimate_simulation_size(load_idf(idf))
+    with _READING:
+        model = load_idf(idf)
+    return estimate_simulation_size(model)
 
 
 def _summary(groups: List[List[str]], sizes: Dict[str, SimulationSize], sources: Dict[str, str], epws: List[str],
@@ -160,7 +199,8 @@ def estimate_results_size(
     simulation of the IDF with the first EPW, run as run_ep runs it, in a temporary folder: it takes as long as that
     simulation, but the size is that of the files. Only one IDF of each group of IDFs with the same output objects
     (and objects of each type) is read or simulated, since their results are of the same size: one for all the output
-    IDFs of a model of AddAccis. The other EPWs give files of about the same size.
+    IDFs of a model of AddAccis, unless some of them have more outputs than the others (those of an outdoor metric, for
+    instance). The other EPWs give files of about the same size.
 
     :param simulate: False to estimate the sizes from the outputs of the IDFs; True to measure them in a simulation.
     :param only_accim_idfs: As in :func:`accim.run.run_ep`: True for the output IDFs of accim only (those with '[' in
@@ -195,8 +235,10 @@ def estimate_results_size(
     if simulate:
         version = read_idf_version(first_idfs[0])
         if verbose:
-            print(f'Simulating {len(first_idfs)} IDF(s) with {os.path.basename(epws[0])}, one of each group of IDFs '
-                  f'with the same outputs, as run_ep runs them: this takes as long as these simulations.')
+            say(f'Simulating {len(first_idfs)} IDF(s) with {os.path.basename(epws[0])}, one of each group of IDFs '
+                f'with the same outputs, as run_ep runs them: this takes as long as these simulations.')
+
+        errors: Dict[str, Exception] = {}
 
         def measure(idf: str) -> SimulationSize:
             try:
@@ -204,13 +246,17 @@ def estimate_results_size(
                 sources[idf] = 'simulation'
                 return size
             except Exception as error:  # noqa: BLE001 (the estimate without simulation is used instead)
-                warnings.warn(f'The simulation of {os.path.basename(idf)} failed, so the size of its results is '
-                              f'estimated from its outputs: {error}', stacklevel=3)
+                errors[idf] = error
                 sources[idf] = 'estimate (the simulation failed)'
                 return _estimate(idf)
 
         with ThreadPoolExecutor(max_workers=max(1, processes)) as pool:
             sizes = dict(zip(first_idfs, pool.map(measure, first_idfs)))
+        # Here, and not in the threads, where the warnings could not show the line of the user
+        for idf in first_idfs:
+            if idf in errors:
+                warnings.warn(f'The simulation of {os.path.basename(idf)} failed, so the size of its results is '
+                              f'estimated from its outputs: {errors[idf]}', stacklevel=find_stack_level())
     else:
         sizes = {idf: _estimate(idf) for idf in first_idfs}
         sources = dict.fromkeys(first_idfs, 'estimate')
@@ -225,5 +271,5 @@ def estimate_results_size(
                          'total_mb': megabytes['simulation_mb'] * len(epws),
                          'total_kept_mb': megabytes['kept_mb'] * len(epws)})
     if verbose:
-        print(_summary(groups, sizes, sources, epws, simulate))
+        say(_summary(groups, sizes, sources, epws, simulate))
     return pd.DataFrame(rows, columns=RESULTS_SIZE_COLUMNS)

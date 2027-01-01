@@ -122,7 +122,7 @@ def _hourly(xs, values, days=1):
 
 def _session_with_hourly(xs, values, **kwargs):
     sim = _new_parametric()
-    sim.parameters_list = [SimpleNamespace(name='x')]
+    sim.parameters_list = [Parameter(value_descriptors=RangeParameter(0, 2, name='x'))]
     sim.outputs_param_simulation_hourly = _hourly(xs, values, **kwargs)
     return sim
 
@@ -154,6 +154,157 @@ def test_the_numbers_of_hours_are_added_up_and_the_ppd_is_averaged():
     }
 
     assert ParametricSimulation._build_default_aggregation_map(list(columns)) == columns
+
+
+def test_what_the_ems_reads_and_the_opening_factors_are_averaged():
+    # Outputs of the EMS programs of accim that are not sums over time. They were added up until 2026-12-24: the load
+    # to the setpoints for its word "load", and the others for having no word that is known
+    columns = {
+        'EMS:Window Opening Factor_Block1_Zone1 [](Hourly)': 'mean',
+        'BLOCK1:ZONE1_WALL_2_0_0_0_0_0_WIN:AFN Surface Venting Window or Door Opening Factor [](Hourly)': 'mean',
+        'EMS:Wind Speed Read by the EMS_Block1_Zone1 [m/s](Hourly)': 'mean',
+        'EMS:Load to Setpoint Read by the EMS_Block1_Zone1 [W](Hourly)': 'mean',
+        'EMS:Cooling Coil Rate Read by the EMS_Block1_Zone1 [W](Hourly)': 'mean',
+        'EMS:Operative Temperature Read by the EMS_Block1_Zone1 [C](Hourly)': 'mean',
+        'BLOCK1:ZONE1:Zone Outdoor Air Wind Speed [m/s](Hourly)': 'mean',
+        'Environment:Site Wind Speed [m/s](Hourly)': 'mean',
+        # ... and until 2026-12-29 (the first one was a sum over the timesteps in the models of before)
+        'EMS:People Occupant Count_Block1_Zone1 [](Hourly)': 'mean',
+        'EMS:Window Decision_Block1_Zone1 [](Hourly)': 'mean',
+        'EMS:CustomRegime_Block1_Zone1 [](Hourly)': 'mean',
+        'EMS:z_test_ComfStand_Block1_Zone1 [](Hourly)': 'mean',
+        'EMS:Zone Air Volume_Block1_Zone1 [m3](Hourly)': 'mean',
+        'EMS:Zone Floor Area_Block1_Zone1 [m2](Hourly)': 'mean',
+        'EMS:aPMV Ventilation Setpoint_Block1_Zone1 [](Hourly)': 'mean',
+        'ACST_SCH_BLOCK1_ZONE1:Schedule Value [](Hourly)': 'mean',
+        'VENT_SCH_FLOOR_1_ZONE:Schedule Value [](Hourly)': 'mean',
+        'EMS:Expectancy Factor_Block1_Zone1 [](Hourly)': 'mean',
+        'EMS:Metabolic Correction Factor_People Block1:Zone1 [](Hourly)': 'mean',
+        'EMS:Corrected Activity Level_People Block1:Zone1 [W](Hourly)': 'mean',
+        # ... and what is a sum over time is still added up: the hours with the windows open, the volumes of air
+        # of the ventilation and the loads that are energy
+        'EMS:Ventilation Hours_Block1_Zone1 [H](Hourly)': 'sum',
+        'BLOCK1:ZONE1:Zone Ventilation Standard Density Volume [m3](Hourly)': 'sum',
+        'BLOCK1:ZONE1:Zone Air System Sensible Cooling Energy [J](Hourly)': 'sum',
+        'Zone Predicted Sensible Load [arb](Hourly)': 'sum',
+    }
+
+    assert ParametricSimulation._build_default_aggregation_map(list(columns)) == columns
+    # The columns without a known word are still told of
+    with pytest.warns(UserWarning, match='unclassified numeric columns') as caught:
+        ParametricSimulation._build_default_aggregation_map(list(columns), warn_on_unclassified=True)
+    [message] = [str(warning.message) for warning in caught]
+    assert 'Zone Ventilation Standard Density Volume' in message and 'Opening Factor' not in message
+
+
+def test_the_units_of_an_output_come_before_the_words_of_its_name_and_of_its_key():
+    # Until the review of 2026-12-26 the words of the whole column decided, but for some units of energy: a COP of 4
+    # was 192 in two days for its word 'Cooling', the relative humidity of a zone named 'Loading dock' was added up, and
+    # the volume of air of one named 'Corporate office' (corpo-rate) was averaged
+    columns = {
+        'HEATING ROOM:Zone Mean Air Temperature [C](Hourly)': 'mean',
+        'LOADING DOCK:Zone Air Relative Humidity [%](Hourly)': 'mean',
+        'CORPORATE OFFICE:Zone Infiltration Volume [m3](Hourly)': 'sum',
+        'TEMPERATURE LAB COIL:Cooling Coil Total Cooling Energy [J](Hourly)': 'sum',
+        'COOLING COIL:Cooling Coil Total Cooling Rate [W](Hourly)': 'mean',
+        'VRF OUTDOOR UNIT:VRF Heat Pump Cooling COP [W/W](Hourly)': 'mean',
+        'VRF OUTDOOR UNIT:VRF Heat Pump Part Load Ratio [](Hourly)': 'mean',
+        'COIL 1:Cooling Coil Runtime Fraction [](Hourly)': 'mean',
+        'Electricity:Facility [J](Hourly)': 'sum',
+        'Cooling:Electricity [kWh](Hourly)': 'sum',
+        'BLOCK1:ZONE1:Zone Ventilation Air Change Rate [ach](Hourly)': 'mean',
+        # In the tables with one column for each output
+        'Zone Mean Air Temperature [C] | Heating room': 'mean',
+        'Zone Air System Sensible Heating Energy [kWh/m2] | Temperature lab': 'sum',
+        # Without a unit that says it, the words of the name of the output, not those of its key
+        'HEATING ROOM:Zone Thermal Comfort Fanger Model PMV [](Hourly)': 'mean',
+        'COOLING TIME:Schedule Value [](Hourly)': 'mean',
+        # Outputs of the options and the hooks of accim, and columns without their units
+        'EMS:T_rm_in_Block1_Zone1 [](Hourly)': 'mean',
+        'EMS:DriftTargetACST_Block1_Zone1 [](Hourly)': 'mean',
+        'SET_Block1_Zone1': 'mean',
+        'PPD Weighted Hours_Block1_Zone1': 'sum',
+    }
+    assert ParametricSimulation._build_default_aggregation_map(list(columns)) == columns
+
+
+def test_the_unit_is_that_of_the_output_and_the_states_and_the_outputs_without_a_unit_are_averaged():
+    # The third review of 2026-12-26: the first brackets of a column could be those of the name of its zone, and some
+    # averages had the words or the units of a sum
+    columns = {
+        'OFFICE [A]:Zone Operative Temperature [C](Hourly)': 'mean',
+        'ZONE [H]:Cooling Coil Total Cooling Rate [W](Hourly)': 'mean',
+        'ROOM [M2] (NORTH):Zone Air System Sensible Cooling Energy [J](Hourly)': 'sum',
+        'ZONE 1:Zone Mean Air Temperature [C](Hourly:SCHEDULE [1])': 'mean',
+        'Zone Mean Air Temperature [C] | Office [H]': 'mean',
+        'Zone Air System Sensible Cooling Energy [J] | Office [A]': 'sum',
+        'Comfortable Hours_Block1_Zone1 [H] | EMS': 'sum',
+        'WIN 1:Surface Shading Device Is On Time Fraction [](Hourly)': 'mean',
+        'Environment:Site Daylight Saving Time Status [](Hourly)': 'mean',
+        'HX 1:Heat Exchanger Defrost Time Fraction [](Hourly)': 'mean',
+        'ZONE 1:Hybrid Ventilation Control Natural Ventilation Elapsed Time [min](Hourly)': 'mean',
+        'TOWER:Cooling Tower Fan Speed Level [](Hourly)': 'mean',
+        'COIL 1:Heating Coil U Factor Times Area Value [W/K](Hourly)': 'mean',
+        'BATTERY:Electric Storage Simple Charge State [J](Hourly)': 'mean',
+        'ZONE 1:Zone People Occupant Count [](Hourly)': 'mean',
+        'LOOP:Plant Solver Sub Iteration Count [](Hourly)': 'sum',
+        'ZONE 1:Zone Cooling Setpoint Not Met Time [hr](Hourly)': 'sum',
+    }
+    assert ParametricSimulation._build_default_aggregation_map(list(columns)) == columns
+    with pytest.warns(UserWarning, match='unclassified numeric columns') as caught:
+        aggregation = ParametricSimulation._build_default_aggregation_map(
+            [*columns, 'EMS:My variable_Block1_Zone1 [](Hourly)'], warn_on_unclassified=True)
+    # That of the EMS of the user without a unit can be a sum: told of, as before
+    assert aggregation['EMS:My variable_Block1_Zone1 [](Hourly)'] == 'sum'
+    assert "Columns: ['EMS:My variable_Block1_Zone1 [](Hourly)']" in str(caught[0].message)
+
+
+#: The outputs to which EnergyPlus gives, in some version, another type than that of their units: energy as an average,
+#: air flows as a sum. And the number of iterations of a solver
+NOT_AS_ENERGYPLUS = ('Load to Humidistat Setpoint Heat T', 'Surface Heat Transfer Energy per Area',
+                     'Zone Combined Outdoor Air', 'Green Roof Cumulative', 'Window Model Solver Iteration Count')
+
+
+@pytest.mark.parametrize('version', ['9.4', '9.6', '25.1', '26.2'])
+def test_the_outputs_of_energyplus_are_aggregated_as_it_does(version):
+    """Every output of the list of an EnergyPlus version (SetupOutputVariables.csv), with its type: added up or
+    averaged over each interval. Until 2026-12-26, accim did otherwise with about 500 of its 2,800 to 3,100 outputs, 95
+    to 111 of them without a warning."""
+    import csv
+    import re
+
+    from accim.energyplus import default_energyplus_folder
+
+    path = default_energyplus_folder(version) / 'SetupOutputVariables.csv'
+    if not path.exists():
+        pytest.skip(f'needs the list of the outputs of EnergyPlus {version}')
+    units = {'None': '', 'Perc': '%', 'kgWater_kgDryAir': 'kgWater/kgDryAir', 'umol_m2s': 'umol/m2-s',
+             'kg_m2s': 'kg/m2-s', 'W_m2K': 'W/m2-K', 'W_m2C': 'W/m2-C', 'J_kgK': 'J/kg-K', 'W_mK': 'W/m-K',
+             'Btu_h_W': 'Btu/h-W'}
+    types = {'Sum': 'sum', 'Summed': 'sum', 'NonState': 'sum', 'Average': 'mean', 'State': 'mean'}
+    expected = {}
+    with open(path, newline='', encoding='utf-8', errors='replace') as file:
+        for row in csv.reader(file):
+            # The number of columns changes with the version: the name is before the unit, and the type after it
+            cells = [cell.strip().strip('"') for cell in row]
+            unit = next((n for n, cell in enumerate(cells) if re.fullmatch(r'(?:\w+::)*Units?::\w+', cell)), None)
+            stores = [types[last] for cell in cells for last in [cell.rpartition('::')[2]] if last in types]
+            if unit is None or not stores:
+                continue
+            name = next(cell for cell in reversed(cells[:unit]) if cell)
+            symbol = cells[unit].rpartition('::')[2]
+            if '(' not in name:
+                expected[f'KEY:{name} [{units.get(symbol, symbol.replace("_", "/"))}](Hourly)'] = stores[0]
+    assert len(expected) > 2500
+
+    with pytest.warns(UserWarning, match='unclassified numeric columns') as caught:
+        aggregation = ParametricSimulation._build_default_aggregation_map(list(expected), warn_on_unclassified=True)
+
+    told = str(caught[0].message)
+    different = [column for column, how in expected.items() if aggregation[column] != how]
+    assert not [column for column in different
+                if repr(column) not in told and not any(words in column for words in NOT_AS_ENERGYPLUS)]
+    assert len(different) < 15
 
 
 def test_a_new_run_discards_the_hourly_table_of_the_previous_one(tmp_path, monkeypatch):
@@ -432,6 +583,69 @@ def test_the_robustness_analysis_simulates_each_solution_with_its_model(tmp_path
 
     with pytest.raises(ValueError, match=r"not loaded: \['office_z'\]"):
         sim.run_robustness_analysis(solutions.assign(idf='office_z'), ['Oslo.epw'], out_dir=str(tmp_path))
+    # Also with one IDF: the solutions of another one, as after a merge, were simulated with it until 2027-01-01
+    sim.buildings = sim.buildings[:1]
+    with pytest.raises(ValueError, match=r"not loaded: \['office_b'\]"):
+        sim.run_robustness_analysis(solutions, ['Oslo.epw'], out_dir=str(tmp_path))
+    sim.outputs_param_simulation = solutions
+    with pytest.raises(ValueError, match=r"not loaded: \['office_b'\]"):
+        sim.run_robustness_analysis(solutions.iloc[1:], ['Oslo.epw'], out_dir=str(tmp_path))
+    robustness = sim.run_robustness_analysis(solutions.iloc[:1], ['Oslo.epw'], out_dir=str(tmp_path))
+    assert robustness['Total_Energy_kWh'].tolist() == [1.0] and 'idf' not in robustness.columns
+
+
+def test_a_simulation_of_the_robustness_analysis_that_fails_does_not_stop_the_others(tmp_path, monkeypatch):
+    # Until 2027-01-01, its error stopped the analysis, and the results of the other simulations were lost
+    sim = _robustness_session(monkeypatch)
+    set_evaluator = ParametricSimulation.set_evaluator
+
+    def with_a_failure(self, epw, out_dir, building=None):
+        evaluator = set_evaluator(self, epw, out_dir, building)
+
+        def df_apply(df, **kwargs):
+            if epw == 'Oslo.epw' and df['x'].tolist() == [2.0] or epw == 'Bergen.epw':
+                raise RuntimeError('made-up failure')
+            return evaluator.df_apply(df, **kwargs)
+        return SimpleNamespace(df_apply=df_apply)
+
+    monkeypatch.setattr(ParametricSimulation, 'set_evaluator', with_a_failure)
+    solutions = pd.DataFrame({'x': [1.0, 2.0, 3.0]})
+    with pytest.warns(UserWarning, match=r"1 of the 6 simulations failed: .*'simulation_error'.*made-up failure"):
+        robustness = sim.run_robustness_analysis(solutions, ['Oslo.epw', 'Lima.epw'], out_dir=str(tmp_path))
+    written = pd.read_csv(tmp_path / 'results_robustness.csv')
+    for table in (robustness, written):
+        assert table['Total_Energy_kWh'].fillna(-1).tolist() == [1.0, -1.0, 3.0, 1.0, 2.0, 3.0]
+        assert table['simulation_error'].fillna('').tolist() == ['', 'RuntimeError: made-up failure', '', '', '', '']
+        assert table['Solution_ID'].tolist() == ['Sol_0', 'Sol_1', 'Sol_2'] * 2
+    assert not (tmp_path / 'BESOS_Output').exists()
+
+    with pytest.raises(RuntimeError, match=r'All the simulations \(3\) failed.*made-up failure'):
+        sim.run_robustness_analysis(solutions, ['Bergen.epw'], out_dir=str(tmp_path))
+
+
+def test_the_robustness_analysis_tells_apart_its_climates_and_its_solutions(tmp_path, monkeypatch):
+    sim = _robustness_session(monkeypatch)
+    # The solutions of two tables put together, with the same labels, which were one solution in the figure
+    front = pd.DataFrame({'x': [1.0, 2.0]})
+    solutions = pd.concat([front.assign(idf='office_a'), front.assign(idf='office_b')])
+    # The files of two folders with the same name, which were one climate
+    robustness = sim.run_robustness_analysis(
+        solutions, ['now/Oslo.epw', 'then/Oslo.epw', 'then/Lima.epw'], out_dir=str(tmp_path))
+
+    assert robustness['Robustness_EPW'].tolist() == ['now/Oslo'] * 4 + ['then/Oslo'] * 4 + ['Lima'] * 4
+    assert robustness['Solution_ID'].tolist() == ['Sol_0', 'Sol_1', 'Sol_2', 'Sol_3'] * 3
+    assert robustness['Total_Energy_kWh'].tolist() == [1.0, 2.0, 10.0, 20.0] * 3
+    # The labels of the table name the solutions
+    robustness = sim.run_robustness_analysis(solutions.iloc[[1, 2]], ['Oslo.epw'], out_dir=str(tmp_path))
+    assert robustness['Solution_ID'].tolist() == ['Sol_1', 'Sol_0']
+
+
+def test_the_robustness_analysis_of_loaded_results_needs_the_problem(tmp_path, monkeypatch):
+    # Until 2027-01-01, that of besos: "'MockProblem' object is not iterable"
+    sim = _robustness_session(monkeypatch)
+    sim.problem = main_module.MockProblem(['x'], ['Heating:Electricity', 'Cooling:Electricity'])
+    with pytest.raises(ValueError, match=r'only has loaded results: .*set_problem\(\)'):
+        sim.run_robustness_analysis(pd.DataFrame({'x': [1.0]}), ['Oslo.epw'], out_dir=str(tmp_path))
 
 
 def test_the_sensitivity_analysis_warns_about_the_results_of_several_cases(monkeypatch):
@@ -495,8 +709,9 @@ def test_the_warning_filters_of_a_simulation_end_with_it(monkeypatch):
 
 
 def test_the_valid_combinations_have_only_the_comfort_modes_with_setpoints():
-    # CHN Yang (6) has setpoints for the comfort modes 2 and 3 only, and IND Dhaka (11) for 1, 2 and 3: before, their
-    # other comfort modes were given as valid, and EnergyPlus stopped in the first timestep of their simulations
+    # CHN Yang (6) has setpoints for the comfort modes 2 and 3 only: before, its other comfort modes were given as
+    # valid, and EnergyPlus stopped in the first timestep of their simulations (as with the comfort mode 0 of IND Dhaka,
+    # 11, which has setpoints since 2026-12-29)
     from accim.parametric_and_optimisation.funcs_for_besos import param_accis
     from accim.sim.ems.setast import has_setpoints
     from accim.sim.generation import valid_values
@@ -504,7 +719,7 @@ def test_the_valid_combinations_have_only_the_comfort_modes_with_setpoints():
     valid = param_accis.get_valid_param_combinations()
 
     assert valid[6] == [[80, 90], [2, 3]]
-    assert valid[11] == [[80, 90], [1, 2, 3]]
+    assert valid[11] == [[80, 90], [0, 1, 2, 3]]
     assert valid[1] == [[1, 2, 3], [0, 1, 2, 3]] and valid[0] == [['n/a'], ['n/a']]
     for comfort_standard, (categories, comfort_modes) in valid.items():
         if comfort_standard in range(1, 24):

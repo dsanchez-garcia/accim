@@ -85,6 +85,7 @@ __all__ = [
     'long_term_variable',
     'model_long_term_limits',
     'output_names',
+    'remove_long_term_discomfort',
     'seasonal_lines',
     'set_long_term_discomfort_code',
     'zone_lines',
@@ -382,3 +383,23 @@ def set_long_term_discomfort_code(idf, frequencies: Sequence[str] = (),
                                  Reporting_Frequency=frequency, Schedule_Name='')
             names[zone].append(name)
     return names
+
+
+def remove_long_term_discomfort(idf) -> bool:
+    """Take away from a model the long-term discomfort of :func:`set_long_term_discomfort_code`: its programs (with the
+    calling manager of that of the building and the lines that run those of the zones), its EMS global variables and
+    its outputs (with the Output:Variable objects that request them).
+
+    :return: True if it had it.
+    """
+    from accim.sim.ems.objects import remove_ems_objects
+
+    prefix = PROGRAM_PREFIX.upper()
+    programs = [str(p.Name) for p in idf.idfobjects['EnergyManagementSystem:Program']
+                if str(p.Name).upper().startswith(prefix)]
+    if not programs:
+        return False
+    zones = [name[len(PROGRAM_PREFIX):] for name in programs]
+    remove_ems_objects(idf, programs, [long_term_variable(output, zone) for zone in zones for output in OUTPUTS],
+                       [f'{output}_{zone}' for zone in zones for output in OUTPUTS])
+    return True

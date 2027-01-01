@@ -33,14 +33,14 @@ accis.AddAccis(
     category=[1, 2, 3, 80, 90],                     # categories I-III, 80 % and 90 % acceptability
     comfort_mode=[0, 3],                            # static, and adaptive setpoints
     hvac_mode=[2],                                  # mixed mode
-    ventilation_control=[0],                        # ventilate above the neutral temperature
+    ventilation_control=[4],                        # open the windows as much as each zone needs (the default)
     confirm=True,                                   # generate the IDFs without asking for confirmation
 )
 ```
 
 Each valid combination of values gives an output IDF: categories I, II and III only apply to EN 16798-1, and 80 % and 90 % acceptability to ASHRAE 55, so this call generates 10 IDFs (6 for EN 16798-1 and 4 for ASHRAE 55). Their names give the values used, for instance:
 
-    TestModel[CS_INT EN16798[CA_1[CM_0[HM_2[VC_0[VO_0.0[MT_50.0[MW_50.0[AT_0.1[NS_X.idf
+    TestModel[CS_INT EN16798[CA_1[CM_0[HM_2[VC_4[VO_0.0[MT_50.0[MW_50.0[AT_0.1[NS_X.idf
 
 The arguments that are not given take their default values. Section {ref}`setting-up-the-target-idfs` lists all the arguments, with their values and defaults, and explains the names of the output IDFs.
 

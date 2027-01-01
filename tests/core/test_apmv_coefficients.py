@@ -215,6 +215,7 @@ def test_the_adaptive_coefficient_by_the_sign_of_the_pmv(tmp_path):
         for pmv in (0.8, -0.8, 0.0):
             erl.set('DayOfYear', day)
             erl.set('ZoneTimeStep', 0.25)
+            erl.set('DesignDay', 0)
             for zone in ZONES:
                 erl.set(f'PMV_{zone}', pmv)
                 erl.set(f'People_Occupant_Count_{zone}', 2.0)

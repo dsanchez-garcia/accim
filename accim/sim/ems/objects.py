@@ -4,9 +4,14 @@
 
 """EMS variables, sensors, actuators and output variables of ACCIS."""
 
+import re
+from typing import Iterable
+
+from accim.sim.ems.design_day_mean import VARIABLES as DESIGN_DAY_MEAN_VARIABLES
+from accim.sim.ems.own_names import taken_names
 from accim.sim.ems.programs import add_program, zone_variables
 from accim.sim.ems.static_setpoints import set_static_setpoint_variables
-from accim.sim.hvac.schedules import DESIGN_DAY_SCHEDULE, add_design_day_schedule
+from accim.sim.hvac.schedules import DESIGN_DAY_SCHEDULE, add_design_day_schedule, find_schedule
 from accim.sim.model import AccimModel
 from accim.sim.targets import begins_as_ems_name, sanitize_ems_name
 
@@ -21,6 +26,8 @@ __all__ = [
     'add_output_variables',
     'add_sensor',
     'add_sensors',
+    'remove_building_averages',
+    'remove_ems_objects',
 ]
 
 #: EMS output variables of the whole model: name -> (EMS variable, units). Averaged at each zone timestep.
@@ -52,7 +59,9 @@ _AVERAGED_OUTPUT_VARIABLES_MIXED_MODE = {
     'Maximum Outdoor Temperature Difference for ventilation': ('MaxTempDiffVOF', 'C'),
     'Multiplier for Ventilation Opening Factor': ('MultiplierVOF', ''),
 }
-#: EMS output variables of each zone: name prefix -> (EMS variable prefix, units, type of data).
+#: EMS output variables of each zone: name prefix -> (EMS variable prefix, units, type of data). EnergyPlus gives the
+#: Summed ones the sum of the timesteps of each hour, day... (the hours that the programs count), and the Averaged ones
+#: their mean (the occupants, since 2026-12-29: their hourly sum was that of the timesteps of the hour).
 ZONE_OUTPUT_VARIABLES = {
     'Comfortable Hours_No Applicability': ('ComfHoursNoApp', 'H', 'Summed'),
     'Comfortable Hours_Applicability': ('ComfHours', 'H', 'Summed'),
@@ -65,7 +74,7 @@ ZONE_OUTPUT_VARIABLES = {
     'Discomfortable Non Applicable Cold Hours': ('DiscomfNonAppColdHours', 'H', 'Summed'),
     'Zone Floor Area': ('ZoneFloorArea', 'm2', 'Averaged'),
     'Zone Air Volume': ('ZoneAirVolume', 'm3', 'Averaged'),
-    'People Occupant Count': ('Occ_count', '', 'Summed'),
+    'People Occupant Count': ('Occ_count', '', 'Averaged'),
 }
 #: The setpoints of each zone, which can have its own arguments: name prefix -> (EMS variable prefix, units). The
 #: outputs of the whole model with the same names (without '_<zone>') have the values of the last zone, the same as
@@ -90,6 +99,8 @@ _GLOBAL_VARIABLES = (
     # Inputs of each zone (SetInputData_<zone>) read by ApplyCAT and SetAppLimits
     'CATcoolOffset', 'CATheatOffset', 'CustAST_ACSToffset', 'CustAST_AHSToffset', 'CustAST_ACSTaul', 'CustAST_ACSTall',
     'CustAST_AHSTaul', 'CustAST_AHSTall',
+    # The mean outdoor temperature with which EnergyPlus sizes the systems (SetDesignDayMean)
+    *DESIGN_DAY_MEAN_VARIABLES,
 )
 _ZONE_GLOBAL_VARIABLES = (
     'ComfHours', 'DiscomfAppHotHours', 'DiscomfAppColdHours', 'DiscomfNonAppHotHours', 'DiscomfNonAppColdHours',
@@ -115,8 +126,18 @@ _OUTPUTS_TO_AVERAGE = {
 
 
 def _add_output_variable(model: AccimModel, name: str, variable: str, data_type: str, units: str) -> None:
-    """Add an EMS output variable unless the model has one with that name."""
-    if model.idf.getobject('EnergyManagementSystem:OutputVariable', name) is not None:
+    """Add an EMS output variable unless the model has one with that name.
+
+    If the one that the model has reports the same EMS variable with another type of data, it gets that of this
+    version: People Occupant Count_<zone> is Summed in the models of the development versions of accim 1.2.0 before
+    2026-12-29, which can get the ACCIS again."""
+    output = model.idf.getobject('EnergyManagementSystem:OutputVariable', name)
+    if output is not None:
+        if (str(output.EMS_Variable_Name).strip().upper() == variable.upper()
+                and str(output.Type_of_Data_in_Variable).strip().upper() != data_type.upper()):
+            output.Type_of_Data_in_Variable = data_type
+            model.log(f'Changed - {name} Output Variable is {data_type}')
+            return
         model.log(f'Not added - {name} Output Variable')
         return
     model.idf.newidfobject('EnergyManagementSystem:OutputVariable', Name=name, EMS_Variable_Name=variable,
@@ -260,17 +281,22 @@ def _add_actuator(model: AccimModel, name: str, component: str, component_type: 
     model.log(f'Added - {name} Actuator')
 
 
+def _add_schedule_actuator(model: AccimModel, name: str, schedule: str) -> None:
+    """Add an EMS actuator of the value of a schedule, with the type that the schedule has: a model can have those of
+    accim as schedules of another type."""
+    object_type, _ = find_schedule(model.idf, schedule)
+    _add_actuator(model, name, schedule, object_type or 'Schedule:Compact', 'Schedule Value')
+
+
 def add_actuators(model: AccimModel) -> None:
     """Add the EMS actuators of the setpoint schedules of each zone and, in mixed mode, of the windows."""
     for name in model.ems_names:
         for setpoint in ('AHST', 'ACST'):
-            _add_actuator(model, f'{setpoint}_Act_{name}', f'{setpoint}_Sch_{name}', 'Schedule:Compact',
-                          'Schedule Value')
+            _add_schedule_actuator(model, f'{setpoint}_Act_{name}', f'{setpoint}_Sch_{name}')
     if model.is_mixed_mode:
         for window, window_orig in zip(model.windows, model.windows_orig):
             if model.natural_ventilation_type == 'Scheduled':
-                _add_actuator(model, f'{window}_VentOpenFact', model.scheduled_ventilation[window_orig],
-                              'Schedule:Constant', 'Schedule Value')
+                _add_schedule_actuator(model, f'{window}_VentOpenFact', model.scheduled_ventilation[window_orig])
             else:
                 _add_actuator(model, f'{window}_VentOpenFact', window_orig, 'AirFlow Network Window/Door Opening',
                               'Venting Opening Factor')
@@ -329,7 +355,7 @@ def add_building_averages(model: AccimModel) -> None:
         # One sensor per zone: that of the zone if the model has it (the names of EMS objects are
         # case-insensitive), or a new one
         sensors = list(idf.idfobjects['EnergyManagementSystem:Sensor'])
-        all_names = {str(s.Name).upper() for s in sensors} | {str(name).upper() for name in names}
+        all_names = {str(s.Name).upper() for s in sensors} | {str(name).upper() for name in names} | taken_names(idf)
         zone_sensors = {}
         for sensor in sensors:
             if sensor.OutputVariable_or_OutputMeter_Name.lower() == output.lower():
@@ -365,3 +391,72 @@ def _add_average_output(model: AccimModel, output: str, key: str) -> None:
     model.idf.newidfobject('EnergyManagementSystem:OutputVariable', Name=name, EMS_Variable_Name=f'{key}BuildAvg',
                            Type_of_Data_in_Variable='Summed', Update_Frequency='ZoneTimestep', Units='H')
     model.log(f'Added - {name} EMS OutputVariable')
+
+
+def remove_ems_objects(idf, programs: Iterable[str] = (), variables: Iterable[str] = (),
+                       outputs: Iterable[str] = ()) -> bool:
+    """Remove from a model some EMS objects that accim added to it, by name (whatever its case).
+
+    :param programs: EMS programs, with the program calling managers of the same name and the lines that run them in
+        the programs RunACCIS_<zone>.
+    :param variables: EMS global variables (an object with other variables keeps those).
+    :param outputs: EMS output variables, with the Output:Variable objects that request them.
+    :return: True if the model had one of them.
+    """
+    from accim.sim.ems.inputs import RUN_PROGRAM_PREFIX
+    from accim.sim.ems.programs import set_program_lines
+
+    changed = False
+    names = {str(name).strip().upper() for name in programs}
+    if names:
+        for object_type in ('EnergyManagementSystem:Program', 'EnergyManagementSystem:ProgramCallingManager'):
+            for obj in [o for o in idf.idfobjects[object_type] if str(o.Name).strip().upper() in names]:
+                idf.removeidfobject(obj)
+                changed = True
+        run_lines = {f'RUN {name}' for name in names}
+        for program in idf.idfobjects['EnergyManagementSystem:Program']:
+            if str(program.Name).strip().upper().startswith(RUN_PROGRAM_PREFIX.upper()):
+                lines = [str(value).strip() for value in program.fieldvalues[2:]]
+                kept = [line for line in lines if ' '.join(line.upper().split()) not in run_lines]
+                if kept != lines:
+                    set_program_lines(program, kept)
+                    changed = True
+    names = {str(name).strip().upper() for name in variables}
+    if names:
+        for obj in list(idf.idfobjects['EnergyManagementSystem:GlobalVariable']):
+            declared = [str(value).strip() for value in obj.fieldvalues[1:] if str(value).strip()]
+            kept = [name for name in declared if name.upper() not in names]
+            if kept == declared:
+                continue
+            changed = True
+            if kept:
+                del obj.fieldvalues[1:]
+                for number, name in enumerate(kept, start=1):
+                    obj[f'Erl_Variable_{number}_Name'] = name
+            else:
+                idf.removeidfobject(obj)
+    names = {str(name).strip().upper() for name in outputs}
+    if names:
+        for object_type, field in (('EnergyManagementSystem:OutputVariable', 'Name'),
+                                   ('Output:Variable', 'Variable_Name')):
+            for obj in [o for o in idf.idfobjects[object_type] if str(getattr(o, field)).strip().upper() in names]:
+                idf.removeidfobject(obj)
+                changed = True
+    return changed
+
+
+def remove_building_averages(idf) -> bool:
+    """Take away from a model the building averages of :func:`add_building_averages`: their programs
+    ``Make<name>BuildAvg`` with their calling managers, their EMS global variables and their outputs (with the
+    Output:Variable objects that request them). The sensors that they read stay, which other programs may read.
+
+    :return: True if the model had them.
+    """
+    matches = [re.fullmatch(r'Make(\w+BuildAvg)', str(program.Name).strip(), re.IGNORECASE)
+               for program in idf.idfobjects['EnergyManagementSystem:Program']]
+    variables = [match.group(1) for match in matches if match]
+    reported = {variable.upper() for variable in variables}
+    outputs = [str(output.Name) for output in idf.idfobjects['EnergyManagementSystem:OutputVariable']
+               if str(output.EMS_Variable_Name).strip().upper() in reported]
+    return bool(variables) and remove_ems_objects(idf, [f'Make{variable}' for variable in variables], variables,
+                                                  outputs)

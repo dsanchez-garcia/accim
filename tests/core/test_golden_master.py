@@ -1,6 +1,6 @@
-"""Golden master of the output IDFs of accim: 33 configurations of AddAccis, add_accis_to_idf, modify_accis,
+"""Golden master of the output IDFs of accim: 41 configurations of AddAccis, add_accis_to_idf, modify_accis,
 gen_outputs_df and the aPMV setpoints, compared object by object (in their order) with the outputs of accim 1.1.0
-(those of comfort standard 24, ``b23`` and ``b24``, with the outputs of 2026-12-10, when AddAccis got it).
+(those of what came later, as comfort standard 24, ``b23`` and ``b24``, with the outputs of the day when it did).
 
 Each configuration runs in its own Python process (``golden_master/runner.py write``), because eppy reads all the
 models of a process with the IDD of the first one, and the configurations use EnergyPlus 25.1 and 26.2. The
@@ -65,17 +65,35 @@ def test_every_configuration_has_a_golden_file_and_every_golden_file_a_configura
     assert sorted(p.name[:-len('.txt.xz')] for p in GOLDEN.glob('*.txt.xz')) == sorted(configs.NAMES)
 
 
-def test_the_configurations_of_comfort_standard_24_are_not_run_with_accim_0_x():
-    # b23 and b24 (2026-12-10): accim 0.x has no comfort standard 24, so runner.py write --legacy skips them
-    assert configs.NOT_IN_LEGACY == ('b23_vrf_ac_sun2026', 'b24_vrf_mm_sun2026_arguments')
-    assert all(24 in configs.BATCH[name]['kwargs']['comfort_standard'] for name in configs.NOT_IN_LEGACY)
-    assert not [name for name in configs.NAMES if name not in configs.NOT_IN_LEGACY
-                and 24 in configs.BATCH.get(name, {}).get('kwargs', {}).get('comfort_standard', [])]
+def test_the_configurations_that_accim_0_x_cannot_run_are_not_run_with_it():
+    # accim 0.x has no comfort standard 24 (b23 and b24, 2026-12-10) nor ventilation control 4 (b30 and b31,
+    # 2026-12-28, and s12, 2026-12-29), so runner.py write --legacy skips them
+    def new(name):
+        kwargs = configs.BATCH.get(name, {}).get('kwargs', {})
+        calls = [kwargs for _, kwargs in configs.SINGLE.get(name, {}).get('calls', [])]
+        return (24 in kwargs.get('comfort_standard', []) or 4 in kwargs.get('ventilation_control', [])
+                or any(call.get('ventilation_control') == 4 for call in calls))
+
+    assert configs.NOT_IN_LEGACY == ('b23_vrf_ac_sun2026', 'b24_vrf_mm_sun2026_arguments', 'b30_vrf_mm_auto_opening',
+                                     'b31_ex_mm_ptac_auto_opening', 's12_apmv_auto_opening')
+    assert [name for name in configs.NAMES if new(name)] == list(configs.NOT_IN_LEGACY)
     assert runner.names_to_write(None, legacy=False) == configs.NAMES
     assert runner.names_to_write(None, legacy=True) == [name for name in configs.NAMES
                                                         if name not in configs.NOT_IN_LEGACY]
     assert runner.names_to_write(['b24_vrf_mm_sun2026_arguments', 'b01_vrf_ac_all'], legacy=True) == ['b01_vrf_ac_all']
     assert runner.names_to_write(['b24_vrf_mm_sun2026_arguments'], legacy=False) == ['b24_vrf_mm_sun2026_arguments']
+
+
+def test_the_arguments_that_accim_0_x_does_not_have_are_left_out():
+    # The mixed mode of the setpoints of the aPMV (s10 and s11): with accim 0.x, those setpoints without it
+    for name, frequencies in (('s10_apmv_mixed_mode', ['hourly']),
+                              ('s11_apmv_mixed_mode_scheduled_vent', ['hourly', 'timestep'])):
+        [_, (call, kwargs)] = configs.SINGLE[name]['calls']
+        assert call == 'apmv' and kwargs['mixed_mode'] and kwargs['ventilation_control'] == 2
+        assert runner._arguments(kwargs, True, True) == {'outputs_freq': frequencies, 'verbose_mode': False}
+        assert runner._arguments(kwargs, False, True) == kwargs
+    # The ventilation control of AddAccis is in accim 0.x
+    assert runner._arguments({'ventilation_control': [1], 'mixed_mode_control': 'rule'}, True) == {'VentCtrl': [1]}
 
 
 def test_the_canonical_text_keeps_the_objects_and_their_order_but_not_the_comments_or_the_spaces():

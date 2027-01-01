@@ -6,11 +6,12 @@
 clothing insulation (People, and People:Instance in EnergyPlus 26.2)."""
 
 import warnings
-from typing import Any, Optional, Sequence, Union
+from typing import Any, List, Optional, Sequence, Union
 
+from accim._stack_level import find_stack_level
 from accim.sim.hvac.schedules import schedule_values
 from accim.sim.model import AccimModel
-from accim.utils.people import get_people_definition, get_people_objects
+from accim.utils.people import get_people_definition, get_people_instances, get_people_objects
 
 __all__ = ['CLOTHING_METHODS', 'PIERCE_SET_OUTPUT', 'THERMAL_COMFORT_MODELS', 'THERMAL_COMFORT_OUTPUTS',
            'add_thermal_comfort_model', 'add_thermal_comfort_outputs', 'set_clothing_method', 'set_comfort_models']
@@ -47,8 +48,34 @@ _COMFORT_MODEL_FIELDS = ('Work_Efficiency_Schedule_Name', 'Clothing_Insulation_S
                          'Air_Velocity_Schedule_Name')
 
 
-def _comfort_models(setpoint_type: str, number: int) -> list:
+#: The beginning of the names of the outputs of the thermal comfort models that the EMS of a model can read
+_OUTPUTS_OF_MODELS = {
+    'Zone Thermal Comfort Fanger Model': 'Fanger',
+    'Zone Thermal Comfort Pierce Model': 'Pierce',
+    'Zone Thermal Comfort KSU Model': 'KSU',
+    'Zone Thermal Comfort ASHRAE 55 Elevated Air Speed': 'CoolingEffectASH55',
+    'Zone Thermal Comfort ASHRAE 55 Ankle Draft': 'AnkleDraftASH55',
+}
+
+
+def _models_read_by_ems(idf: Any) -> List[str]:
+    """The thermal comfort models whose outputs an EMS sensor of a model reads."""
+    outputs = {str(sensor.OutputVariable_or_OutputMeter_Name).strip().upper()
+               for sensor in idf.idfobjects.get('ENERGYMANAGEMENTSYSTEM:SENSOR', [])}
+    return [comfort_model for beginning, comfort_model in _OUTPUTS_OF_MODELS.items()
+            if any(output.startswith(beginning.upper()) for output in outputs)]
+
+
+def _comfort_models(setpoint_type: str, number: int, read: Sequence[str] = ()) -> list:
+    """The ``number`` fields of the comfort models of an object: those that accim needs, and those that the EMS of the
+    model reads (``read``), if the object has them."""
     models = ['AdaptiveASH55', 'AdaptiveCEN15251', 'Fanger' if setpoint_type == 'pmv' else '']
+    for comfort_model in read:
+        if comfort_model not in models:
+            if '' in models:
+                models[models.index('')] = comfort_model
+            else:
+                models.append(comfort_model)
     return (models + [''] * number)[:number]
 
 
@@ -58,32 +85,37 @@ def set_comfort_models(model: AccimModel) -> None:
     The People objects and, in models of EnergyPlus 26.2 with People:Instance objects, the
     People:Definition objects they reference get AdaptiveASH55 and AdaptiveCEN15251 as models 1 and 2
     (whose running mean outdoor temperatures accim reads), Fanger as model 3 if ``setpoint_type`` is 'pmv',
-    and no other model.
+    and no other model, but for those that they have and an EMS sensor of the model reads (since 2026-12-26):
+    EnergyPlus stops without them ("Invalid Output:Variable or Output:Meter Name"). That is so in a model that
+    already has the ACCIS with the comfort standard 24, whose sensors read the SET of the Pierce model.
 
     :raises ValueError: If a People:Instance object references a People:Definition object that is not
         in the model.
     """
     idf = model.idf
+    read = _models_read_by_ems(idf)
+
+    def kept(target: Any, fields: Sequence[str]) -> List[str]:
+        present = {str(getattr(target, field, '') or '').strip().upper() for field in fields}
+        return [comfort_model for comfort_model in read if comfort_model.upper() in present]
+
     for people in idf.idfobjects['PEOPLE']:
         fields = [f'Thermal_Comfort_Model_{n}_Type' for n in range(1, 8)
                   if f'Thermal_Comfort_Model_{n}_Type' in people.fieldnames]
-        for field, comfort_model in zip(fields, _comfort_models(model.setpoint_type, len(fields))):
+        models = _comfort_models(model.setpoint_type, len(fields), kept(people, fields))
+        for field, comfort_model in zip(fields, models):
             setattr(people, field, comfort_model)
 
     definitions = []
     # The People:Instance objects exist since EnergyPlus 26.2 (the keys of idfobjects are in capitals)
     for instance in idf.idfobjects.get('PEOPLE:INSTANCE', []):
-        definition = get_people_definition(idf, instance)
-        if definition is None:
-            raise ValueError(
-                f'The People:Instance object "{instance.Name}" references the People:Definition object '
-                f'"{instance.People_Definition_Name}", which is not in the model.'
-            )
+        definition = get_people_definition(idf, instance, required=True)
         if all(definition is not d for d in definitions):
             definitions.append(definition)
+    fields = [f'Thermal_Comfort_Model_{n}_Type' for n in range(1, 8)]
     for definition in definitions:
-        for n, comfort_model in enumerate(_comfort_models(model.setpoint_type, 7), start=1):
-            setattr(definition, f'Thermal_Comfort_Model_{n}_Type', comfort_model)
+        for field, comfort_model in zip(fields, _comfort_models(model.setpoint_type, 7, kept(definition, fields))):
+            setattr(definition, field, comfort_model)
 
     model.log('The people objects in the model have been amended.')
     if definitions:
@@ -99,26 +131,37 @@ def _idd_keys(target: Any, field: str) -> Optional[set]:
     return None if not keys else {str(key).strip().upper() for key in keys}
 
 
-def _comfort_model_targets(building: Any) -> list:
+def _comfort_model_targets(building: Any, zones: Optional[Sequence[str]] = None) -> list:
     """The objects with the fields Thermal Comfort Model n Type: the People objects and, in models of EnergyPlus 26.2,
-    the People:Definition objects that the People:Instance objects reference.
+    the People:Definition objects that the People:Instance objects reference; all of them, or those with occupants in
+    some zones.
 
     :raises ValueError: If a People:Instance object references a People:Definition object that is not in the model.
     """
-    targets = list(building.idfobjects['PEOPLE'])
+    placed = None
+    if zones is not None:
+        wanted = {str(zone).strip().upper() for zone in zones}
+        placed = {str(instance['people']).strip().upper() for instance in get_people_instances(building)
+                  if str(instance['zone']).strip().upper() in wanted}
+
+    def chosen(people) -> bool:
+        return placed is None or str(people.Name).strip().upper() in placed
+
+    targets = [people for people in building.idfobjects['PEOPLE'] if chosen(people)]
     for instance in building.idfobjects.get('PEOPLE:INSTANCE', []):
-        definition = get_people_definition(building, instance)
-        if definition is None:
-            raise ValueError(f'The People:Instance object "{instance.Name}" references the People:Definition object '
-                             f'"{instance.People_Definition_Name}", which is not in the model.')
+        if not chosen(instance):
+            continue
+        definition = get_people_definition(building, instance, required=True)
         if all(definition is not target for target in targets):
             targets.append(definition)
     return targets
 
 
-def _comfort_model_changes(building: Any, comfort_models: Sequence[str]) -> list:
+def _comfort_model_changes(building: Any, comfort_models: Sequence[str],
+                           zones: Optional[Sequence[str]] = None) -> list:
     """The fields Thermal Comfort Model n Type that get some thermal comfort models, in their order (the first empty
-    fields of each object without them), without changing anything: a list of (object, field, model).
+    fields of each object without them), without changing anything: a list of (object, field, model). Those of all the
+    occupants, or of those of some zones.
 
     :raises ValueError: If a model is not one of :data:`THERMAL_COMFORT_MODELS` or is not a choice of the field in the
         IDD of the model, a People:Instance object references a People:Definition object that is not in the model, or
@@ -132,7 +175,7 @@ def _comfort_model_changes(building: Any, comfort_models: Sequence[str]) -> list
         if names[str(comfort_model).strip().upper()] not in chosen:
             chosen.append(names[str(comfort_model).strip().upper()])
     changes = []
-    for target in _comfort_model_targets(building):
+    for target in _comfort_model_targets(building, zones):
         fields = [f'Thermal_Comfort_Model_{n}_Type' for n in range(1, 8)
                   if f'Thermal_Comfort_Model_{n}_Type' in target.fieldnames]
         keys = _idd_keys(target, fields[0]) if fields else None
@@ -160,7 +203,8 @@ def _apply_comfort_model_changes(changes: list, verbose: bool) -> None:
             print(f"Added the thermal comfort model {comfort_model} to '{target.Name}'")
 
 
-def add_thermal_comfort_model(building: Any, comfort_model: str, verbose: bool = False) -> None:
+def add_thermal_comfort_model(building: Any, comfort_model: str, verbose: bool = False,
+                              zones: Optional[Sequence[str]] = None) -> None:
     """Add a thermal comfort model to the People objects (and, in models of EnergyPlus 26.2 with People:Instance
     objects, to the People:Definition objects they reference) in their first field Thermal Comfort Model n Type that
     is empty, keeping the models they have (those of the ACCIS, AdaptiveASH55 and AdaptiveCEN15251, and Fanger with
@@ -174,12 +218,15 @@ def add_thermal_comfort_model(building: Any, comfort_model: str, verbose: bool =
     :param comfort_model: 'Fanger', 'Pierce', 'KSU' or 'CoolingEffectASH55' (:data:`THERMAL_COMFORT_MODELS`), in any
         case.
     :param verbose: If True, prints the changes.
+    :param zones: The names of the zones whose occupants get it; None (the default) for all the occupants of the
+        model. EnergyPlus stops if the People objects that have a model lack its schedules (those of the work
+        efficiency, the clothing insulation and the air velocity).
     :raises ValueError: Before changing anything, if the model is not one of :data:`THERMAL_COMFORT_MODELS` or is not
         a choice of the field in the IDD of the model (CoolingEffectASH55 is not in that of EnergyPlus 9.4), a
         People:Instance object references a People:Definition object that is not in the model, or an object has no
         empty field for it.
     """
-    _apply_comfort_model_changes(_comfort_model_changes(building, [comfort_model]), verbose)
+    _apply_comfort_model_changes(_comfort_model_changes(building, [comfort_model], zones), verbose)
 
 
 def add_thermal_comfort_outputs(building: Any, models: Union[str, Sequence[str]] = ('Pierce',),
@@ -301,8 +348,10 @@ def set_clothing_method(building: Any, method: str, schedule: Optional[str] = No
     :param verbose: If True, prints the changes.
     :raises ValueError: Before changing anything, if the method is not one of :data:`CLOTHING_METHODS`, if
         ``calculation_method_schedule`` is missing with 'CalculationMethodSchedule' or given with another method, if
-        ``schedule`` is given with 'DynamicClothingModelASHRAE55', if a schedule is not in the model, or if the
-        calculation method schedule has values other than 1 and 2.
+        ``schedule`` is given with 'DynamicClothingModelASHRAE55', if a schedule is not in the model, if the
+        calculation method schedule has values other than 1 and 2, or if all the occupants would get the dynamic model,
+        at all times, in a model with thermal comfort (Fanger) thermostats, with which EnergyPlus stops
+        (:func:`accim.sim.ems.thermal_comfort_zones.check_dynamic_clothing`; since 2026-12-29).
     """
     methods = {m.upper(): m for m in CLOTHING_METHODS}
     if str(method).strip().upper() not in methods:
@@ -323,11 +372,16 @@ def set_clothing_method(building: Any, method: str, schedule: Optional[str] = No
                if name is not None and str(name).strip().upper() not in names]
     if missing:
         raise ValueError(f'The schedules {missing} are not in the model (as {", ".join(_SCHEDULE_TYPES)} objects).')
+    values = None
     if calculation_method_schedule is not None:
         values = schedule_values(building, calculation_method_schedule)
         if values is not None and not values <= {1.0, 2.0}:
             raise ValueError(f'The calculation method schedule {calculation_method_schedule!r} must have the values '
                              f'1 (the clothing insulation schedule) and 2 (the dynamic model), not {sorted(values)}.')
+    if method == 'DynamicClothingModelASHRAE55' or values == {2.0}:
+        from accim.sim.ems.thermal_comfort_zones import check_dynamic_clothing, thermal_comfort_thermostats
+
+        check_dynamic_clothing('this model', thermal_comfort_thermostats(building))
 
     for people in get_people_objects(building):
         people.Clothing_Insulation_Calculation_Method = method
@@ -337,6 +391,7 @@ def set_clothing_method(building: Any, method: str, schedule: Optional[str] = No
             people.Clothing_Insulation_Schedule_Name = schedule
         if method != 'DynamicClothingModelASHRAE55' and not str(people.Clothing_Insulation_Schedule_Name).strip():
             warnings.warn(f"The People object '{people.Name}' has no clothing insulation schedule, which EnergyPlus "
-                          f"needs with the method {method!r} for the thermal comfort models.")
+                          f"needs with the method {method!r} for the thermal comfort models.",
+                          stacklevel=find_stack_level())
         if verbose:
             print(f"Set the clothing insulation calculation method of '{people.Name}': {method}")

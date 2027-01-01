@@ -154,11 +154,13 @@ def test_the_evaluations_of_an_optimisation_write_as_the_simulation_says(monkeyp
     # set_evaluator gives the evaluator the idf_writer of the simulation, which the processes of platypus receive with
     # it (pickled), and each evaluation runs in its context
     monkeypatch.setattr(main_module, 'EvaluatorEP', _Evaluator)
-    monkeypatch.setattr(main_module, '_problem_for_evaluator', lambda problem: problem)
+    monkeypatch.setattr(main_module, '_problem_for_evaluator', lambda problem, **arguments: problem)
     for idf_writer in accis.IDF_WRITERS:
         simulation = _empty_simulation(OptimisationSimulation, idf_writer=idf_writer)
         simulation.problem = SimpleNamespace(add_outputs=None, add_outputs_list=None)
-        evaluator = simulation.set_evaluator(epw='Test.epw', out_dir='out', building='BUILDING')
+        # A model of BESOS, the only ones that set_evaluator takes (since 2026-12-26)
+        building = object.__new__(main_module.IDF_class.IDF)
+        evaluator = simulation.set_evaluator(epw='Test.epw', out_dir='out', building=building)
         assert evaluator._accim_idf_writer == idf_writer
         assert patches._patched_eval_func(pickle.loads(pickle.dumps(evaluator)), [0.1]) == (1.0,)
     # The evaluators that are not those of set_evaluator, with the default
@@ -171,7 +173,7 @@ def test_the_robustness_analysis_writes_as_the_simulation_says(tmp_path, monkeyp
     simulation = _empty_simulation(idf_writer='eppy')
     simulation.last_run_type = 'parametric'
     simulation.problem = SimpleNamespace(names=lambda kind: ['setpoint_tolerance'])
-    monkeypatch.setattr(simulation, 'set_evaluator', lambda epw, out_dir: _Evaluator())
+    monkeypatch.setattr(simulation, 'set_evaluator', lambda epw, out_dir, building: _Evaluator())
     results = simulation.run_robustness_analysis(pd.DataFrame({'setpoint_tolerance': [0.1]}), ['Other.epw'],
                                                  out_dir=str(tmp_path))
     assert results['Robustness_EPW'].tolist() == ['Other'] and evaluations == ['eppy']

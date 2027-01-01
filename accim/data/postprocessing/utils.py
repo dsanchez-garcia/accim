@@ -36,32 +36,18 @@ def preview_table_cols(datasets: list = None):
     """
     import pandas as pd
     import glob
+    from accim.data.postprocessing.simulation_csv import AUXILIARY_CSV
     # Step: generating list of output columns
 
     if datasets:
-        source_files = [
-            f for f in datasets if
-            'Table.csv' not in f and
-            'Meter.csv' not in f and
-            'Zsz.csv' not in f and
-            '[CSVconcatenated.csv' not in f and
-            '[Rows_not_corr_agg.csv' not in f and
-            '[Rows_with_NaNs.csv' not in f
-        ]
+        source_files = [f for f in datasets if not f.endswith(AUXILIARY_CSV)]
     else:
         allfiles = glob.glob('*.csv', recursive=True)
         # if path is None:
         #     allfiles = [i for i in os.listdir() if i.endswith('.csv')]
         # else:
         #     allfiles = [i for i in os.listdir(path) if i.endswith('.csv')]
-        source_files = [f for f in allfiles if
-                        'Table.csv' not in f and
-                        'Meter.csv' not in f and
-                        'Zsz.csv' not in f and
-                        '[CSVconcatenated.csv' not in f and
-                        '[Rows_not_corr_agg.csv' not in f and
-                        '[Rows_with_NaNs.csv' not in f
-                        ]
+        source_files = [f for f in allfiles if not f.endswith(AUXILIARY_CSV)]
     sample_output_cols_df = pd.DataFrame(pd.read_csv(source_files[0]))
     sample_output_cols = [i for i in sample_output_cols_df.columns]
     return sample_output_cols

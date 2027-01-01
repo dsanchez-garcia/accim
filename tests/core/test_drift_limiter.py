@@ -32,11 +32,11 @@ def test_the_arguments_of_the_limiter_are_checked():
     dl.check_drift_arguments('window', alpha_indoor=0, delta_cool=0, delta_heat=0)
     for arguments, message in ((dict(drift_mode='rates'), "drift_mode must be None, 'rate' or 'window'"),
                                (dict(drift_mode=1), "drift_mode must be None, 'rate' or 'window'"),
-                               (dict(max_drift_rate=0), r'max_drift_rate must be in \(0, None\]'),
+                               (dict(max_drift_rate=0), 'max_drift_rate must be above 0'),
                                (dict(max_drift_rate='0.5'), 'max_drift_rate must be a number'),
                                (dict(alpha_indoor=1), r'alpha_indoor must be in \[0, 1\)'),
                                (dict(alpha_indoor=-0.1), r'alpha_indoor must be in \[0, 1\)'),
-                               (dict(delta_cool=-1), r'delta_cool must be in \[0, None\]'),
+                               (dict(delta_cool=-1), 'delta_cool must be 0 or more'),
                                (dict(delta_heat=True), 'delta_heat must be a number'),
                                (dict(initial_T_rm_in='24'), 'initial_T_rm_in must be a number')):
         with pytest.raises(ValueError, match=message):
@@ -82,7 +82,7 @@ def _drift_erl(**arguments):
         run.insert(run.index('run SetASTnoTol'), f'run {dl.PROGRAM_PREFIX}Zone1')
     minimum, maximum = (values.get(name) is not None for name in sl.INPUTS)
     if minimum or maximum:
-        programs['ApplySetpointLimits_Zone1'] = sl.limit_program_lines(minimum, maximum)
+        programs['ApplySetpointLimits_Zone1'] = sl.limit_program_lines(minimum, maximum, 'DriftMode' in values)
         run.insert(run.index('run SetASTnoTol') + 1, 'run ApplySetpointLimits_Zone1')
     programs['RunACCIS_Zone1'] = run
     erl = ErlProgramSet(programs, global_variables=set().union(*variables_in_programs(programs).values()))
@@ -249,6 +249,40 @@ def test_the_window_with_the_initial_running_mean_and_the_minimum():
     assert _all(rows, 'AHSTnoTol_Zone1', 19.0) and _all(rows, 'ACSTnoTol_Zone1', 19.0)
 
 
+@pytest.mark.parametrize('running_mean, targets, applied, middle', [
+    # T_rm_in and the targets of 27 September in the sample model in Seville (mixed mode, INT EN16798, category II): the
+    # window leaves 0.186 K of the comfort band, and the thermostats had 29.118 and 29.104 degC
+    (30.018, (22.204, 29.204), (29.018, 29.204), 29.111),
+    # The comfort band out of the window, above it and below it
+    (24.0, (26.0, 32.0), (25.0, 25.0), 25.0), (30.0, (20.0, 27.0), (29.0, 29.0), 29.0),
+    # More than twice the tolerance: as always
+    (30.0, (22.204, 29.204), (29.0, 29.204), None)])
+@pytest.mark.parametrize('accuracy', [10000, 1])
+@pytest.mark.parametrize('limits', [{}, dict(heating_setpoint_minimum=18, cooling_setpoint_maximum=32)])
+def test_the_setpoints_of_the_thermostats_do_not_cross_with_the_window(running_mean, targets, applied, middle, accuracy,
+                                                                       limits):
+    # Until 2027-01-01 the thermostats got the setpoints of the window with the tolerance (0.1 K), so they crossed where
+    # it leaves less than 0.2 K between them, and EnergyPlus stopped. The program of a minimum or a maximum, also one
+    # that bounds nothing, rounds them again after the limiter: the same temperature for both, up and down
+    erl = _drift_erl(drift_mode='window', initial_T_rm_in=running_mean, setpoint_accuracy=accuracy, **limits)
+    rows = _day(erl, 270, targets, operative=running_mean)
+    assert (_all(rows, 'DriftAppliedAHST_Zone1', applied[0]) and _all(rows, 'DriftAppliedACST_Zone1', applied[1]))
+    if middle is None:
+        thermostats, without_tolerance = (applied[0] + 0.1, applied[1] - 0.1), applied
+    else:
+        # The thermostats get the middle, and the setpoints without the tolerance are at the tolerance from it
+        thermostats, without_tolerance = (middle, middle), (middle - 0.1, middle + 0.1)
+    for index, setpoint in enumerate(('AHST', 'ACST')):
+        assert _all(rows, f'{setpoint}_Act_Zone1', thermostats[index])
+        assert _all(rows, f'{setpoint}noTol_Zone1', without_tolerance[index])
+    # And the rounded ones, those of the thermostats in mixed mode, also with a coarse accuracy (1 degC)
+    heating, cooling = erl.get('roundedAHST'), erl.get('roundedACST')
+    if middle is None:
+        assert heating <= cooling and abs((heating + cooling) / 2 - sum(thermostats) / 2) <= 1 / accuracy
+    else:
+        assert heating == cooling == pytest.approx(middle, abs=1e-9)
+
+
 @needs_idd
 def test_without_drift_mode_the_output_idfs_do_not_change(tmp_path, monkeypatch):
     from accim.sim.accis import AddAccis
@@ -354,7 +388,7 @@ def test_the_errors_of_the_arguments_of_the_limiter(tmp_path, monkeypatch):
                  output_frequencies=['hourly'], keep_existing_outputs=False, energyplus_version='auto',
                  setpoint_type='pmv', comfort_standard=[1], category=[2], comfort_mode=[3], confirm=True,
                  verbose=False, drift_mode='rate')
-    with pytest.raises(ValueError, match=r'max_drift_rate must be in \(0, None\]'):
+    with pytest.raises(ValueError, match='max_drift_rate must be above 0'):
         AddAccis(script_type='vrf_ac', supply_air_temp_input_method='temperature difference', output_type='standard',
                  output_frequencies=['hourly'], keep_existing_outputs=False, energyplus_version='auto',
                  setpoint_type='temperature', comfort_standard=[1], category=[2], comfort_mode=[3], confirm=True,
@@ -513,6 +547,9 @@ def test_the_ems_code_of_the_limiter():
     assert code.index('ApplyDriftLimiter_<zone>: after') < code.index('! --- SetASTnoTol')
     assert 'set DriftMode = 2' in code and 'set InitTrmIn = 24' in code and 'set T_rm_in_<zone> = InitTrmIn' in code
     assert 'DriftMode' not in get_setpoint_ems_code(1, 2, 3)
+    # What the program does with the setpoints of the previous days (its header said those of the end of the day)
+    assert 'of the means of those applied in the occupied timesteps of the last' in code
+    assert 'at the end of the previous day' not in code
     programs = get_setpoint_ems_programs(1, 2, 3, drift_mode='rate')
     assert list(programs)[0] == dl.INIT_PROGRAM
     assert list(programs)[-2:] == [f'{dl.PROGRAM_PREFIX}<zone>', 'SetASTnoTol']
@@ -539,16 +576,22 @@ def test_the_fields_of_the_limiter_in_the_graphical_user_interface(tmp_path):
     calls = forms.setpoint_ems_code_calls(dict(form, comfort_standard=[1], category='2', comfort_mode='3'))
     assert all(kwargs['drift_mode'] == 'window' for _, kwargs in calls)
     for values, message in ((dict(setpoint_type='pmv'), 'the PMV-based setpoints have no limiter'),
-                            (dict(max_drift_rate='0'), r'max_drift_rate must be in \(0, None\]'),
+                            (dict(max_drift_rate='0'), 'max_drift_rate must be above 0'),
                             (dict(drift_mode='fast'), "drift_mode must be None, 'rate' or 'window'"),
                             (dict(alpha_indoor='x'), "alpha_indoor: 'x' is not a number")):
         with pytest.raises(forms.FormError, match=message):
             forms.drift_arguments(dict(form, **values))
+    # A form with numbers (not the texts of the window): 0 is a value, not an empty field, which got the default
+    # (found by the third review of 2026-12-23)
+    assert forms.drift_arguments(dict(form, delta_cool=0, alpha_indoor=0)) == dict(
+        drift_mode='window', max_drift_rate=0.5, alpha_indoor=0, delta_cool=0, delta_heat=1.0, initial_T_rm_in=24)
+    with pytest.raises(forms.FormError, match='max_drift_rate must be above 0'):
+        forms.drift_arguments(dict(form, max_drift_rate=0))
 
 
 # EnergyPlus ---------------------------------------------------------------------------------------------------------
 
-def _drift_model(folder, monkeypatch, begin=(4, 1), end=(4, 21)):
+def _drift_model(folder, monkeypatch, begin=(4, 1), end=(4, 21), **arguments):
     """The output IDF of AddAccis of the sample model (INT EN16798, category II, comfort mode 3, full air-conditioning,
     outputs at timestep frequency) with the window in Block1:Zone1 and the rate in Block1:Zone2."""
     from accim.sim.accis import AddAccis, load_idf
@@ -566,14 +609,15 @@ def _drift_model(folder, monkeypatch, begin=(4, 1), end=(4, 21)):
         AddAccis(script_type='vrf_ac', supply_air_temp_input_method='temperature difference', output_type='standard',
                  output_frequencies=['timestep'], keep_existing_outputs=False, energyplus_version='auto',
                  setpoint_type='temperature', comfort_standard=[1], category=[2], comfort_mode=[3], confirm=True,
-                 verbose=False, drift_mode='window', zone_arguments={'Block1:Zone2': {'drift_mode': 'rate'}})
+                 verbose=False, drift_mode='window', zone_arguments={'Block1:Zone2': {'drift_mode': 'rate'}},
+                 **arguments)
     [path] = folder.glob('TestModel[[]*.idf')
     shutil.copy(path, folder / 'drift.idf')
     return folder / 'drift.idf'
 
 
 @needs_energyplus
-def test_the_limiter_in_energyplus_with_both_backends(tmp_path, monkeypatch):
+def test_the_limiter_in_energyplus_with_both_backends(tmp_path, monkeypatch, capsys):
     from accim.sim.energyplus_api import run_simulations
     from accim.utils.verification import verify_accim_simulation
 
@@ -637,11 +681,43 @@ def test_the_limiter_in_energyplus_with_both_backends(tmp_path, monkeypatch):
                     reference = applied[today].mean()
                     assert reference == pytest.approx(applied[days == day][-1], abs=1e-9), day
         np.testing.assert_allclose(heating[~active], target_heating[~active], atol=1e-3)
-    # verify_accim_simulation checks the targets of the limiter, not the setpoints applied
+    # verify_accim_simulation checks the targets of the limiter (check 4) and, since 2027-01-01, the setpoints applied
+    # and the running mean of the operative temperature (check 7)
+    capsys.readouterr()
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         report = verify_accim_simulation(str(tmp_path / 'ems' / 'run.eso'), str(model), epw=str(EPW))
     assert report.empty
+    lines = [line for line in capsys.readouterr().out.splitlines() if 'noTol (its' in line or 'Check7_T_rm_in' in line]
+    assert len(lines) == 6 and all(f': 0 mismatch(es) in {len(results)} timesteps' in line for line in lines)
+    assert any("'Block1_Zone1'" in line and 'limited in ' in line and 'limited in 0 ' not in line for line in lines)
+
+
+@needs_energyplus
+def test_energyplus_goes_on_where_the_window_leaves_no_band(tmp_path, monkeypatch, capsys):
+    # The window of 1 July (31 to 33 degC) is above the comfort band in Seville: both setpoints are 31 degC. Until
+    # 2027-01-01 the thermostats got 31.1 and 30.9 degC, and EnergyPlus stopped ("Effective heating set-point higher
+    # than effective cooling set-point"), as on 27 September in a year of this model in mixed mode, with the defaults
+    from accim.utils.verification import verify_accim_simulation
+
+    model = _drift_model(tmp_path / 'model', monkeypatch, (7, 1), (7, 2), initial_T_rm_in=32)
+    energyplus = _energyplus_with_api() / 'energyplus.exe'
+    done = subprocess.run([str(energyplus), '-d', str(tmp_path / 'run'), '-p', 'run', '-s', 'C', '-r', '-x', '-w',
+                           str(EPW), str(model)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout[-3000:]
+    results = pd.read_csv(tmp_path / 'run' / 'run.csv')[:24 * 6]
+
+    def column(name):
+        return results[next(c for c in results.columns if c.startswith(f'EMS:{name}_Block1_Zone1 ['))].to_numpy()
+
+    assert column('DriftTargetACST').max() < 31
+    for setpoint, without_tolerance in (('Heating', 30.9), ('Cooling', 31.1)):
+        np.testing.assert_allclose(column(f'Adaptive {setpoint} Setpoint Temperature'), 31, atol=1e-4)
+        np.testing.assert_allclose(column(f'Adaptive {setpoint} Setpoint Temperature_No Tolerance'), without_tolerance,
+                                   atol=1e-4)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        assert verify_accim_simulation(str(tmp_path / 'run' / 'run.eso'), str(model), epw=str(EPW)).empty
 
 
 class _RisingHook:
@@ -741,12 +817,15 @@ def test_the_rate_with_the_setpoints_of_a_hook_that_change_within_the_day(tmp_pa
 #: systems, sized before with those windows open, were about 100 times too big, and the energy of the coils was
 #: (125.881, 9520.358) without the limiter, (32487.905, 4677.723) with the window and (152.945, 9498.941) with the rate;
 #: the window had a mean band of 1.967 K and a mean heating setpoint of 24.921 °C, since the zone was warmer (T_rm_in
-#: 25.6 to 26.5 °C, now 24.3 to 24.9 °C) and the cooling setpoint of the comfort standard was within the window in 192
-#: of its 252 limited hours (now both setpoints are clipped to the window in all of them, a band of 2 K)
+#: 25.6 to 26.5 °C, now 24.3 to 24.8 °C) and the cooling setpoint of the comfort standard was within the window in 192
+#: of its 252 limited hours (now both setpoints are clipped to the window in all of them, a band of 2 K). Measured again
+#: on 2026-12-29, with the systems sized with the outdoor mean of the design day (accim.sim.ems.design_day_mean): with
+#: those of a mean of 0 °C, whose zone cooling loads were 25 and 23 % larger, the energy of the coils was
+#: (60.102, 382.850) without the limiter, (2894.474, 942.399) with the window and (60.434, 388.513) with the rate
 A8_MEASURED = {
-    None: (60.102, 382.85, 7.0, 20.003, None),
-    'window': (2894.474, 942.399, 2.227, 23.45, 252.0),
-    'rate': (60.434, 388.513, 7.0, 20.003, 24.0),
+    None: (58.831, 374.535, 7.0, 20.003, None),
+    'window': (2228.561, 971.963, 2.227, 23.371, 252.0),
+    'rate': (64.822, 373.892, 7.0, 20.003, 24.0),
 }
 
 
@@ -796,9 +875,10 @@ def _simulate(model):
 @needs_energyplus
 def test_the_window_keeps_the_zone_near_its_own_recent_temperature_in_energyplus(tmp_path):
     # Finding A8 of the self-audit of 2026-11-11: the window takes the heating setpoint to 1 K below the recent
-    # temperature of the zone, about 3.5 K above that of the comfort standard in April, so the heating coils use 48
+    # temperature of the zone, about 3.4 K above that of the comfort standard in April, so the heating coils use 38
     # times the energy of the model without the limiter, while the rate changes its setpoints on two Mondays only
-    # (measured again on 2026-11-19: about 5 K and 258 times before, with the oversized VRF systems; see A8_MEASURED)
+    # (measured again on 2026-12-29; about 5 K and 258 times before 2026-11-19, with the oversized VRF systems; see
+    # A8_MEASURED)
     from concurrent.futures import ThreadPoolExecutor
 
     models = {mode: _april(tmp_path / str(mode), mode) for mode in A8_MEASURED}
@@ -826,7 +906,7 @@ def test_the_window_keeps_the_zone_near_its_own_recent_temperature_in_energyplus
             else:
                 assert value == pytest.approx(reference, abs=tolerance), (mode, measured[mode])
     # The window: all the occupied hours but those of the first occupied day, and a band of 2 K at most from then on
-    assert measured['window'][0] > 48 * measured[None][0]
+    assert measured['window'][0] > 37 * measured[None][0]
     frame = results['window']
     heating = frame[next(c for c in frame.columns if c.startswith(
         'EMS:Adaptive Heating Setpoint Temperature_No Tolerance_Block1_Zone1 ['))].to_numpy(dtype=float)

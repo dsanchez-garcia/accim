@@ -67,11 +67,12 @@ def test_the_zones_of_a_zone_list_are_named(idf):
 
 
 def test_a_warning_names_the_objects_that_other_objects_still_name(idf):
+    # (what the equipment of the zones names goes with it: test_zone_systems.py)
     idf.newidfobject('Fan:ConstantVolume', Name='My fan')
-    idf.newidfobject('AirLoopHVAC:UnitarySystem', Name='My system', Supply_Fan_Object_Type='Fan:ConstantVolume',
-                     Supply_Fan_Name='MY FAN')
+    idf.newidfobject('EnergyManagementSystem:Sensor', Name='FanPower', OutputVariable_or_OutputMeter_Index_Key_Name='MY FAN',
+                     OutputVariable_or_OutputMeter_Name='Fan Electricity Rate')
     [message] = _messages(idf)
-    assert "Fan:ConstantVolume 'MY FAN' (named by" in message and "'My system')" in message
+    assert "Fan:ConstantVolume 'MY FAN' (named by EnergyManagementSystem:Sensor 'FanPower')" in message
 
 
 def test_the_fanger_thermostats_have_their_schedule(idf):

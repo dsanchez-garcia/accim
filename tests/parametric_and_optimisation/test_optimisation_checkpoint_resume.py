@@ -2,6 +2,7 @@ import os
 import json
 import hashlib
 import re
+import warnings
 
 import pandas as pd
 
@@ -99,9 +100,6 @@ def _build_resume_signature(evaluations: int, population_size: int = 2, constrai
         'evaluations': int(evaluations),
         'population_size': int(population_size),
         'algorithm_options': {},
-        'pareto_separate_by_epw': True,
-        'pareto_separate_by_idf': False,
-        'keep_df': 'all',
         # The problem of the optimisation (since the review of 2026-11-18): that of _DummyProblem
         'problem': {'inputs': ['x'], 'parameters': [], 'outputs': ['obj'], 'minimize_outputs': ['True'],
                     'constraints': list(constraints), 'constraint_bounds': list(bounds), 'add_outputs': []},
@@ -241,6 +239,50 @@ def test_optimisation_resume_ignores_incompatible_checkpoint_signature(tmp_path,
     assert len(second_calls) == 1
 
 
+
+
+def test_a_resume_optimises_again_the_cases_with_another_model_or_weather_file(tmp_path, monkeypatch):
+    # With the same names (review of 2026-12-31): the cases of the checkpoint were reused by their names, so the results
+    # of two models could be in one table. The comments and the spaces of the IDF are not of the model
+    monkeypatch.setattr(pd.DataFrame, 'to_excel', lambda self, *args, **kwargs: None, raising=False)
+    monkeypatch.setattr(OptimisationSimulation, 'set_evaluator', _fake_set_evaluator)
+    monkeypatch.setattr(OptimisationSimulation, '_build_full_optimisation_outputs_df', _fake_build_full_outputs_df)
+    monkeypatch.chdir(tmp_path)
+    model = {'text': 'Version,9.6;\n'}
+    monkeypatch.setattr(_DummyBuilding, 'savecopy', lambda self, path: open(path, 'w').write(model['text']))
+    epws = ['A.epw', 'B.epw']
+    for epw in epws:
+        (tmp_path / epw).write_text(f'LOCATION,{epw}')
+    checkpoint = tmp_path / 'optim' / 'outputs_optimisation_checkpoint_latest.pkl'
+
+    def optimised(**kwargs):
+        calls = []
+        monkeypatch.setattr(main_module.optimizer, 'NSGAII', _make_fake_nsgaii(calls))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            results = _make_lightweight_optimisation(epws=epws).run_optimisation(
+                out_dir=str(tmp_path / 'optim'), algorithm='NSGAII', evaluations=2, population_size=2, processes=1,
+                **kwargs)
+        assert sorted(results['epw']) == ['A', 'B']
+        return [call['epw'] for call in calls], [str(w.message) for w in caught if 'optimised again' in str(w.message)]
+
+    assert optimised(checkpoint_every_case=True) == (epws, [])
+    model['text'] = '! saved again\nVersion,\n  9.6;  !- Version Identifier\n'
+    assert optimised(resume_from_checkpoint=True) == ([], [])
+    (tmp_path / 'B.epw').write_text('LOCATION,another')
+    (calls, messages) = optimised(resume_from_checkpoint=True)
+    assert calls == ['B.epw'] and len(messages) == 1 and '1 case(s) of the checkpoint (dummy::B)' in messages[0]
+    model['text'] = 'Version,9.6;\nTimestep,6;\n'
+    (calls, messages) = optimised(resume_from_checkpoint=True)
+    assert calls == epws and '2 case(s) of the checkpoint (dummy::A, dummy::B)' in messages[0]
+    assert optimised(resume_from_checkpoint=True) == ([], [])
+    # The checkpoints of earlier versions of accim do not say it
+    payload = pd.read_pickle(checkpoint)
+    for case in payload['cases'].values():
+        del case['content']
+    pd.to_pickle(payload, checkpoint)
+    (calls, messages) = optimised(resume_from_checkpoint=True)
+    assert calls == epws and 'an earlier version of accim' in messages[0]
 
 
 class _ConstrainedProblem(_DummyProblem):

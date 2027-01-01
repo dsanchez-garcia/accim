@@ -28,10 +28,14 @@ import json
 import math
 import os
 import pickle
+import warnings
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
+
+from accim._stack_level import find_stack_level
 
 __all__ = [
     'load_session',
@@ -71,10 +75,62 @@ def _pickle_file(pickle_path: PathType) -> str:
     return path
 
 
+class _PathsOfThisSystem(pickle.Unpickler):
+    """Reads the paths of pathlib of any operating system as those of this one."""
+
+    def find_class(self, module: str, name: str) -> Any:
+        return Path if name in ('PosixPath', 'WindowsPath') else super().find_class(module, name)
+
+
+def read_pickle_of_any_system(path: PathType) -> Any:
+    """``pandas.read_pickle``, also for a file with paths of pathlib that another operating system wrote, such as the
+    results of a parametric study (the folder of each simulation): Python does not read them (nor those of Python 3.13
+    in an earlier version). They have the same text here."""
+    try:
+        return pd.read_pickle(path)
+    except (NotImplementedError, ImportError) as error:
+        if not any(name in str(error) for name in ('PosixPath', 'WindowsPath', 'pathlib')):
+            raise
+        with open(path, 'rb') as file:
+            return _PathsOfThisSystem(file).load()
+
+
+def _has_energy_of_unchecked_floor_areas(value: Any) -> bool:
+    """Whether an object is a table of Table whose energy per floor area may be twice the real one, or has one of them
+    in its lists, tuples or dictionaries."""
+    pending, seen = [value], set()
+    while pending:
+        value = pending.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, (list, tuple)):
+            pending.extend(value)
+        elif (callable(getattr(type(value), '_has_energy_of_unchecked_floor_areas', None))
+              and value._has_energy_of_unchecked_floor_areas()):
+            return True
+    return False
+
+
 def _read_pickle(pickle_path: PathType) -> Tuple[Any, str]:
-    """The object of a pickle file of this module, and the path of the file."""
+    """The object of a pickle file of this module, and the path of the file. A warning names its tables of Table whose
+    energy per floor area may be twice the real one."""
     path = _pickle_file(pickle_path)
-    return pd.read_pickle(path), path
+    content = read_pickle_of_any_system(path)
+    # Here, since pandas silences the warnings of the objects while it reads them
+    objects = content.get('objects') if isinstance(content, dict) else {'': content}
+    names = [name for name, value in (objects.items() if isinstance(objects, dict) else ())
+             if _has_energy_of_unchecked_floor_areas(value)]
+    if names:
+        which = 'The table was' if names == [''] else f'The table(s) {", ".join(map(repr, names))} were'
+        warnings.warn(
+            f'{os.path.basename(path)}: {which} made with accim 1.1.0 or earlier. If the models were generated with '
+            f'accim 0.5.0 to 1.1.0, the energy per floor area (kWh/m2 or Wh/m2) is twice the real one, because those '
+            f'models report half the floor area of the zones. Halve it, or make the table again from the CSV files of '
+            f'the simulations, whose floor areas Table checks now.', UserWarning, stacklevel=find_stack_level())
+    return content, path
 
 
 def _metadata() -> Dict[str, Any]:
@@ -338,7 +394,9 @@ def load_session(pickle_path: PathType) -> Dict[str, Any]:
         dataset_runperiod = session['dataset_runperiod']
 
     (``globals().update(session)`` gives them all back as variables of the script or the notebook). It prints when,
-    with which version of accim and in which folder the session was saved, and its objects.
+    with which version of accim and in which folder the session was saved, and its objects. A warning names the tables
+    of accim 1.1.0 or earlier with energy per floor area, as :meth:`accim.data.postprocessing.main.Table.load` does,
+    and the lists, tuples and dictionaries with one.
 
     Open only the files that you or someone you trust saved: pickle files can run code when they are read.
 

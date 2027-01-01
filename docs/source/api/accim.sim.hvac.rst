@@ -4,6 +4,14 @@ accim.sim.hvac package
 Submodules
 ----------
 
+accim.sim.hvac.comfort\_averages module
+---------------------------------------
+
+.. automodule:: accim.sim.hvac.comfort_averages
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.hvac.existing module
 ------------------------------
 
@@ -20,6 +28,14 @@ accim.sim.hvac.schedules module
    :show-inheritance:
    :undoc-members:
 
+accim.sim.hvac.thermostats module
+---------------------------------
+
+.. automodule:: accim.sim.hvac.thermostats
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 accim.sim.hvac.vrf module
 -------------------------
 
@@ -32,6 +48,14 @@ accim.sim.hvac.vrf\_data module
 -------------------------------
 
 .. automodule:: accim.sim.hvac.vrf_data
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+accim.sim.hvac.zone\_systems module
+-----------------------------------
+
+.. automodule:: accim.sim.hvac.zone_systems
    :members:
    :show-inheritance:
    :undoc-members:

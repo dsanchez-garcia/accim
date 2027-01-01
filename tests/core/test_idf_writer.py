@@ -208,6 +208,18 @@ for idf_writer in accis.IDF_WRITERS:
 print('NOTHING CHANGES', len(written))
 """
 
+#: A model with an object that has more values than fields in the IDD (``_long_object``), read once and written
+_LONG_OBJECT = _ACCIS_MODEL + """
+long = idf.getobject('Table:IndependentVariable', 'Long')
+# eppy has given a name to all its values when it has read them, and the IDD ends before
+assert len(long.obj) == len(long.objls) == 111 > len(long.objidd)
+with units_from_table():
+    idf.saveas(str(folder / 'written.idf'))
+again = load_idf(folder / 'written.idf').getobject('Table:IndependentVariable', 'Long')
+assert [str(value) for value in again.obj] == [str(value) for value in long.obj]
+print('WRITTEN', len(again.obj))
+"""
+
 
 @needs_idd
 @needs_eppy_with_units
@@ -223,6 +235,21 @@ def test_nothing_changes_with_an_eppy_that_writes_no_units(tmp_path):
     # eppy 0.5.69, the version of the environment of the author, has no getunits: the context replaces nothing, and
     # the files are those of eppy
     assert 'NOTHING CHANGES' in _run_script(_NOTHING_CHANGES, False, tmp_path, SAMPLE_IDF)
+
+
+@needs_idd
+@pytest.mark.parametrize('writes_units', [pytest.param(True, marks=needs_eppy_with_units),
+                                          pytest.param(False, marks=needs_eppy_without_units)])
+def test_an_object_with_more_values_than_fields_in_the_idd_is_written(tmp_path, writes_units):
+    """eppy 0.6 stops with it ("list index out of range", without the name of the object): it looks for the units of
+    all the values in the IDD, which ends before. A Table:Lookup of ``LookupTables.idf``, of the examples of EnergyPlus
+    25.1, has 2,700 values. In a new process, since eppy knows those fields once it has read the model twice, as
+    AddAccis does."""
+    model = tmp_path / 'long.idf'
+    values = ', '.join(str(value / 2) for value in range(100))
+    model.write_text(SAMPLE_IDF.read_text(encoding='latin-1') + '\nTable:IndependentVariable, Long, Linear, Constant, '
+                     f', , , Dimensionless, , , , {values};\n', encoding='latin-1')
+    assert 'WRITTEN 111' in _run_script(_LONG_OBJECT, writes_units, tmp_path, model)
 
 
 # The table ----------------------------------------------------------------------------------------------------------
@@ -249,7 +276,7 @@ def test_the_units_of_the_fields_of_an_idd_object():
            {'units': []}, {'units': ['W']}, {}]
     assert accis._units_of_fields(fields, idd) == {'key': None, 'Name': None, 'Thickness': 'm', 'Field_1': None,
                                                    'Roughness': None}
-    # The fields without an IDD (an object with more fields than its IDD) are left for eppy's own function
+    # The fields without an IDD (an object with more values than fields in the IDD) are not in the table
     assert accis._units_of_fields(fields, idd[:3]) == {'key': None, 'Name': None, 'Thickness': 'm'}
     assert accis._units_of_fields([], []) == {}
 
@@ -427,7 +454,7 @@ def test_run_ep_writes_the_copies_in_the_context(run_folder, monkeypatch):
     monkeypatch.setattr(run, 'IDF', FakeIDF)
     monkeypatch.setattr(run, 'find_energyplus', lambda version: run_folder)
     monkeypatch.setattr(run, 'get_iddfile_from_idfs', lambda names: None)
-    monkeypatch.setattr('accim.sim.schedule_files.absolute_schedule_files', lambda model: {})
+    monkeypatch.setattr('accim.sim.schedule_files.absolute_schedule_files', lambda model, **kwargs: {})
     # The copies are written in this process, with threads that run EnergyPlus or without them
     run.run_ep(only_accim_idfs=True, confirm=True, processes=2, energyplus_version='auto')
     run.run_ep(only_accim_idfs=True, confirm=True, processes=0, energyplus_version='auto', idf_writer='eppy')
@@ -471,7 +498,8 @@ def test_run_simulations_gives_the_idf_writer_to_each_simulation(tmp_path, monke
 
     monkeypatch.setattr(runner, 'run_simulation', run_simulation)
     (tmp_path / 'model.idf').write_text('Version, 25.1;\n')
-    runner.run_simulations([(tmp_path / 'model.idf', None), (tmp_path / 'model.idf', None, {'idf_writer': 'eppy'})],
+    runner.run_simulations([(tmp_path / 'model.idf', None),
+                            (tmp_path / 'model.idf', None, {'idf_writer': 'eppy', 'output_prefix': 'eppy'})],
                            processes=0)
     runner.run_simulations([(tmp_path / 'model.idf', None)], processes=0, idf_writer='eppy')
     assert [call.get('idf_writer') for call in calls] == [None, 'eppy', 'eppy']
@@ -529,7 +557,7 @@ def test_the_new_process_of_a_simulation_with_the_kept_hook_gets_the_idf_writer(
         commands.append(json.loads(command[-1]))
         return subprocess.CompletedProcess(command, 0, stdout='', stderr='')
 
-    monkeypatch.setattr(model_hooks.subprocess, 'run', run)
+    monkeypatch.setattr(model_hooks, 'run_program', run)
     model = tmp_path / 'model.idf'
     model_hooks.run_kept_hook_simulation(model, raise_errors=False)
     model_hooks.run_kept_hook_simulation(model, raise_errors=False, idf_writer='eppy')

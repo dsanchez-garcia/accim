@@ -245,9 +245,53 @@ def test_energyplus_running_means_of_a_run_period_from_january(tmp_path):
         assert other['PMOT'][0] == pytest.approx(np.mean([(first - k) % DAYS for k in range(1, 31)])), start
 
 
+def test_energyplus_running_means_after_the_new_year(tmp_path):
+    # EnergyPlus 25.1 reads the weather file again from its first day after 31 December, in years of 365 days, and both
+    # running means go on (measured on 2026-12-31 with run periods from 20 December to 10 February, to 10 January of the
+    # second year after and to 10 March of a leap year, and of two whole years: 2e-14 °C at most). The temperature of
+    # each hour is the number of the day (from 0)
+    path = _write_epw(tmp_path / 'days.epw', np.repeat(np.arange(DAYS, dtype=float), 24))
+    alpha = ENERGYPLUS_CEN15251_ALPHA
+    for n in (1, 4):
+        until_the_end = energyplus_running_means(path, timesteps_per_hour=n, start_date='20/12')
+        means = energyplus_running_means(path, timesteps_per_hour=n, start_date='20/12', number_of_days=80)
+        pd.testing.assert_frame_equal(means.iloc[:12], until_the_end)
+        # The years, 2008 without 29 February
+        dates = means['date'].dt.strftime('%Y-%m-%d').tolist()
+        assert dates[11:13] == ['2007-12-31', '2008-01-01'] and dates[70:72] == ['2008-02-28', '2008-03-01']
+        assert means['daily_mean'].tolist() == list(range(353, 365)) + list(range(68))
+        # The first timestep of 1 January is interpolated from the last hour of 31 December
+        simulated = means['simulated_daily_mean'].to_numpy()
+        assert simulated[12] == pytest.approx((n - 1) / n * 364 / 24)
+        assert simulated[13] == pytest.approx(1 - (n - 1) / n / 24)
+        for day in (12, 25, 45, 79):
+            previous = [simulated[day - k] if day >= k else 353 + day - k for k in range(1, 31)]
+            assert means['PMOT'][day] == pytest.approx(np.mean(previous)), day
+            expected = alpha * means['RMOT'][day - 1] + (1 - alpha) * simulated[day - 1]
+            assert means['RMOT'][day] == pytest.approx(expected)
+    # On the day of the year on which the run period began, a year later, nothing begins again: neither the repeated
+    # first day of the warm-up nor the step of the run periods that begin in January
+    means = energyplus_running_means(path, timesteps_per_hour=4, start_date='08/01', number_of_days=365 + 40)
+    simulated = means['simulated_daily_mean'].to_numpy()
+    assert means['date'][365] == pd.Timestamp('2008-01-08')
+    assert simulated[0] == 7 and simulated[365] == pytest.approx(7 - 3 / 4 / 24)
+    for day in (365, 366, 380):
+        assert means['PMOT'][day] == pytest.approx(simulated[day - 30:day].mean())
+    # Fewer days than those left in the year
+    pd.testing.assert_frame_equal(energyplus_running_means(path, start_date='01/03', number_of_days=3),
+                                  energyplus_running_means(path, start_date='01/03').iloc[:3])
+    # With a .stat file, the mean of the month of each day
+    stat = _write_stat(tmp_path / 'means.stat')
+    means = energyplus_running_means(path, start_date='30/12', number_of_days=35, stat_file=stat)
+    assert means['PMOT'].tolist() == [STAT_MEANS[11]] * 2 + [STAT_MEANS[0]] * 31 + [STAT_MEANS[1]] * 2
+
+
 @pytest.mark.parametrize('arguments, message', [
     (dict(timesteps_per_hour=7), 'timesteps_per_hour must be one of'),
     (dict(start_date='31/02'), 'start_date must be'),
+    (dict(number_of_days=0), 'number_of_days must be an integer of at least 1, not 0'),
+    (dict(number_of_days=2.5), 'number_of_days must be an integer of at least 1, not 2.5'),
+    (dict(number_of_days=True), 'number_of_days must be an integer of at least 1, not True'),
 ])
 def test_energyplus_running_means_arguments(epw, arguments, message):
     with pytest.raises(ValueError, match=message):
@@ -525,6 +569,77 @@ def test_compute_setpoints_with_the_setpoints_of_a_hook(epw):
     pd.testing.assert_frame_equal(compute_setpoints(epw, 1, 2, 3, hook_setpoints=[], **arguments), plain)
 
 
+def test_compute_setpoints_after_the_new_year(epw):
+    # A run period that goes over the new year (number_of_days): the setpoints of its first year are those of the calls
+    # without it, and then the running means go on with the days of January of the weather file
+    arguments = dict(timesteps_per_hour=2, start_date='29/12', frequency='timestep')
+    result = compute_setpoints(epw, 1, 2, 3, number_of_days=10, **arguments)
+    first_year = compute_setpoints(epw, 1, 2, 3, **arguments)
+    assert len(first_year) == 3 * 48 and len(result) == 10 * 48
+    pd.testing.assert_frame_equal(result.iloc[:len(first_year)], first_year)
+    assert result['datetime'].iloc[[143, 144, 479]].tolist() == [
+        pd.Timestamp('2008-01-01 00:00'), pd.Timestamp('2008-01-01 00:30'), pd.Timestamp('2008-01-08 00:00')]
+    temperatures = read_epw_dry_bulb(epw)['dry_bulb'].to_numpy()
+    assert result['Tout'].iloc[143:149].tolist() == pytest.approx(
+        [temperatures[-1], (temperatures[-1] + temperatures[0]) / 2, temperatures[0],
+         (temperatures[0] + temperatures[1]) / 2, temperatures[1], (temperatures[1] + temperatures[2]) / 2])
+    means = energyplus_running_means(epw, 2, '29/12', number_of_days=10)
+    assert result['RMOT'].tolist() == np.repeat(means['RMOT'], 48).tolist()
+    # The EMS reads the running mean of the previous day in the first timestep of each day, also on 1 January
+    read = np.r_[0, result['RMOT'].to_numpy()[:-1]]
+    applicable = (read >= 10) & (read <= 30)
+    assert result['ComfTemp'].to_numpy()[applicable] == pytest.approx(0.33 * read[applicable] + 18.8)
+    # The outdoor metrics that the EMS calculates: the mean of the 7 previous days, that of the month (which changes on
+    # 1 January) and T0 of the Dutch ATG (the day itself)
+    custom = dict(custom_slope=0.31, custom_intercept=17.8, custom_cooling_offset=3.5, custom_heating_offset=-3.5,
+                  custom_cooling_upper_limit=33.5, custom_heating_upper_limit=33.5)
+    daily = temperatures.reshape(-1, 24)
+    order = np.r_[np.arange(DAYS - 40, DAYS), np.arange(7)]
+    mean, middle = daily.mean(axis=1)[order], ((daily.max(axis=1) + daily.min(axis=1)) / 2)[order]
+    first = 40 - 3
+    metrics = {name: compute_setpoints(epw, 99, None, 3, number_of_days=10, custom_outdoor_metric=name, custom_days=7,
+                                       **custom, **arguments)['Tout_metric'].to_numpy().reshape(10, 48)
+               for name in ('ndrm', 'monthly_mean', 'te_ref_nl')}
+    for day in range(10):
+        today = first + day
+        assert metrics['ndrm'][day] == pytest.approx(mean[today - 7:today].mean())
+        assert metrics['te_ref_nl'][day] == pytest.approx(
+            (middle[today] + 0.8 * middle[today - 1] + 0.4 * middle[today - 2] + 0.2 * middle[today - 3]) / 2.4)
+    december, january = temperatures[-31 * 24:].mean(), temperatures[:31 * 24].mean()
+    assert metrics['monthly_mean'][:, 0] == pytest.approx([december] * 3 + [january] * 7)
+    # The day of the year begins again: a cooling season from 1 November (305) to 4 January, by its first day of the
+    # year and the day after its last one
+    season = compute_setpoints(epw, 2, 80, 3, number_of_days=10, cooling_season_start=305, cooling_season_end=5,
+                               **arguments)['cooling_season'].to_numpy().reshape(10, 48)
+    assert season[:, 5].tolist() == [1] * 7 + [0] * 3
+
+
+def test_compute_setpoints_of_a_run_period_changed_after_the_weather_file(epw):
+    # The programs of the outdoor metric of an output IDF have the values of the weather file of the first day of the
+    # RunPeriod that it had when AddAccis wrote them; in a run period that begins on another day, the outdoor metric
+    # begins with PMOT (accim.sim.ems.outdoor_metric): outdoor_metric_start is that first day
+    custom = dict(custom_slope=0.31, custom_intercept=17.8, custom_cooling_offset=3.5, custom_heating_offset=-3.5,
+                  custom_cooling_upper_limit=33.5, custom_heating_upper_limit=33.5, custom_outdoor_metric='ndrm',
+                  custom_days=7)
+    arguments = dict(start_date='01/03', number_of_days=9, frequency='timestep', timesteps_per_hour=2)
+
+    def metric(comfort_standard=99, more=custom, **start):
+        return compute_setpoints(epw, comfort_standard, 80, 3, **more, **arguments, **start)['Tout_metric']
+
+    # The same day: the values of the weather file
+    for start in ('01/03', 60):
+        pd.testing.assert_series_equal(metric(outdoor_metric_start=start), metric())
+    changed = metric(outdoor_metric_start='01/01')
+    pd.testing.assert_series_equal(changed, metric(outdoor_metric_start='pmot'))
+    assert np.abs(changed - metric())[2:48 * 6].min() > 0.05
+    # JPN Rijal: the running mean that the EMS calculates (with the weather file, comfort standard 3 does not read the
+    # RMOT of EnergyPlus) begins with PMOT too
+    pmot = energyplus_running_means(epw, 2, '01/03')['PMOT'][0]
+    assert metric(3, {}, outdoor_metric_start='01/01')[1:48].tolist() == pytest.approx([pmot] * 47)
+    with pytest.raises(ValueError, match="outdoor_metric_start must be 'epw' or 'pmot', or a day"):
+        metric(outdoor_metric_start='31/02')
+
+
 @pytest.mark.parametrize('pairs, message', [
     ([21.0, 25.0, 26.0], 'hook_setpoints must have a pair'),
     ([(21.0, 25.0, 26.0)], 'hook_setpoints must have a pair'),
@@ -533,6 +648,11 @@ def test_compute_setpoints_with_the_setpoints_of_a_hook(epw):
 def test_wrong_setpoints_of_a_hook_for_compute_setpoints(epw, pairs, message):
     with pytest.raises(ValueError, match=message):
         compute_setpoints(epw, 1, 2, 3, hook_setpoints=pairs, start_date='31/12')
+    if 'more than' in message:
+        # They can be those of the next year too
+        compute_setpoints(epw, 1, 2, 3, hook_setpoints=pairs, start_date='31/12', number_of_days=2)
+        with pytest.raises(ValueError, match='145 pairs, more than the 144 timesteps of the 1 days from start_date'):
+            compute_setpoints(epw, 1, 2, 3, hook_setpoints=pairs, start_date='31/12', number_of_days=1)
 
 
 @pytest.mark.parametrize('arguments, message', [

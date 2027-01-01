@@ -95,11 +95,13 @@ def test_simulationbase_init_forwards_explicit_addaccis_kwargs(monkeypatch):
     ts.print_section('TEST: addAccis passthrough explícito (vrf_eer/vrf_cop)')
 
     captured_calls = []
+    add_accis_to_idf = main_module.accis.add_accis_to_idf
 
-    def fake_add_accis_to_idf(idf, **kwargs):
+    def recorded_add_accis_to_idf(idf, **kwargs):
         captured_calls.append(kwargs)
+        return add_accis_to_idf(idf, **kwargs)  # (the study completes the model with the ACCIS)
 
-    monkeypatch.setattr(main_module.accis, 'add_accis_to_idf', fake_add_accis_to_idf)
+    monkeypatch.setattr(main_module.accis, 'add_accis_to_idf', recorded_add_accis_to_idf)
 
     buildings = ts.prepare_buildings(ts.TEST_CATEGORIES['fast']['idfs'])
     ts.ParametricSimulation(
@@ -121,12 +123,14 @@ def test_simulationbase_init_forwards_addaccis_defaults(monkeypatch):
     ts.print_section('TEST: addAccis passthrough defaults')
 
     captured_calls = []
-    addaccis_sig = inspect.signature(main_module.accis.add_accis_to_idf)
+    add_accis_to_idf = main_module.accis.add_accis_to_idf
+    addaccis_sig = inspect.signature(add_accis_to_idf)
 
-    def fake_add_accis_to_idf(idf, **kwargs):
+    def recorded_add_accis_to_idf(idf, **kwargs):
         captured_calls.append(kwargs)
+        return add_accis_to_idf(idf, **kwargs)  # (the study completes the model with the ACCIS)
 
-    monkeypatch.setattr(main_module.accis, 'add_accis_to_idf', fake_add_accis_to_idf)
+    monkeypatch.setattr(main_module.accis, 'add_accis_to_idf', recorded_add_accis_to_idf)
 
     # The arguments of SimulationBase have the names of those of add_accis_to_idf (since accim 1.0.0)
     replicated = ['outputs_dataframe', 'energyplus_version', 'vrf_availability_schedule', 'vrf_eer', 'vrf_cop',
@@ -1000,7 +1004,7 @@ def test_set_output_readers_does_not_mutate_input_dataframes():
 
     df_meter = pd.DataFrame([{'key_name': 'Heating:Electricity', 'frequency': 'hourly'}])
     df_var = pd.DataFrame([
-        {'key_value': '*', 'variable_name': 'Zone Mean Air Temperature', 'frequency': 'hourly'},
+        {'key_value': 'ZONE_1', 'variable_name': 'Zone Mean Air Temperature', 'frequency': 'hourly'},
     ])
     sim.set_output_readers(df_output_meter=df_meter, df_output_variable=df_var)
 

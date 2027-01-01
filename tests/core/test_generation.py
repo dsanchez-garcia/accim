@@ -5,6 +5,7 @@ ventilation control... Only the programs SetInputData_<zone> change between them
 model, which eppy then saves as each output IDF.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -76,6 +77,9 @@ def test_arguments_that_give_no_output_idf_are_an_error():
     (dict(hvac_mode=[1], ventilation_control=[2, 3]),
      r'hvac_mode=\[1\] has natural ventilation only \(HVAC mode 1\), whose ventilation controls are 0 and 1, and '
      r'ventilation_control=\[2, 3\]'),
+    (dict(hvac_mode=[1], ventilation_control=[4]),
+     r'hvac_mode=\[1\] has natural ventilation only \(HVAC mode 1\), whose ventilation controls are 0 and 1, and '
+     r'ventilation_control=\[4\]'),
     (dict(hvac_mode=[2], ventilation_control=[0], max_wind_speed=[]), r'max_wind_speed is an empty list'),
 ])
 def test_the_error_says_why_no_output_idf_can_be_generated(arguments, reason):
@@ -127,6 +131,63 @@ def test_a_comfort_standard_without_output_idfs_among_others_is_a_warning():
         check_combinations(args, list(combinations(args)))
 
 
+def _warnings_of(**arguments):
+    """The warnings of the combinations of some arguments, in mixed mode if they have an HVAC mode."""
+    values = dict(dict(comfort_standard=[1], category=[1], comfort_mode=[3]), **arguments)
+    args = GenerationArguments(**values) if 'hvac_mode' in values else _air_conditioned(**values)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        check_combinations(args, list(combinations(args)))
+    return [str(warning.message) for warning in caught]
+
+
+@pytest.mark.parametrize('arguments, message', [
+    # The category 0, that of the first one of a list that begins with 0
+    (dict(category=[0, 1]), 'category=[0]: comfort standard 1 = INT EN16798 has the categories [1, 2, 3].'),
+    (dict(comfort_standard=[0, 1, 2], category=[2, 80, 85]),
+     'category=[85]: comfort standard 1 = INT EN16798 has the categories [1, 2, 3]; comfort standard 2 = INT ASHRAE55 '
+     'has the categories [80, 90].'),
+    (dict(comfort_mode=[0.1, 3]),
+     'comfort_mode=[0.1]: comfort standard 1 = INT EN16798 has the comfort modes [0, 1, 2, 3].'),
+    (dict(comfort_standard=[23], category=[80], comfort_mode=[1, 4, 5]),
+     'comfort_mode=[4, 5]: comfort standard 23 = JPN Aqilah2025 has the comfort modes [0, 1, 2, 3].'),
+    (dict(hvac_mode=[0, 1], ventilation_control=[0, 2, 4]),
+     'ventilation_control=[2, 4]: natural ventilation (HVAC mode 1) has the ventilation controls 0 and 1.'),
+])
+def test_the_values_of_a_list_that_no_comfort_standard_of_the_call_has_are_told(arguments, message):
+    # Until 2027-01-01 they were left out without a word
+    assert _warnings_of(**arguments) == [f'No output IDF is generated with {message}']
+
+
+@pytest.mark.parametrize('arguments', [
+    # Calls of the README, the guide and the notebook of AddAccis: each comfort standard takes its own values of the
+    # lists, and a message for those that it does not have would be in almost every call with several of them
+    dict(comfort_standard=[1, 2], category=[1, 2, 3, 80, 90], comfort_mode=[0, 3]),
+    dict(comfort_standard=[0, 1, 2, 3], category=[1, 2, 3, 80, 90], comfort_mode=[0, 1, 2, 3], hvac_mode=[0, 1, 2],
+         ventilation_control=[0, 1, 2, 3]),
+    dict(comfort_standard=[1, 14], category=[1, 2, 3, 80, 90],
+         comfort_mode=[0, 0.1, 0.2, 0.3, 0.4, 0.5, 1, 1.1, 1.2, 1.3, 1.4, 1.5, 2, 3]),
+    dict(comfort_standard=[1, 24], category=[1, 80], comfort_mode=[1]),
+    # ESP CTE has no categories nor comfort modes, and full air-conditioning no ventilation
+    dict(comfort_standard=[0], category=[0, 1], comfort_mode=[3, 7]),
+    dict(hvac_mode=[0], ventilation_control=[0, 2]),
+])
+def test_the_values_that_only_some_comfort_standards_have_are_not_told(arguments):
+    assert _warnings_of(**arguments) == []
+
+
+def test_what_is_left_out_is_told_once():
+    # No category of the list is of comfort standard 1, which has no output IDF
+    messages = _warnings_of(comfort_standard=[0, 1], category=[80, 90])
+    assert len(messages) == 1 and messages[0].startswith('No output IDF is generated for some of comfort_standard=')
+    # The comfort modes that have no setpoints are told by combinations
+    messages = _warnings_of(comfort_standard=[4], comfort_mode=[0, 3])
+    assert len(messages) == 1 and '(4, 0)' in messages[0]
+    # Natural ventilation without any of its ventilation controls
+    messages = _warnings_of(hvac_mode=[0, 1], ventilation_control=[2])
+    assert len(messages) == 1 and messages[0].startswith('No output IDF is generated for some of hvac_mode=[0, 1]')
+
+
 def test_comfort_standard_0_has_no_category_or_comfort_mode():
     args = _air_conditioned(comfort_standard=[0], category=[1, 2], comfort_mode=[0, 3])
 
@@ -147,13 +208,51 @@ def test_combinations_without_setpoints_are_skipped_with_a_warning():
 
 
 def test_natural_ventilation_has_only_the_ventilation_controls_0_and_1():
-    args = GenerationArguments(comfort_standard=[1], category=[3], comfort_mode=[3], hvac_mode=[0, 1, 2], ventilation_control=[0, 2])
+    args = GenerationArguments(comfort_standard=[1], category=[3], comfort_mode=[3], hvac_mode=[0, 1, 2],
+                               ventilation_control=[0, 2, 4])
 
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         keys = [_key(c) for c in combinations(args)]
 
-    assert keys == [(1, 3, 3, 0, None), (1, 3, 3, 1, 0), (1, 3, 3, 2, 0), (1, 3, 3, 2, 2)]
+    assert keys == [(1, 3, 3, 0, None), (1, 3, 3, 1, 0), (1, 3, 3, 2, 0), (1, 3, 3, 2, 2), (1, 3, 3, 2, 4)]
+
+
+def test_the_ventilation_controls_that_do_not_exist_and_that_a_mode_does_not_have():
+    def check(**arguments):
+        args = GenerationArguments(**dict(dict(comfort_standard=[1], category=[3], comfort_mode=[3], hvac_mode=[2]),
+                                          **arguments))
+        combos = list(combinations(args))
+        check_combinations(args, combos)
+        return [combination.ventilation_control for combination in combos]
+
+    assert check(ventilation_control=[0, 1, 2, 3, 4]) == [0, 1, 2, 3, 4]
+    # Until 2026-12-28 an output IDF with a number that is not a ventilation control was written: its EMS programs left
+    # the ventilation setpoint without a value, and EnergyPlus stopped
+    for given in ([5], [0, 5]):
+        with pytest.raises(ValueError, match=r'ventilation_control \[5\] is not valid \(valid: \[0, 1, 2, 3, 4\]\)'):
+            check(ventilation_control=given)
+    # They are not used in full air-conditioning, nor with the setpoints based on the PMV
+    assert check(hvac_mode=[0], ventilation_control=[5]) == [None]
+    # The automatic opening (4) is of mixed mode, with both ways of deciding when the windows open
+    assert check(ventilation_control=[4], mixed_mode_control='rule') == check(ventilation_control=[4]) == [4]
+    assert check(hvac_mode=[0, 1], ventilation_control=[0, 4], mixed_mode_control='rule') == [None, 0]
+
+
+def test_the_hvac_modes_that_do_not_exist():
+    def check(*modes):
+        args = GenerationArguments(comfort_standard=[1], category=[3], comfort_mode=[3], hvac_mode=list(modes))
+        combos = list(combinations(args))
+        check_combinations(args, combos)
+        return [(combination.hvac_mode, combination.ventilation_control) for combination in combos]
+
+    # Until 2026-12-31 an output IDF with another number was written: its EMS programs left the thermostats with the
+    # values of their schedules, 20 and 24 °C at all times, and EnergyPlus simulated it without a message
+    for given, unknown in (([3], '3'), ([0, 3], '3'), ([-1], '-1'), ([2.5], '2.5'), (['x'], "'x'"), ([None], 'None')):
+        with pytest.raises(ValueError, match=re.escape(f'hvac_mode [{unknown}] is not valid (valid: [0, 1, 2])')):
+            check(*given)
+    # The text of a number is that number, also for the default of the ventilation control
+    assert check('0', '1', '2') == check(0, 1, 2) == [(0, None), (1, 0), (2, 4)]
 
 
 def test_tolerances_and_ventilation_lists_multiply_the_output_idfs():

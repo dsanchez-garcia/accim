@@ -22,6 +22,7 @@ specifications and to apply parameter values directly to IDF objects.
 Usage
 -----
 Typical workflows are:
+
 1. Build BESOS parameters with :func:`accis_parameter`.
 2. Inspect available parameter names with ``get_available_*`` helpers.
 3. Apply one parameter directly to an IDF with wrapper classes.
@@ -87,7 +88,7 @@ def accis_parameter(parameter_name, values):
         raise KeyError(f'The parameter {parameter_name!r} does not exist. '
                        f'You need to choose one of the following list: {list(params_dicts.all_params)}')
     else:
-        modifier = params_dicts.all_params[name]
+        modifier = params_dicts.study_modifier(name)
 
     from besos.parameters import Parameter, GenericSelector, CategoryParameter, RangeParameter
     import accim.parametric_and_optimisation.funcs_for_besos.param_accis as bf
@@ -121,6 +122,43 @@ def accis_parameter(parameter_name, values):
         ),
 
     return parameter[0]
+
+
+def check_own_ems_names(buildings, parameters):
+    """Look at the parameters of a study when they are set, so that a model with EMS objects of its own whose names it
+    cannot share with their EMS code (:mod:`accim.sim.ems.own_names`) is found then: their modifiers write it in the
+    copy of the model of each simulation without looking. Each parameter is tried in a copy of the models that have EMS
+    objects of their own, with its options or with both ends of its range.
+
+    Parameters
+    ----------
+    buildings : iterable
+        The models of the study (what is not a model is left out).
+    parameters : dict
+        Its parameters of accim, ``{name: options or range}``.
+
+    Raises
+    ------
+    ValueError
+        If a model has such objects, with their names. No model changes.
+    """
+    from accim.sim.ems.own_names import OwnEmsObjects
+
+    for building in buildings:
+        own = OwnEmsObjects(building) if hasattr(building, 'idfobjects') else None
+        if not own:
+            continue
+        for name, values in parameters.items():
+            regime = params_dicts.custom_regime_parameter(name)
+            if regime is not None:
+                modifier = params_dicts.custom_regime_modifier(f'custom_regime_{regime[0]}_{regime[1]}')
+            elif name in params_dicts.all_params:
+                modifier = params_dicts.study_modifier(name)
+            else:
+                continue
+            for value in values if isinstance(values, (list, tuple)) else [values]:
+                own.check(lambda model: modifier(model, value))
+
 
 def get_available_params_accim_predef_models():
     """List available ACCIM predefined-model parameter names.
@@ -173,7 +211,9 @@ def get_available_params_apmv_setpoints():
     Returns
     -------
     list[str]
-        Parameter names that control APMV setpoints.
+        Parameter names that control APMV setpoints: also the inputs of the PMV of the occupants and, since 2026-12-24,
+        the mixed mode of the setpoints based on the PMV (``params_dicts.pmv_mixed_mode_params``: ``pmv_mixed_mode``,
+        ``pmv_mixed_mode_control``, ``pmv_max_wind_speed``...).
 
     Usage
     -----
@@ -195,7 +235,10 @@ def get_available_params_epmv_setpoints():
     Returns
     -------
     list[str]
-        Parameter names that control the ePMV setpoints (the parameters type ``'epmv setpoints'``).
+        Parameter names that control the ePMV setpoints (the parameters type ``'epmv setpoints'``): also the inputs of
+        the PMV of the occupants and, since 2026-12-24, the mixed mode of the setpoints based on the PMV
+        (``params_dicts.pmv_mixed_mode_params``: ``pmv_mixed_mode``, ``pmv_mixed_mode_control``,
+        ``pmv_max_wind_speed``...).
 
     Usage
     -----
@@ -1285,7 +1328,8 @@ class HVACmode:
         param_accis.modify_HVACmode(idf, value)
 
 class VentCtrl:
-    """OO wrapper for the ACCIS parameter ``ventilation_control`` (``VentCtrl`` in accim 0.x).
+    """OO wrapper for the ACCIS parameter ``ventilation_control`` (``VentCtrl`` in accim 0.x): 0 to 4, with 4 for the
+    automatic opening of the windows (:mod:`accim.sim.ems.auto_opening`).
 
     Usage
     -----
@@ -2417,6 +2461,117 @@ class InitialTRmIn:
         """
         param_accis.modify_InitTrmIn(idf, value)
 
+
+class MixedModeControl:
+    """OO wrapper for the ACCIS parameter ``mixed_mode_control``: what decides when the windows of a zone take over from
+    its HVAC system in mixed mode (the input ``MixedModeCtrl``, :mod:`accim.sim.ems.mixed_mode_control`) of all the
+    zones: 0, the programs of always ('default'); 1, the rule ('rule').
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = MixedModeControl()
+    p.modify(idf, 1)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        MixedModeControl().name
+        'mixed_mode_control'
+        """
+        self.name = 'mixed_mode_control'
+
+    def modify(self, idf, value):
+        """Apply parameter ``mixed_mode_control`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS of this version of accim, in mixed mode.
+        value : int
+            0 or 1 (or its name), written by ``param_accis.modify_MixedModeCtrl``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        MixedModeControl().modify(idf, 1)
+        """
+        param_accis.modify_MixedModeCtrl(idf, value)
+
+
+class HVACOffWithWindowsOpen:
+    """OO wrapper for the ACCIS parameter ``hvac_off_with_windows_open``: whether the HVAC system of a zone is off,
+    with neither heating nor cooling, while its windows are open in mixed mode (1 or 0; the input ``HVACoffVent``) of
+    all the zones.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = HVACOffWithWindowsOpen()
+    p.modify(idf, 1)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        HVACOffWithWindowsOpen().name
+        'hvac_off_with_windows_open'
+        """
+        self.name = 'hvac_off_with_windows_open'
+
+    def modify(self, idf, value):
+        """Apply parameter ``hvac_off_with_windows_open`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the ACCIS of this version of accim, in mixed mode.
+        value : int
+            1 or 0, written by ``param_accis.modify_HVACoffVent``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        HVACOffWithWindowsOpen().modify(idf, 1)
+        """
+        param_accis.modify_HVACoffVent(idf, value)
+
+
 class Clo:
     """OO wrapper for the parameter ``clothing_insulation``: the clothing insulation of all the People objects (clo),
     with :func:`accim.sim.apmv.set_pmv_input_parameters` (the schedules ``Sch_Clo_<people>``); it warns outside 0 to 2
@@ -3109,6 +3264,530 @@ class AdaptiveCoefficientHeating:
         param_apmv.change_adaptive_coeff_heating_all_zones(idf, value)
 
 
+class PmvMixedMode:
+    """OO wrapper for the parameter ``pmv_mixed_mode``: whether the zones are in mixed mode with the setpoints based on
+    the PMV (:mod:`accim.sim.pmv_mixed_mode`; the inputs ``mixed_mode_<zone>``): with 1, the EMS opens and closes the
+    windows of the occupied zones, whose thermostats have no setpoints while their windows are open; with 0, it keeps
+    them closed, so the zones are air-conditioned only, as with HVAC mode 0 of the ACCIS (the model is still prepared
+    for the mixed mode: it is not the model without it, whose windows keep the control of the model). A parameter of the
+    parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets it first, with
+    the defaults of its arguments, also with 0.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvMixedMode()
+    p.modify(idf, 1)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvMixedMode().name
+        'pmv_mixed_mode'
+        """
+        self.name = 'pmv_mixed_mode'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_mixed_mode`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of an index derived from the PMV.
+        value : int
+            1 or 0, written by ``param_apmv.change_pmv_mixed_mode_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvMixedMode().modify(idf, 1)
+        """
+        param_apmv.change_pmv_mixed_mode_all_zones(idf, value)
+
+
+class PmvMixedModeControl:
+    """OO wrapper for the parameter ``pmv_mixed_mode_control``: what decides when the windows of a zone take over from
+    its HVAC system in the mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`; the inputs
+    ``mixed_mode_control_<zone>``) of all the zones in mixed mode: 0, that the HVAC system neither heated nor cooled in
+    the previous timestep ('default'; in a zone that nothing cools, that it did not heat); 1, the rule that compares
+    temperatures ('rule'). A parameter of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model
+    without the mixed mode gets it first, with the defaults of its arguments.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvMixedModeControl()
+    p.modify(idf, 1)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvMixedModeControl().name
+        'pmv_mixed_mode_control'
+        """
+        self.name = 'pmv_mixed_mode_control'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_mixed_mode_control`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of an index derived from the PMV.
+        value : int
+            0 or 1 (or its name), written by ``param_apmv.change_pmv_mixed_mode_control_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvMixedModeControl().modify(idf, 1)
+        """
+        param_apmv.change_pmv_mixed_mode_control_all_zones(idf, value)
+
+
+class PmvVentilationControl:
+    """OO wrapper for the parameter ``pmv_ventilation_control``: how much the windows of a zone open in the mixed mode
+    of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`; the inputs ``ventilation_control_<zone>``) of
+    all the zones in mixed mode, with the codes of the ACCIS: 4 (the default), the automatic opening, what holds the
+    zone at its ventilation setpoint; 2, by the difference between the indoor and outdoor temperatures. A parameter of
+    the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets it first,
+    with the defaults of its arguments.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvVentilationControl()
+    p.modify(idf, 4)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvVentilationControl().name
+        'pmv_ventilation_control'
+        """
+        self.name = 'pmv_ventilation_control'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_ventilation_control`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of an index derived from the PMV.
+        value : int
+            2 or 4, written by ``param_apmv.change_pmv_ventilation_control_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvVentilationControl().modify(idf, 4)
+        """
+        param_apmv.change_pmv_ventilation_control_all_zones(idf, value)
+
+
+class PmvVentilationSetpointOffset:
+    """OO wrapper for the parameter ``pmv_ventilation_setpoint_offset``: what is added to the middle of the heating and
+    cooling setpoints of the index for the ventilation setpoint, above which the windows open (on the scale of the
+    index, not K as that of the ACCIS; of any sign; 0 by default), of the mixed mode of the setpoints based on the PMV
+    (:mod:`accim.sim.pmv_mixed_mode`; the inputs ``vent_sp_offset_<zone>``) of all the zones in mixed mode. A parameter
+    of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets it first,
+    with the defaults of its arguments.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvVentilationSetpointOffset()
+    p.modify(idf, 0.1)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvVentilationSetpointOffset().name
+        'pmv_ventilation_setpoint_offset'
+        """
+        self.name = 'pmv_ventilation_setpoint_offset'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_ventilation_setpoint_offset`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of an index derived from the PMV.
+        value : float
+            The offset (on the scale of the index), written by
+            ``param_apmv.change_pmv_ventilation_setpoint_offset_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvVentilationSetpointOffset().modify(idf, 0.1)
+        """
+        param_apmv.change_pmv_ventilation_setpoint_offset_all_zones(idf, value)
+
+
+class PmvMinOutdoorTemp:
+    """OO wrapper for the parameter ``pmv_min_outdoor_temp``: the outdoor air temperature at or below which the windows
+    stay closed (°C; -50 by default, which is no limit), of the mixed mode of the setpoints based on the PMV
+    (:mod:`accim.sim.pmv_mixed_mode`; the inputs ``min_outdoor_temp_<zone>``) of all the zones in mixed mode. A
+    parameter of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets
+    it first, with the defaults of its arguments.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvMinOutdoorTemp()
+    p.modify(idf, 12)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvMinOutdoorTemp().name
+        'pmv_min_outdoor_temp'
+        """
+        self.name = 'pmv_min_outdoor_temp'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_min_outdoor_temp`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of an index derived from the PMV.
+        value : float
+            The temperature (°C), written by ``param_apmv.change_pmv_min_outdoor_temp_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvMinOutdoorTemp().modify(idf, 12)
+        """
+        param_apmv.change_pmv_min_outdoor_temp_all_zones(idf, value)
+
+
+class PmvMaxWindSpeed:
+    """OO wrapper for the parameter ``pmv_max_wind_speed``: the wind speed above which the windows stay closed (m/s, 0
+    or more; 50 by default, which is no limit), of the mixed mode of the setpoints based on the PMV
+    (:mod:`accim.sim.pmv_mixed_mode`; the inputs ``max_wind_speed_<zone>``) of all the zones in mixed mode. A parameter
+    of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets it first,
+    with the defaults of its arguments.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvMaxWindSpeed()
+    p.modify(idf, 6)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvMaxWindSpeed().name
+        'pmv_max_wind_speed'
+        """
+        self.name = 'pmv_max_wind_speed'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_max_wind_speed`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of an index derived from the PMV.
+        value : float
+            The wind speed (m/s), written by ``param_apmv.change_pmv_max_wind_speed_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvMaxWindSpeed().modify(idf, 6)
+        """
+        param_apmv.change_pmv_max_wind_speed_all_zones(idf, value)
+
+
+class PmvOpeningFactorMaxTempDiff:
+    """OO wrapper for the parameter ``pmv_opening_factor_max_temp_diff``: the difference between the temperatures of a
+    zone and of the outdoor air from which its windows open by the minimum opening factor (K, 0 or more; 6 by default;
+    it is not checked against ``opening_factor_min_temp_diff`` of the zones: below it, the opening factor is a step at
+    this difference), of the mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`; the inputs
+    ``vof_max_temp_diff_<zone>``) of all the zones in mixed mode; those with ``pmv_ventilation_control`` 2 use it. A
+    parameter of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets
+    it first, with the defaults of its arguments.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvOpeningFactorMaxTempDiff()
+    p.modify(idf, 8)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvOpeningFactorMaxTempDiff().name
+        'pmv_opening_factor_max_temp_diff'
+        """
+        self.name = 'pmv_opening_factor_max_temp_diff'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_opening_factor_max_temp_diff`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of an index derived from the PMV.
+        value : float
+            The difference (K), written by ``param_apmv.change_pmv_opening_factor_max_temp_diff_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvOpeningFactorMaxTempDiff().modify(idf, 8)
+        """
+        param_apmv.change_pmv_opening_factor_max_temp_diff_all_zones(idf, value)
+
+
+class PmvOpeningFactorMinTempDiff:
+    """OO wrapper for the parameter ``pmv_opening_factor_min_temp_diff``: the difference between the temperatures of a
+    zone and of the outdoor air up to which its windows open fully (K, 0 or more; 1 by default; it is not checked
+    against ``opening_factor_max_temp_diff`` of the zones: above it, the opening factor is a step at that difference),
+    of the mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`; the inputs
+    ``vof_min_temp_diff_<zone>``) of all the zones in mixed mode; those with ``pmv_ventilation_control`` 2 use it. A
+    parameter of the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets
+    it first, with the defaults of its arguments.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvOpeningFactorMinTempDiff()
+    p.modify(idf, 2)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvOpeningFactorMinTempDiff().name
+        'pmv_opening_factor_min_temp_diff'
+        """
+        self.name = 'pmv_opening_factor_min_temp_diff'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_opening_factor_min_temp_diff`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of an index derived from the PMV.
+        value : float
+            The difference (K), written by ``param_apmv.change_pmv_opening_factor_min_temp_diff_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvOpeningFactorMinTempDiff().modify(idf, 2)
+        """
+        param_apmv.change_pmv_opening_factor_min_temp_diff_all_zones(idf, value)
+
+
+class PmvMinOpeningFactor:
+    """OO wrapper for the parameter ``pmv_min_opening_factor``: the opening factor of the windows from the difference
+    ``opening_factor_max_temp_diff`` between the temperatures of their zone and of the outdoor air (between 0 and 1;
+    0.25 by default), of the mixed mode of the setpoints based on the PMV (:mod:`accim.sim.pmv_mixed_mode`; the inputs
+    ``vof_min_<zone>``) of all the zones in mixed mode; those with ``pmv_ventilation_control`` 2 use it. A parameter of
+    the parameters types ``'apmv setpoints'`` and ``'epmv setpoints'``; a model without the mixed mode gets it first,
+    with the defaults of its arguments.
+
+    Usage
+    -----
+    Instantiate the class and call :meth:`modify` with ``idf`` and ``value``.
+
+    Examples
+    --------
+    p = PmvMinOpeningFactor()
+    p.modify(idf, 0.5)
+    """
+
+    def __init__(self):
+        """Initialize the wrapper and expose the canonical parameter name.
+
+        Usage
+        -----
+        Use the instance ``name`` attribute for logging or mapping checks.
+
+        Examples
+        --------
+        PmvMinOpeningFactor().name
+        'pmv_min_opening_factor'
+        """
+        self.name = 'pmv_min_opening_factor'
+
+    def modify(self, idf, value):
+        """Apply parameter ``pmv_min_opening_factor`` to an IDF in place.
+
+        Parameters
+        ----------
+        idf : besos.IDF_class
+            Target building model to edit, with the setpoints of an index derived from the PMV.
+        value : float
+            The opening factor, written by ``param_apmv.change_pmv_min_opening_factor_all_zones``.
+
+        Returns
+        -------
+        None
+            The function edits ``idf`` in place.
+
+        Usage
+        -----
+        Call this method before executing parametric or optimisation runs.
+
+        Examples
+        --------
+        PmvMinOpeningFactor().modify(idf, 0.5)
+        """
+        param_apmv.change_pmv_min_opening_factor_all_zones(idf, value)
+
+
 class CustAST_metric:
     """OO wrapper for the parameter ``custom_outdoor_metric``: the outdoor metric of the custom model of all the zones
     (the input ``CustAST_metric``): its name or its code (:data:`accim.sim.ems.outdoor_metric.OUTDOOR_METRICS`, 0 to 7;
@@ -3334,9 +4013,10 @@ class CustomRegimeParameter:
                 or params_dicts.custom_regime_parameter(name) is None):
             raise ValueError(f'The regime must be a number from 1, and the field one of '
                              f'{list(params_dicts.CUSTOM_REGIME_FIELDS)}, not {regime!r} and {field!r}.')
+        # (the names are matched without regard to case; those of the parameter and of the field are in lower case)
         self.regime = regime
-        self.field = field
-        self.name = name
+        self.field = field.lower()
+        self.name = name.lower()
 
     def modify(self, idf, value):
         """Apply parameter ``custom_regime_<regime>_<field>`` to an IDF in place.

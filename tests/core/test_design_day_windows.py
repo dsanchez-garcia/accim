@@ -11,6 +11,7 @@ and doors that the EMS of mixed mode would open and close are closed on the desi
 ZoneVentilation objects (the unique names of their actuators) were checked against the actuators that EnergyPlus 25.1
 and 9.6 make available (their EDD files) on 2026-11-19; a wrong one stops EnergyPlus ('Actuator ... not found').
 """
+import collections
 import lzma
 import re
 import subprocess
@@ -59,13 +60,13 @@ def _example(tmp_path, name):
     return read_model(str(path))
 
 
-def _add(idf, script_type='vrf_ac'):
+def _add(idf, script_type='vrf_ac', **arguments):
     """add_accis_to_idf; return the model and the messages of its UserWarnings."""
     from accim.sim.accis import add_accis_to_idf
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
-        model = add_accis_to_idf(idf, script_type=script_type, **ARGUMENTS)
+        model = add_accis_to_idf(idf, script_type=script_type, **{**ARGUMENTS, **arguments})
     return model, [str(w.message) for w in caught if w.category is UserWarning]
 
 
@@ -291,8 +292,11 @@ def test_the_names_of_the_actuators_are_unique_and_the_program_is_added_once(tmp
     objects = {object_type: len(idf.idfobjects[object_type]) for object_type in (
         'EnergyManagementSystem:Actuator', 'EnergyManagementSystem:Program', 'EnergyManagementSystem:Sensor',
         'EnergyManagementSystem:ProgramCallingManager')}
-    assert close_windows_on_design_days(model) == []
+    lines = _program_lines(idf)
+    assert close_windows_on_design_days(model) == SAMPLE_WINDOWS
     assert {object_type: len(idf.idfobjects[object_type]) for object_type in objects} == objects
+    assert _program_lines(idf) == lines and [a[0] for a in _actuators(idf)] == [
+        line.split()[1] for line in lines if line.endswith('= 0')]
 
 
 def test_the_names_that_do_not_begin_with_a_letter_get_a_prefix(tmp_path):
@@ -373,6 +377,135 @@ def test_ex_ac_also_closes_the_windows_of_the_zones_with_thermostats_without_occ
 
     assert [zone.upper() for zone in model.occupied_zones_orig] == ['BLOCK1:ZONE2']
     assert [a[1] for a in _actuators(idf)] == SAMPLE_WINDOWS
+
+
+def _with_two_actuators(idf):
+    """The components that two EMS actuators of a model control: the second one undoes the first."""
+    counts = collections.Counter(
+        tuple(str(value).upper() for value in (a.Actuated_Component_Unique_Name, a.Actuated_Component_Type,
+                                               a.Actuated_Component_Control_Type))
+        for a in idf.idfobjects['EnergyManagementSystem:Actuator'])
+    return [component for component, count in counts.items() if count > 1]
+
+
+@pytest.mark.parametrize('mixed_mode', ['ex_mm', 'pmv'])
+def test_mixed_mode_leaves_to_the_program_the_windows_of_the_conditioned_zones_without_occupants(tmp_path, mixed_mode):
+    """Mixed mode takes the windows of the occupied zones, which it closes on the design days itself. Those of a zone
+    with a thermostat without occupants stayed open on them, and EnergyPlus sized its PTAC so (a design heating load of
+    493 kW, 3.9 kW with them closed; the review of 2026-12-26)."""
+    from accim.sim.apmv import apply_pmv_setpoints
+
+    idf = _input_model(tmp_path, 'exptac')
+    idf.removeidfobject(next(p for p in idf.idfobjects['People'] if p.Name == 'People Block1:Zone1'))
+
+    if mixed_mode == 'ex_mm':
+        _add(idf, 'ex_mm')
+    else:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', UserWarning)
+            apply_pmv_setpoints(idf, mixed_mode=True, verbose=False)
+
+    assert [a[1] for a in _actuators(idf)] == [w for w in SAMPLE_WINDOWS if 'Zone1' in w]
+    names = [a[0] for a in _actuators(idf)]
+    assert _program_lines(idf) == (['if DesignDay == 1'] + [f'set {n} = 0' for n in names] + ['else']
+                                   + [f'set {n} = Null' for n in names] + ['endif'])
+    # Those of the occupied zone have the actuator of the mixed mode only
+    assert {str(a.Actuated_Component_Unique_Name) for a in idf.idfobjects['EnergyManagementSystem:Actuator']
+            if str(a.Actuated_Component_Type).startswith('AirFlow Network')} == set(SAMPLE_WINDOWS)
+    assert _with_two_actuators(idf) == []
+
+
+def test_the_program_has_the_same_windows_after_a_later_call_with_mixed_mode(tmp_path):
+    """The mixed mode replaces the natural ventilation object of a list of zones with one object per zone, whose
+    instances have other names. Those of a zone with a thermostat without occupants were left out of the program that
+    the model already had, so they stayed open on the design days (in 5ZoneAirCooledWithSpaces.idf, a design heating
+    load of 21,638 W instead of 3,817 W; the third review of 2026-12-26)."""
+    from accim.sim.apmv import apply_pmv_setpoints
+
+    def model(name):
+        folder = tmp_path / name
+        folder.mkdir()
+        idf = _two_space_variant(_input_model(folder, 'osmresschvent'))
+        [people] = idf.idfobjects['People']
+        people[people.fieldnames[2]] = 'Floor_2'
+        idf.newidfobject('Schedule:Constant', Name='Setpoint', Hourly_Value=21)
+        idf.newidfobject('Schedule:Constant', Name='Single heating', Hourly_Value=1)
+        idf.newidfobject('ThermostatSetpoint:SingleHeating', Name='Heating',
+                         Setpoint_Temperature_Schedule_Name='Setpoint')
+        idf.newidfobject('ZoneControl:Thermostat', Name='Floor 1 thermostat', Zone_or_ZoneList_Name='Floor_1_Zone',
+                         Control_Type_Schedule_Name='Single heating',
+                         Control_1_Object_Type='ThermostatSetpoint:SingleHeating', Control_1_Name='Heating')
+        return idf
+
+    def apply(idf, **arguments):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', UserWarning)
+            apply_pmv_setpoints(idf, verbose=False, **arguments)
+        return sorted(a[1] for a in _actuators(idf)), _program_lines(idf)
+
+    direct, later = model('direct'), model('later')
+    windows_of_floor_1 = [f'{space} {vent}' for space in ('Floor_1', 'Floor_1b')
+                          for vent in ('Floor_1_Zone ListVent', 'Zone Ventilation Wind and Stack Open Area')]
+    # The instances of the list have the names of its spaces, until the mixed mode gives each zone its own object
+    first = apply(later)[0]
+    assert 'Floor_1b ListVent' in first and 'Floor_2 ListVent' in first and len(first) == 10
+    closed, lines = apply(direct, mixed_mode=True)
+    assert set(windows_of_floor_1) <= set(closed) and not [window for window in closed if 'Floor_2' in window]
+    again = apply(later, mixed_mode=True)
+    assert again[0] == closed and sorted(again[1]) == sorted(lines)
+    instances = {i[0] for i in windows.ventilation_instances(later, ['Floor_1_Zone', 'Floor_2_Zone'])}
+    assert set(closed) <= instances and _with_two_actuators(later) == []
+
+
+def test_the_vrf_systems_take_away_from_the_program_the_windows_of_the_zones_that_lose_their_hvac_systems(tmp_path):
+    """'ex_ac' closes also the windows of a zone with a thermostat without occupants, which the VRF systems leave
+    without HVAC systems: those that 'vrf_ac' adds later left its windows in the program (until 2026-12-26)."""
+    idf = _input_model(tmp_path, 'exptac')
+    idf.removeidfobject(next(p for p in idf.idfobjects['People'] if p.Name == 'People Block1:Zone1'))
+    _add(idf, 'ex_ac')
+    assert sorted(a[1] for a in _actuators(idf)) == sorted(SAMPLE_WINDOWS)
+
+    _add(idf, 'vrf_ac')
+
+    kept = [window for window in SAMPLE_WINDOWS if 'Zone2' in window]
+    assert [a[1] for a in _actuators(idf)] == kept
+    assert len([line for line in _program_lines(idf) if line.startswith('set ')]) == 2 * len(kept)
+
+
+def test_full_air_conditioning_after_a_mixed_mode_of_accim_says_nothing_of_its_windows(tmp_path):
+    """The mixed mode of the setpoints based on the PMV closes its windows on the design days. The VRF systems added
+    again after it, and the ACCIS in full air-conditioning, said that they stay open then, as they say of the actuators
+    of the user (until 2026-12-26)."""
+    from accim.sim.apmv import add_vrf_system, apply_pmv_setpoints
+
+    idf = _input_model(tmp_path, 'vrf2zones')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', UserWarning)
+        add_vrf_system(idf, verbose=False)
+        apply_pmv_setpoints(idf, mixed_mode=True, verbose=False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        add_vrf_system(idf, verbose=False)
+    messages = [str(w.message) for w in caught] + _add(idf, 'vrf_ac', setpoint_type='pmv')[1]
+
+    assert not [message for message in messages if 'on the design days' in message]
+    assert _program_lines(idf) is None and not _actuators(idf) and _with_two_actuators(idf) == []
+
+
+def test_mixed_mode_takes_the_windows_that_the_program_closes(tmp_path):
+    """The VRF systems of add_vrf_system close the windows on the design days with the program; the ACCIS in mixed
+    mode, added afterwards, opens and closes them itself. Both had an actuator of each window until 2026-12-26, and
+    the program released on the other days what mixed mode had given."""
+    from accim.sim.apmv import add_vrf_system
+
+    idf = _input_model(tmp_path, 'vrf2zones')
+    add_vrf_system(idf, verbose=False)
+    assert [a[1] for a in _actuators(idf)] == SAMPLE_WINDOWS
+
+    _add(idf, 'vrf_mm')
+
+    assert _program_lines(idf) is None and not _actuators(idf) and _with_two_actuators(idf) == []
+    assert PROGRAM not in [m.Name for m in idf.idfobjects['EnergyManagementSystem:ProgramCallingManager']]
 
 
 def test_the_program_closes_the_windows_on_the_design_days_and_releases_them_on_the_other_days(tmp_path):

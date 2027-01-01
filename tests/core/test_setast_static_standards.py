@@ -42,8 +42,8 @@ def test_their_subprograms_have_no_branches_of_comfort_mode():
     programs = subprograms()
     for name in ['SetAST_CS0_0', 'SetAST_CS22_0']:
         assert not any('ComfMod ==' in line for line in programs[name]), name
-    assert programs['SetAST_CS0_0'][3:] == get_setpoint_lines(0, 0)
-    assert programs['SetAST_CS22_0'][3:] == get_setpoint_lines(22, 0)
+    assert programs['SetAST_CS0_0'] == get_setpoint_lines(0, 0)
+    assert programs['SetAST_CS22_0'] == get_setpoint_lines(22, 0)
     # The others keep them
     for name in ['SetAST_CS1_0', 'SetAST_CS13_0', 'SetAST_CS21_0', 'SetAST_CS99_0']:
         assert any(line.startswith('if (ComfMod == ') for line in programs[name]), name

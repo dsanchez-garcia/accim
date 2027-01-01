@@ -38,7 +38,12 @@ Variables, groups and filters
   list of columns whose combinations define the groups. The ``*_labels``
   dictionaries map values, or tuples of values, to labels; string keys may be
   substrings, so ``{'Present': 'Present', 'ssp585_2080': 'SSP5-8.5 2080'}``
-  labels full EPW paths. ``*_order`` lists the groups to draw and their order.
+  labels full EPW paths. ``*_order`` lists the groups to draw and their order,
+  by their labels or their values. A warning gives the names of the order that
+  the data do not have (a misspelt one, for example) and the groups that are
+  left out; an order without any of the groups is an error. The names of the
+  data are written as they are, also those with ``$`` or that begin with ``_``;
+  the labels that you give can have formulas (``'$T_{op}$ (°C)'``).
 - **Filters**: every method accepts ``data_filter`` with the same rules as the
   rest of the plotting API (``include``, ``exclude``, ``query``).
 - **Output**: each plotting method saves a PNG in ``out_dir`` (``filename`` or
@@ -69,7 +74,8 @@ controls) can reuse the series of another simulation with the same weather file
 (:meth:`get_hourly_series_by_epw`), or calculate it from the outdoor
 temperature or the EPW file with
 :func:`~accim.parametric_and_optimisation.running_mean_outdoor_temperature`
-(EN 16798-1 exponentially weighted mean or ASHRAE 55 simple mean).
+(EN 16798-1 exponentially weighted mean or ASHRAE 55 simple mean). That of the EPW file
+is taken by the date of each hour of the simulation.
 
 Example
 -------
@@ -114,10 +120,13 @@ Methods
    * - ``compute_hourly_indicators``
      - Hourly-based indicators of every evaluation (results table or hourly dataframe).
    * - ``get_hourly_series_by_epw`` / ``attach_hourly_series_by_epw``
-     - Reuse weather-dependent hourly series (running mean, outdoor temperature) across simulations.
+     - Reuse weather-dependent hourly series (running mean, outdoor temperature) across simulations: a
+       series with as many values as hours the simulation has goes hour by hour, and one of a whole
+       year (8760 or 8784 values) by the date of each hour.
    * - ``plot_comfort_screening``
      - Energy against the share of hours outside a band, with a tolerance line, the lowest-energy
-       evaluation within it, non-dominated evaluations and selected solutions.
+       evaluation within it, non-dominated evaluations and selected solutions. The shares are drawn as
+       percentages, and the other indicators, such as the hours and the degree hours, as they are.
    * - ``plot_results_scatter_matrix``
      - Scatter matrix of parameters, annual results and indicators, with correlations, coloured
        scatter or density contours in the upper panels.
