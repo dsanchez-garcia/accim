@@ -292,7 +292,9 @@ def test_moead_gives_the_same_candidates_with_the_objectives_in_other_units():
                                                                                             (1, 2.0 ** 33))]
     assert fronts[0][0] == fronts[1][0] == fronts[2][0]
     best = [min(range(len(fronts[0][1])), key=lambda i: fronts[0][1][i][objective]) for objective in (0, 1)]
-    assert [round(sum(fronts[0][0][i]) / 2, 1) for i in best] == [0.3, 0.7]
+    # Each one near its objective, which are 0.4 apart: how much depends on the seed (0.1 at most in 40 of them) and on
+    # the version of platypus
+    assert [sum(fronts[0][0][i]) / 2 for i in best] == pytest.approx([0.3, 0.7], abs=0.2)
     # The objectives of a simulation that failed (1e30) do not count for the ranges
     compare = ScaledChebyshev()
     for objectives in ([1e30, 1e30], [0.0, 10.0], [4.0, 0.0]):

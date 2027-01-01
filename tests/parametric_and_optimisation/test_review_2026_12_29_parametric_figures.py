@@ -202,6 +202,25 @@ def test_the_points_of_the_distributions_are_on_the_box_of_their_group(closed, t
         assert sorted(on_the_box) == sorted(group)
 
 
+_MARKED = dict(highlight_dict={'epw': 'A'})
+
+
+@pytest.mark.parametrize('figure, kws', [
+    ('plot_categorical_boxplots', dict(col='mode', **_MARKED)),
+    ('plot_categorical_boxplots', dict(row='mode', **_MARKED)),
+    ('plot_parametric_distributions', dict(x='mode', kind='box', show_points=True)),
+    ('plot_parametric_distributions', dict(x='epw', col='mode', kind='box', show_points=True))])
+def test_the_points_are_on_the_box_of_a_group_with_its_own_tick_or_subplot(figure, kws, closed, tmp_path):
+    """Its box is on the tick, and its points were at a side, as if there were other groups there."""
+    getattr(_Session(_results()), figure)(y_vars=[HEAT], hue='mode', out_dir=str(tmp_path), **kws)
+    for ax in _last_figure().axes:
+        centres = [(x.min() + x.max()) / 2 for patch in ax.patches if isinstance(patch, PathPatch)
+                   for x in [patch.get_path().vertices[:, 0]]]
+        points = [x for c in ax.collections for x in c.get_offsets()[:, 0]]
+        assert centres == pytest.approx([round(x) for x in centres]) and points
+        assert all(min(abs(x - centre) for centre in centres) < 0.101 for x in points)
+
+
 @pytest.mark.parametrize('column', ['offset', 'mode'])
 def test_the_points_of_the_distributions_are_on_their_category(column, closed, tmp_path):
     _Session(_results()).plot_parametric_distributions(x=column, y_vars=['Hours outside'], kind='box', hue='epw',

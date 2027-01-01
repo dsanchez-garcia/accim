@@ -156,10 +156,6 @@ Active short-term tasks.
     - The filtered copies of `filter_simulation_output_csvs()` have those outputs as the CSV file has them. Proposed: to write them as `read_energyplus_csv()` reads them, or a note in the report of the method.
   - Definition of done: the author says whether they are needed; each one with its test.
 
-- [ ] [P2][todo] The description of the pull request #14 does not tell the work of 2026-12-31 and 2027-01-01
-  - Context: the author asked on 2027-01-01 for the commits and the push of that work, and did not speak of the description, which was offered with them. The published one ends with the work of the morning of 2026-12-31: it says nothing of the automatic opening as the default of mixed mode, nor of what the reviews corrected.
-  - Definition of done: the author says it, and the description has what the two commits of 2027-01-01 change, with their checks.
-
 - [ ] [P3][todo] The graphical user interface: what it does not offer
   - Context: `notes/code-review-2026-12-22.md`, 7.37 (2026-12-29). The efficiencies and the schedule of the VRF systems in tabs 2 and 3; the inputs of the PMV by season or zone; `verify_accim_simulation()` and a preview of the setpoints; "Copy as a script" in the Preview (its lines are valid Python); a button to stop the task; the number of warnings of a task in the status bar; and `geocode` in the tab of the EPW files. And how the window looks after that review, which only used it hidden.
   - Definition of done: the author says which ones.

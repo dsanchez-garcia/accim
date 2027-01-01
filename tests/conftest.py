@@ -8,8 +8,9 @@ read models with its IDD or simulate, and take most of the time of a run. Leave 
 
 Other tests read a model with eppy, which needs the IDD of the EnergyPlus version of the model, without a ``skipif``
 that says it: where that version is not installed they stop with the ``FileNotFoundError`` of
-``accim.energyplus.find_energyplus``, and are reported as skipped, with that message, instead of as failed (the first
-run of the tests on GitHub, on 2026-12-23, failed with 20 of them).
+``accim.energyplus.find_energyplus``, or with that of besos (``get_building``), and are reported as skipped, with that
+message, instead of as failed (the first run of the tests on GitHub, on 2026-12-23, failed with 20 of them, and that of
+2027-01-01 with the four that read their model with besos).
 """
 import re
 from pathlib import Path
@@ -21,8 +22,9 @@ ENERGYPLUS = 'energyplus'
 _FOLDERS_OF_25_1 = ('core', 'parametric_and_optimisation')
 _MODEL_25_1 = (Path(__file__).resolve().parents[1] / 'accim' / 'sample_files' / 'sample IDFs' / 'input_IDFs'
                / 'TestModel_onlyGeometryForVRFsystem_2zones_CalcVent_V2510.idf')
-#: The error of accim.energyplus.find_energyplus for a version that is not installed
-_NOT_INSTALLED = re.compile(r'EnergyPlus \d+\.\d+ was not found in ')
+#: The errors of accim.energyplus.find_energyplus and of besos for a version that is not installed, by their classes
+_NOT_INSTALLED = {'FileNotFoundError': re.compile(r'EnergyPlus \d+\.\d+ was not found in '),
+                  'InstallationError': re.compile(r'Could not locate EnergyPlus V\d')}
 #: The tests of the writer of the models, which compare that of eppy with that of accim
 _WRITER_TESTS = ('test_idf_writer', 'test_parametric_idf_writer')
 
@@ -92,8 +94,8 @@ def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
     error = call.excinfo
-    if (report.failed and error is not None and error.errisinstance(FileNotFoundError)
-            and _NOT_INSTALLED.search(str(error.value))):
+    if (report.failed and error is not None and error.typename in _NOT_INSTALLED
+            and _NOT_INSTALLED[error.typename].search(str(error.value))):
         # In the test or in one of its fixtures: the test needs an installation that this computer does not have
         report.outcome = 'skipped'
         report.longrepr = (item.location[0], item.location[1], f'Skipped: {error.value}')

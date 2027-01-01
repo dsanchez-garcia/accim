@@ -36,6 +36,23 @@ Recommended flow: track active work in `TODO.md`, move completed outcomes to `DE
 ## Entries
 
 ### 2027-01-01
+#### [done] The points over the boxes of a group with its own tick or its own subplot (on the same branch)
+- Context: seen in a figure of the checks of the legends. In `plot_categorical_boxplots()`, and in `plot_parametric_distributions(show_points=True)`, the points and the marks of `highlight_dict` were beside their box, at 0.27 of the distance between two ticks, when each group has a tick or a subplot of its own (`hue` and `col` with the same column, for example): seaborn draws such boxes on the tick, and the points were asked to go side by side.
+- Changes: `_side_by_side()` in `accim/parametric_and_optimisation/plotting.py` makes the choice, for the boxes and for the points. The figures with several groups in a tick do not change, nor those of the documentation.
+- Verification: four cases of `test_review_2026_12_29_parametric_figures.py`, which fail with the code before; and the 14 files of tests that use these figures or the interruption, without failures.
+
+#### [done] What failed on GitHub and passed here: `Ctrl+C` and the legends with Python 3.9, and three kinds of tests (on the same branch)
+- Context: the first run of the workflow on `5698ede9` (run 53123299430) failed in 5 tests with Python 3.14 and on Linux, and in 15 with Python 3.9. All of them had passed on the computer where the suites ran, also in the run without EnergyPlus.
+- Two errors of accim, with older versions of Python:
+  - `accim/_interruption.py`: an interruption that came when one of the waits of 0.5 s had just ended waited for the whole simulation. `subprocess` waits for an interrupted program the time that is left of the wait, which was negative, and Windows takes it for one of 49 days (Python 3.11 corrected it: 3.9 and 3.10 have it). `_Program` does not give negative times. With the wait of Python 3.9 in 3.12 and 3.14 and a program of 8 s: 0.5 s after the interruption at most, and up to 7.2 s before, when the program ended.
+  - `accim/data/postprocessing/figure_texts.py`: `whole_legends()`, in the six methods of `plotting.py` whose groups seaborn draws. Matplotlib 3.9, the last one for Python 3.9, leaves the names that begin with `_` out of the legends also when they are given to it. The tests looked at the boxes and the violins; the scatter, the lines, the ECDF and the densities had it too. With matplotlib 3.10 and later, it does nothing.
+- Three kinds of tests that were wrong:
+  - Four read a model with besos (`get_building`), whose error without EnergyPlus is not that of accim. `tests/conftest.py` reports them as skipped too, as those that read it with accim.
+  - `test_moead_gives_the_same_candidates_with_the_objectives_in_other_units` expected 0.3 and 0.7, rounded. They change with the seed (0.23 to 0.37 and 0.60 to 0.78 in 40 of them) and with the version of platypus: GitHub installs 1.5.2, and here it was 1.4.1.
+  - The evaluator of `test_review_2026_12_31_optimisation.py` named a file for each evaluation with the time. Before Python 3.13 the clock of Windows goes in steps of milliseconds (1.5 measured here with 3.12, and up to 16), so that some files were written over others, and were not counted.
+- Verification: the tests of the two errors fail with the code before. With the corrections, without failures: the tests without EnergyPlus, now hidden from besos too (5,232 passed and 496 skipped), and the same ones with what the job of Python 3.9 has (pandas 2.3.3, the clock, the legends and the waits; 5,232 and 496); those of the algorithms with platypus 1.5.2 (54); and those of the legends, the optimisations and the interruption with Python 3.12 and matplotlib 3.9.4 (128). A year of EnergyPlus 25.1, interrupted with the wait of Python 3.9: 0.5 s at most, and EnergyPlus did not go on.
+- Next step: the description of the pull request #14, published on this day with the yes of the author, tells these failures: to change it once the workflow passes.
+
 #### [done] The notebooks of the documentation, run again with all the work of the day, and the checks of the whole (on the same branch)
 - Context: each block of the day had passed its own tests. The notebooks use real models from the beginning to the end, and the pages of the documentation show what accim prints.
 - Files: the 17 pages of the parametric module and 8 of the how-to guides (`docs/source/jupyter_notebooks`), run with EnergyPlus 25.1 without errors. `using_morph_epws`, which needs the jar file of the Future Weather Generator, and `using_rename_epw_files`, which asks OpenStreetMap, keep their pages.

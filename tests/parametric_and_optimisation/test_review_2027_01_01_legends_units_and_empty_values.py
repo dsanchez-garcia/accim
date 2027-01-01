@@ -16,6 +16,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import seaborn as sns
 from matplotlib.colors import to_hex
+from matplotlib.legend import Legend
 
 from accim.parametric_and_optimisation.analysis import AnalysisMixin
 from accim.parametric_and_optimisation.hourly import _default_aggregation
@@ -107,17 +108,35 @@ def _look(key):
 
 
 _BY_GROUP = {
-    **{name: lambda s, name=name, **kws: _FIGURES[name](s, COOL, **kws) for name in ('boxplots', 'violins', 'boxes')},
+    **{name: lambda s, name=name, **kws: _FIGURES[name](s, COOL, **kws) for name in _FIGURES},
     'violins in several subplots': lambda s, **kws: _FIGURES['violins'](s, COOL, col='epw', **kws),
     'radar': lambda s, **kws: s.plot_parametric_radar(metrics=[COOL, HEAT, 'slope'], group_by='idf', **kws),
     'hourly scatter': lambda s, **kws: s.plot_hourly_scatter(x=COOL, y=HEAT, hue='idf', col='epw', **kws),
     'hourly lines': lambda s, **kws: s.plot_hourly_lines(x='offset', y=HEAT, hue='idf', col='epw', **kws)}
 
 
+@pytest.fixture(params=['the legends of this matplotlib', 'those of matplotlib 3.9'])
+def legends(request, monkeypatch):
+    """Matplotlib 3.9 and the previous ones, which are those of Python 3.9, also leave out of a legend the names that
+    begin with ``_`` when they are given to it, as seaborn does."""
+    init = Legend.__init__
+    if request.param == 'those of matplotlib 3.9' and matplotlib.__version_info__ >= (3, 10):
+        def of_3_9(legend, parent, handles, labels, *args, **kwargs):
+            kept = [(handle, label) for (handle, label) in zip(handles, labels) if not str(label).startswith('_')]
+            init(legend, parent, [handle for (handle, _) in kept], [label for (_, label) in kept], *args, **kwargs)
+
+        monkeypatch.setattr(Legend, '__init__', of_3_9)
+        monkeypatch.setattr(matplotlib, '__version_info__', (3, 9, 4, 'final', 0))
+    before = Legend.__init__
+    yield
+    assert Legend.__init__ is before  # the other figures of the user have the legends of their matplotlib
+
+
 @pytest.mark.parametrize('name', _BY_GROUP)
-def test_the_legend_has_the_names_that_begin_with_an_underscore(name, closed, tmp_path):
+def test_the_legend_has_the_names_that_begin_with_an_underscore(name, legends, closed, tmp_path):
     """Matplotlib leaves them out: the legends of the violins and of the radar had no names, and those of the hourly
-    figures, which are said to write the names as they are, had only the others."""
+    figures, which are said to write the names as they are, had only the others. With matplotlib 3.9, those that seaborn
+    draws had only the others too."""
     looks = []
     for names in (['first', 'second', 'third'], ['[1] é', '_second', '_third']):
         results = _study(names)

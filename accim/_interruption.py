@@ -51,6 +51,15 @@ def raise_if_ended() -> None:
         raise KeyboardInterrupt('The study has been interrupted.')
 
 
+class _Program(subprocess.Popen):
+    """A program that is never waited for with a negative time: on Windows, Python 3.9 and 3.10 would wait for ever, and
+    that is what they do with an interruption that comes when the time of a wait has just ended."""
+
+    def _remaining_time(self, endtime):
+        remaining = super()._remaining_time(endtime)
+        return None if remaining is None else max(0, remaining)
+
+
 def run(command: Sequence, timeout: Optional[float] = None, check: bool = False,
         **options) -> subprocess.CompletedProcess:
     """Run a program and wait for it, as :func:`subprocess.run`. An interruption, or the end of the pool of this
@@ -66,7 +75,7 @@ def run(command: Sequence, timeout: Optional[float] = None, check: bool = False,
     """
     raise_if_ended()
     last = None if timeout is None else time.monotonic() + timeout
-    with subprocess.Popen(command, **options) as process:
+    with _Program(command, **options) as process:
         try:
             while True:
                 try:

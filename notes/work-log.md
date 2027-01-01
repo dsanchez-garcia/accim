@@ -20,8 +20,8 @@ existing tracking files — it does not replace them (see
 - **Objective**: to go on without the author, after the change of the default of the ventilation control: the entries of `TODO.md` that did not need them, and reviews of what nobody had read.
 - **Affected files**: 351: 8 new modules and 54 new files of tests; the guides; the notebooks, with 25 of their pages run again; and 25 of the 41 golden files.
 - **Finding or decision**: [[code-review-2026-12-22.md]], 7.42 to 7.81; [[decisions.md]], the entries of 2026-12-31 and 2027-01-01, provisional. Two errors that accim 1.1.0 has too: the means of the totals of energy of `Table` (half of the real ones), and the models of EnergyPlus 9.1 to 9.3, with which `AddAccis()` stopped. One of EnergyPlus: the weights of the running mean of CEN 15251 in 9.5 and before.
-- **Validation**: [[../DEVLOG.md]], 2027-01-01: all the tests, the notebooks, the documentation and six versions of EnergyPlus.
-- **Next step**: [[../TODO.md]]. The author asked that day for the commits and the push, and to leave the rest as pending tasks: their answer to the 26 decisions, and six changes that are recommended.
+- **Validation**: [[../DEVLOG.md]], 2027-01-01: all the tests, the notebooks, the documentation and six versions of EnergyPlus. GitHub found what they did not: 5 tests that failed with Python 3.14 and on Linux, and 15 with Python 3.9, corrected on the same day.
+- **Next step**: [[../TODO.md]]. The author asked that day for the commits and the push, to leave the rest as pending tasks (their answer to the 26 decisions, and six changes that are recommended), and then for the new description of the pull request.
 
 ## 2026-12-31 — The automatic opening of the windows, by default in mixed mode (same branch)
 

@@ -97,6 +97,25 @@ def test_an_interruption_ends_the_program(tmp_path, options):
     assert _have_ended(tmp_path)
 
 
+def test_an_interruption_at_the_end_of_a_wait_ends_the_program(tmp_path, monkeypatch):
+    # Python waits for an interrupted program what is left of the time of the wait, which was negative: on Windows,
+    # Python 3.9 and 3.10 wait for ever with it, and the interruption waited for the whole simulation now and then
+    wait, waits = subprocess.Popen._wait, []
+
+    def interrupted(program, timeout):
+        waits.append(timeout)
+        if len(waits) == 1:
+            time.sleep(timeout + 0.05)
+            raise KeyboardInterrupt
+        return wait(program, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, '_wait', interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _python(BEATS, tmp_path / 'beat')
+    assert len(waits) > 1 and all(timeout is None or timeout >= 0 for timeout in waits)
+    assert _have_ended(tmp_path)
+
+
 # In the processes of a pool ------------------------------------------------------------------------------------------
 
 def _simulate(folder, number, fails_after=None):

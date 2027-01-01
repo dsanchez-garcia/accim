@@ -8475,3 +8475,11 @@ Con EnergyPlus 25.1. Solo cambian los resultados de modelos con `heating_setpoin
 - **Ventanas con el limitador de la deriva**: siguen a las consignas que aplica, como con el mínimo y el máximo. Con `'window'` se abrían por debajo de la consigna de calefacción en 13.536 de los 18.720 pasos de tiempo ocupados de un año: 5.931 kWh, y ahora 5.695. Con `'rate'` no cambia nada en los dos casos simulados.
 - **Aviso de los límites de las consignas**: mira además el primero de los días de diseño repetidos, los días de diseño que el propio modelo simula, los días de calentamiento (EnergyPlus da una media exterior de 0 °C, también en julio) y los periodos que pasan de fin de año. En todos ellos EnergyPlus se paraba sin que `AddAccis()` avisara.
 - **`verify_accim_simulation()`**: la comprobación 2 conoce ya `ApplyLimitsVST_<zona>`. Sin él, no decía nada.
+
+## 173. `Ctrl+C` y las leyendas con Python 3.9, y los puntos sobre las cajas
+
+Los dos primeros los encontraron los tests de GitHub.
+
+- **Interrumpir un estudio con Python 3.9 o 3.10 en Windows** podía esperar a que acabara la simulación en curso, si la interrupción llegaba justo al final de una de las esperas de 0,5 s: Python seguía esperando con un tiempo negativo, que Windows toma por uno de 49 días. Ahora tarda 0,5 s como mucho (`accim/_interruption.py`).
+- **Los nombres que empiezan por `_` en las leyendas con matplotlib 3.9**, la última versión para Python 3.9: faltaban en las seis figuras del módulo paramétrico cuyos grupos dibuja seaborn (`plot_categorical_boxplots()`, `plot_parametric_scatter()`, `plot_parametric_lines()`, `plot_parametric_distributions()`, `plot_parametric_ecdf()` y `plot_parametric_density_2d()`).
+- **Los puntos de `plot_categorical_boxplots()` y de `plot_parametric_distributions(show_points=True)`**, y las marcas de `highlight_dict`, salían al lado de su caja si cada grupo tenía su propio subgráfico o su propia marca del eje (con la misma columna en `hue` y en `col`, por ejemplo). Ahora caen encima.

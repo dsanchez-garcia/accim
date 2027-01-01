@@ -13,6 +13,7 @@ import re
 import subprocess
 import time
 import types
+import uuid
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -54,7 +55,7 @@ class _Evaluator(AbstractEvaluator):
     def eval_single(self, values, keep_dirs=False, **kwargs):
         (x,) = values
         os.makedirs(self.calls, exist_ok=True)
-        Path(self.calls, f'{time.time_ns()}_{os.getpid()}').write_text(str(x), encoding='utf-8')
+        Path(self.calls, uuid.uuid4().hex).write_text(str(x), encoding='utf-8')
         time.sleep(self.seconds)
         if x > self.fails_above:
             raise ValueError(f'EnergyPlus stopped with x={x:.3f}')

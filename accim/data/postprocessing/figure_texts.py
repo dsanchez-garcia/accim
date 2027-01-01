@@ -9,6 +9,9 @@ Matplotlib takes the text between two ``$`` for a formula, and leaves the data w
 legends without a message. The labels that the user writes do not go through here: they may have formulas on purpose.
 """
 
+import contextlib
+from typing import Iterator
+
 
 def literal(name) -> str:
     """A name of the data as matplotlib has to get it to write it as it is, also with ``$``."""
@@ -22,11 +25,46 @@ def legend_label(name) -> str:
     return f' {name}' if name.startswith('_') else name
 
 
+def _take_the_space_off(legend) -> None:
+    for text in legend.get_texts():
+        if text.get_text().startswith(' _'):
+            text.set_text(text.get_text()[1:])
+
+
 def align_legends(fig) -> None:
     """Take the space of :func:`legend_label` off the names in the legends of a figure."""
     from matplotlib.legend import Legend
 
     for legend in fig.findobj(Legend):
-        for text in legend.get_texts():
-            if text.get_text().startswith(' _'):
-                text.set_text(text.get_text()[1:])
+        _take_the_space_off(legend)
+
+
+@contextlib.contextmanager
+def whole_legends() -> Iterator[None]:
+    """Inside it, the legends have all the names that they are given, as those that seaborn makes with the names of the
+    data: matplotlib 3.9 and the previous ones, which are those of Python 3.9, leave out those that begin with ``_``.
+
+    Examples
+    --------
+    @whole_legends()
+    def plot_something(data, hue):
+        ...
+    """
+    import matplotlib
+    from matplotlib.legend import Legend
+
+    if matplotlib.__version_info__ >= (3, 10):
+        yield
+        return
+    init = Legend.__init__
+
+    def init_with_all(legend, parent, handles, labels, *args, **kwargs):
+        labels = [f' {label}' if str(label).startswith('_') else label for label in labels]
+        init(legend, parent, handles, labels, *args, **kwargs)
+        _take_the_space_off(legend)
+
+    Legend.__init__ = init_with_all
+    try:
+        yield
+    finally:
+        Legend.__init__ = init

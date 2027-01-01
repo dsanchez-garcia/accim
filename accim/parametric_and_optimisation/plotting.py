@@ -97,6 +97,20 @@ def _fill_colours(levels: list) -> dict:
             for (level, colour) in _level_colours(levels).items()}
 
 
+def _side_by_side(df: pd.DataFrame, hue: Optional[str], *places) -> bool:
+    """Whether the boxes or the violins of the groups of ``hue`` go side by side: only if a tick of a subplot has several
+    of them, so not if the groups are those of the axis or of the subplots.
+
+    It is what seaborn chooses for the boxes, but not for the points that are drawn on them.
+
+    :param places: The columns of the axis, the rows and the columns of subplots.
+    """
+    places = [place for place in dict.fromkeys(places) if place]
+    if not hue or hue in places:
+        return False
+    return bool(df[[*places, hue]].dropna().drop_duplicates().duplicated(places).any())
+
+
 def _catplot(**kws):
     """``seaborn.catplot``, whose legend can have names as long as those of the models.
 
@@ -2889,6 +2903,7 @@ class PlottingMixin(HourlyPlottingMixin):
             plt.close(g.figure)  # and no other: the user may have figures open
             print(f'  Pairwise scatter matrix saved: {fname_pair}')
 
+    @figure_texts.whole_legends()
     def plot_categorical_boxplots(
             self,
             df_source: str='parametric',
@@ -3074,6 +3089,7 @@ class PlottingMixin(HourlyPlottingMixin):
             context='plot_categorical_boxplots',
         )
 
+        side_by_side = _side_by_side(df_melt, hue, 'Energy_Type', row, col)
         catplot_kwargs = {
             'data': df_melt,
             'x': 'Energy_Type',
@@ -3082,6 +3098,7 @@ class PlottingMixin(HourlyPlottingMixin):
             'row': row,
             'hue': hue,
             'kind': 'box',
+            'dodge': side_by_side,
             'order': order,
             'hue_order': hue_order,
             'sharex': True,
@@ -3095,7 +3112,7 @@ class PlottingMixin(HourlyPlottingMixin):
             catplot_kwargs.update(palette=_fill_colours(hue_order), saturation=1)
         if hue is None:
             # One colour per energy type, as before: seaborn 0.13 deprecates a palette without hue.
-            catplot_kwargs.update({'hue': 'Energy_Type', 'hue_order': order, 'legend': False, 'dodge': False})
+            catplot_kwargs.update({'hue': 'Energy_Type', 'hue_order': order, 'legend': False})
         if 'row' in subplot_orders:
             catplot_kwargs['row_order'] = subplot_orders['row']
         if 'col' in subplot_orders:
@@ -3121,7 +3138,7 @@ class PlottingMixin(HourlyPlottingMixin):
                     hue=hue,
                     order=order,
                     hue_order=hue_order,
-                    dodge=True if hue else False,
+                    dodge=side_by_side,
                     palette=['#555555']*len(hue_order) if hue else None,
                     color='#555555' if not hue else None,
                     alpha=0.6,
@@ -3176,7 +3193,7 @@ class PlottingMixin(HourlyPlottingMixin):
                                 hue=hue,
                                 order=order,
                                 hue_order=hue_order,
-                                dodge=True if hue else False,
+                                dodge=side_by_side,
                                 marker=marker,
                                 palette=['black']*len(hue_order) if hue else None,
                                 color='black' if not hue else None,
@@ -3270,6 +3287,7 @@ class PlottingMixin(HourlyPlottingMixin):
         print(f'  Categorical boxplot saved: {fname_plot}')
         return g
 
+    @figure_texts.whole_legends()
     def plot_parametric_scatter(
             self,
             x: str,
@@ -3503,6 +3521,7 @@ class PlottingMixin(HourlyPlottingMixin):
         print(f'  Parametric scatter plot saved: {fname}')
         return g
 
+    @figure_texts.whole_legends()
     def plot_parametric_lines(
             self,
             x: str,
@@ -4227,6 +4246,7 @@ class PlottingMixin(HourlyPlottingMixin):
         print(f'  Parametric contour plot saved: {fname}')
         return fname
 
+    @figure_texts.whole_legends()
     def plot_parametric_distributions(
             self,
             x: str,
@@ -4374,6 +4394,7 @@ class PlottingMixin(HourlyPlottingMixin):
         os.makedirs(out_dir, exist_ok=True)
 
         groups = _groups(df[hue]) if hue else []
+        side_by_side = _side_by_side(df, hue, x, row, col)
         saved = {}
         seen_output_paths = set()
         for y_var in y_vars:
@@ -4385,6 +4406,7 @@ class PlottingMixin(HourlyPlottingMixin):
                 'col': col,
                 'row': row,
                 'kind': kind,
+                'dodge': side_by_side,
                 'sharey': sharey,
                 'legend_out': legend_out,
                 'height': height,
@@ -4426,7 +4448,7 @@ class PlottingMixin(HourlyPlottingMixin):
                         hue_order=hue_levels,
                         palette=['#4d4d4d'] * len(hue_levels) if hue else None,
                         color=None if hue else '#4d4d4d',
-                        dodge=bool(hue),
+                        dodge=side_by_side,
                         alpha=0.45,
                         jitter=True,
                         size=3,
@@ -4477,6 +4499,7 @@ class PlottingMixin(HourlyPlottingMixin):
 
         return saved
 
+    @figure_texts.whole_legends()
     def plot_parametric_ecdf(
             self,
             x: str,
@@ -4653,6 +4676,7 @@ class PlottingMixin(HourlyPlottingMixin):
         print(f'  Parametric ECDF plot saved: {fname}')
         return fname
 
+    @figure_texts.whole_legends()
     def plot_parametric_density_2d(
             self,
             x: str,
